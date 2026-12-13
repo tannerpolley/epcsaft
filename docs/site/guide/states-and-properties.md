@@ -45,10 +45,10 @@ also includes composition response and is a different observable.
 
 ## Supply ideal thermal records
 
-The Engine reads polynomial, Shomate, NASA7, NASA9 and DIPPR107 ideal thermal
+The Engine reads polynomial, Shomate, NASA7, NASA9, DIPPR107, Planck–Einstein and RMG Wilhoit ideal thermal
 forms through declared intervals and reference constants. A
 `ThermochemistryRecord` follows the EOS component order and supplies its
-pressure standard. `ThermochemistryPacket` reads NASA9 and centred-polynomial
+pressure standard. `ThermochemistryPacket` reads NASA9, centred-polynomial and anchored correlation
 packets and selects named species into that order. Native preparation converts
 NASA9 coefficients from the source gas constant to the Engine convention.
 
@@ -58,8 +58,11 @@ The MEA packet uses 283 < T < 1000 K and declares zero enthalpy and entropy at
 298.15 K and 1 bar for sensible-property balances with conserved MEA. The
 Engine fixture (`engine/tests/native_inputs.py`), MEA-Absorption-Column
 (`reactive_bundle.py`) and Amine-Thermodynamics define their own MEA references.
-Reaction enthalpy requires a formation basis. The published MDEA correlation
-requires a sum of Planck–Einstein terms. Burcat's piperazine record is cited
+Reaction enthalpy requires a formation basis. For MDEA, Neumann et al. (2022),
+[Table 8](https://doi.org/10.1007/s10765-021-02933-7), give a constant of 4
+and two Planck–Einstein oscillators. Supply the ideal-gas enthalpy and entropy
+anchors separately. The paper's boiling-point reference applies to the
+complete fluid. Burcat's piperazine record is cited
 for reference because its licence restricts redistribution for commercial use.
 
 Keep source interval endpoints and anchors. Gaps and ambiguous overlaps are
@@ -93,6 +96,25 @@ The [NaCl notebook](../examples/aqueous-nacl-activity.ipynb),
 [reference calls](../api/reference.rst) show these operations. They do not
 supply an arbitrary single-ion convention or a global stability proof.
 
+For a membrane permeable to one neutral solvent, set the reference pressure
+to the **solution** pressure. Supply electroneutral solution mole fractions
+and name the solvent explicitly, even in a solvent blend.
+
+```python
+result = reference.osmotic_pressure(x=x, solvent="water")
+pi = result.value  # Pa, or None if the equality did not close
+estimate = result.osmotic_pressure_constant_volume  # Pa, if available
+```
+
+The signed pressure difference is positive when the matching pure liquid
+is at lower pressure. Inspect `result.status`, `cause` and the `lower` and
+`upper` pure endpoints before using a finite `candidate`. Each endpoint
+reports its chemical potential residual in J/mol and projected error in Pa.
+A concentrated ambient solution can have no crossing on the evaluated
+liquid interval down to 1 Pa. No tensile branch is assumed.
+To request just the common-pressure estimate, use
+`reference.osmotic_pressure_constant_volume(x=x, solvent="water")`.
+It holds the pure solvent molar volume fixed at the solution pressure.
 
 Derived state outputs include speed of sound, Joule–Thomson coefficient and
 compressibilities when requested and available. Partial molar volume, enthalpy
@@ -132,3 +154,17 @@ array lengths or composition widths that disagree, reject the declaration.
 evidence. `DomainError` identifies a scalar domain refusal (Python `ValueError`),
 including nonfinite ideal-gas density closure. A returned homogeneous state does
 not establish global phase stability. No speed advantage is implied by batching.
+
+## Export results
+
+`StateBatch`, `EquilibriumResult`, `ContinuationResult` and `FitResult` provide
+`to_dict()` and `to_json()`. Both retain units, basis, axes, provenance and
+diagnostics. JSON uses `null` for unavailable and nonfinite values. The
+`nonfinite` mapping identifies the latter by field path. An `EnvelopeResult`
+is a typed view of a continuation trace and uses the same exports.
+
+Install `epcsaft[tables]` for `to_numpy()`, `to_pandas()` and `to_xarray()`.
+For example, `result.to_numpy()["pressure"]` gives the batch pressures in Pa.
+Read `["attrs"]` on the NumPy mapping or `.attrs` on the DataFrame or Dataset
+for diagnostics. Continuation traces index phase samples by point and phase
+label so the phase count can change along the path.

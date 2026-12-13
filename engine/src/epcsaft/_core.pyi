@@ -456,6 +456,14 @@ class Parameters:
         """
         ...
     @property
+    def sigma_term_amplitude_identities(self) -> list[str]:
+        """Amplitude identities in native diameter term order."""
+        ...
+    @property
+    def permittivity_term_coefficient_identities(self) -> list[str]:
+        """Polynomial and reciprocal coefficient identities in native permittivity term order."""
+        ...
+    @property
     def temperature_law_coefficient_identities(self) -> list[str]:
         """Read identities of native temperature-law coefficient slots.
 
@@ -482,6 +490,22 @@ def build_parameters(document: ParameterDocument) -> Parameters:
     Notes
     -----
     Missing or inconsistent fields, shapes, units and physical values raise ParameterError; required coefficients are not inferred.
+    """
+    ...
+def validate_thermochemistry(record: ThermochemistryRecord, component_count: int) -> None:
+    """Check pressure, intervals, coefficients and anchors without rescaling.
+
+    Parameters
+    ----------
+    record : ThermochemistryRecord
+        Declared thermochemistry in component order.
+    component_count : int
+        Number of components in that order.
+
+    Returns
+    -------
+    None
+        Raises ParameterError on invalid data.
     """
     ...
 def prepare_thermochemistry(record: ThermochemistryRecord, source_gas_constant: float) -> ThermochemistryRecord:
@@ -691,7 +715,81 @@ class IdealDIPPR107:
         """
         ...
 
-IdealForm = Union[IdealPolynomial, IdealShomate, IdealNASA7, IdealNASA9, IdealDIPPR107]
+class IdealOscillatorSum:
+    """Ideal-gas Planck–Einstein oscillator sum molar heat-capacity correlation.
+
+    Notes
+    -----
+    See cp_ideal_planck_einstein in engine/docs/equations.md and ALG-CALORICS in engine/docs/science/algorithms.md. Coefficients do not define their own validity interval.
+    """
+    coefficients: list[float]
+    """R_s in J/(mol K), dimensionless n_0, then one or more pairs of dimensionless weight and temperature in K."""
+    reference_temperature: float
+    """Enthalpy and entropy anchor temperature in K, within the owning interval."""
+    reference_enthalpy: float
+    """Ideal-gas molar enthalpy at the anchor, J/mol."""
+    reference_entropy: float
+    """Ideal-gas molar entropy at the anchor and source pressure, J/(mol K)."""
+    def __init__(self, coefficients: Sequence[float], reference_temperature: float,
+                 reference_enthalpy: float, reference_entropy: float) -> None:
+        """Initialize IdealOscillatorSum from the declared inputs.
+
+        Parameters
+        ----------
+        coefficients : Sequence[float]
+            Initial value of IdealOscillatorSum.coefficients; see its attribute description for units and ordering.
+        reference_temperature : float
+            Initial value of IdealOscillatorSum.reference_temperature; see its attribute description for units and ordering.
+        reference_enthalpy : float
+            Initial value of IdealOscillatorSum.reference_enthalpy; see its attribute description for units and ordering.
+        reference_entropy : float
+            Initial value of IdealOscillatorSum.reference_entropy; see its attribute description for units and ordering.
+
+        Returns
+        -------
+        None
+            None.
+        """
+        ...
+
+class IdealScaledPolynomial:
+    """Ideal-gas RMG Wilhoit scaled-temperature polynomial molar heat-capacity correlation.
+
+    Notes
+    -----
+    See cp_ideal_wilhoit_rmg in engine/docs/equations.md and ALG-CALORICS in engine/docs/science/algorithms.md. Coefficients do not define their own validity interval.
+    """
+    coefficients: list[float]
+    """C_0 and C_inf in J/(mol K), B in K, then dimensionless a_0 through a_3."""
+    reference_temperature: float
+    """Enthalpy and entropy anchor temperature in K, within the owning interval."""
+    reference_enthalpy: float
+    """Ideal-gas molar enthalpy at the anchor, J/mol."""
+    reference_entropy: float
+    """Ideal-gas molar entropy at the anchor and source pressure, J/(mol K)."""
+    def __init__(self, coefficients: Sequence[float], reference_temperature: float,
+                 reference_enthalpy: float, reference_entropy: float) -> None:
+        """Initialize IdealScaledPolynomial from the declared inputs.
+
+        Parameters
+        ----------
+        coefficients : Sequence[float]
+            Initial value of IdealScaledPolynomial.coefficients; see its attribute description for units and ordering.
+        reference_temperature : float
+            Initial value of IdealScaledPolynomial.reference_temperature; see its attribute description for units and ordering.
+        reference_enthalpy : float
+            Initial value of IdealScaledPolynomial.reference_enthalpy; see its attribute description for units and ordering.
+        reference_entropy : float
+            Initial value of IdealScaledPolynomial.reference_entropy; see its attribute description for units and ordering.
+
+        Returns
+        -------
+        None
+            None.
+        """
+        ...
+
+IdealForm = Union[IdealPolynomial, IdealShomate, IdealNASA7, IdealNASA9, IdealDIPPR107, IdealOscillatorSum, IdealScaledPolynomial]
 """Typing union of the admitted ideal-gas correlation forms; not a native runtime class."""
 
 class IdealCorrelation:
@@ -917,6 +1015,8 @@ class ParameterFamily:
     """Association energy divided by Boltzmann's constant, K, flattened site-pair slots."""
     AssociationVolume: ParameterFamily
     """Association bonding-volume coefficient, dimensionless, flattened site-pair slots."""
+    ContactDistance: ParameterFamily
+    """Ion-pair contact distance in angstrom, flattened site-pair slots."""
     KijReciprocalTemperatureSlope: ParameterFamily
     """b_ij in k_ij(T)=k_ij+b_ij*(1/T-1/Tref), K, flattened component-pair slots."""
     DielectricVolume: ParameterFamily
@@ -935,6 +1035,14 @@ class ParameterFamily:
     """Pathway weight coefficient b_0, b_alpha or b_T, dimensionless; slots 0, 1, 2."""
     MsaDiameter: ParameterFamily
     """Independent MSA contact diameter in Å; one slot per ion."""
+    DipoleMoment: ParameterFamily
+    """Dipole moment in debye, component slots."""
+    QuadrupoleMoment: ParameterFamily
+    """Quadrupole moment in debye times Å, component slots."""
+    SigmaTermAmplitude: ParameterFamily
+    """Segment diameter amplitude in Å, exponential term slots."""
+    PermittivityTermCoefficient: ParameterFamily
+    """Component permittivity term in K^(-p) for polynomial power p or K for a reciprocal term."""
 
 class ActiveParameter:
     """One independent parameter value assigned to native storage slots."""
@@ -1101,6 +1209,8 @@ class PropertyActionStatus:
     """A consumed species mass is missing."""
     EnergyOrderUnavailable: PropertyActionStatus
     """The required energy coefficient is unsupported."""
+    UnlikeEnergyRoot: PropertyActionStatus
+    """A live unlike dispersion energy has a singular square root at zero."""
 
 class ParameterActionDirection:
     """Physical increment of one native parameter direction."""
@@ -1368,6 +1478,18 @@ class DenseDensityActions:
     hessian: list[list[list[PropertyActionResult]]]
     units: list[str]
     formal_ionic: bool
+    domain_violations: list[OutsideDomain] | None
+
+class ThermodynamicFactor:
+    axes: list[int]
+    dependent: list[int]
+    basis: str
+    chart: list[list[float]]
+    gamma: list[list[float | None]]
+    eos_gauge_rows: list[list[float | None]]
+    neutral_actions: list[list[float | None]]
+    row_status: list[list[PropertyActionStatus]]
+    neutral_status: list[list[PropertyActionStatus]]
     domain_violations: list[OutsideDomain] | None
 
 class DensePressureActions:
@@ -1882,6 +2004,11 @@ class StateStatus:
     PressurePrecisionLimited: StateStatus
 
 class StateBatch:
+    def to_dict(self) -> dict[str, Any]: ...
+    def to_json(self) -> str: ...
+    def to_numpy(self) -> dict[str, Any]: ...
+    def to_pandas(self) -> Any: ...
+    def to_xarray(self) -> Any: ...
     domain_violations: list[OutsideDomain] | None
     unavailable_properties: list[Optional[list[tuple[str, PropertyActionStatus]]]]
     """Ordered State rows and property columns, with scalar SI units and availability."""
@@ -2097,6 +2224,9 @@ class HelmholtzModel:
     def pressure_derivatives(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                              branch: DensityBranch, observables: Sequence[PropertyObservable], axes: Sequence[PressureActionDirection],
                              hessian: bool, anchor_density: float | None) -> DensePressureActions: ...
+    def thermodynamic_factor(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
+        branch: DensityBranch, amount_mol: float, dependent: Sequence[int],
+        neutral_combinations: Sequence[Sequence[float]]) -> ThermodynamicFactor: ...
     def log_fugacity_amount_jacobian(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
                                      branch: DensityBranch, amount_mol: float, anchor_density: float | None) -> DensePressureActions: ...
     def pressure_first_actions(self, temperature: float, pressure: float, mole_fractions: Sequence[float],
@@ -3512,6 +3642,7 @@ class CompiledSystem:
     def rows(self) -> list[Row]:
         """Ordered defining/classification rows; this order owns residual and Jacobian rows."""
         ...
+    def _phase_names(self) -> list[str]: ...
     @property
     def flash_pair(self) -> bool:
         """Whether targets select a state on the Gibbs equilibrium manifold for PV, PU, TH, TS, TU or HS."""
@@ -3850,6 +3981,11 @@ class CoexistenceEnthalpyGap:
     unit: str
 
 class EquilibriumResult:
+    def to_dict(self) -> dict[str, Any]: ...
+    def to_json(self) -> str: ...
+    def to_numpy(self) -> dict[str, Any]: ...
+    def to_pandas(self) -> Any: ...
+    def to_xarray(self) -> Any: ...
     declaration: EquilibriumProblem | None
     """Detached copy of the recorded declaration, if the solve recorded one."""
     def _belongs_to(self, model: HelmholtzModel) -> bool: ...
@@ -4142,6 +4278,83 @@ class ContinuationOptions:
         """
         ...
 
+class CharacteristicCurve:
+    """Homogeneous characteristic level, in the native enum convention."""
+    Zeno: CharacteristicCurve
+    Boyle: CharacteristicCurve
+    Amagat: CharacteristicCurve
+    Charles: CharacteristicCurve
+
+class CharacteristicCause:
+    """Physical or numerical reason for stopping one connected branch."""
+    Bound: CharacteristicCause
+    MechanicalLimit: CharacteristicCause
+    Unstable: CharacteristicCause
+    Singular: CharacteristicCause
+    NonIsolated: CharacteristicCause
+    NoBracket: CharacteristicCause
+    Transversality: CharacteristicCause
+    Domain: CharacteristicCause
+    Evaluation: CharacteristicCause
+    Resolution: CharacteristicCause
+    StepBudget: CharacteristicCause
+
+class CharacteristicRequest:
+    """Physical (K, mol/m³) bounds and seed section with dimensionless direction and controls."""
+    def __init__(self) -> None: ...
+    curve: CharacteristicCurve
+    composition: Sequence[float]
+    scales: Sequence[float]
+    lower: Sequence[float]
+    upper: Sequence[float]
+    start: Sequence[float]
+    end: Sequence[float]
+    direction: Sequence[float]
+    options: ContinuationOptions
+    tolerance: float
+
+class CharacteristicLevel:
+    """Pressure in Pa, scaled row and gradient, reduced mechanical slope and absolute error estimates."""
+    pressure: float
+    residual: float
+    residual_error: float
+    gradient: list[float]
+    gradient_error: list[float]
+    mechanical_slope: float
+    mechanical_error: float
+
+class CharacteristicPoint:
+    """Homogeneous point in K and mol/m³ with projected error in scaled coordinates."""
+    temperature: float
+    molar_density: float
+    level: CharacteristicLevel
+    projected_error: float
+
+class CharacteristicTrace:
+    """One bounded branch, retained trials and stop evidence. Bracket pairs are ordered by section coordinate."""
+    request: CharacteristicRequest
+    stop: ContinuationStop
+    cause: CharacteristicCause
+    message: str
+    points: list[CharacteristicPoint]
+    rejected: list[CharacteristicPoint]
+    last_finite: CharacteristicPoint | None
+    invalid_trials: list[list[float]]
+    first_numerical_failure: Convergence | None
+    brackets: list[list[CharacteristicPoint]]
+    mechanical_bracket: list[CharacteristicPoint] | None
+    first_failure: CharacteristicCause | None
+    first_message: str
+    attempts: int
+    accepted_steps: int
+    retries: int
+    evaluations: int
+    domain_violations: list[OutsideDomain] | None
+
+def trace_characteristic(model: HelmholtzModel, request: CharacteristicRequest) -> CharacteristicTrace:
+    """Trace a bounded homogeneous characteristic level using ALG-CHARACTERISTIC."""
+    ...
+
 class ContinuationRequest:
     """Start, target and physical parameter endpoints of a native trace."""
     start_problem: EquilibriumProblem
@@ -4168,6 +4381,11 @@ class ContinuationRequest:
 
 class ContinuationResult:
     """Accepted states, work and terminal cause of a continuation."""
+    def to_dict(self) -> dict[str, Any]: ...
+    def to_json(self) -> str: ...
+    def to_numpy(self) -> dict[str, Any]: ...
+    def to_pandas(self) -> Any: ...
+    def to_xarray(self) -> Any: ...
     domain_violations: list[OutsideDomain] | None
     success: bool
     """Whether the trace completed its declared success condition; inspect stop and retained
@@ -4280,9 +4498,7 @@ class SolvedStateObservableKind:
     PhaseResidualChemicalPotentialOverRt: SolvedStateObservableKind
     """Component residual chemical potential divided by RT, dimensionless."""
     PhaseProperty: SolvedStateObservableKind
-    """Selected homogeneous molar property in PropertyObservable units; log fugacity is not
-    admitted by this solved-state consumer.
-    """
+    """Selected molar caloric property. Use PhaseLogFugacityCoefficient for a component ln(phi)."""
     PhaseLogActivity: SolvedStateObservableKind
     """ln[(rho*x_i/(1 mol/m^3))*exp(mu_res_i/(RT))], dimensionless on EOS_STANDARD_STATE_ID;
     excludes an added source-standard term.
@@ -4308,32 +4524,45 @@ class SolvedStateObservableKind:
     SolidSaturationIndex: SolvedStateObservableKind
     """Solid saturation index in log10 decades; phase selects the solid ordinal."""
 
+    PhaseCompressibilityFactor: SolvedStateObservableKind
+    """Z from the selected fluid phase's EOS pressure, dimensionless."""
+    PhaseIsothermalCompressibility: SolvedStateObservableKind
+    """Frozen-composition isothermal compressibility, 1/Pa."""
+    PhaseIsobaricExpansivity: SolvedStateObservableKind
+    """Frozen-composition isobaric expansivity, 1/K."""
+    PhaseSpeedOfSound: SolvedStateObservableKind
+    """Frozen-composition sound speed, m/s."""
+    PhaseJouleThomsonCoefficient: SolvedStateObservableKind
+    """Frozen-composition Joule–Thomson coefficient, K/Pa."""
+    PhaseLogFugacityCoefficient: SolvedStateObservableKind
+    """Natural log of one supported component's fugacity coefficient, dimensionless."""
+    PhaseFraction: SolvedStateObservableKind
+    """Selected phase moles divided by total fluid moles, dimensionless."""
+
 class SolvedStateObservable:
-    """Observable with declared phase/component selection."""
+    """The seven phase responses and shares require an explicit phase. Only ln(phi) also takes a component."""
     kind: SolvedStateObservableKind
     """Quantity and unit selected; see SolvedStateObservableKind."""
-    phase: int
-    """Fluid phase ordinal, or solid ordinal for SolidAmount/SolidSaturationIndex; ignored for a
-    system quantity.
-    """
-    component: int
-    """Component index for component observables; ignored otherwise."""
-    property: PropertyObservable
-    """Molar property selection when kind is PhaseProperty; ignored for other kinds."""
-    def __init__(self, kind: SolvedStateObservableKind, phase: int = 0, component: int = 0,
-                 property: PropertyObservable = ...) -> None:
+    phase: int | None
+    """Fluid phase ordinal, or solid ordinal for SolidAmount/SolidSaturationIndex."""
+    component: int | None
+    """Model index for component observables. Legacy selectors default to zero."""
+    property: PropertyObservable | None
+    """PhaseProperty defaults to IdealEnthalpy. The seven phase responses and shares return None."""
+    def __init__(self, kind: SolvedStateObservableKind, phase: int | None = None, component: int | None = None,
+                 property: PropertyObservable | None = None) -> None:
         """Initialize SolvedStateObservable from the declared inputs.
 
         Parameters
         ----------
         kind : SolvedStateObservableKind
             Initial value of SolvedStateObservable.kind; see its attribute description for units and ordering.
-        phase : int
-            Initial value of SolvedStateObservable.phase; see its attribute description for units and ordering.
-        component : int
-            Initial value of SolvedStateObservable.component; see its attribute description for units and ordering.
-        property : PropertyObservable
-            Initial value of SolvedStateObservable.property; see its attribute description for units and ordering.
+        phase : int, optional
+            Select a fluid phase for Z, compressibility, expansivity, sound speed, Joule–Thomson, ln(phi) and fluid share.
+        component : int, optional
+            Also required for PhaseLogFugacityCoefficient and rejected for the other six.
+        property : PropertyObservable, optional
+            Select the caloric property for PhaseProperty. The seven phase responses and shares reject this selector.
 
         Returns
         -------
@@ -4541,6 +4770,124 @@ class SolvedStateActionBatch:
     diagnostics: SolvedStateActionDiagnostics
     """Shared defining-equation work and conditioning."""
 
+class BoundaryKind:
+    """Change in the named phase or solid along the oriented path."""
+    PhaseAppears: BoundaryKind
+    PhaseDisappears: BoundaryKind
+    SolidOnset: BoundaryKind
+    SolidExhausted: BoundaryKind
+
+class BoundarySide:
+    """Requested one-sided actions in path order."""
+    Before: BoundarySide
+    After: BoundarySide
+    Both: BoundarySide
+
+class BoundaryQuantity:
+    """Amount per feed mol, dimensionless stationary TPD or negative SI in decades."""
+    FluidAmountFraction: BoundaryQuantity
+    SolidAmountFraction: BoundaryQuantity
+    StationaryTPD: BoundaryQuantity
+    NegativeSaturationIndex: BoundaryQuantity
+
+class BoundaryStatus:
+    """Origin of an input boundary or outcome of the local crossing test."""
+    Supplied: BoundaryStatus
+    Located: BoundaryStatus
+    Unlocated: BoundaryStatus
+    Transverse: BoundaryStatus
+    GrazingEvent: BoundaryStatus
+    InconsistentEventSide: BoundaryStatus
+    SimultaneousEvents: BoundaryStatus
+    CoalescedPhases: BoundaryStatus
+    SingularJacobian: BoundaryStatus
+    Unavailable: BoundaryStatus
+
+class BoundaryIndicator:
+    """Signed slope and absolute error contributions per arc or named control unit."""
+    quantity: BoundaryQuantity
+    value: float | None
+    slope: float | None
+    error: float | None
+    correction: float
+    floor: float
+    defect: float
+    center: float
+    arithmetic: float
+    inner: float
+    status: SolvedStateActionStatus
+    cause: str
+    resolved: bool
+    """Whether the slope interval excludes zero."""
+
+class BoundaryBranch:
+    """One adjacent declaration, projected from the pinned state when omitted."""
+    declaration: EquilibriumProblem | None
+    indicator: BoundaryIndicator
+    actions: SolvedStateActionBatch | None
+    path_rate: float | None
+    """External path coordinate change per unit of oriented arclength."""
+    def __init__(self, declaration: EquilibriumProblem | None = None) -> None: ...
+
+class BoundaryPath:
+    """External motion, optional absolute direction errors and path markers."""
+    direction: SolvedStateActionDirection
+    uncertainty: SolvedStateActionDirection | None
+    lever: float | None
+    arclength: float | None
+    def __init__(self, direction: SolvedStateActionDirection, uncertainty: SolvedStateActionDirection | None = None,
+                 lever: float | None = None, arclength: float | None = None) -> None: ...
+
+class BoundaryControls:
+    """Absolute control radii or a signed locating column in K, Pa and feed mol."""
+    temperature_k: float
+    pressure_pa: float
+    feed_amounts_mol: list[float]
+    def __init__(self, temperature_k: float, pressure_pa: float, feed_amounts_mol: Sequence[float]) -> None: ...
+
+class BoundaryEvent:
+    """Pinned equilibrium and both adjacent branches of one named switch."""
+    kind: BoundaryKind
+    name: str
+    boundary: EquilibriumResult
+    path: BoundaryPath
+    before: BoundaryBranch
+    after: BoundaryBranch
+    side: BoundarySide
+    bracket: tuple[float, float] | None
+    status: BoundaryStatus
+    cause: str
+    locator_radii: BoundaryControls | None
+    locator: BoundaryControls | None
+    center_radii: BoundaryControls | None
+    """Effective center errors after the pinned solve."""
+    def __init__(self, kind: BoundaryKind, name: str, boundary: EquilibriumResult, path: BoundaryPath, *,
+                 before: BoundaryBranch = ..., after: BoundaryBranch = ..., side: BoundarySide = ...,
+                 bracket: tuple[float, float] | None = None, status: BoundaryStatus = ..., cause: str = "",
+                 locator_radii: BoundaryControls | None = None, locator: BoundaryControls | None = None) -> None: ...
+
+class BoundaryLocation:
+    """Local change of the named coordinate along theta, in lambda units per theta unit."""
+    coordinate: str
+    lambda_: BoundaryPath
+    theta: BoundaryPath
+    denominator: BoundaryIndicator
+    numerator: BoundaryIndicator
+    action: float | None
+    cause: str
+    def __init__(self, coordinate: str, lambda_: BoundaryPath, theta: BoundaryPath) -> None: ...
+
+class BoundaryActions:
+    """Crossing evidence, independent branch actions and optional relocation."""
+    event: BoundaryEvent
+    location: BoundaryLocation | None
+    domain_violations: list[OutsideDomain] | None
+
+def boundary_actions(compiled: CompiledSystem, event: BoundaryEvent, observables: Sequence[SolvedStateObservable],
+                     location: BoundaryLocation | None = None) -> BoundaryActions:
+    """Evaluate one-sided actions per oriented unit arclength using pinned phase ordinals."""
+    ...
+
 def solved_state_difference(compiled: CompiledSystem, central: EquilibriumResult,
                             observables: Sequence[SolvedStateObservable], direction: SolvedStateActionDirection,
                             step: float, tau: float, kappa: float) -> list[DifferenceCheck]:
@@ -4639,8 +4986,12 @@ def equilibrium_asl_record(document: ParameterDocument, model: HelmholtzModel, p
     """Serialize ``document`` with the model's native declarations and the feed map; ``epcsaft.equilibrium.asl_record`` owns the arguments."""
     ...
 def property_asl_record(document: ParameterDocument, model: HelmholtzModel, require_phase_identity: bool,
-                        solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None) -> str:
+                        solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None,
+                        solvent: str | None = None) -> str:
     """Serialize ``document`` with the model's native declarations; ``epcsaft.eos.property_asl_record`` owns the arguments."""
+    ...
+def property_asl_rows(model: HelmholtzModel, solid_count: int) -> dict[str, int]:
+    """Return the native property selectors, including reserved rows."""
     ...
 def ionic_reference_asl_record(document: ParameterDocument, model: HelmholtzModel, solvent_fractions: Sequence[float],
                                ions: tuple[int, int], stoichiometry: tuple[int, int]) -> str:
@@ -4827,6 +5178,17 @@ def mixing_properties(model: HelmholtzModel, temperature: float, pressure: float
     """Evaluate requested SI molar differences at common temperature (K) and pressure (Pa)."""
     ...
 
+class HenryParameterColumn:
+    """First derivatives at fixed T, P and background per native parameter unit."""
+    log_henry: float | None
+    """Derivative of ln(H^px / Pa), independent of exponentiation."""
+    henry_constant_px: float | None
+    """Derivative of H^px in Pa per native parameter unit."""
+    log_gamma_infinity: float | None
+    """Derivative of ln gamma at infinite dilution, including the pure liquid."""
+    insertion_status: PropertyActionStatus
+    pure_status: PropertyActionStatus
+
 class HenryConstant:
     """Infinite-dilution Henry pressure constant on the mole-fraction scale.
 
@@ -4847,6 +5209,14 @@ class HenryConstant:
     """Reference availability or refusal cause."""
     message: str
     """Native reference explanation, possibly empty."""
+    pure_liquid: MixingReference
+    """Same-T,P pure solute liquid qualification, including any competing root."""
+    log_gamma_infinity: float | None
+    """Natural log of the symmetric mole-fraction activity coefficient."""
+    gamma_infinity: float | None
+    """Dimensionless symmetric coefficient when exponentiation is available."""
+    parameter_columns: list[HenryParameterColumn]
+    """First derivatives in model active order."""
 
 def henry_constants(model: HelmholtzModel, temperature: float, pressure: float,
                     solvent_fractions: Sequence[float], solute_indices: Sequence[int]) -> list[HenryConstant]:
@@ -4861,9 +5231,9 @@ def henry_constants(model: HelmholtzModel, temperature: float, pressure: float,
     pressure : float
         Positive prescribed pressure in Pa.
     solvent_fractions : Sequence[float]
-        Length n in component_ids order, with exactly one pure neutral solvent fraction equal to 1 and all other entries zero.
+        Normalized, electroneutral liquid background in component order, including any ions.
     solute_indices : Sequence[int]
-        Nonempty sequence of distinct known solute component indices excluding the solvent; native output is sorted by component index.
+        Nonempty sequence of distinct known, absent solute component indices; native output is sorted by component index.
 
     Returns
     -------
@@ -4872,7 +5242,74 @@ def henry_constants(model: HelmholtzModel, temperature: float, pressure: float,
 
     Notes
     -----
-    See henry_constant_px and ALG-REFERENCE. Constants are in Pa at the supplied T/P with one pure-solvent liquid reference. All model components must be neutral; a charged model returns NonNeutralDeclaration results.
+    See henry_constant_px and ALG-REFERENCE. A charged probe returns
+    NonNeutralDeclaration. Henry availability is independent of the pure solute liquid.
+    """
+    ...
+
+class SechenovEndpoint:
+    """One liquid background along the specified formula path."""
+    molality: float
+    """Moles of formula units per kg of the solvent blend."""
+    log_henry_pm: float | None
+    """Natural log of H^pm relative to 1 Pa kg/mol of probe."""
+    status: NeutralReferenceStatus
+    message: str
+
+class SechenovStatus:
+    """Numerical qualification of a molecular salting-out secant."""
+    EndpointUnavailable: SechenovStatus
+    """One or both endpoint logarithms are unavailable."""
+    Nonfinite: SechenovStatus
+    """A finite secant or its numerical uncertainty could not be established."""
+    Unresolved: SechenovStatus
+    """The propagated numerical interval includes zero."""
+    Available: SechenovStatus
+    """The sign is resolved."""
+
+class SechenovSecant:
+    """Matched molecular Henry comparison, in component order."""
+    domain_violations: list[OutsideDomain] | None
+    component_index: int
+    salt_free: SechenovEndpoint
+    brine: SechenovEndpoint
+    status: SechenovStatus
+    """Qualification of the endpoint difference."""
+    candidate: float | None
+    """Finite decimal log ratio per formula molality, kg/mol, including unresolved results."""
+    uncertainty: float | None
+    """Absolute propagated numerical error estimate in kg/mol of formula units."""
+    coefficient: float | None
+    """Signed candidate in kg/mol of formula units when the interval excludes zero."""
+
+def sechenov(model: HelmholtzModel, temperature: float, pressure: float, solvent_fractions: Sequence[float],
+             solute_indices: Sequence[int], ion_indices: tuple[int, int], stoichiometry: tuple[int, int],
+             molality: float) -> list[SechenovSecant]:
+    """Compare salt-free and brine Henry limits for a declared salt.
+
+    Parameters
+    ----------
+    model : HelmholtzModel
+        Same model for both endpoints.
+    temperature : float
+        Temperature in K.
+    pressure : float
+        Pressure in Pa.
+    solvent_fractions : Sequence[float]
+        Normalized ion-free solvent mole fractions in component order.
+    solute_indices : Sequence[int]
+        Distinct absent neutral probe indices.
+    ion_indices : tuple[int, int]
+        Indices of the formula ions.
+    stoichiometry : tuple[int, int]
+        Positive ion counts of a neutral formula.
+    molality : float
+        Positive formula molality in mol/kg solvent.
+
+    Returns
+    -------
+    list[SechenovSecant]
+        Endpoint logs and signed secants in ascending probe order.
     """
     ...
 
@@ -4929,6 +5366,107 @@ def solvent_activity(model: HelmholtzModel, temperature: float, pressure: float,
     """
     ...
 
+class OsmoticPressureStatus:
+    """Outcome of the pure liquid pressure search."""
+    Available: OsmoticPressureStatus
+    """The signed pressure difference satisfies both closure criteria."""
+    ConstantVolumeOnly: OsmoticPressureStatus
+    """Only the common-pressure approximation was requested."""
+    PressureLimit: OsmoticPressureStatus
+    """The required pressure lies outside the admitted liquid interval."""
+    NoCrossing: OsmoticPressureStatus
+    """The evaluated interval has same-sign residuals at both ends."""
+    Unresolved: OsmoticPressureStatus
+    """A trial or refinement could not establish closure."""
+
+class OsmoticEndpoint:
+    """An evaluated pure liquid endpoint on the connected branch."""
+    pure: State
+    """Pressure-closed state with the requested pressure in Pa."""
+    osmotic_pressure_pa: float
+    """Signed pressure difference at this trial, including an unqualified candidate."""
+    residual_j_per_mol: float
+    """Pure minus solution solvent chemical potential in J/mol."""
+    projected_error_pa: float
+    """Absolute residual divided by the endpoint molar volume in Pa."""
+    pressure_tolerance_pa: float
+    """Pressure allowance from the native density closure in Pa."""
+
+class OsmoticPressure:
+    """Solvent equality, endpoint evidence and separate common-pressure estimate."""
+    domain_violations: list[OutsideDomain] | None
+    status: OsmoticPressureStatus
+    cause: str
+    solution: State | None
+    pure_at_solution_pressure: State | None
+    lower: OsmoticEndpoint | None
+    upper: OsmoticEndpoint | None
+    candidate: OsmoticEndpoint | None
+    """Endpoint with smaller absolute chemical potential residual, even on a miss."""
+    value: float | None
+    """Signed solution minus pure pressure in Pa when the equality closes."""
+    osmotic_pressure_constant_volume: float | None
+    """Constant-volume approximation in Pa, independent of equality closure."""
+    chemical_tolerance_j_per_mol: float
+    """Equilibrium row tolerance times RT in J/mol."""
+    trial_pressure_pa: float | None
+    """Pressure of an unsuccessful pure liquid trial in Pa."""
+    trial_closure: DensityPressureClosure | None
+    """Achieved density closure of an unsuccessful trial, when evaluated."""
+
+def osmotic_pressure(model: HelmholtzModel, temperature: float, pressure: float, composition: Sequence[float],
+                     solvent: int, reference: InfiniteDilutionReference, constant_volume_only: bool) -> OsmoticPressure:
+    """Evaluate a named solvent at solution temperature in K and pressure in Pa."""
+    ...
+
+class ApparentValue:
+    """One formula quantity with its local subtraction and pressure closure error."""
+    status: PropertyActionStatus
+    cause: str
+    value: float | None
+    """Estimate retained even when unresolved. Check status before use."""
+    subtraction_error: float | None
+    """Estimated absolute error of the finite subtraction, in the same units."""
+
+class ApparentProperties:
+    """Liquid endpoints and apparent quantities per mole of the declared formula."""
+    domain_violations: list[OutsideDomain] | None
+    background: MixingReference
+    solution: MixingReference
+    diluted: MixingReference | None
+    volume: ApparentValue
+    """Apparent volume in m³/mol."""
+    isobaric_heat_capacity: ApparentValue
+    """Apparent heat capacity in J/(mol K)."""
+    enthalpy: ApparentValue
+    """Apparent enthalpy in J/mol."""
+    enthalpy_limit: ApparentValue
+    """Enthalpy at zero increment into the actual background, in J/mol."""
+    relative_enthalpy: ApparentValue
+    """Apparent enthalpy relative to its zero-increment limit, in J/mol."""
+    dilution_enthalpy: ApparentValue | None
+    """Final minus initial apparent enthalpy in J/mol, if requested."""
+
+def apparent_properties(model: HelmholtzModel, temperature: float, pressure: float, background_moles: Sequence[float],
+                        ion_indices: tuple[int, int], stoichiometry: tuple[int, int], increment_mol: float,
+                        final_increment_mol: float | None = None) -> ApparentProperties:
+    """Evaluate a neutral formula increment at the same liquid T in K and P in Pa."""
+    ...
+
+class AqueousPH:
+    """Convention-dependent model pH and dimensionless hydrogen-ion activity."""
+    domain_violations: list[OutsideDomain] | None
+    status: PropertyActionStatus
+    cause: str
+    activity: float | None
+    ph: float | None
+
+def aqueous_ph(model: HelmholtzModel, temperature: float, pressure: float, composition: Sequence[float],
+               reference: InfiniteDilutionReference, hydrogen_ion: int, aqueous_solvent: int,
+               standard_molality: float, gauge: str) -> AqueousPH:
+    """Use the named hydrogen ion and water reference at fixed T in K and P in Pa."""
+    ...
+
 class ElectrolyteActivity:
     domain_violations: list[OutsideDomain] | None
     mean_ionic_parameter_derivative: list[ResidualEnergyAction]
@@ -4950,6 +5488,16 @@ class ElectrolyteActivity:
     """Natural logarithm of the mean ionic molality-scale activity coefficient, dimensionless."""
     mean_ionic_molality_scale: float
     """Mean ionic activity coefficient on the mol/kg-solvent scale, dimensionless."""
+    mean_ionic_molarity_scale: float
+    """Asymmetric mean ionic coefficient on the solution molarity scale."""
+    ionic_strength_mol_per_kg: float
+    """Ionic strength in mol/kg of the declared solvent blend."""
+    ionic_strength_mol_per_m3: float
+    """Ionic strength in mol/m³ of solution."""
+    solute_molalities: list[float]
+    """Species molalities in mol/kg of solvent, zero for solvent slots."""
+    solute_molarities: list[float]
+    """Species molarities in mol/m³ of solution, zero for solvent slots."""
     reference_solvent_fractions: list[float]
     """Solvent-only mole fractions in component order at the infinite-dilution reference."""
     osmotic_coefficient: Optional[Union[float, Stop]]
@@ -5074,6 +5622,18 @@ class ObservationKind:
     """Second molar virial coefficient in m³/mol for a neutral model at fixed T and x."""
     ThirdVirial: ObservationKind
     """Third molar virial coefficient in m⁶/mol² for a neutral model at fixed T and x."""
+    SpeedOfSound: ObservationKind
+    IsothermalCompressibility: ObservationKind
+    ThermalExpansivity: ObservationKind
+    JouleThomson: ObservationKind
+    ExcessEnthalpy: ObservationKind
+    """Molar excess enthalpy in J/mol."""
+    ExcessVolume: ObservationKind
+    """Molar excess volume in m³/mol."""
+    InfiniteDilutionActivityCoefficient: ObservationKind
+    """Natural logarithm of the symmetric activity coefficient at infinite dilution."""
+    HenryConstant: ObservationKind
+    """Mole-fraction Henry constant in Pa."""
     CellPotential: ObservationKind
     """Reference-fugacity cell potential in volts for a fixed-T/P liquid."""
     IsobaricHeatCapacity: ObservationKind
@@ -5214,6 +5774,8 @@ class Observation:
     """
     electron_count: float
     """Positive electron number for CellPotential."""
+    pure_branches: list[DensityBranch]
+    """Pure reference branches in component order for excess observations."""
     reaction: str
     """Named reaction source for LogEquilibriumConstant or calibration law for CellPotential."""
     kind: ObservationKind
@@ -5285,6 +5847,8 @@ class Prediction:
     """One native observation prediction with physical units and failure evidence."""
     solved: Optional[EquilibriumResult]
     final_solved: Optional[EquilibriumResult]
+    mixing: MixingProperties | None
+    insertion: HenryConstant | None
     countercurrent_stages: list[EquilibriumResult | None]
     component_ids: list[str]
     refusal_convergence: Optional[Convergence]
@@ -5986,6 +6550,11 @@ class FitResult:
     -----
     Only positive-weight objective rows enter least-squares trial values/rank/variance. Zero-weight rows receive final reporting and checks. Fitted parameters are candidates; neither convergence nor covariance proves independent physical validation. See ALG-FIT.
     """
+    def to_dict(self) -> dict[str, Any]: ...
+    def to_json(self) -> str: ...
+    def to_numpy(self) -> dict[str, Any]: ...
+    def to_pandas(self) -> Any: ...
+    def to_xarray(self) -> Any: ...
     stability_transitions: list[StabilityTransition]
     stability_predictions: list[Optional[Prediction]]
     data_cost: float
@@ -6309,6 +6878,63 @@ def global_fit(parameters: Parameters, thermochemistry: ThermochemistryRecord | 
         checks: Sequence[CheckGroup], baseline: Parameters | None, singular_vectors: bool,
         minimax: MinimaxRequest | None, uncertainty: MeasurementUncertainty | None, groups: Sequence[int],
         priors: Sequence[GaussianPrior], calibration_laws: Mapping[str, ReactionLogPolynomial]) -> GlobalFitResult: ...
+
+class EpsilonConstraint:
+    """Minimize the primary cost at each declared normalized limit on the others."""
+    primary: int
+    levels: list[float]
+    def __init__(self, primary: int, levels: Sequence[float]) -> None: ...
+
+class AugmentedChebyshev:
+    """Minimize the maximum weighted normalized cost plus augmentation times the sum."""
+    weights: list[list[float]]
+    augmentation: float
+    def __init__(self, weights: Sequence[Sequence[float]], augmentation: float) -> None: ...
+
+class ParetoPoint:
+    """One declared scalarization, retained even when stopped or dominated."""
+    status: str
+    message: str
+    solver_status: str
+    application_status: str
+    iterations: int
+    failures: list[TrialFailure]
+    first_numerical_failure: Convergence | None
+    start: list[float]
+    optimizer: list[float]
+    physical: list[float]
+    f: list[float]
+    normalized: list[float]
+    primal: float | None
+    stationarity: float | None
+    dual_sign: float | None
+    complementarity: float | None
+    feasible: bool
+    stationary: bool
+    usable: bool
+    dominated: bool
+    nondominated: bool
+    ideal_improved: bool
+    duplicate_of: int | None
+
+class ParetoResult:
+    """Local anchor fits, their group costs and the ordered sweep."""
+    anchors: list[FitResult]
+    payoff: list[list[float]]
+    ideal_estimate: list[float]
+    nadir_estimate: list[float]
+    scales: list[float]
+    no_tradeoff: list[int]
+    points: list[ParetoPoint]
+    stop: str
+
+def pareto(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
+        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        controls: FitControls, holds: Sequence[HydrationHold], minimax: MinimaxRequest | None,
+        uncertainty: MeasurementUncertainty | None, priors: Sequence[GaussianPrior],
+        calibration_laws: Mapping[str, ReactionLogPolynomial], objectives: Sequence[Sequence[int]],
+        method: EpsilonConstraint | AugmentedChebyshev, tolerance: float, shared_iterations: int,
+        shared_seconds: float) -> ParetoResult: ...
 
 class ProfileNoiseScale:
     Known: ProfileNoiseScale
@@ -7104,6 +7730,39 @@ class SpeciesActivities:
     log_activities: list[float | None]
     activities: list[float | None]
     causes: list[str]
+
+class PhaseSnapshot:
+    temperature: float
+    pressure: float
+    kind: PhaseKind
+    mole_fractions: list[float]
+    support: list[int] | None
+    amount_mol: float | None
+    standard_state_id: str | None
+
+class DrivingForceStatus:
+    Available: DrivingForceStatus
+    GaugeDependent: DrivingForceStatus
+    SpeciesUnavailable: DrivingForceStatus
+    StandardUnavailable: DrivingForceStatus
+    PhaseUnavailable: DrivingForceStatus
+    Nonfinite: DrivingForceStatus
+
+class DrivingForce:
+    status: DrivingForceStatus
+    affinity_j_per_mol: float | None
+    affinity_over_rt: float | None
+    cause: str
+    domain_violations: list[OutsideDomain] | None
+
+@overload
+def reaction_affinity(model: HelmholtzModel, phase: PhaseSnapshot, reaction: ReactionSpec,
+    conserved_rows: Sequence[Sequence[float]], source_reference: NeutralReferenceDeclaration | None) -> DrivingForce: ...
+@overload
+def reaction_affinity(model: IdealMoleFraction, phase: PhaseSnapshot, reaction: ReactionSpec,
+    conserved_rows: Sequence[Sequence[float]]) -> DrivingForce: ...
+def phase_transfer_driving_force(model: HelmholtzModel, donor: PhaseSnapshot, receiver: PhaseSnapshot,
+    transfer: Sequence[float]) -> DrivingForce: ...
 
 class ReactionActivities:
     phase_index: int

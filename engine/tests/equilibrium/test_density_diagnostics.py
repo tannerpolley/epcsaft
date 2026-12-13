@@ -145,7 +145,7 @@ def test_exact_scan_node_and_adjacent_pressure_bracket_share_one_crossing() -> N
             solve_equilibrium(model, reference(pressure, label))
 
 
-@pytest.mark.parametrize("route", ["properties", "declared", "supplied", "grid"])
+@pytest.mark.parametrize("route", ["properties", "declared", "driving-forces", "supplied", "grid"])
 def test_charged_root_between_two_loops(route: str) -> None:
     _check_charged_density_side(130.0, 203636313.10222325, route)
 
@@ -209,6 +209,22 @@ def _check_charged_density_side(T: float, P: float, route: str) -> None:
         result = solve_equilibrium(model, Problem(T=T, P=P, feed=Amounts(dict(zip(("s0", "s1", "s2"), x))),
                                                   phases=[Phase("L", kind="liquid")]))
         assert not result.success and "liquid branch not admitted" in result.message
+        return
+    if route == "driving-forces":
+        salt = {"s1": 1., "s2": 1.}
+        phase = equilibrium.PhaseSnapshot(T=T, P=P, x=x, kind="liquid")
+        other = equilibrium.PhaseSnapshot(T=T, P=P, x=(0.4, 0.3, 0.3), kind="liquid")
+        law = Reaction({"s0": -1., **salt}, equilibrium_constant=1)
+        reaction = equilibrium.reaction_affinity(model, phase, law, conserved_rows=[{"s0": 1, "s1": 1}])
+        transfer = equilibrium.phase_transfer_driving_force(model, other, phase, salt)
+        for force in (reaction, transfer):
+            assert force.status == equilibrium.DrivingForceStatus.PhaseUnavailable and "condensed domain" in force.cause
+            assert force.affinity_j_per_mol is None and force.affinity_over_rt is None
+        factor = model.thermodynamic_factor(T, P, x=x, phase="liquid", amount_mol=2,
+                                             dependent=["s0", "s2"], neutral_combinations=[salt])
+        assert factor.row_status == [[_core.PropertyActionStatus.DensityUnavailable]] * 3
+        assert factor.neutral_status == [[_core.PropertyActionStatus.DensityUnavailable]]
+        assert factor.neutral_actions == [[None]]
         return
 
     # Freeze the tangent plane at an admitted salt-rich liquid.

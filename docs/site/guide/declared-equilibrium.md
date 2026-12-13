@@ -54,6 +54,56 @@ basis. Do not treat a phase fraction as an absolute amount.
 0.0
 ```
 
+## Declare a problem from a mapping
+
+`problem_from_mapping` accepts every field of [`Problem`](../api/equilibrium.rst).
+Use a list of phase records for a declared topology. A free intensive can
+include a starting guess. A phase pin gives the fraction of the feed in mol.
+
+```{doctest}
+>>> from epcsaft.equilibrium import problem_from_mapping
+>>> bubble = problem_from_mapping({
+...     "T": 180.0, "P": {"free": True, "guess": 1e5},
+...     "feed": {"basis": "mole_fractions", "values": {"methane": 0.5, "ethane": 0.5}},
+...     "phases": [
+...         {"name": "L", "kind": "liquid", "composition_guess": {"ethane": 0.5, "methane": 0.5}},
+...         {"name": "V", "kind": "vapor", "amount": {"status": "pinned", "value": 0.0}},
+...     ],
+... })
+>>> bubble.P.guess
+100000.0
+```
+
+Use `"discover"` for default discovery or supply the fields of `Discover` as
+the `phases` mapping, for example `{"mode": "fast", "trials": [{"name": "V", "kind": "vapor"}]}`.
+Each trial uses the same support, composition and packing guesses as a declared
+phase. Feed bases are `amounts`, `mole_fractions`, `mass_fractions` and
+`molalities`. The last also takes `solvent` and `solvent_mass_kg`.
+
+Use the typed field names for nested records. Both `critical` and `spinodal`
+accept `density_guess_mol_per_m3` and `mode_guess`. Spinodal `density_nodes`
+are also in mol/m³. An `envelope` takes a `kind` of `LogTemperature`,
+`LogPressure` or `LogK`, a dimensionless `target` and, for `LogK`, a zero-based
+`component` index. Set `azeotrope` to a Boolean.
+
+Reaction and solid records accept a `ReactionLogPolynomial` field mapping
+under `correlation` and a `ReactionReference` mapping under `reference`.
+Write enum members by name, such as `CommonMolalityInfiniteDilution` for
+`source_basis` or `PureLiquid` in `neutral_reference.species_reference`.
+A solid can specify `pressure_min_pa`, `pressure_max_pa` and a list of
+`calorics` intervals. Each interval takes `lower`, `upper`, `lower_inclusive`,
+`upper_inclusive` and a `correlation` with `source_pressure` and `form`.
+The form takes `kind` (`shomate`, `polynomial`, `dippr107`, `nasa7` or `nasa9`)
+and the corresponding ideal correlation constructor fields. Typed records
+can be used directly at any of these positions.
+
+Plain numbers use the units of the typed declaration. With Pint, pass the
+quantity itself, for example `{"P": Q(1, "bar")}` where
+`Q` is the registry's quantity constructor. Separate unit keys and unknown
+fields are rejected. Choose either a total or a molar target for each
+property. The same native compiler checks both input styles for conflicting
+targets and physical admissibility.
+
 ## Boundary and flash specifications
 
 A fixed-T/P flash declares both intensives numerically and lets the phase
@@ -149,6 +199,41 @@ independent-start timing remains a separate operation.
 Parameter-fitting trials must not inherit a start that silently selects a
 different branch. Check the intended branch for each trial.
 
+## Homogeneous characteristic curves
+
+Use `trace_characteristic` on a neutral model to follow one Zeno, Boyle,
+Amagat or Charles level at fixed composition. A seed or transverse bracket
+selects the branch. The two coordinates are temperature in K and molar
+density in mol/m³. Scales define distances and tangent directions. For
+example, with the Gross methane model, this declaration starts at the
+finite-density Amagat root at 300 K and moves toward 290 K.
+
+```python
+from epcsaft.equilibrium import CharacteristicCurve, Continuation, trace_characteristic
+
+path = trace_characteristic(
+    methane, CharacteristicCurve.Amagat, scales=(300, 10000),
+    lower=(290, 0), upper=(300, 33000), direction=(-1, 0),
+    start=(300, 25000), end=(300, 32000),
+    options=Continuation(initial_step=0.025, minimum_step=1e-6, max_steps=100, max_retries_per_step=12),
+)
+```
+
+Inspect `path.cause` and `path.points`. A partial path retains the accepted
+prefix and evidence for its stop. The reduced mechanical slope is positive
+on accepted points, even where the liquid crosses coexistence. This does
+not establish global stability. Tensile pressures do not admit logarithmic
+pressure reads. The Charles level identifies Joule–Thomson inversion only
+for a regular thermal response. Vacuum anchors use virial coefficients.
+For Gross methane, the Zeno, Boyle and Charles anchors extrapolate beyond
+the 97–300 K fit range. There is no finite positive Amagat vacuum anchor.
+In the methane declaration $m=1$. With $u=\epsilon/(kT)$ and
+$d=1-0.12\exp(-3u)$, the second virial coefficient divided by
+$\pi N_A\sigma^3$ is
+$2d^3/3-2(0.9105631445)u-0.7240946941u^2$.
+Its derivative with respect to $u$ is at most $0.72-1.821126289<0$,
+so $B_T>0$ throughout the positive temperature domain.
+
 ## Continuation and caloric specifications
 
 `continue_equilibrium` traces from a starting declaration toward a target,
@@ -163,8 +248,9 @@ with declared free phase amounts. Supply one extensive target:
 records for every consuming species. Reacting problems, charged or neutral and
 with or without a source reference, may leave species without records when the
 reactions and the remaining records determine every neutral combination; only the ionic charge gauge may
-stay free. Such a problem, or one with a source reference, admits at most one EOS-parameter direction and no
-reaction-law direction in its solved-state actions. These limits follow the
+stay free. Driven TP and fixed-pressure PH/PS actions may combine two EOS-parameter
+directions and perturb a supplied reaction law when its motion respects those anchors.
+A species-derived law has no independent coefficients. These limits follow the
 [caloric formulation](../theory/equilibrium.md) and are collected in
 [limits](../limits.md); the TP notebook does not qualify caloric specifications.
 

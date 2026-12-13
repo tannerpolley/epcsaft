@@ -3,6 +3,7 @@
 #include "regression/profile.hpp"
 #include "regression/design.hpp"
 #include "regression/global_search.hpp"
+#include "regression/pareto.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 
 #include "core/trace.hpp"
@@ -19,6 +20,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
+#include <nanobind/stl/variant.h>
 #include <numeric>
 
 namespace nb = nanobind;
@@ -92,7 +94,9 @@ void register_regression(nb::module_& module) {
             TransferGibbsEnergy, BulkRelativePermittivity, IsobaricHeatCapacity, EquilibriumIsobaricHeatCapacity,
             LogEquilibriumConstant, Density, PhaseDensity, EquilibriumPressure, EquilibriumTemperature,
             PhaseMoleFraction, PhaseFraction, PartialPressure, PhaseAmountRatio, PhaseSolventActivity, AdditionEnthalpy, SaturationCappedAdditionEnthalpy, Stability, PhaseBulkRelativePermittivity, AssociationSiteFraction, PhaseSoluteActivity, PhaseConcentration, LogLinear, CountercurrentConcentration,
-            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial);
+            IsochoricHeatCapacity, EnthalpyOfVaporization, SolidAmount, SolidSaturationIndex, CellPotential, SecondVirial, ThirdVirial,
+        SpeedOfSound, IsothermalCompressibility, ThermalExpansivity, JouleThomson)
+        EPCSAFT_VALUES(ObservationKind, ExcessEnthalpy, ExcessVolume, InfiniteDilutionActivityCoefficient, HenryConstant);
     EPCSAFT_ENUM(module, ResidualForm, Difference, LogRatio);
     EPCSAFT_ENUM(module, ObservationStatus, NotEvaluated, ReferenceUnavailable, Available, ThermochemistryUnavailable,
             DensityUnavailable, CentralSolveUnavailable, TopologyEvent, MissingMolarMass, NonpositiveLogArgument,
@@ -100,7 +104,7 @@ void register_regression(nb::module_& module) {
     EPCSAFT_RECORD_AS(module, Countercurrent, "_Countercurrent", stages, fixed_feeds, aqueous_transfer, organic_transfer, volume_m3, link_tolerance, max_sweeps);
     EPCSAFT_RECORD(module, Observation, kind, temperature, pressure, composition, ion_indices, stoichiometry, molality, analytical_solute_molality, finite_solute_molalities,
             reference_composition, branch, problem, final_problem, feed_amount, basis_amount, loading_cap, loading_bounds, loading_grid, reaction, phase, species,
-            denominator_phase, denominator_species, mass_basis, observed, form, scale, stability_options, pressure_reference, pressure_ratio, site, solvent, negative_log10, electron_count)
+            denominator_phase, denominator_species, mass_basis, observed, form, scale, stability_options, pressure_reference, pressure_ratio, site, solvent, negative_log10, electron_count, pure_branches)
         EPCSAFT_COPIED(Observation, log_terms, countercurrent);
     EPCSAFT_ENUM(module, CheckMetric, AbsoluteDifference, AbsoluteLog10Ratio);
     EPCSAFT_RECORD(module, HydrationHold, reference, lower, upper, energy_tolerance, diameter_tolerance,
@@ -126,6 +130,12 @@ void register_regression(nb::module_& module) {
         EPCSAFT_SOLVER_OPTIONS(Prediction, PROPERTY_SCOPE)
         EPCSAFT_READONLY(Prediction, analytical_osmotic_coefficient, analytical_osmotic_cause, value, unit, status, message, residual, convergence, branch, stable_root_count,
             requested_tolerance_met, first_numerical_failure, stability, supplied_stability, supplied_available, pressure_reference, stability_raw_gradient, saturation, saturation_loading, endpoint_loading, added_amount, cap_branch, solved, final_solved, component_ids, refusal_convergence, refused_operation)
+        .def_prop_ro("mixing", [](const Prediction& p) {
+            return p.reference_center ? p.reference_center->mixing : std::nullopt;
+        })
+        .def_prop_ro("insertion", [](const Prediction& p) {
+            return p.insertion ? std::optional{*p.insertion} : std::nullopt;
+        })
         .def_prop_ro("countercurrent_stages", [](const Prediction& p) {
             return p.countercurrent ? p.countercurrent->solved : std::vector<std::optional<equilibrium::EquilibriumResult>>{};
         });
@@ -351,6 +361,34 @@ void register_regression(nb::module_& module) {
         "holds"_a, "checks"_a, "baseline"_a.none(), "minimax"_a.none(), "uncertainty"_a.none(), "groups"_a,
         "priors"_a, "calibration_laws"_a);
     EPCSAFT_ENUM(module, DesignStatus, Available, OutsideBounds, EvaluationFailed, CandidateNotIndependent, SingularBaseInformation);
+    EPCSAFT_RESULT(module, EpsilonConstraint, primary, levels)
+        .def(nb::init<std::size_t, std::vector<double>>(), "primary"_a, "levels"_a);
+    EPCSAFT_RESULT(module, AugmentedChebyshev, weights, augmentation)
+        .def(nb::init<std::vector<std::vector<double>>, double>(), "weights"_a, "augmentation"_a);
+    EPCSAFT_RESULT(module, ParetoPoint, message, solver_status, application_status, iterations, failures,
+        first_numerical_failure, start, optimizer, physical, f, normalized, primal, stationarity, dual_sign, complementarity, feasible,
+        stationary, usable, dominated, ideal_improved, duplicate_of)
+        .def_prop_ro("nondominated", &ParetoPoint::nondominated)
+        .def_prop_ro("status", [](const ParetoPoint& p) {
+            return std::array{"not_run", "solved", "stopped", "unavailable"}[std::size_t(p.status)];
+        });
+    EPCSAFT_RESULT(module, ParetoResult, anchors, payoff, ideal_estimate, nadir_estimate, scales, no_tradeoff, points)
+        .def_prop_ro("stop", [](const ParetoResult& r) {
+            return std::array{"none", "time", "iterations", "anchor_failure", "no_tradeoff"}[std::size_t(r.stop)];
+        });
+    module.def("pareto", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
+        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        const FitControls& controls, std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
+        std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws,
+        const ObjectiveGroups& objectives, const ParetoMethod& method, double tolerance, int shared_iterations, double shared_seconds) {
+        auto request = objective_request(parameters, std::move(thermochemistry), std::move(coordinates), std::move(observations),
+            std::move(weights), controls, std::move(holds), std::move(minimax), std::move(uncertainty), std::move(priors),
+            std::move(calibration_laws));
+        return fit_entry([&] { return pareto(std::move(request), objectives, method, tolerance, shared_iterations, shared_seconds); });
+    }, "parameters"_a, "thermochemistry"_a.none(), "coordinates"_a, "observations"_a, "weights"_a, "controls"_a,
+        "holds"_a, "minimax"_a.none(), "uncertainty"_a.none(), "priors"_a, "calibration_laws"_a,
+        "objectives"_a, "method"_a, "tolerance"_a, "shared_iterations"_a, "shared_seconds"_a);
+
     EPCSAFT_ENUM(module, TargetColumnRole, Coordinate, MeasuredInput);
     const auto status = [](const auto& result) { return design_status_name(result.outcome, result.failure); };
     EPCSAFT_RESULT(module, LogTargetResult, outcome, failure, target_kind, data_term, prior_term, log_target,

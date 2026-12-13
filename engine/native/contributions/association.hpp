@@ -10,6 +10,7 @@
 #include "core/linear_error.hpp"
 #include "contributions/association_plan.hpp"
 #include "contributions/helmholtz.hpp"
+#include "contributions/electrolyte.hpp"
 
 #include <Eigen/LU>
 
@@ -36,10 +37,13 @@ struct AssociationEdge {
     Fixed reduced_diameter, energy_factor, size, volume;
     std::optional<Fixed> second_reduced_diameter{};
 
-    template <typename Scalar>
-    Scalar strength(const std::array<Scalar, 4>& zeta) const {
+    template <typename Scalar, class ParameterSet>
+    Scalar strength(const std::array<Scalar, 4>& zeta, const ElectrolyteResult<Scalar>* electro,
+                    const ParameterSet& p, const std::vector<Fixed>& sigma) const {
         // EqID: association_contact
         const Scalar contact = Scalar(1.0) + hard_sphere_contact_departure(reduced_diameter, zeta[2], zeta[3]);
+        if (electro && p.association_active[slot] == ASSOCIATION_ION_PAIR_EDGE)
+            return ion_pair_strength(*electro, contact, sigma, p, slot);
         // EqID: geometric_mean_association_strength
         if (second_reduced_diameter) {
             const Scalar second = Scalar(1.0) + hard_sphere_contact_departure(*second_reduced_diameter, zeta[2], zeta[3]);
@@ -134,6 +138,10 @@ void association_edges(const Fixed& temperature, const ParameterSet& parameters,
             if (!parameters.association_active[pair] || parameters.association_active[pair] == ASSOCIATION_GEOMETRIC_MEAN_EDGE)
                 continue;
             const auto j = static_cast<std::size_t>(parameters.site_component[b]);
+            if (parameters.association_active[pair] == ASSOCIATION_ION_PAIR_EDGE) {
+                emit(AssociationEdge<Fixed>{pair, diameter[i] * diameter[j] / (diameter[i] + diameter[j]), {}, {}, {}});
+                continue;
+            }
             // Wolbach--Sandler pairs (active == 2): the Gross2002 Eq. 3 size
             // factor times sigma_ij^3 is the geometric-mean diameter cubed.
             const Fixed size_ij = parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed
@@ -154,14 +162,21 @@ template <typename Scalar, typename ParameterSet, typename Fixed>
 std::vector<Scalar> association_delta(
     const Fixed& temperature, const Scalar& molar_density, const std::vector<Fixed>& mole_fractions,
     const ParameterSet& parameters, const std::vector<Fixed>& sigma, const std::vector<Fixed>& diameter,
-    const std::array<Fixed, 4>* prepared = nullptr, std::vector<Scalar> delta = {},
-    AssociationStrengthWorkspace<Fixed>* scratch = nullptr
+    const ElectrolyteResult<Scalar>* electro = nullptr, const std::array<Fixed, 4>* prepared = nullptr,
+    std::vector<Scalar> delta = {}, AssociationStrengthWorkspace<Fixed>* scratch = nullptr
 ) {
+    ElectrolyteResult<Scalar> central;
+    if (!parameters.contact_distance_angstrom.empty() && !electro) {
+        if constexpr (std::is_same_v<Scalar, double> && std::is_same_v<Fixed, double>) {
+            central = electrolyte_contribution(temperature, molar_density, mole_fractions, mole_fractions, parameters, &sigma);
+            electro = &central;
+        } else throw std::logic_error("ion-pair strength requires differentiated screening");
+    }
     const auto zeta = packing_moments(molar_density, mole_fractions, parameters, diameter, prepared);
     const auto sites = parameters.site_component.size();
     delta.assign(sites * sites, Scalar(0.0));
     association_edges(temperature, parameters, sigma, diameter,
-        [&](const auto& edge) { delta[edge.slot] = edge.strength(zeta); }, scratch);
+        [&](const auto& edge) { delta[edge.slot] = edge.strength(zeta, electro, parameters, sigma); }, scratch);
     return delta;
 }
 
@@ -313,6 +328,7 @@ AssociationPlan classify_association(const Parameters& p, ActiveEdge active_edge
     const auto left = slot(a, map[3]), right = slot(ap, map[2]);
     if (!mask[left] || mask[left] != mask[right] || active_edge(left) || active_edge(right)
         || p.association_energy_over_k[left] != p.association_energy_over_k[right]
+        || (mask[left] == ASSOCIATION_ION_PAIR_EDGE && p.contact_distance_angstrom[left] != p.contact_distance_angstrom[right])
         || p.association_volume[left] != p.association_volume[right]) return plan;
     // Cross edges share component geometry and Lij. Association law IDs and rule
     // dependencies are the remaining inputs to the two strength functions.
@@ -443,7 +459,8 @@ inline std::vector<double> solve_site_fractions(
     auto& next = scratch.next;
     convergence.floor = std::numeric_limits<double>::epsilon() * count;
     if (!strength) scratch.delta = association_delta(temperature, molar_density, mole_fractions,
-        parameters, sigma, diameter, prepared, std::move(scratch.delta), &scratch.strength);
+        parameters, sigma, diameter, static_cast<const ElectrolyteResult<double>*>(nullptr), prepared,
+        std::move(scratch.delta), &scratch.strength);
     const auto& delta = strength ? *strength : scratch.delta;
     const double density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
     const auto budget = static_cast<std::size_t>(policy::ASSOCIATION_MAX_ITERATIONS.value);

@@ -1,4 +1,6 @@
 #include "equilibrium/problem.hpp"
+#include "equilibrium/boundary_event.hpp"
+#include "equilibrium/characteristic.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "equilibrium/superancillary.hpp"
@@ -17,6 +19,7 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <map>
 #include <optional>
 #include <utility>
 
@@ -153,12 +156,18 @@ void register_equilibrium(nb::module_& module) {
         &equilibrium_numerical_estimates), "model"_a, "result"_a);
     module.def("equilibrium_numerical_estimates", nb::overload_cast<const IdealMoleFraction&, const EquilibriumResult&>(
         &equilibrium_numerical_estimates), "model"_a, "result"_a);
-    module.def("property_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model, bool require_phase_identity,
-            const std::vector<SolidSpec>& solids, const std::optional<NeutralReferenceDeclaration>& neutral_reference) {
-        return asl_property_record(document, model.active_parameters(), model.thermochemistry(), model.solver_options(),
-            require_phase_identity, solids, neutral_reference);
-    }, "document"_a, "model"_a, "require_phase_identity"_a, "solids"_a,
-       "neutral_reference"_a.none());
+    module.def("property_asl_record", &asl_property_record, "document"_a, "model"_a, "require_phase_identity"_a,
+        "solids"_a, "neutral_reference"_a.none(), "solvent"_a.none() = nb::none());
+    module.def("property_asl_rows", [](const HelmholtzModel& model, std::size_t solid_count) {
+        const AslPropertyRows rows(model.parameters().component_count(), solid_count);
+        return std::map<std::string, std::size_t>{
+            {"density", rows.density}, {"molar_enthalpy", rows.molar_enthalpy},
+            {"first_ln_fugacity_coefficient", rows.first_ln_fugacity_coefficient}, {"first_solid", rows.first_solid},
+            {"osmotic_pressure", rows.osmotic_pressure}, {"osmotic_pressure_constant_volume", rows.osmotic_pressure_constant_volume},
+            {"ln_solvent_activity", rows.ln_solvent_activity}, {"compressibility_factor", rows.compressibility_factor},
+            {"speed_of_sound", rows.speed_of_sound}, {"isothermal_compressibility", rows.isothermal_compressibility},
+            {"isobaric_expansivity", rows.isobaric_expansivity}, {"joule_thomson_coefficient", rows.joule_thomson_coefficient}};
+    }, "model"_a, "solid_count"_a);
     module.def("ionic_reference_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model,
             const std::vector<double>& solvent, const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry) {
         validate_ionic_reference(model.parameters(), solvent, ions, stoichiometry);
@@ -189,6 +198,28 @@ void register_equilibrium(nb::module_& module) {
     module.def("reaction_activities", nb::overload_cast<const IdealMoleFraction&, const EquilibriumResult&>(&reaction_activities), "model"_a, "result"_a);
     module.attr("EOS_STANDARD_STATE_ID") = EOS_STANDARD_STATE_ID;
     EPCSAFT_ENUM(module, PhaseKind, Liquid, Vapor);
+    EPCSAFT_RECORD(module, PhaseSnapshot, temperature, pressure, kind, mole_fractions, support, amount_mol, standard_state_id);
+    EPCSAFT_ENUM(module, DrivingForceStatus, Available, GaugeDependent, SpeciesUnavailable, StandardUnavailable, PhaseUnavailable, Nonfinite);
+    EPCSAFT_DOMAIN_CLASS(module, DrivingForce)
+        EPCSAFT_READONLY(DrivingForce, status, affinity_j_per_mol, affinity_over_rt, cause);
+    module.def("reaction_affinity", [](const HelmholtzModel& model, const PhaseSnapshot& phase, const ReactionSpec& reaction,
+        const std::vector<std::vector<double>>& rows, const std::optional<NeutralReferenceDeclaration>& reference) {
+        return bindings::domain_point_if(reaction_affinity(model, phase, reaction, rows, reference), model,
+            phase.mole_fractions, phase.temperature, phase.pressure, std::nullopt, bindings::available<&DrivingForce::affinity_over_rt>);
+    }, "model"_a, "phase"_a, "reaction"_a, "conserved_rows"_a, "source_reference"_a);
+    module.def("reaction_affinity", nb::overload_cast<const IdealMoleFraction&, const PhaseSnapshot&, const ReactionSpec&,
+        const std::vector<std::vector<double>>&>(&reaction_affinity), "model"_a, "phase"_a, "reaction"_a, "conserved_rows"_a);
+    module.def("phase_transfer_driving_force", [](const HelmholtzModel& model, const PhaseSnapshot& donor,
+        const PhaseSnapshot& receiver, const std::vector<double>& transfer) {
+        return bindings::domain_result(phase_transfer_driving_force(model, donor, receiver, transfer), &model,
+            [&](auto& rows, const DrivingForce& result) {
+                if (!result.affinity_over_rt) return;
+                auto x = donor.mole_fractions;
+                x.insert(x.end(), receiver.mole_fractions.begin(), receiver.mole_fractions.end());
+                outside_domains(rows, model.parameters(), model.domains.get(), x, donor.temperature, donor.pressure, 0, 0);
+                outside_domains(rows, model.parameters(), model.domains.get(), x, receiver.temperature, receiver.pressure, 0, 1);
+            });
+    }, "model"_a, "donor"_a, "receiver"_a, "transfer"_a);
     EPCSAFT_ENUM(module, AmountKind, Free, Pinned);
     EPCSAFT_ENUM(module, FeedKind, MoleFractions, Amounts, MassFractions, Molalities);
     EPCSAFT_RECORD(module, AmountSpec, kind, fraction)
@@ -258,6 +289,11 @@ void register_equilibrium(nb::module_& module) {
         .def_prop_ro("eqid", [](const Row& row) { return row_kind_name(row.kind); });
     EPCSAFT_RESULT(module, PointEvaluation, values, objective, floor);
     EPCSAFT_CLASS(module, CompiledSystem)
+        .def("_phase_names", [](const CompiledSystem& system) {
+            std::vector<std::string> names;
+            for (const auto& phase : system.problem.phases) names.push_back(phase.name);
+            return names;
+        })
         .def_prop_ro("rows", [](const CompiledSystem& system) { return system.rows; })
         .def_prop_ro("flash_pair", [](const CompiledSystem& system) { return system.flash_pair; })
         EPCSAFT_READONLY(CompiledSystem, rank_records, last_rank, pinned_count, free_intensive_count, rank, charge_row_count, primal_size,
@@ -414,6 +450,28 @@ void register_equilibrium(nb::module_& module) {
             "envelope_max_log_step"_a = 0.0, "envelope_straddle"_a = 0.0)
         EPCSAFT_READWRITE(ContinuationOptions, initial_step, minimum_step, max_steps, max_retries_per_step,
             envelope_max_log_step, envelope_straddle);
+    EPCSAFT_ENUM(module, CharacteristicCurve, Zeno, Boyle, Amagat, Charles);
+    EPCSAFT_ENUM(module, CharacteristicCause, Bound, MechanicalLimit, Unstable, Singular, NonIsolated, NoBracket,
+        Transversality, Domain, Evaluation, Resolution, StepBudget);
+    EPCSAFT_RECORD(module, CharacteristicRequest, curve, composition, scales, lower, upper, start, end, direction,
+        options, tolerance);
+    EPCSAFT_RESULT(module, CharacteristicLevel, pressure, residual, residual_error, gradient, gradient_error,
+        mechanical_slope, mechanical_error);
+    EPCSAFT_RESULT(module, CharacteristicPoint, temperature, molar_density, level, projected_error);
+    EPCSAFT_DOMAIN_CLASS(module, CharacteristicTrace)
+        EPCSAFT_READONLY(CharacteristicTrace, request, stop, cause, message, points, rejected, last_finite,
+            invalid_trials, first_numerical_failure, brackets, mechanical_bracket, first_failure, first_message,
+            attempts, accepted_steps, retries, evaluations);
+    module.def("trace_characteristic", [](const HelmholtzModel& model, CharacteristicRequest request) {
+        auto result = native_solve([&] { return trace_characteristic(model, request); });
+        return bindings::domain_result(std::move(result), &model, [&](auto& rows, const CharacteristicTrace& trace) {
+            for (std::size_t i = 0; i < trace.points.size(); ++i) {
+                const auto& p = trace.points[i];
+                outside_domains(rows, model.parameters(), model.domains.get(), request.composition,
+                    p.temperature, p.level.pressure, i);
+            }
+        });
+    }, "model"_a, "request"_a);
     EPCSAFT_RECORD(module, ContinuationRequest, start_problem, target_problem, start_result, options, parameter_targets);
     EPCSAFT_DOMAIN_CLASS(module, ContinuationResult)
         .def_prop_ro("first_numerical_failure", [](const ContinuationResult& r) { return r.observations.first_numerical_failure; })
@@ -467,11 +525,28 @@ void register_equilibrium(nb::module_& module) {
     EPCSAFT_ENUM(module, SolvedStateObservableKind, Temperature, Pressure, PhaseAmount, PhaseComponentAmount,
             PhaseMoleFraction, PhaseVolume, PhaseMolarDensity, PhasePackingFraction, PhasePressure,
             PhaseResidualChemicalPotentialOverRt, PhaseProperty, PhaseLogActivity, PhaseGibbsMolarVolume, SystemEnthalpy, SystemEntropy, SystemInternalEnergy, SystemVolume,
-            EquilibriumIsobaricHeatCapacity, SolidAmount, SolidSaturationIndex);
+            EquilibriumIsobaricHeatCapacity, SolidAmount, SolidSaturationIndex, PhaseCompressibilityFactor,
+            PhaseIsothermalCompressibility, PhaseIsobaricExpansivity, PhaseSpeedOfSound, PhaseJouleThomsonCoefficient,
+            PhaseLogFugacityCoefficient, PhaseFraction);
+    const auto selector = [](std::size_t SolvedStateObservable::*member) {
+        return [member](const SolvedStateObservable& o) -> std::optional<std::size_t> {
+            if (o.*member == SolvedStateObservable::omitted) return std::nullopt;
+            return o.*member;
+        };
+    };
     EPCSAFT_CLASS(module, SolvedStateObservable)
-        .def(nb::init<SolvedStateObservableKind, std::size_t, std::size_t, PropertyObservable>(), "kind"_a, "phase"_a = 0, "component"_a = 0,
-            "property"_a = PropertyObservable::IdealEnthalpy)
-        EPCSAFT_READONLY(SolvedStateObservable, kind, phase, component, property)
+        .def("__init__", [](SolvedStateObservable* self, SolvedStateObservableKind kind, std::optional<std::size_t> phase,
+                std::optional<std::size_t> component, std::optional<PropertyObservable> property) {
+            const auto index = SolvedStateObservable::default_index(kind);
+            if (phase == SolvedStateObservable::omitted || component == SolvedStateObservable::omitted ||
+                (property && index == SolvedStateObservable::omitted))
+                throw std::invalid_argument("unexpected solved-state observable selector");
+            new (self) SolvedStateObservable{kind, phase.value_or(index), component.value_or(index), property};
+        }, "kind"_a, "phase"_a = nb::none(), "component"_a = nb::none(), "property"_a = nb::none())
+        .def_prop_ro("phase", selector(&SolvedStateObservable::phase))
+        .def_prop_ro("component", selector(&SolvedStateObservable::component))
+        .def_prop_ro("property", &SolvedStateObservable::resolved_property)
+        EPCSAFT_READONLY(SolvedStateObservable, kind)
         EPCSAFT_REPR(SolvedStateObservable, "kind", "phase", "component", "property");
     EPCSAFT_CLASS(module, SolvedStateActionDirection)
         .def("__init__", [](SolvedStateActionDirection* self, double t, double p, std::vector<double> feed,
@@ -506,6 +581,49 @@ void register_equilibrium(nb::module_& module) {
             central_floor);
     EPCSAFT_DOMAIN_CLASS(module, SolvedStateActionBatch)
         EPCSAFT_READONLY(SolvedStateActionBatch, results, diagnostics);
+    EPCSAFT_ENUM(module, BoundaryKind, PhaseAppears, PhaseDisappears, SolidOnset, SolidExhausted);
+    EPCSAFT_ENUM(module, BoundarySide, Before, After, Both);
+    EPCSAFT_ENUM(module, BoundaryQuantity, FluidAmountFraction, SolidAmountFraction, StationaryTPD, NegativeSaturationIndex);
+    EPCSAFT_ENUM(module, BoundaryStatus, Supplied, Located, Unlocated, Transverse, GrazingEvent, InconsistentEventSide,
+            SimultaneousEvents, CoalescedPhases, SingularJacobian, Unavailable);
+    EPCSAFT_RESULT(module, BoundaryIndicator, quantity, value, slope, error, correction, floor, defect, center,
+            arithmetic, inner, status, cause)
+        .def_prop_ro("resolved", &BoundaryIndicator::resolved);
+    EPCSAFT_CLASS(module, BoundaryBranch)
+        .def(nb::init<std::optional<EquilibriumProblem>>(), "declaration"_a = nb::none())
+        EPCSAFT_READONLY(BoundaryBranch, declaration, indicator, actions, path_rate);
+    EPCSAFT_CLASS(module, BoundaryPath)
+        .def(nb::init<SolvedStateActionDirection, std::optional<SolvedStateActionDirection>, std::optional<double>,
+             std::optional<double>>(), "direction"_a, "uncertainty"_a = nb::none(), "lever"_a = nb::none(), "arclength"_a = nb::none())
+        EPCSAFT_READONLY(BoundaryPath, direction, uncertainty, lever, arclength);
+    EPCSAFT_CLASS(module, BoundaryControls)
+        .def(nb::init<double, double, std::vector<double>>(), "temperature_k"_a, "pressure_pa"_a, "feed_amounts_mol"_a)
+        EPCSAFT_READONLY(BoundaryControls, temperature_k, pressure_pa, feed_amounts_mol);
+    EPCSAFT_CLASS(module, BoundaryEvent)
+        .def("__init__", [](BoundaryEvent* self, BoundaryKind kind, std::string name, EquilibriumResult boundary,
+                BoundaryPath path, BoundaryBranch before, BoundaryBranch after, BoundarySide side,
+                std::optional<std::pair<double, double>> bracket, BoundaryStatus status, std::string cause,
+                std::optional<BoundaryControls> locator_radii, std::optional<BoundaryControls> locator) {
+            new (self) BoundaryEvent{kind, std::move(name), std::move(boundary), std::move(before), std::move(after),
+                std::move(path), side, bracket, status, std::move(cause), std::move(locator_radii), std::move(locator), {}};
+        }, "kind"_a, "name"_a, "boundary"_a, "path"_a, nb::kw_only(), "before"_a = BoundaryBranch{},
+            "after"_a = BoundaryBranch{}, "side"_a = BoundarySide::Both, "bracket"_a = nb::none(),
+            "status"_a = BoundaryStatus::Supplied, "cause"_a = "", "locator_radii"_a = nb::none(), "locator"_a = nb::none())
+        EPCSAFT_READONLY(BoundaryEvent, kind, name, boundary, path, before, after, side, bracket, status, cause,
+            locator_radii, locator, center_radii);
+    EPCSAFT_CLASS(module, BoundaryLocation)
+        .def(nb::init<std::string, BoundaryPath, BoundaryPath>(), "coordinate"_a, "lambda_"_a, "theta"_a)
+        .def_ro("lambda_", &BoundaryLocation::lambda)
+        EPCSAFT_READONLY(BoundaryLocation, coordinate, theta, denominator, numerator, action, cause);
+    EPCSAFT_DOMAIN_CLASS(module, BoundaryActions)
+        EPCSAFT_READONLY(BoundaryActions, event, location);
+    module.def("boundary_actions", [](const CompiledSystem& system, BoundaryEvent event,
+            const std::vector<SolvedStateObservable>& observables, std::optional<BoundaryLocation> location) {
+        auto result = native_solve([&] { return boundary_actions(system, std::move(event), observables, std::move(location)); });
+        return bindings::domain_result(std::move(result), system.model, [&](auto& rows, const BoundaryActions& actions) {
+            if (actions.event.boundary.belongs_to(*system.model)) phase_domains(rows, *system.model, actions.event.boundary);
+        });
+    }, "compiled"_a, "event"_a, "observables"_a, "location"_a = nb::none());
     module.def("solved_state_difference", &solved_state_difference, "compiled"_a, "central"_a,
         "observables"_a, "direction"_a, "step"_a, "tau"_a, "kappa"_a);
     module.def("solved_state_actions", [](const CompiledSystem& system, const EquilibriumResult& central,

@@ -47,11 +47,19 @@ $$
 - Section: Equilibrium / Reaction standard states
 - Status: Exact derivation
 - Source: Fugacity definition with the raw density-standard reference of `neutral_reaction_reference_transfer`
-- Description: Fugacity-based Henry constant in Pa of a neutral solute i in one pure solvent of an all-neutral model: H = lim f_i/x_i, not the partial-pressure volatility p/x.
-- Change note: Admitted per neutral solute on one unit reaction row of `neutral_reaction_reference_transfer`, using the analytic solvent insertion of `infinite_dilution_reference`. Mixed solvents and charged models are refused (NonNeutralDeclaration). The molality form M_s H^px is not exposed.
+- Description: Insert an absent neutral molecule into a normalized electroneutral liquid background b at fixed T and P along x = (1−ε)b + εe_i. The symmetric mole-fraction activity coefficient additionally requires a qualified pure liquid at T and P.
+- Change note: A salt formula amount ξ in mol on a fixed solvent blend defines the endpoint secant in kg/mol of formula units. H^px is in Pa and H^pm in Pa kg/mol. Positive k denotes salting out. Parameter derivatives hold T, P and b fixed. HenryConstant observes H^px in Pa. InfiniteDilutionActivityCoefficient observes the natural logarithm of the symmetric activity coefficient.
 
 $$
-H_i^{px}=\lim_{x_i\to0}\frac{f_i}{x_i}=P\phi_i^\infty=RT\rho_0\exp L_i^\infty,\qquad L_i=\ln\frac{\rho_m}{\rho_0}+\Phi_{n_i},\qquad\rho_0=1\ \mathrm{mol\,m^{-3}}.
+\begin{aligned}
+L_i^\infty &= \ln(\rho_m/\rho_0)+\Phi_{n_i},\qquad \rho_0=1\ \mathrm{mol\,m^{-3}},\\
+H_i^{px} &= \lim_{x_i\to0} f_i/x_i=P\phi_i^\infty=RT\rho_0\exp L_i^\infty,\\
+\ln\gamma_i^\infty &= L_i^\infty-\ln(P/(RT\rho_0))-\ln\phi_{i,\mathrm{pure}}^L,\\
+D_\theta\ln H_i^{px} &= D_\theta L_i^\infty,\qquad D_\theta H_i^{px}=H_i^{px}D_\theta L_i^\infty,\\
+D_\theta\ln\gamma_i^\infty &= D_\theta L_i^\infty-D_\theta\ln\phi_{i,\mathrm{pure}}^L,\\
+W &= \sum_{s\in S} n_sM_s,\quad m_i=n_i/W,\quad H_i^{pm}=\lim_{m_i\to0} f_i/m_i=H_i^{px}\sum_{s\in S} b_sM_s,\\
+k_s &= \frac{\log_{10}(H_{i,\mathrm{brine}}^{pm}/H_{i,0}^{pm})}{\xi/W_{\mathrm{brine}}},\qquad \xi>0.
+\end{aligned}
 $$
 
 ## `independent_feed_measurement_coordinates`
@@ -121,7 +129,7 @@ $$
 - Status: Implementation convention
 - Source: Native active-coordinate convention for explicit storage slots
 - Description: Define one linear active coordinate and its derivative identity over the slots it owns.
-- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots; fixed slots have zero coordinate derivative.
+- Change note: A symmetric unlike pair owns both reciprocal off-diagonal slots. A polar moment owns one component slot with fixed positive count and positive moment. An exponential diameter amplitude or a consumed polynomial or reciprocal permittivity coefficient owns one term slot. Fixed slots have zero coordinate derivative.
 
 $$
 p_s(\theta_a)=\theta_a\;(s\in S_a),\qquad
@@ -290,6 +298,33 @@ s_{ij} =
 \sqrt{\sigma_i(T)\sigma_j(T)}(1-l_{ij}), & \text{sigma-cubed, Wolbach--Sandler or induced edge},\\
 \tfrac{1}{2}(d_i(T)+d_j(T)), & \text{diameter-cubed}.
 \end{cases}
+$$
+
+## `ion_pair_association_strength`
+
+- Section: Contribution intermediates / Association
+- Status: Implementation convention
+- Source: [Silva, Liang and Kontogeorgis (2026)](https://doi.org/10.1021/acs.jpcb.5c04209), Eqs. (18), (23)–(24), (33). DH uses [Silva et al. (2024)](https://doi.org/10.1063/5.0184269), Eq. (8) and text after (9). MSA uses [Naseri Boroujeni et al. (2023)](https://doi.org/10.1063/5.0170146), Eqs. (44)–(48) at zero explicit pair density.
+- Description: Screened reference contact approximation for $z_i z_j<0$. Use positive bulk relative permittivity, $T$ in K, `contact_distance` $a>0$ and Bjerrum length $\ell_B$ in Å. Both the positive Ebeling constant and the edge strength are particle volumes in Å³. Divide the source molar constant by $N_A$ in consistent length units.
+- Change note: Use `association_contact` and fully dissociated densities $\hat\rho_i=10^{-30}N_A\rho_m x_i$ in Å⁻³ for $\rho_m$ in mol/m³. Convert DH screening from m⁻¹ to Å⁻¹. For `primitive_msa_auxiliaries` and `primitive_msa_screening` write $c$ for their $b$, with $P_n$ in Å⁻² and $\Gamma$ in Å⁻¹. The series evaluation admits $0\le b\le30$.
+
+$$
+\begin{aligned}
+\ell_B&=\frac{10^{10}e^2}{4\pi\varepsilon_0\varepsilon_{r,\rm bulk}k_BT}
+\quad\text{(Å from SI constants)},\qquad b=\ell_B|z_i z_j|/a,\\
+\Delta_{ij}^{\rm IP}&=K^E_{ij}g_{ij}^{\rm hs}y_{ij}^{\rm el},\\
+K^E_{ij}&=4\pi\int_a^\infty r^2
+\left[e^{ba/r}+e^{-ba/r}-2-(ba/r)^2\right]\,dr
+=8\pi a^3\sum_{m=2}^{\infty}\frac{b^{2m}}{(2m)!\,(2m-3)},\\
+\kappa&=10^{-10}\kappa_{\rm SI},\qquad
+c=\frac{\pi}{2(1-\tfrac{\pi}{6}\sum_{l\ {\rm ion}}\hat\rho_lD_l^3)},\\
+D_{ij}&=(D_i+D_j)/2,\qquad q_i=\frac{z_i-cP_n D_i^2}{1+\Gamma D_i},\\
+\ln y_{ij}^{\rm el}&=
+\begin{cases}
+-b\,\kappa a/(1+\kappa a) & \text{DH},\\
+-\ell_B(q_i q_j-z_i z_j)/D_{ij} & \text{primitive MSA}.
+\end{cases}
+\end{aligned}
 $$
 
 ## `association_volume_correction`
@@ -490,10 +525,11 @@ $$
 - Status: Bounded empirical relation
 - Source: Zuo and Fürst (1997), DOI 10.1016/S0378-3812(97)00145-3, as reproduced by Novak et al. (2023), DOI 10.1021/acs.iecr.3c00717, Table 3, and Zhou et al., DOI 10.1016/j.fluid.2026.114878, Eq. (6) and fit interval
 - Description: A declared reciprocal-temperature term augments a component's existing temperature polynomial.
-- Change note: For Zuo and Fürst's liquid-water fit, $T_0=0$ K and the coefficients are $c_0=-19.2905$, $b=29814.5$ K, $c_1=-0.019678$ K⁻¹, $c_2=1.3189\times10^{-4}$ K⁻² and $c_3=-3.1144\times10^{-7}$ K⁻³. The fit interval is 288.15–403.15 K. A mixture requires a separate bulk rule.
+- Change note: For Zuo and Fürst's liquid-water fit, $T_0=0$ K and the coefficients are $c_0=-19.2905$, $b=29814.5$ K, $c_1=-0.019678$ K⁻¹, $c_2=1.3189\times10^{-4}$ K⁻² and $c_3=-3.1144\times10^{-7}$ K⁻³. The fit interval is 288.15–403.15 K. A mixture requires a separate bulk rule. The reciprocal coefficient has unit K and uses absolute temperature irrespective of the polynomial reference.
 
 $$
-e_j(T)=c_{0j}+\sum_{p\ge1}c_{pj}(T-T_{0j})^p+\frac{b_j}{T}.
+e_j(T)=c_{0j}+\sum_{p\ge1}c_{pj}(T-T_{0j})^p+\frac{b_j}{T},
+\qquad \frac{\partial e_j}{\partial b_j}=\frac{1}{T}.
 $$
 
 ## `component_permittivity_temperature_polynomial`
@@ -501,12 +537,12 @@ $$
 - Section: Electrolyte dielectric and Debye--Huckel relations
 - Status: Implementation convention
 - Source: Typed constitutive correlation
-- Description: Reference-temperature polynomial for one dielectric solvent's relative static permittivity.
-- Change note: Each continuous coefficient is independently selectable while the polynomial powers and reference temperature remain fixed.
+- Description: Reference-temperature polynomial for one component's relative static permittivity.
+- Change note: Each declared term $q$ has fixed integer power $p_q\ge0$ and coefficient $c_q$ in $\mathrm{K}^{-p_q}$. A power-zero term is distinct from the fixed constant $a_s$. The term list $Q_s$ and reference temperature remain fixed.
 
 $$
-\epsilon_{r,s}(T)=c_{0,s}+\sum_{n=1}^{N_s}c_{n,s}
-(T-T_{\mathrm{ref},s})^n.
+\epsilon_{r,s}(T)=a_s+\sum_{q\in Q_s}c_q(T-T_{\mathrm{ref},s})^{p_q},
+\qquad \frac{\partial\epsilon_{r,s}}{\partial c_q}=(T-T_{\mathrm{ref},s})^{p_q}.
 $$
 
 ## `neutral_virial_coefficients`
@@ -523,6 +559,28 @@ $$
  a^r &= B\rho_m+\tfrac12 C\rho_m^2+\tfrac13 D\rho_m^3+O(\rho_m^4),\\
  (B,C,D) &= \left([\rho_m]a^r,2[\rho_m^2]a^r,3[\rho_m^3]a^r\right),\\
  (B_\theta,C_\theta) &= \left([\rho_m]\partial_\theta a^r,2[\rho_m^2]\partial_\theta a^r\right)_{T,x}.
+\end{aligned}
+$$
+
+## `characteristic_levels`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: [Gross2001], Eq.~(A.22) and the Brown characteristic curve definitions [doi:10.1007/s10765-020-02721-9](https://doi.org/10.1007/s10765-020-02721-9)
+- Description: Zeno, Boyle, Amagat and Charles levels at fixed neutral mole fractions. Write $a=A^r/(NRT)$, $q=(t,r)=(T/T_*,\rho/\rho_*)$ with positive temperature and molar density scales in K and mol/m³. $F$, its gradient in $q$ and the mechanical slope $M$ are dimensionless.
+- Change note: Divide the pressure rows by $\rho RT r$ analytically. At vacuum use the continuous extension from `neutral_virial_coefficients`. Charles implies zero Joule–Thomson coefficient only where the thermal response is regular.
+
+$$
+\begin{aligned}
+ F&=\frac{1}{\rho RT r}
+ \begin{pmatrix}P-\rho RT\\ \rho P_\rho-P\\ TP_T-P\\ TP_T-\rho P_\rho\end{pmatrix}
+ =\rho_*\begin{pmatrix} a_\rho\\ a_\rho+\rho a_{\rho\rho}\\ T a_{\rho T}\\
+ T a_{\rho T}-a_\rho-\rho a_{\rho\rho}\end{pmatrix},\\
+ M&=P_\rho/(RT)=1+2\rho a_\rho+\rho^2 a_{\rho\rho},\\
+ F(T,0)&=\rho_* (B,B,TB_T,TB_T-B)^{\mathsf T},\\
+ D_q F(T,0)&=\rho_*\begin{pmatrix}
+ B_T&C\\ B_T&2C\\ B_T+TB_{TT}&TC_T\\ TB_{TT}&TC_T-2C
+ \end{pmatrix}\operatorname{diag}(T_*,\rho_*).
 \end{aligned}
 $$
 
@@ -562,6 +620,45 @@ $$
 
 $$
 \begin{aligned} c&=|C|/T,\qquad e=|E|/T,\\ C^{\circ}_p&=A+B\left[\frac{c}{\sinh c}\right]^2+D\left[\frac{e}{\cosh e}\right]^2,\\ \Delta h&=A\Delta T+B|C|\left[\coth c\right]_{T_{\mathrm{ref}}}^{T}-D|E|\left[\tanh e\right]_{T_{\mathrm{ref}}}^{T},\\ \Delta s&=A\ln\frac{T}{T_{\mathrm{ref}}}+B\left[c\coth c-\ln\sinh c\right]_{T_{\mathrm{ref}}}^{T}-D\left[e\tanh e-\ln\cosh e\right]_{T_{\mathrm{ref}}}^{T},\end{aligned}\qquad \Delta T=T-T_{\mathrm{ref}},
+$$
+
+## `cp_ideal_planck_einstein`
+
+- Section: Reference thermochemistry / Ideal-gas heat-capacity kinds
+- Status: Bounded empirical relation
+- Source: Neumann et al. (2022), Int. J. Thermophys. 43, 10, Eqs. (3)–(6) and Table 8, https://doi.org/10.1007/s10765-021-02933-7
+- Description: Planck–Einstein ideal-gas oscillator sum. The source scale $R_s>0$ has units J/(mol K), $n_0,m_l$ are dimensionless and each $\Theta_l>0$ is in K.
+- Change note: Use at least one oscillator and an explicit anchor in the selected interval. Only the pressure transfer uses the Engine gas constant $R$.
+
+$$
+\begin{aligned}
+u_l&=\Theta_l/T,\qquad q_l=\exp(-u_l),\qquad b_l=1-q_l,\\
+C_p^\circ&=R_s\left(n_0+\sum_l m_l u_l^2 q_l/b_l^2\right),\\
+H(T)&=R_s\left(n_0T+\sum_l m_l\Theta_l q_l/b_l\right),\\
+S(T)&=R_s\left(n_0\ln(T/T_r)+\sum_l m_l(u_lq_l/b_l-\ln b_l)\right),\\
+h^\circ(T)&=h_r+H(T)-H(T_r),\qquad
+s^\circ(T,p_0)=s_r+S(T)-S(T_r)-R\ln(p_0/p_s).
+\end{aligned}
+$$
+
+## `cp_ideal_wilhoit_rmg`
+
+- Section: Reference thermochemistry / Ideal-gas heat-capacity kinds
+- Status: Bounded empirical relation
+- Source: RMG-Py 3.2.0, wilhoit.pyx, get_heat_capacity, get_enthalpy and get_entropy, https://github.com/ReactionMechanismGenerator/RMG-Py/blob/3.2.0/rmgpy/thermo/wilhoit.pyx#L140-L184
+- Description: Wilhoit ideal-gas scaled-temperature polynomial with limits $C_0,C_\infty$ in J/(mol K), $B>0$ in K and four dimensionless shape coefficients.
+- Change note: Integrate in $y$ using $dT=B\,dy/(1-y)^2$. Reference values are explicit molar enthalpy and entropy at $T_r,p_s$. RMG primitive offsets cancel in the differences. The eight-parameter NIST TDE convention is incompatible.
+
+$$
+\begin{aligned}
+y&=T/(T+B),\qquad D=C_\infty-C_0,\\
+C_p^\circ&=C_0+Dy^2\left[1+(y-1)\sum_{k=0}^3a_k y^k\right]=C_0+\sum_{j=2}^6b_j y^j,\\
+(b_2,b_3,b_4,b_5,b_6)&=D(1-a_0,a_0-a_1,a_1-a_2,a_2-a_3,a_3),\\
+L_j&=-\ln(1-y)-\sum_{k=1}^{j-1}y^k/k,\qquad F_j=y^j/(1-y)-jL_j,\\
+H(T)&=C_0T+B\sum_{j=2}^6b_jF_j,\qquad S(T)=C_0\ln(T/T_r)+\sum_{j=2}^6b_jL_j,\\
+h^\circ(T)&=h_r+H(T)-H(T_r),\qquad
+s^\circ(T,p_0)=s_r+S(T)-S(T_r)-R\ln(p_0/p_s).
+\end{aligned}
 $$
 
 ## `cp_ideal_nasa7`
@@ -1280,6 +1377,42 @@ $$
 \frac{\mathrm d\boldsymbol y}{\mathrm d\boldsymbol\theta}=-\mathbf{F}_{\boldsymbol y}^{-1}\,\mathbf{F}_{\boldsymbol\theta}.
 $$
 
+## `boundary_event_indicator`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: `tangent_plane_distance` at a stationary trial and `solid_saturation_index`, with the [event orientation convention](https://github.com/tannerpolley/epcsaft/issues/473#issuecomment-7567635615) §1.
+- Description: At a simple switch the admissible side has positive indicator $g$ away from zero. The present amount $n$ (fluid moles or solid formula moles) uses current feed moles $N$, distinct from the fluid inventory in `fluid_phase_fraction`. The absent fluid uses dimensionless stationary distance $D$ on the tracked minimum with unnormalized trial amounts $X_i$ on support $S$. The absent solid uses decades.
+- Change note: Appearance uses the absent indicator before and the present one after. Disappearance reverses these assignments. At stationarity $X_i=x_i\exp(-D)$ with normalized EOS composition $x$. The reduced absent indicator also defines the local event location.
+
+$$
+g=\begin{cases}
+ n/N & \text{present fluid or solid},\\
+ D=-\ln\!\displaystyle\sum_{i\in S} X_i & \text{absent fluid},\\
+ -\mathrm{SI}_s=-A_s/(RT\ln 10) & \text{absent solid}.
+\end{cases}
+$$
+
+## `boundary_event_action`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: `implicit_sensitivity` applied separately to the adjacent declarations and the zero of `boundary_event_indicator`, with the [oriented tangent convention](https://github.com/tannerpolley/epcsaft/issues/469#issuecomment-7671527705).
+- Description: A dot follows the declared forward direction at unit external rate. Each side has its own dimensionless arclength $\sigma$, physical fluid set $\mathcal F$ (including the entering or leaving fluid on its present side), supported mole fractions $x_{pi}$, packing fractions $\eta_p$, variable physical amounts $n_j$ and feed amounts $f_i$ in mol, $N=\sum_i f_i$, $T$ in K and $P$ in Pa. Shadow variables and multipliers carry no weight.
+- Change note: $Q$ retains its observable units per unit arc. The indicator slope $s$ uses the same orientation on both sides. For a transverse switch, reduced partials of the absent indicator follow the solved branch per named coordinate $\lambda$ and perturbation $\theta$ unit, without arc normalization. ALG-ACTIONS owns resolution and domain checks.
+
+$$
+\begin{aligned}
+L^2&=(\dot T/T)^2+(\dot P/P)^2+
+ \frac{\sum_i\dot f_i^2+\sum_j\dot n_j^2}{N^2}
+ +\sum_{p\in\mathcal F}\left[(\dot\eta_p/\eta_p)^2+
+ \sum_{i\in S_p}(\dot x_{pi}/x_{pi})^2\right],\\
+\frac{\mathrm d Q}{\mathrm d\sigma}&=\frac{\dot Q}{L},\qquad
+s=\frac{\dot g}{L},\qquad
+\frac{\mathrm d\lambda_*}{\mathrm d\theta}=-\frac{g_\theta}{g_\lambda}.
+\end{aligned}
+$$
+
 ## `infinite_dilution_solvation_energy`
 
 - Section: Electrolyte reference states and reported activities
@@ -1392,7 +1525,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isobaric expansivity at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \alpha_P=\frac{1}{v}\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=\frac{P_T}{\rho_m P_\rho},\qquad P_T=\frac{P}{T}-RT\Phi_{VT}.
@@ -1404,7 +1537,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Isothermal compressibility at fixed composition.
-- Change note: Computed only on a derived_properties request; unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
+- Change note: Available to State and pressure-closed regression. Unavailable unless (dP/drho)_T,x is finite and positive. A positive slope does not certify phase stability.
 
 $$
 \kappa_T=-\frac{1}{v}\left(\frac{\partial v}{\partial P}\right)_{T,\boldsymbol{x}}=\frac{1}{\rho_m P_\rho},\qquad P_\rho=\left(\frac{\partial P}{\partial\rho_m}\right)_{T,\boldsymbol{x}}.
@@ -1416,7 +1549,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Joule-Thomson coefficient (dT/dP at constant molar enthalpy) in K/Pa; negative values are physical.
-- Change note: Computed only on request; unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
+- Change note: Available to State and pressure-closed regression. Unavailable unless total c_p is available and positive. Numerator and denominator are both molar.
 
 $$
 \mu_{JT}=\left(\frac{\partial T}{\partial P}\right)_{h,\boldsymbol{x}}=\frac{Tv_T-v}{c_p},\qquad v_T=\left(\frac{\partial v}{\partial T}\right)_{P,\boldsymbol{x}}=-\frac{P_T}{P_v}.
@@ -1449,6 +1582,20 @@ M_{ij}=\left(\frac{\partial\ln\phi_i}{\partial n_j}\right)_{T,P,n_{k\ne j}}
 s^\mathsf{T}M\nu\quad(s^\mathsf{T}z=z^\mathsf{T}\nu=0).
 $$
 
+## `maxwell_stefan_factor`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Chain rule for `log_fugacity_amount_jacobian` and the ideal mixing logarithm
+- Description: Dimensionless fixed T,P actions on a regular branch with positive mole fractions. The independent rows of B form the identity. For one dependent species d use columns $e_j-e_d$ and retain the independent rows I of R for the formal factor. With two distinct dependent charges impose both normalization and electroneutrality.
+- Change note: All rows of R use the EOS single-ion gauge. On the neutral chart a potential shift $z\lambda(x)$ cancels in the neutral contraction taken before mole fraction weighting. No mobility or transport law enters.
+
+$$
+D=\operatorname{diag}(1/x)B+NM B,\quad
+R=\operatorname{diag}(x)D,\quad \Gamma=R_{I,:},\qquad
+S^\mathsf{T}D\quad (z^\mathsf{T}S=z^\mathsf{T}B=0,\ \mathbf{1}^\mathsf{T}B=0).
+$$
+
 ## `homogeneous_free_energies`
 
 - Section: Thermodynamic properties
@@ -1467,7 +1614,7 @@ $$
 - Status: Exact derivation
 - Source: Euler homogeneity in `homogeneous_free_energies`, `residual_enthalpy` and the ideal entropy of mixing
 - Description: SI molar differences from explicitly selected pure states at common T and P, with frozen composition and the same model.
-- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches.
+- Change note: Each star denotes the pure composition $e_i$ on its declared branch. Matched ideal thermal terms cancel. The sums omit zero mole fractions and $0\ln 0=0$. ALG-REFERENCE qualifies the branches. ExcessEnthalpy and ExcessVolume use the same qualified states for their pressure-closed parameter derivatives.
 
 $$
 \begin{aligned}
@@ -1545,6 +1692,61 @@ $$
 
 $$
 \sum_p N_p\,\mathbf{B}\,\mathbf{x}_p=\mathbf{B}\,\mathbf{n}_{\mathrm{feed}}.
+$$
+
+## `apparent_formula_properties`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: Extensive property differences and the fixed-pressure Gibbs–Helmholtz identity applied to `infinite_dilution_reference`
+- Description: A positive amount of one neutral formula is added to the actual inventory at fixed T, P and frozen chemistry on a regular liquid branch. Volume, heat capacity and enthalpy are extensive before subtraction.
+- Change note: The enthalpy limit uses the composition action only on unchanged support. At ion-free insertion use the analytic ionic fugacity limit. The ideal enthalpy cancels from both relative and dilution enthalpies.
+
+$$
+\begin{aligned}
+n &= n^0+\xi\nu,\quad z^\mathsf{T}\nu=0,\quad
+s=\mathbf{1}^{\mathsf T}\nu,\quad x^0=n^0/N^0,\quad \xi>0,\\
+Q_\phi(\xi)&=\frac{Q(n)-Q(n^0)}{\xi},\qquad Q\in\{V,C_p,H\},\\
+H_\phi^\infty&=D_\nu H(n^0)=
+\begin{cases}
+s h(x^0)+D_xh(x^0)[\nu-sx^0] & \text{unchanged support},\\
+\sum_i\nu_i\bigl(h_i^{\rm ig}-RT^2\partial_T\ln\phi_i^\infty\bigr)
+ & \text{ion-free background},
+\end{cases}\\
+L_\phi(\xi)&=H_\phi(\xi)-H_\phi^\infty,\qquad
+\Delta_{\rm dil}H_{a\to b}=L_\phi(\xi_b)-L_\phi(\xi_a).
+\end{aligned}
+$$
+
+## `asymmetric_ionic_scales`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: `mean_ionic_activity_coefficient` and `molality_activity_conversion` at fixed solvent mole ratios, with the IUPAC ionic strength definition in `molality_ionic_strength`
+- Description: The solvent set S contributes W kilograms. Use molar densities of the solution and the salt-free solvent blend at the same T and P. Count all ions in the strength, in mol/kg solvent or mol/m³ solution.
+- Change note: Asymmetric coefficients approach unity on each scale. Scaling the concentration also changes its standard state.
+
+$$
+\begin{aligned}
+n_S &= \sum_{s\in S}n_s,\quad W=\sum_{s\in S} n_sM_s,\quad
+m_i=n_i/W,\quad c_i=\rho x_i,\\
+\gamma_\pm^{(m)}&=\gamma_\pm^{(x)}n_S/N,\qquad
+\gamma_\pm^{(c)}=\gamma_\pm^{(x)}\rho^\infty/\rho,\\
+I_m&=\tfrac12\sum_i m_i z_i^2,\qquad I_c=\tfrac12\sum_i c_i z_i^2 .
+\end{aligned}
+$$
+
+## `aqueous_molality_ph`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Source equation
+- Source: [IUPAC Gold Book, pH](https://goldbook.iupac.org/terms/view/P04524) and `molality_activity_conversion`
+- Description: Model pH for the declared hydrogen cation in the EOS single-ion gauge with a pure water infinite-dilution reference and standard molality in mol/kg.
+- Change note: A positive activity is required. The result depends on the single-ion convention.
+
+$$
+a_{\rm H^+}=\gamma_{\rm H^+}^{(m)}m_{\rm H^+}/m^\circ,\qquad
+\mathrm{pH}=-\ln(a_{\rm H^+})/\ln(10).
 $$
 
 ## `mean_ionic_activity_coefficient`
@@ -1862,6 +2064,21 @@ $$
 x_i=\frac{n_i}{n}.
 $$
 
+## `fluid_phase_fraction`
+
+- Section: Equilibrium
+- Status: Exact derivation
+- Source: Fluid phase inventory and the quotient rule on the smooth branch of `implicit_sensitivity`
+- Description: The dimensionless share of fluid phase $p$ uses the positive total moles of all fluid phases $\mathcal F$. Solid formula amounts are excluded. The component composition within a phase is given by `phase_mole_fraction`.
+- Change note: All coefficients follow the solved phase amounts. A feed-relative pin $N_p=qN_{\rm feed}$ gives $\beta_p=q$ only when fluid moles equal feed moles or the pinned amount is zero.
+
+$$
+N_{\rm fluid}=\sum_{r\in\mathcal F}N_r,\qquad
+\beta_p=\frac{N_p}{N_{\rm fluid}},\qquad
+D\beta_p=\frac{DN_p-\beta_p\,DN_{\rm fluid}}{N_{\rm fluid}},\qquad
+\sum_{p\in\mathcal F}\beta_p=1.
+$$
+
 ## `phase_normalization`
 
 - Section: Equilibrium
@@ -1934,6 +2151,30 @@ $$
 
 $$
 n=\sum_i n_i.
+$$
+
+## `osmotic_pressure`
+
+- Section: Electrolyte reference states and reported activities
+- Status: Exact derivation
+- Source: [IUPAC Gold Book O04344](https://goldbook.iupac.org/terms/view/O04344), solvent chemical potential equality and the isothermal identity $d\mu^*=v^*dp$.
+- Description: Signed solution minus pure solvent pressure in Pa. The solution at $T,P,x$ and connected pure liquid at $T,p^*$ share a neutral solvent $s$ with $x_s>0$ and density standard $\rho_0=1$ mol/m³.
+- Change note: The ideal standard cancels. The constant-volume estimate uses the pure molar volume at the solution pressure. It is exact only in the incompressible limit or at zero displacement. Both liquids require positive pressure and mechanical regularity. For linear directions $i,j$ in $(T,P,x,\theta)$ with active parameters $\theta$, partial subscripts on $G$ hold the displacement $d$ fixed unless marked $d$. Evaluate at $d=\Pi$.
+
+$$
+\begin{aligned}
+L_{\mathrm{sol}} &= \ln(x_s\rho_{\mathrm{sol}}/\rho_0)+\mu_s^{r,\mathrm{sol}}/(RT),&
+L^*(p)&=\ln(\rho^*(p)/\rho_0)+\mu_s^{r,*}(p)/(RT),\\
+F(p^*)&=L^*(p^*)-L_{\mathrm{sol}}=0,&
+\Pi&=P-p^*,\qquad F'(p)=v^*(p)/(RT)>0,\\
+-RT\ln a_s &= RT F(P)=\int_{p^*}^{P}v^*(p)\,dp,&
+\Pi_{\mathrm{cv}}&=-RT\rho^*(P)\ln a_s,\\
+G(d)&=F(P-d), & G_d&=-v^*(P-d)/(RT),\\
+\Pi_i&=-G_i/G_d,&
+\Pi_{ij}&=-\frac{G_{ij}+G_{id}\Pi_j+G_{jd}\Pi_i+G_{dd}\Pi_i\Pi_j}{G_d},\\
+|\Pi-\Pi_{\mathrm{cv}}|&\le
+\frac{\Pi^2}{2v^*(P)}\sup_{p\text{ between }p^*\text{ and }P}|\partial_p v^*(p)|.
+\end{aligned}
 $$
 
 ## `practical_osmotic_coefficient`
@@ -2104,6 +2345,31 @@ $$
 \ln Q_b=\sum_i\nu_i\ln a_i^{b},\qquad
 \ln K_b=-\frac{\sum_i\nu_i\mu_i^{\circ,b}}{RT},\qquad
 \ln Q_P=\sum_i\nu_i\ln\frac{f_i}{P^\circ}.
+$$
+
+## `reaction_driving_force`
+
+- Section: Equilibrium / Reaction standard states
+- Status: Exact derivation
+- Source: Products-positive chemical potentials in `reaction_activity_quotient`
+- Description: Forward reaction affinity in J/mol-reaction for a balanced direction on an independent phase snapshot. The standard target t and quotient use the same basis.
+- Change note: Convert a referenced law to the density standard once through `neutral_reaction_reference_transfer`. A positive value drives products.
+
+$$
+t=-RT\ln K,\qquad A=-t-RT\ln Q=RT\ln(K/Q).
+$$
+
+## `phase_transfer_driving_force`
+
+- Section: Equilibrium / Reaction standard states
+- Status: Exact derivation
+- Source: Difference of chemical potentials on the shared EOS density standard in `reaction_activity_quotient`
+- Description: Driving force in J/mol of the declared neutral transfer from donor d to receiver r at common T and separate pressures and compositions.
+- Change note: Independent single-ion gauge shifts cancel in each phase. Charged transport requires an electrical potential difference outside this convention.
+
+$$
+A_{d\to r}=\nu^\mathsf{T}(\mu^d-\mu^r)
+=RT\sum_i\nu_i(\ln a_i^d-\ln a_i^r),\qquad z^\mathsf{T}\nu=0.
 $$
 
 ## `ideal_mole_fraction_reaction`
@@ -2361,7 +2627,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivation from `pressure`, `residual_chemical_potential` and the T/V Hessian columns of State
 - Description: Thermodynamic speed of sound in m/s: the composition-frozen acoustic limit without transport, chemical relaxation or phase redistribution.
-- Change note: Computed only on request; availability of `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
+- Change note: State and pressure-closed regression require `isentropic_compressibility`, plus a positive molar mass for every occupied species. M is in kg/mol; zero-fraction species do not contribute.
 
 $$
 w=\frac{1}{\sqrt{\rho_m M\kappa_S}}=\sqrt{\frac{c_p}{c_v}\frac{P_\rho}{M}},\qquad M=\sum_i x_iM_i.
@@ -2390,7 +2656,7 @@ $$
 - Status: Exact derivation
 - Source: Implicit differentiation of the pressure closure in an active EOS coordinate at fixed temperature, reference pressure and ion-free solvent composition of the neutral reaction reference
 - Description: First and mixed second derivatives in active EOS parameters theta_a, theta_b, at fixed temperature and reference pressure, of the returned reference limit. psi=Ares/(RT) is evaluated at N=1 mol and V=1/rho. ln K_src and the molality scale A are parameter independent, so the target slopes are -dC/dtheta_a and -d2C/dtheta_a dtheta_b. They map to species through the same minimum-norm owner as the value and enter each chemical row as the first- and second-order Taylor terms in theta at the solved state.
-- Change note: One or two active coordinates at ion-free solvent fractions; a pair column carries T/P order through two for caloric second-order actions and order zero otherwise. The parameter scale used in polarization is max(abs(theta),1) in native units, with max(abs(d_V),1e-3 m3/mol) for dielectric volume; a pair column scales by the product of its two coordinate scales. Scaling is restored after extraction; it introduces no approximation or column admission tolerance. The second derivatives are evaluated only for a second-order action with two or more parameter-bearing directions, and only on the coordinates those directions move; with one such direction the second-order term cancels between the polarised paths. Referenced enthalpy additionally consumes `standard_state_transfer_temperature_parameter_derivative`; heat capacity consumes `reference_mixed_temperature_pressure_derivatives`.
+- Change note: One or two active coordinates at ion-free solvent fractions; a pair column carries T/P order through two as required by the consuming rows or outputs. The parameter scale used in polarization is max(abs(theta),1) in native units, with max(abs(d_V),1e-3 m3/mol) for dielectric volume; a pair column scales by the product of its two coordinate scales. Scaling is restored after extraction; it introduces no approximation or column admission tolerance. Request second parameter derivatives for a second or third action with two parameter-bearing directions, only on the coordinates they move. With one such direction the second-parameter term cancels between the polarised paths. Referenced enthalpy additionally consumes `standard_state_transfer_temperature_parameter_derivative`; heat capacity consumes `reference_mixed_temperature_pressure_derivatives`.
 
 $$
 p_\theta=-RT\psi_{V\theta},\quad V_\theta=-p_\theta/p_V,\qquad
@@ -2756,10 +3022,12 @@ $$
 - Status: Bounded empirical relation
 - Source: Source-resulted component correlation represented by the EOS parameter fields
 - Description: Evaluate a component segment-size correlation from its constant and exponential terms.
-- Change note: Mirrors the general sparse correlation implemented by segment_sigma.
+- Change note: Each $A_q$ is in Å and its fixed $b_q$ in inverse kelvin. The mixed partials enter caloric actions through the same correlation.
 
 $$
-\sigma_i(T)=\sigma_{i,0}+\sum_{q\in\mathcal{Q}_i} A_q\exp(b_qT).
+\sigma_i(T)=\sigma_{i,0}+\sum_{q\in\mathcal{Q}_i} A_q\exp(b_qT),\qquad
+\frac{\partial}{\partial A_q}\frac{\partial^j\sigma_i}{\partial T^j}
+=b_q^j\exp(b_qT)\quad(q\in\mathcal{Q}_i,\ j=0,1,2).
 $$
 
 ## `single_ion_activity_coefficient`
@@ -3418,6 +3686,24 @@ $$
 A&=\sum_{i\in D} m_i\psi'_i j_i j_i^\mathsf{T}+P^\mathsf{T}P+I^\mathsf{T}I,
 &u_g&=\sum_{i\in g}\psi_i j_i,\\
 C&=A^{-1},& C_R&=A^{-1}\left(\sum_g u_g u_g^\mathsf{T}\right)A^{-1}.
+\end{aligned}
+$$
+
+## `pareto_scalarization`
+
+- Section: Parameter regression / Local Pareto sweeps
+- Status: Implementation convention
+- Source: [#475 design §5](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7567615903) and [objective actions §6](https://github.com/tannerpolley/epcsaft/issues/475#issuecomment-7568062908).
+- Description: For disjoint positive-weight groups $G_k$, use dimensionless weighted residuals $z_i=\sqrt{w_i}r_i$ and optimizer columns $J_k=\partial z_{G_k}/\partial v$. Each $v^k$ is a local fit of group $k$ in the parameter box. The payoff table $P$ estimates the ideal $b$ and nadir $d$. Normalization requires positive ranges $s$.
+- Change note: The epsilon constraint uses one primary group $p$ and level $0<e<1$. Augmented Chebyshev uses $\lambda_k>0$ and $\rho\ge0$. The epigraph variable $t$ is free because the local ideal can improve.
+
+$$
+\begin{aligned}
+ f_k&=\tfrac12 z_{G_k}^{\mathsf T}z_{G_k}, &\nabla_v f_k&=J_k^{\mathsf T}z_{G_k},\\
+ P_{kj}&=f_j(v^k), & b_j&=P_{jj},\quad d_j=\max_k P_{kj},\\
+ s_j&=d_j-b_j, & h_j&=(f_j-b_j)/s_j,\\
+ \min_v\ & f_p/s_p & h_k&\le e\quad(k\ne p),\\
+ \min_{v,t}\ & t+\rho\sum_k\lambda_k h_k & \lambda_k h_k&\le t\quad(\text{all }k).
 \end{aligned}
 $$
 

@@ -1,0 +1,57 @@
+schema_version = 2
+packet_id = "feos-rehner2023-homo"
+packet_version = "1"
+title = "Rehner 2023 homosegmented GC-PC-SAFT group parameters"
+description = "FeOs group records for explicit materialization with induced association and group-pair interactions."
+license_or_use_basis = "FeOs MIT distribution with notice in feos-distribution. Retain attribution and source terms. Excluded from public source archives and Engine bundles."
+attribution = "FeOs contributors, feos-org/feos commit af84e3f9da2fac2d102d449cd07cbbb48237617b, parameters/pcsaft/rehner2023_homo.json, parameters/pcsaft/rehner2023_homo_binary.json. Original arrays enclosed in JSON objects without numerical changes."
+tolerance_rationale = "Exact source array bytes. No uncertainty or physical acceptance tolerance inferred."
+
+[[sources]]
+source_id = "sauer-2014"
+citation = "Sauer, E., Stavrou, M. and Gross, J. (2014). Ind. Eng. Chem. Res. 53, 14854\u201314864."
+doi = "10.1021/ie502203w"
+use_basis = "Group parameters via FeOs. The separate supporting information (10.1021/ie502203w.s001, CC BY-NC 4.0, https://creativecommons.org/licenses/by-nc/4.0/) is not copied."
+
+[[sources]]
+source_id = "rehner-2023"
+citation = "Rehner, P.; Bardow, A.; Gross, J. (2023) Modeling Mixtures with PCP-SAFT: Insights from Large-Scale Parametrization and Group-Contribution Method for Binary Interaction Parameters. Int. J. Thermophys. 44, 179, DOI 10.1007/s10765-023-03290-3."
+doi = "10.1007/s10765-023-03290-3"
+use_basis = "Induced association and group-pair interactions via FeOs. Article CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/), subject to third-party exclusions. No Esper pure records."
+
+[[sources]]
+source_id = "feos-distribution"
+citation = "FeOs contributors, feos-org/feos commit af84e3f9da2fac2d102d449cd07cbbb48237617b, parameters/pcsaft/rehner2023_homo.json, parameters/pcsaft/rehner2023_homo_binary.json"
+url = "https://github.com/feos-org/feos/tree/af84e3f9da2fac2d102d449cd07cbbb48237617b/parameters/pcsaft"
+use_basis = "Copied numerical distribution under the FeOs MIT licence, notice retained verbatim: Copyright (c) 2021-2026 feos-org and Contributors.  https://github.com/feos-org/feos\n\nPermission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE. The Apache-2.0 alternative at the same commit is not combined with it."
+
+[[domains]]
+domain_id = "feos-rehner2023-homo"
+description = "Group contribution only. At most one polar or associating group per molecule, with multiple sites allowed. No per-record fit ranges or molecular dispersion scaling factors supplied."
+
+[[files]]
+path = "parameters/groups.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "5c44e63aa140478dc5d205e82f291e86ba103a6ee95c3ad74e874181881e72f4"
+source_refs = ["sauer-2014", "rehner-2023", "feos-distribution"]
+domain_refs = ["feos-rehner2023-homo"]
+units_basis = "Per group: molarweight in g/mol, sigma in angstrom, epsilon_k and epsilon_k_ab in kelvin, mu in debye. Segment count m, site counts na and nb and association volume kappa_ab are dimensionless."
+
+[[files]]
+path = "parameters/binary.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "0a0a68513c4f3a1d2ded3c98a21c6b4f675f0b0854faa382822163bcd5c0696b"
+source_refs = ["sauer-2014", "rehner-2023", "feos-distribution"]
+domain_refs = ["feos-rehner2023-homo"]
+units_basis = "Dimensionless group-pair k_ij keyed by id1 and id2."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "0fa54eafac86c9fbcd1bdd522a0bd9776decb992ca64ff6396f425e2450200bc"
+source_refs = ["sauer-2014", "rehner-2023", "feos-distribution"]
+domain_refs = ["feos-rehner2023-homo"]
+units_basis = "Non-numeric repository, commit, path and hash identifiers."

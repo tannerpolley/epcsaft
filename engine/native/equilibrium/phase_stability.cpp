@@ -410,11 +410,8 @@ bool has_charge_support(const PhaseSpec& phase, const std::vector<int>& z) {
 
 struct CondensedRefusal final : std::domain_error { using std::domain_error::domain_error; };
 bool requires_condensed_domain(const HelmholtzModel& model, const PhaseSpec& phase) {
-    const auto& form = model.parameters().permittivity_form;
-    const auto& z = model.parameters().charge_number;
-    return (form.is(PermittivityForm::DensityTemperatureIonSuppression) || !density_temperature_permittivity(form))
-        && !form.is(PermittivityForm::DipolarPerturbation)
-        && has_charge_support(phase, z);
+    const auto& p = model.parameters();
+    return condensed_only_permittivity(p.permittivity_form) && has_charge_support(phase, p.charge_number);
 }
 // Without a unit vacuum limit, a charged trial counts only on its own liquid side.
 void condensed_admission(const DensityRoot* root, bool quotient, Quantities* q = nullptr) {
@@ -722,6 +719,7 @@ GibbsDifference integrate_split(const CompiledSystem& c, const ParentPlane& pare
         const double v = V / N;
         ReferenceTaylorError error;
         const auto action = c.model->reference_taylor(a.temperature, v, x, direction, {}, 0, false, &error);
+        if (!error.cause.empty()) throw std::domain_error(error.cause);
         if (action.contraction.empty() || action.status != PropertyActionStatus::Available
             || !(error.fixed.at(0) >= 0 && error.pressure_floor.at(0) >= 0))
             throw std::domain_error("directional Gibbs error unavailable");

@@ -30,6 +30,7 @@ from .eos import (  # noqa: E402
     ActiveParameter,
     DenseDensityActions,
     DensePressureActions,
+    ThermodynamicFactor,
     DensityActionDirection,
     DensityBranch,
     DensityDiagnosticRequest,
@@ -41,6 +42,8 @@ from .eos import (  # noqa: E402
     GAS_CONSTANT_J_PER_MOL_K,
     IdealCorrelation,
     IdealDIPPR107,
+    IdealOscillatorSum,
+    IdealScaledPolynomial,
     IdealInterval,
     IdealNASA7,
     IdealNASA9,
@@ -76,10 +79,13 @@ from .eos import (  # noqa: E402
 )
 from .packet_lookup import find_packets, installed_packet_root  # noqa: E402
 from .parameters import DomainWarning, OutsideDomain, ParameterError, Parameters  # noqa: E402
-from .reference import MixingProperties, MixingQuantity, MixingStatus  # noqa: E402
-from .reference import Activity, Reference, SolventActivity  # noqa: E402
+from .reference import MixingProperties, MixingQuantity, MixingStatus, SechenovStatus  # noqa: E402
+from .reference import Activity, OsmoticPressureStatus, Reference, SolventActivity  # noqa: E402
 from .state_point import StatePoint, StatePointError  # noqa: E402
 from ._log import log as _log  # noqa: E402
+from ._results import bind_results as _bind_results  # noqa: E402
+
+_bind_results()
 
 ReactionThermochemistry = _core.ReactionThermochemistry
 reaction_thermochemistry_density = _core.reaction_thermochemistry_density
@@ -153,7 +159,8 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
     import json
     import subprocess
     from importlib import metadata
-    from urllib.parse import unquote, urlparse
+    from urllib.parse import urlparse
+    from urllib.request import url2pathname
     dist = metadata.distribution("epcsaft")
     direct = json.loads(dist.read_text("direct_url.json") or "{}")
     if direct.get("dir_info", {}).get("editable"):
@@ -163,7 +170,7 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
         return commit.strip(), not changes
     url = direct.get("url", "")
     if url.startswith("file:"):
-        path = Path(unquote(urlparse(url).path)).resolve()
+        path = Path(url2pathname(urlparse(url).path)).resolve()
         if path.suffix == ".whl" and path.is_file():
             return path, hashlib.sha256(path.read_bytes()).hexdigest()
     elif url:
@@ -187,6 +194,7 @@ __all__ = (
     "DeclarationError",
     "DenseDensityActions",
     "DensePressureActions",
+    "ThermodynamicFactor",
     "DensityActionDirection",
     "DensityBranch",
     "DensityDiagnosticRequest",
@@ -198,6 +206,8 @@ __all__ = (
     "GAS_CONSTANT_J_PER_MOL_K",
     "IdealCorrelation",
     "IdealDIPPR107",
+    "IdealOscillatorSum",
+    "IdealScaledPolynomial",
     "IdealInterval",
     "IdealNASA7",
     "IdealNASA9",
@@ -220,6 +230,8 @@ __all__ = (
     "MixingProperties",
     "MixingQuantity",
     "MixingStatus",
+    "SechenovStatus",
+    "OsmoticPressureStatus",
     "Reference",
     "SolventActivity",
     "State",

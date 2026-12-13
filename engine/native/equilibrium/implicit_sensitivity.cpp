@@ -1,10 +1,12 @@
 #include "equilibrium/gibbs_minimizer.hpp"
+#include "equilibrium/action_detail.hpp"
 
 #include "contributions/electrolyte.hpp"
 #include "core/bitwise_equal.hpp"
 #include "core/linear_error.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
+#include "core/x87_precision.hpp"
 #include "equilibrium/stoichiometry.hpp"
 
 #include <Eigen/LU>
@@ -17,96 +19,7 @@
 #include <utility>
 
 namespace epcsaft::equilibrium {
-namespace {
-
-using Matrix = Eigen::MatrixXd;
-using Vector = Eigen::VectorXd;
-using Kind = SolvedStateObservableKind;
-using Status = SolvedStateActionStatus;
-using Series = std::vector<double>;
-
-auto vector(const Series& values) { return Eigen::Map<const Vector>(values.data(), values.size()); }
-Series coefficients(const Vector& values) { return {values.data(), values.data() + values.size()}; }
-Matrix matrix(const Series& values, std::size_t rows, std::size_t columns) {
-    if (values.size() != rows * columns) throw std::invalid_argument("equilibrium Jacobian shape");
-    using RowMajor = Eigen::Matrix<double, Eigen::Dynamic, Eigen::Dynamic, Eigen::RowMajor>;
-    return Eigen::Map<const RowMajor>(values.data(), rows, columns);
-}
-double norm(const Vector& v) { return v.lpNorm<Eigen::Infinity>(); }
-double matrix_norm(const Matrix& m) { return m.cwiseAbs().rowwise().sum().maxCoeff(); }
-bool moves(const Series& values) { return std::any_of(values.begin(), values.end(), [](double v) { return v != 0.0; }); }
-
-struct EquilibratedFactor {
-    Matrix scaled;
-    Vector row, column;
-    Eigen::FullPivLU<Matrix> lu;
-    bool factored = false;
-    bool scale_overflow = false;
-    mutable std::optional<double> condition;
-
-    explicit EquilibratedFactor(const Matrix& j) {
-        if (!j.size() || !j.allFinite()) return;
-        const auto power = [&](double v) {
-            if (v == 0.0) return 1.0;
-            const double exponent = -std::round(std::log2(v));
-            // Leave a line unscaled when no finite power of two can normalize it.
-            if (exponent >= std::numeric_limits<double>::max_exponent) {
-                scale_overflow = true;
-                return 1.0;
-            }
-            return std::exp2(std::max(exponent, -1022.0));
-        };
-        column = j.cwiseAbs().colwise().maxCoeff().transpose().unaryExpr(power);
-        scaled = j * column.asDiagonal();
-        row = scaled.cwiseAbs().rowwise().maxCoeff().unaryExpr(power);
-        scaled = row.asDiagonal() * scaled;
-        if (scaled.allFinite()) {
-            lu.compute(scaled);
-            factored = true;
-        }
-    }
-
-    Status status() const {
-        if (!factored || scaled.rows() != scaled.cols()) return Status::NonfiniteJacobian;
-        return lu.rank() == scaled.cols() ? Status::Available : Status::RankDeficient;
-    }
-
-    double conditioning() const {
-        if (!condition) condition = matrix_norm(scaled) * matrix_norm(lu.inverse());
-        return *condition;
-    }
-
-    Vector solve_scaled(const Vector& rhs) const {
-        Vector x = lu.solve(rhs);
-        x += lu.solve(core::compensated_defect(scaled, x, rhs));
-        return x;
-    }
-
-    Vector solve(const Vector& rhs) const { return column.cwiseProduct(solve_scaled(row.cwiseProduct(rhs))); }
-
-    Vector adjoint(const Vector& gradient) const {
-        const Vector rhs = column.cwiseProduct(gradient);
-        Vector x = lu.transpose().solve(rhs);
-        const Vector correction = lu.transpose().solve(core::compensated_defect(scaled.transpose(), x, rhs));
-        x += correction;
-        return row.cwiseProduct(x);
-    }
-
-    double error(const Vector& residual, const Vector& x, const Vector& rhs) const {
-        return core::backward_error(norm(residual), matrix_norm(scaled), norm(x), norm(rhs));
-    }
-
-    Vector radii(const Matrix& gradients, const Vector& residual, const Vector& floor) const {
-        Vector radius(gradients.rows());
-        for (Eigen::Index i = 0; i < gradients.rows(); ++i) {
-            const Vector g = adjoint(gradients.row(i).transpose());
-            radius[i] = std::abs(g.dot(residual)) + g.cwiseAbs().dot(floor);
-        }
-        return radius;
-    }
-};
-
-}  // namespace
+using namespace action_detail;
 
 SensitivityInfo inspect_sensitivity(const CompiledSystem& c, const Series& point, bool estimate_condition) {
     if (point.empty() || !all_numeric(point)) throw std::invalid_argument("invalid sensitivity point");
@@ -240,15 +153,17 @@ struct PhaseMap {
     }
 };
 
-bool caloric_property(PropertyObservable o) { return property_family(o) != 1; }
+bool caloric_property(PropertyObservable o) {
+    return static_cast<std::size_t>(o) < CALORIC_PROPERTY_COUNT && property_family(o) != 1;
+}
 bool system_caloric(Kind k) { return k == Kind::SystemEnthalpy || k == Kind::SystemEntropy || k == Kind::SystemInternalEnergy; }
 bool caloric_observable(const SolvedStateObservable& o) {
     return system_caloric(o.kind) || o.kind == Kind::PhaseGibbsMolarVolume ||
-           (o.kind == Kind::PhaseProperty && caloric_property(o.property));
+           (o.kind == Kind::PhaseProperty && caloric_property(*o.property));
 }
 
 bool phase_entropy(const SolvedStateObservable& o) {
-    return o.kind == Kind::PhaseProperty && caloric_property(o.property) && property_kind(o.property) == 2;
+    return o.kind == Kind::PhaseProperty && caloric_property(*o.property) && property_kind(*o.property) == 2;
 }
 
 struct Projection {
@@ -268,7 +183,7 @@ struct Projection {
         for (const auto& item : path.phase) phase.emplace_back(item, t, c.component_count(), c.model->parameters().ideal_gas);
     }
 
-    Polynomial gibbs(std::size_t ph, std::size_t a, std::size_t b, std::optional<std::size_t> species = {}) const {
+    Polynomial gibbs(std::size_t ph, std::size_t a, std::size_t b) const {
         if (!ref) return {};
         if (ref->status != Status::Available) throw Unavailable(ref->status, ref->message);
         if (ref->thermal_boundary && moves(Series(t.c.begin() + 1, t.c.end())))
@@ -280,15 +195,18 @@ struct Projection {
         for (std::size_t k = 1; k <= order; ++k)
             for (std::size_t j = 0; j < parameters.size(); ++j) parameters[j].c[k] = path.phase[ph].point[k][2 + n + j];
         Polynomial result;
+        try {
+            result = ref->source(path, a, b, phase[ph].x, dt, dp, parameters);
+        } catch (const ReferenceUnavailable& error) {
+            throw Unavailable(Status::ReferenceUnavailable, error.what());
+        }
         for (const auto& e : ref->gibbs) {
             if (e.temperature_order < a || e.pressure_order < b ||
                 e.temperature_order - a + e.pressure_order - b + e.parameter.has_value() + e.second_parameter.has_value() > order)
                 continue;
             const auto weight = e.term(Polynomial(1.0), a, b, dt, dp, parameters);
             if (std::all_of(weight.c.begin(), weight.c.begin() + order + 1, [](double v) { return v == 0.0; })) continue;
-            if (e.column.status != Status::Available) throw Unavailable(e.column.status, e.column.message);
-            if (species) result += e.column.values[*species] * weight;
-            else for (std::size_t i = 0; i < n; ++i) result += e.column.values[i] * weight * phase[ph].x[i];
+            for (std::size_t i = 0; i < n; ++i) result += e.column.values[i] * weight * phase[ph].x[i];
         }
         return result;
     }
@@ -346,10 +264,11 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
         if (k == order) item.property_diagnostics = actions.diagnostics;
         diagnostics.maximum_energy_order = std::max(diagnostics.maximum_energy_order, actions.maximum_energy_order);
         for (std::size_t i = 0; i < requested.size(); ++i) {
-            const auto& r = actions.results[i];
+            const auto& r = actions.results.at(o == PropertyObservable::LogFugacityCoefficient ? item.observable.component : i);
             if (r.status != PropertyActionStatus::Available) {
                 const auto status = solved_state_status(r.status);
-                throw Unavailable(status, std::string("phase_property dependency: ") + solved_state_status_name(status));
+                throw Unavailable(status, std::string("phase_property dependency: ") +
+                    (r.status == PropertyActionStatus::MissingMolarMass ? "MissingMolarMass" : solved_state_status_name(status)));
             }
             if (k == order) value[i].c[0] = r.value.value_or(NAN);
             if (k) value[i].c[k] += weight * r.action.value_or(NAN);
@@ -384,28 +303,6 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
         }
     } else ideal = -t * gibbs(ph, 2, 0);
 
-    const auto& shifts = path.reaction_shift;
-    // Correlated source motions may cancel the component outside the anchored inverse's range.
-    for (std::size_t j = 0; j <= (kind >= 3 ? 2U : 1U); ++j)
-        for (std::size_t r = 0; !shifts[0].empty() && r < ref->reaction_defect.size(); ++r)
-            for (std::size_t k = 0; k <= order; ++k) {
-                double defect = 0.0, scale = 0.0;
-                for (std::size_t s = 0; s < shifts[0].size(); ++s) {
-                    const double rhs = R * t.c[0] * shifts[j][s][k];
-                    defect += ref->reaction_defect[r][s] * rhs;
-                    scale += std::abs(rhs);
-                }
-                if (std::abs(defect) > std::sqrt(std::numeric_limits<double>::epsilon()) * std::max(1.0, scale))
-                    throw Unavailable(Status::ReferenceUnavailable,
-                        "source direction inconsistent with fixed record anchors: reaction " + std::to_string(r));
-            }
-    for (std::size_t r = 0; r < shifts[0].size(); ++r) {
-        Polynomial fraction;
-        for (std::size_t i = 0; i < x.size(); ++i) fraction += ref->reaction_map[r][i] * m.x[i];
-        const auto l = polynomial(shifts[0][r]), lt = t * polynomial(shifts[1][r]);
-        const auto delta = kind < 2 ? t * lt : kind == 2 ? l + lt : 2.0 * lt + t * t * polynomial(shifts[2][r]);
-        ideal += R * fraction * delta;
-    }
     if (kind == 0) ideal += R * t;
     if (kind == 3) ideal += R;
     if (kind == 1) ideal -= p * gibbs(ph, 0, 1);
@@ -483,10 +380,16 @@ Polynomial row_projection(Projection& p, SolvedStateActionResult& r) {
 
 Polynomial extensive(Projection& p, SolvedStateActionResult& r) { return p.system(r.observable.kind, r); }
 
+template <PropertyObservable property>
+Polynomial frozen_phase(Projection& p, SolvedStateActionResult& r) {
+    return p.property(r.observable.phase, property, r);
+}
+
 // One map projects both the center and every coefficient of the admitted Taylor path.
 const auto& observables() {
     constexpr auto S = Domain::System, P = Domain::Phase, D = Domain::Solid;
     using O = SolvedStateObservable;
+    using F = PropertyObservable;
     static const Observable entries[] {
         {"temperature", "K", S, false, intensive<&Projection::t>},
         {"pressure", "Pa", S, false, intensive<&Projection::p>},
@@ -503,7 +406,7 @@ const auto& observables() {
         {"packing_fraction", "1", P, false, phase_scalar<&PhaseMap::packing>},
         {"pressure", "Pa", P, false, phase_scalar<&PhaseMap::pressure>},
         {"residual_chemical_potential_over_rt", "1", P, true, phase_species<&PhaseMap::mu>},
-        {"property", nullptr, P, false, [](Projection& p, auto& r) { return p.property(r.observable.phase, r.observable.property, r); }},
+        {"property", nullptr, P, false, [](Projection& p, auto& r) { return p.property(r.observable.phase, *r.observable.property, r); }},
         {"log_activity", "1", P, true, [](Projection& p, auto& r) {
             return scalar_log(phase_species<&PhaseMap::x>(p, r) * phase_scalar<&PhaseMap::density>(p, r)) +
                    phase_species<&PhaseMap::mu>(p, r);
@@ -537,9 +440,20 @@ const auto& observables() {
         }},
         {"system.entropy", "J/K", S, false, extensive},
         {"system.internal_energy", "J", S, false, extensive},
-        {"system.volume", "m^3", S, false, extensive}
+        {"system.volume", "m^3", S, false, extensive},
+        {"compressibility_factor", "1", P, false, frozen_phase<F::CompressibilityFactor>},
+        {"isothermal_compressibility", "1/Pa", P, false, frozen_phase<F::IsothermalCompressibility>},
+        {"isobaric_expansivity", "1/K", P, false, frozen_phase<F::IsobaricExpansivity>},
+        {"speed_of_sound", "m/s", P, false, frozen_phase<F::SpeedOfSound>},
+        {"joule_thomson_coefficient", "K/Pa", P, false, frozen_phase<F::JouleThomsonCoefficient>},
+        {"log_fugacity_coefficient", "1", P, true, frozen_phase<F::LogFugacityCoefficient>},
+        {"phase_fraction", "1", P, false, [](Projection& p, auto& r) {
+            Polynomial total;
+            for (const auto& phase : p.phase) total += phase.amount;
+            return phase_scalar<&PhaseMap::amount>(p, r) / total;
+        }}
     };
-    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::SystemVolume) + 1);
+    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::PhaseFraction) + 1);
     return entries;
 }
 
@@ -558,44 +472,36 @@ bool driven(Kind kind, const EquilibriumProblem& p) {
 }
 
 bool eos_motion(const SolvedStateActionDirection& d) { return moves(d.active_parameters); }
-bool source_motion(const SolvedStateActionDirection& d) {
-    for (const auto& row : d.reaction_coefficients)
-        for (double v : row) if (v != 0.0) return true;
-    return false;
+SolvedStateObservable resolved(SolvedStateObservable o) {
+    o.property = o.resolved_property();
+    if (o.phase == SolvedStateObservable::omitted) o.phase = SolvedStateObservable::default_index(o.kind);
+    if (o.component == SolvedStateObservable::omitted) o.component = SolvedStateObservable::default_index(o.kind);
+    return o;
 }
 
-void validate_center(const CompiledSystem& c, const EquilibriumResult& result) {
-    if (c.problem.prescribed_liquid_composition) throw std::invalid_argument("solved-state actions unavailable for prescribed liquid composition");
-    if (c.ideal) throw std::invalid_argument("ideal solved-state actions unavailable");
-    if (result.has_state() && !same_result_origin(c, result))
-        throw std::invalid_argument("central result does not match the compiled system");
-}
+}  // namespace
 
-void validate(const CompiledSystem& c, const EquilibriumResult& result, const SolvedStateActionRequest& request) {
-    validate_center(c, result);
+void action_detail::validate_selectors(const CompiledSystem& c, std::vector<SolvedStateObservable>& os) {
     const auto& p = c.problem;
-    const auto order = request.directions.size();
-    if (order < 1 || order > 3) throw std::invalid_argument("solved-state action order");
-    if (request.observables.empty()) throw std::invalid_argument("no solved-state observables");
     std::vector<std::string> ids;
-    for (const auto& o : request.observables) {
+    for (auto& o : os) {
+        o = resolved(o);
         const auto& f = field(o.kind);
         if (f.domain == Domain::Phase && o.phase >= p.phases.size()) throw std::invalid_argument("solved-state observable phase ordinal");
         if (f.domain == Domain::Solid && o.phase >= p.solids.size()) throw std::invalid_argument("solved-state observable solid ordinal");
         if (f.component && o.component >= c.component_count()) throw std::invalid_argument("solved-state observable component ordinal");
-        if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(o.property) >= CALORIC_PROPERTY_COUNT)
+        if (o.kind >= Kind::PhaseCompressibilityFactor &&
+            ((!f.component && o.component != SolvedStateObservable::omitted) || o.site || o.plane_uncertainty || o.property))
+            throw std::invalid_argument("unexpected solved-state observable selector");
+        if (o.kind == Kind::PhaseProperty && static_cast<std::size_t>(*o.property) >= CALORIC_PROPERTY_COUNT)
             throw std::invalid_argument("solved-state property observable");
-        if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
-            throw std::invalid_argument("apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only");
-        if (o.kind == Kind::PhaseBulkRelativePermittivity && order != 1)
-            throw std::invalid_argument("bulk relative permittivity supports first actions only");
-        if (o.kind == Kind::AssociationSiteFraction && order != 1)
-            throw std::invalid_argument("observable supports first actions only");
         if (o.kind == Kind::AssociationSiteFraction) validate_phase_site(c.model->parameters(), p.phases[o.phase], o.site);
-        if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt) {
+        if (o.kind == Kind::PhaseLogActivity || o.kind == Kind::PhaseResidualChemicalPotentialOverRt ||
+            o.kind == Kind::PhaseLogFugacityCoefficient) {
             const auto& support = p.phases[o.phase].support;
             if (std::find(support.begin(), support.end(), o.component) == support.end())
                 throw std::invalid_argument(o.kind == Kind::PhaseLogActivity ? "log activity outside the phase support" :
+                    o.kind == Kind::PhaseLogFugacityCoefficient ? "log fugacity coefficient outside the phase support" :
                     "residual chemical potential outside the phase support");
         }
         if (o.kind == Kind::Loading && !p.loading) throw std::invalid_argument("loading action requires a declared affine coordinate");
@@ -603,104 +509,74 @@ void validate(const CompiledSystem& c, const EquilibriumResult& result, const So
         if (std::find(ids.begin(), ids.end(), id) != ids.end()) throw std::invalid_argument("duplicate solved-state observable");
         ids.push_back(id);
     }
-    for (const auto& d : request.directions) {
-        if (p.temperature.free && d.temperature_k != 0.0) throw std::invalid_argument("free temperature is a solved output, not an external control");
-        if (p.pressure.free && d.pressure_pa != 0.0) throw std::invalid_argument("free pressure is a solved output, not an external control");
-        if (!std::isfinite(d.temperature_k) || !std::isfinite(d.pressure_pa) ||
-            d.feed_amounts_mol.size() != c.component_count() || d.active_parameters.size() != c.model->active_parameters().size() ||
-            !all_numeric(d.feed_amounts_mol) || !all_numeric(d.active_parameters))
-            throw std::invalid_argument("solved-state action direction");
-        if ((!d.reaction_coefficients.empty() && d.reaction_coefficients.size() != p.reactions.size()) ||
-            (!d.solid_log_k.empty() && d.solid_log_k.size() != p.solids.size()) || !all_numeric(d.solid_log_k))
-            throw std::invalid_argument("source direction shape or nonfinite");
-        for (const auto& row : d.reaction_coefficients)
-            for (double v : row)
-                if (!std::isfinite(v) || (v != 0 && !p.standard_gibbs_j_per_mol.empty()))
-                    throw std::invalid_argument("reaction direction nonfinite or conflicts with supplied standard Gibbs values");
-        for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
-            const auto& target = equilibrium_targets[i];
-            const double extensive = d.*target.extensive_direction, molar = d.*target.molar_direction;
-            if (!std::isfinite(extensive) || !std::isfinite(molar) ||
-                (extensive != 0 && (c.molar_targets[i] || !(p.*target.extensive))) || (molar != 0 && !c.molar_targets[i]))
-                throw std::invalid_argument("target direction must be finite and use the active target's basis");
-        }
-        const bool moving = eos_motion(d) || d.temperature_k != 0 || d.pressure_pa != 0;
-        if (order == 3 && !p.solids.empty() && moving)
-            throw std::invalid_argument("solids admit T, P and parameter directions through order two");
-        if (order == 3 && !c.reference_diagnostics.empty() &&
-            (moving || source_motion(d) || moves(d.solid_log_k) || p.temperature.free || p.pressure.free))
-            throw std::invalid_argument("a referenced third-order action admits only feed directions at fixed T and P");
+}
+
+void action_detail::validate_observable_chart(const CompiledSystem& c,
+    const std::vector<SolvedStateObservable>& os, std::size_t order) {
+    for (const auto& o : os) {
+        if (o.kind == Kind::EquilibriumIsobaricHeatCapacity && (!c.admits_apparent_cp() || order != 1))
+            throw std::invalid_argument("apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only");
+        if (o.kind == Kind::PhaseBulkRelativePermittivity && order != 1)
+            throw std::invalid_argument("bulk relative permittivity supports first actions only");
+        if (o.kind == Kind::AssociationSiteFraction && order != 1)
+            throw std::invalid_argument("observable supports first actions only");
     }
-    if (c.anchored_calorics() && (std::count_if(request.directions.begin(), request.directions.end(), eos_motion) > 1 ||
-                                 std::any_of(request.directions.begin(), request.directions.end(), source_motion)))
-        throw std::invalid_argument("anchored PH/PS admits at most one EOS-parameter direction and no reaction-law direction");
-    if (result.phase_count != p.phases.size() ||
+}
+
+void action_detail::validate_direction(const CompiledSystem& c, const SolvedStateActionDirection& d, std::size_t order) {
+    const auto& p = c.problem;
+    if (p.temperature.free && d.temperature_k != 0.0) throw std::invalid_argument("free temperature is a solved output, not an external control");
+    if (p.pressure.free && d.pressure_pa != 0.0) throw std::invalid_argument("free pressure is a solved output, not an external control");
+    if (!std::isfinite(d.temperature_k) || !std::isfinite(d.pressure_pa) ||
+        d.feed_amounts_mol.size() != c.component_count() || d.active_parameters.size() != c.model->active_parameters().size() ||
+        !all_numeric(d.feed_amounts_mol) || !all_numeric(d.active_parameters))
+        throw std::invalid_argument("solved-state action direction");
+    if ((!d.reaction_coefficients.empty() && d.reaction_coefficients.size() != p.reactions.size()) ||
+        (!d.solid_log_k.empty() && d.solid_log_k.size() != p.solids.size()) || !all_numeric(d.solid_log_k))
+        throw std::invalid_argument("source direction shape or nonfinite");
+    for (const auto& row : d.reaction_coefficients)
+        for (double v : row)
+            if (!std::isfinite(v) || (v != 0 && !p.standard_gibbs_j_per_mol.empty()))
+                throw std::invalid_argument("reaction direction nonfinite or conflicts with supplied standard Gibbs values");
+    for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
+        const auto& target = equilibrium_targets[i];
+        const double extensive = d.*target.extensive_direction, molar = d.*target.molar_direction;
+        if (!std::isfinite(extensive) || !std::isfinite(molar) ||
+            (extensive != 0 && (c.molar_targets[i] || !(p.*target.extensive))) || (molar != 0 && !c.molar_targets[i]))
+            throw std::invalid_argument("target direction must be finite and use the active target's basis");
+    }
+    const bool moving = eos_motion(d) || d.temperature_k != 0 || d.pressure_pa != 0;
+    if (order == 3 && !p.solids.empty() && moving)
+        throw std::invalid_argument("solids admit T, P and parameter directions through order two");
+}
+
+namespace {
+void validate_center(const CompiledSystem& c, const EquilibriumResult& result) {
+    if (c.problem.prescribed_liquid_composition) throw std::invalid_argument("solved-state actions unavailable for prescribed liquid composition");
+    if (c.ideal) throw std::invalid_argument("ideal solved-state actions unavailable");
+    if (result.has_state() && !same_result_origin(c, result))
+        throw std::invalid_argument("central result does not match the compiled system");
+}
+
+std::vector<SolvedStateObservable> validate(const CompiledSystem& c, const EquilibriumResult& result,
+    std::vector<SolvedStateObservable> os, const std::vector<SolvedStateActionDirection>& ds, bool batch = false) {
+    validate_center(c, result);
+    const auto order = batch ? 1 : ds.size();
+    if (ds.empty() || order > 3) throw std::invalid_argument("solved-state action order");
+    if (os.empty()) throw std::invalid_argument("no solved-state observables");
+    validate_selectors(c, os);
+    validate_observable_chart(c, os, order);
+    // Failed first-action batches still validate selectors, but have no solved layout to differentiate.
+    if (batch && !result.has_state()) return os;
+    for (const auto& d : ds) validate_direction(c, d, order);
+    if (result.phase_count != c.problem.phases.size() ||
         !std::equal(result.rows.begin(), result.rows.end(), c.rows.begin(), c.rows.end(), [](const auto& a, const auto& b) {
             return a.kind == b.kind && a.phase == b.phase && a.index == b.index;
         }) || (result.has_state() && result.coordinates.size() != c.unknown_count()))
         throw std::invalid_argument("central result does not match the compiled layout");
+    return os;
 }
 
-struct Direction {
-    Series control;
-    double magnitude = 0.0;
-
-    Direction(const CompiledSystem& c, const PhasePoint& at, const SolvedStateActionDirection& d)
-        : control(c.extended_control_width()) {
-        const auto& p = c.problem;
-        const auto n = c.component_count(), source = c.control_width();
-        const auto target = c.target_control(0);
-        Series scale(control.size(), 1.0);
-        control[0] = d.temperature_k;
-        control[1] = d.pressure_pa;
-        scale[0] = std::max(at.temperature, 1.0);
-        scale[1] = std::max(at.pressure, 1.0);
-        std::copy(d.feed_amounts_mol.begin(), d.feed_amounts_mol.end(), control.begin() + 2);
-        std::copy(d.active_parameters.begin(), d.active_parameters.end(), control.begin() + 2 + n);
-        for (std::size_t i = 0; i < n; ++i) scale[2 + i] = std::max(std::abs(c.n_feed[i]), 1.0);
-        for (std::size_t i = 0; i < p.reactions.size(); ++i) {
-            if (!d.reaction_coefficients.empty())
-                std::copy(d.reaction_coefficients[i].begin(), d.reaction_coefficients[i].end(), control.begin() + source + 4 * i);
-            scale[source + 4 * i + 1] = at.temperature;
-            scale[source + 4 * i + 3] = 1.0 / at.temperature;
-        }
-        std::copy(d.solid_log_k.begin(), d.solid_log_k.end(), control.begin() + source + 4 * p.reactions.size());
-        scale[target] = c.feed_total * GAS_CONSTANT_J_PER_MOL_K * at.temperature;
-        scale[target + 1] = c.feed_total * GAS_CONSTANT_J_PER_MOL_K;
-        if (p.volume_m3) scale[target + 2] = *p.volume_m3;
-        if (p.internal_energy_j) scale.back() = scale[target];
-        for (std::size_t i = 0; i < equilibrium_targets.size(); ++i) {
-            const auto& f = equilibrium_targets[i];
-            if (p.*f.extensive) {
-                const auto column = c.target_control(i);
-                control[column] = d.*(c.molar_targets[i] ? f.molar_direction : f.extensive_direction);
-                if (c.molar_targets[i]) scale[column] /= c.feed_total;
-            }
-        }
-        for (std::size_t i = 0; i < scale.size(); ++i) magnitude = std::max(magnitude, std::abs(control[i]) / scale[i]);
-    }
-};
-
-struct Tangent {
-    Series state;
-    double residual = 0.0, rhs_norm = 0.0, solution_norm = 0.0;
-};
-
-struct Center {
-    PhasePoint at;
-    RowSeriesWorkspace geometry{at};
-    std::optional<EquilibratedFactor> factor;
-    Matrix jacobian;
-    std::optional<RowSeries> origin;
-    std::map<std::string, SolvedStateActionResult> values;
-    std::map<Series, Tangent> first;
-    SolvedStateActionDiagnostics info;
-    Status gate = Status::Available;
-    bool checked = false, plane = false;
-    std::optional<bool> thermal_boundary;
-
-    explicit Center(PhasePoint point) : at(std::move(point)) {}
-};
 
 struct Context {
     const CompiledSystem& c;
@@ -721,7 +597,8 @@ struct Context {
         : c(system), result(central), center(workspace), scope(span) {}
 
     void reference(const std::vector<SolvedStateObservable>&, const std::vector<SolvedStateActionDirection>&, std::size_t);
-    SolvedStateActionBatch evaluate(const std::vector<SolvedStateObservable>&, const std::vector<SolvedStateActionDirection>&);
+    SolvedStateActionBatch evaluate(const std::vector<SolvedStateObservable>&, const std::vector<SolvedStateActionDirection>&,
+                                    LimitAction* limit = nullptr);
     RowSeries follow(const Series& control, std::size_t order, bool pairs);
     void cp(SolvedStateActionBatch&, const std::vector<SolvedStateObservable>&, const SolvedStateActionDirection&);
     std::optional<double> adjoint(const Direction&, const Tangent*, const Direction&);
@@ -741,7 +618,7 @@ void Context::reference(const std::vector<SolvedStateObservable>& os, const std:
     std::size_t extra = 1;
     bool moving = apparent || p.temperature.free || p.pressure.free, pressure = p.pressure.free;
     for (const auto& o : os) {
-        const auto kind = o.kind == Kind::PhaseProperty && caloric_property(o.property) ? property_kind(o.property) : 0;
+        const auto kind = o.kind == Kind::PhaseProperty && caloric_property(*o.property) ? property_kind(*o.property) : 0;
         if (kind >= 3) extra = 2;
         pressure |= o.kind == Kind::PhaseGibbsMolarVolume || o.kind == Kind::SystemInternalEnergy || kind == 1 || kind == 4;
     }
@@ -759,10 +636,9 @@ void Context::reference(const std::vector<SolvedStateObservable>& os, const std:
         std::none_of(p.solids.begin(), p.solids.end(), [](const auto& s) { return !s.calorics.empty(); }))) return;
     jets.temperature_order = order == 0 ? extra : moving ? std::min<std::size_t>(4, order + apparent + extra) : 2;
     jets.pressure_order = pressure ? jets.temperature_order : 0;
-    if (std::any_of(ds.begin(), ds.end(), eos_motion)) jets.request_every_parameter(*c.model);
-    if (order > 1 && std::count_if(ds.begin(), ds.end(), eos_motion) > 1)
-        for (std::size_t a = 0; a < c.model->active_parameters().size(); ++a)
-            if (std::any_of(ds.begin(), ds.end(), [a](const auto& d) { return d.active_parameters[a] != 0.0; })) jets.pairs.push_back(a);
+    for (std::size_t a = 0; a < c.model->active_parameters().size(); ++a)
+        if (std::any_of(ds.begin(), ds.end(), [a](const auto& d) { return d.active_parameters[a] != 0.0; })) jets.parameters.push_back(a);
+    if (order > 1 && std::count_if(ds.begin(), ds.end(), eos_motion) == 2) jets.pairs = jets.parameters;
     ref = reference_calorics(c, center.at.temperature, center.at.pressure, jets);
 }
 
@@ -825,9 +701,7 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
     const auto found = center.first.find(control);
     const auto rows = [&] {
         try {
-            const auto k = state.size() - 1;
-            auto path = c.row_series(center.geometry, state, control, k, center.plane, pairs,
-                                     parameters[intensive_group(control)], true);
+            auto path = center.series(c, state, control, pairs, parameters[intensive_group(control)]);
             info.maximum_energy_order = std::max(info.maximum_energy_order, path.maximum_energy_order);
             if (path.energy != PropertyActionStatus::Available)
                 throw Unavailable(path.energy == PropertyActionStatus::Nonfinite ? Status::NonfiniteJacobian : solved_state_status(path.energy),
@@ -855,7 +729,12 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
         coefficients_[k] = {state[k], 0, norm(rhs), norm(x)};
     }
     auto path = rows();
-    if (c.has_caloric_condition() && std::any_of(path.temperature.begin() + 1, path.temperature.end(), [](double v) { return v != 0.0; })) {
+    const bool thermal_motion = std::any_of(path.temperature.begin() + 1, path.temperature.end(), [](double v) { return v != 0.0; });
+    if (thermal_motion) for (const auto& law : c.problem.reactions)
+        if (law.correlation && (center.at.temperature == law.correlation->temperature_min ||
+                                center.at.temperature == law.correlation->temperature_max))
+            throw Unavailable(Status::ThermalBoundary, "reaction law derivative crosses an interval endpoint");
+    if (c.has_caloric_condition() && thermal_motion) {
         if (!center.thermal_boundary)
             center.thermal_boundary = center.at.calorics ? center.at.calorics->thermal_boundary :
                 reference_calorics(c, center.at.temperature, center.at.pressure, {}).thermal_boundary;
@@ -914,26 +793,15 @@ SolvedStateActionBatch empty_batch(const CompiledSystem& c, const std::vector<So
         SolvedStateActionResult item;
         item.observable = o;
         item.order = order;
-        item.unit = field(o.kind).unit ? field(o.kind).unit : property_kind(o.property) < 2 ? "J/mol" : "J/(mol K)";
+        item.unit = field(o.kind).unit ? field(o.kind).unit : property_kind(*o.property) < 2 ? "J/mol" : "J/(mol K)";
         out.results.push_back(std::move(item));
     }
     return out;
 }
 
-Vector physical_scale(const CompiledSystem& c, const PhasePoint& at) {
-    Vector scale = Vector::Ones(at.point.size());
-    if (c.problem.pressure.free) scale[c.primal_size - 1] = pressure_scale(at.pressure);
-    if (c.problem.temperature.free) scale[c.primal_size - c.free_intensive_count] = std::max(at.temperature, 1.0);
-    for (const auto& solid : c.solids) if (solid.column) scale[*solid.column] = c.feed_total;
-    for (const auto& shape : at.shape) if (shape.amount) scale[*shape.amount] = c.feed_total;
-    return scale;
-}
 
-Vector row_floor(const Matrix& j, const Vector& scale, const RowUncertainty& u) {
-    return core::canonical_row_floor(j, scale, vector(u.terms), vector(u.inner));
-}
-
-SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds) {
+SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds,
+                                         LimitAction* limit) {
     const auto order = ds.size();
     auto batch = empty_batch(c, os, order);
     scope.probe("results", static_cast<double>(batch.results.size()));
@@ -982,6 +850,11 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
             item.action = order == 1 ? controls[0].control[item.observable.kind == Kind::Pressure] : 0.0;
 
     const auto refuse = [&](Status status, std::optional<std::string> message = {}) {
+        // A boundary needs the tangent even when every requested observable is driven.
+        if (limit) {
+            limit->status = status;
+            if (message) limit->cause = *message;
+        }
         for (std::size_t i = 0; i < os.size(); ++i) {
             auto& item = batch.results[i];
             if (item.status != Status::Available || driven(item.observable.kind, c.problem)) continue;
@@ -1005,6 +878,15 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
         return batch;
     };
     if (const auto gate = admission(controls, order); gate != Status::Available) return refuse(gate);
+    if (species != c.problem.reactions.end())
+        for (const auto& d : ds)
+            for (std::size_t r = 0; r < d.reaction_coefficients.size(); ++r)
+                if (c.problem.reactions[r].uses_species_thermochemistry() &&
+                    std::any_of(d.reaction_coefficients[r].begin(), d.reaction_coefficients[r].end(), [](double v) { return v != 0.0; }))
+                    return refuse(Status::ReferenceUnavailable, "species-derived law has no independent coefficients");
+    const auto eos_directions = std::count_if(ds.begin(), ds.end(), eos_motion);
+    if (!c.reference_diagnostics.empty() && eos_directions > 2)
+        return refuse(Status::ReferenceUnavailable, "third EOS-parameter derivative of the reaction reference unavailable");
     if (std::any_of(os.begin(), os.end(), [](const auto& o) { return o.kind == Kind::SpeciesStandardMinusPlane && o.plane_uncertainty; })) {
         const auto n = center.at.point.size();
         const auto u = c.row_uncertainty(center.at);
@@ -1029,7 +911,7 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
     for (const auto& d : controls) magnitude *= d.magnitude;
     const std::size_t paths = std::size_t(1) << (order - 1);
     Series actions(os.size());
-    if (magnitude != 0.0 && (use_adjoint || os.size() > 1 || os.front().kind != Kind::EquilibriumIsobaricHeatCapacity)) {
+    if (magnitude != 0.0 && (limit || use_adjoint || os.size() != 1 || os.front().kind != Kind::EquilibriumIsobaricHeatCapacity)) {
         const bool mixed_trace = order == 2 && std::any_of(c.conserved_traces.begin(), c.conserved_traces.end(),
             [&](const auto& trace) {
                 return controls[0].control[2 + trace.first] != 0.0 || controls[1].control[2 + trace.first] != 0.0;
@@ -1048,7 +930,12 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                 item.diagnostic_message = e.what();
             }
         }
-        const bool pairs = std::count_if(ds.begin(), ds.end(), eos_motion) > 1;
+        const bool system_pressure = order == 3 && ref && std::any_of(c.problem.reactions.begin(), c.problem.reactions.end(),
+            [](const auto& law) { return law.reference && !law.reference->reference_pressure_pa; });
+        const bool fifth = order == 3 && ref && std::all_of(ds.begin(), ds.end(), [&](const auto& d) {
+            return c.problem.temperature.free || d.temperature_k || eos_motion(d)
+                || (system_pressure && (c.problem.pressure.free || d.pressure_pa));
+        });
         for (std::size_t mask = 0; mask < paths; ++mask) {
             Series control(c.extended_control_width());
             double weight = 1.0;
@@ -1059,7 +946,7 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                     control[i] += sign * controls[j].control[i] / controls[j].magnitude;
             }
             try {
-                const auto path = follow(control, order, pairs);
+                const auto path = follow(control, order, eos_directions > 1);
                 Projection projection(c, center.at, path, ref ? &*ref : nullptr, order, info);
                 for (std::size_t i = 0; i < os.size(); ++i) {
                     auto& item = batch.results[i];
@@ -1072,6 +959,9 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                             throw Unavailable(Status::SupportChange, "the trace species' supporting potential contains its ideal log fraction");
                         if (system_caloric(os[i].kind) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
                             throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
+                        if (fifth && os[i].kind == Kind::PhaseProperty && caloric_property(*os[i].property)
+                            && property_kind(*os[i].property) >= 3)
+                            throw Unavailable(Status::EnergyOrderUnavailable, "frozen heat capacity needs a fifth-order Gibbs reference");
                         projection.regular_entropy = regular_entropy[i];
                         actions[i] += weight * projection.get(item).c[order];
                     } catch (const Unavailable& e) {
@@ -1187,7 +1077,8 @@ void Context::cp(SolvedStateActionBatch& batch, const std::vector<SolvedStateObs
     const auto it = std::find_if(os.begin(), os.end(), [](const auto& o) { return o.kind == Kind::EquilibriumIsobaricHeatCapacity; });
     if (it == os.end()) return;
     auto& out = batch.results[it - os.begin()];
-    if (out.status == Status::ReferenceUnavailable || out.status == Status::EnergyOrderUnavailable) return;
+    // A deferred caloric read has no thermal tangent. A refused direction may still have one.
+    if (out.status != Status::Available && !out.refusal) return;
     const bool inverse = c.problem.temperature.free, molar = inverse && c.molar_targets.front().has_value();
     const double feed = c.feed_total, basis = molar ? 1.0 : feed;
     const double delta = inverse ? basis * GAS_CONSTANT_J_PER_MOL_K * center.at.temperature : 1.0;
@@ -1202,13 +1093,20 @@ void Context::cp(SolvedStateActionBatch& batch, const std::vector<SolvedStateObs
         thermal = evaluate({{kind}}, {t}).results.front();
         thermal_tangent = last;
     }
-    auto mixed = *thermal;
     if (thermal->status == Status::Available && thermal->action) {
+        out.value = inverse ? delta / (basis * *thermal->action) : *thermal->action / (feed * delta);
+        if (!std::isfinite(*out.value)) {
+            out.status = Status::Nonfinite;
+            return;
+        }
+    }
+    if (out.status != Status::Available) return;
+    auto mixed = *thermal;
+    if (out.value) {
         const auto action = use_adjoint && center.factor && center.factor->status() == Status::Available ?
             adjoint(Direction(c, center.at, d), ordinary, Direction(c, center.at, t)) : std::nullopt;
         if (action) mixed.action = action;
         else mixed = evaluate({{kind}}, {t, d}).results.front();
-        out.value = inverse ? delta / (basis * *thermal->action) : *thermal->action / (feed * delta);
         if (mixed.action) {
             const double dfeed = std::accumulate(d.feed_amounts_mol.begin(), d.feed_amounts_mol.end(), 0.0);
             out.action = (inverse ? -delta * *mixed.action / (basis * *thermal->action * *thermal->action) :
@@ -1219,7 +1117,7 @@ void Context::cp(SolvedStateActionBatch& batch, const std::vector<SolvedStateObs
     out.property_diagnostics = mixed.property_diagnostics;
     out.diagnostic_message = mixed.diagnostic_message;
     out.refusal = mixed.refusal;
-    if ((out.value && !std::isfinite(*out.value)) || (out.action && !std::isfinite(*out.action))) {
+    if (out.action && !std::isfinite(*out.action)) {
         out.status = Status::Nonfinite;
         out.action.reset();
     }
@@ -1301,6 +1199,38 @@ std::vector<SolvedStateActionBatch> run_actions(const CompiledSystem& c, const E
 
 }  // namespace
 
+bool action_detail::intensive_phase_read(Kind k) {
+    // The absent phase contributes zero moles to both its amount and its share of the fluid.
+    return field(k).domain == Domain::Phase && k != Kind::PhaseAmount && k != Kind::PhaseFraction &&
+           k != Kind::PhaseComponentAmount && k != Kind::PhaseVolume;
+}
+
+action_detail::LimitAction action_detail::limit_action(const CompiledSystem& c, Center& center, const SolvedStateActionRequest& request) {
+    core::Scope scope("boundary_action");
+    EquilibriumResult limit;
+    limit.residuals = c.evaluate_at(center.at).values;
+    Context actions(c, limit, center, scope);
+    actions.info = empty_batch(c, {}, 1).diagnostics;
+    actions.cache_first = true;
+    actions.reference(request.observables, request.directions, 1);
+    const auto& d = request.directions.front();
+    const Direction direction(c, center.at, d);
+    LimitAction out;
+    out.status = actions.admission({direction}, 1);
+    if (out.status != Status::Available) return out;
+    out.batch = actions.evaluate(request.observables, request.directions, &out);
+    if (out.status != Status::Available) return out;
+    if (direction.magnitude == 0) out.tangent.resize(center.at.point.size());
+    else if (actions.last) out.tangent = coefficients(vector(actions.last->state) * direction.magnitude);
+    else {
+        out.status = Status::CentralPropertyUnavailable;
+        return out;
+    }
+    actions.cp(out.batch, request.observables, d);
+    out.batch.diagnostics = actions.info;
+    return out;
+}
+
 void validate_phase_site(const Parameters& parameters, const PhaseSpec& phase, std::optional<std::size_t> site) {
     if (!site) throw std::invalid_argument("association site selector is required");
     if (*site >= parameters.site_component.size()) throw std::invalid_argument("association site ordinal outside the model");
@@ -1315,7 +1245,8 @@ HelmholtzDerivatives phase_site_values(const HelmholtzModel& model, const Equili
                           std::vector<double>(start, start + count), DerivativeOrder::Value);
 }
 
-std::string solved_state_observable_id(const SolvedStateObservable& o) {
+std::string solved_state_observable_id(const SolvedStateObservable& observable) {
+    const auto o = resolved(observable);
     const auto& f = field(o.kind);
     std::string id;
     if (f.domain != Domain::System)
@@ -1327,17 +1258,17 @@ std::string solved_state_observable_id(const SolvedStateObservable& o) {
         static const char* const family[] = {"Ideal", "Residual", "Total"};
         static const char* const kind[] = {"Enthalpy", "InternalEnergy", "Entropy", "IsobaricHeatCapacity", "IsochoricHeatCapacity"};
         id += "/";
-        id += static_cast<std::size_t>(o.property) < CALORIC_PROPERTY_COUNT ?
-            std::string(family[property_family(o.property)]) + kind[property_kind(o.property)] : "unknown";
+        id += static_cast<std::size_t>(*o.property) < CALORIC_PROPERTY_COUNT ?
+            std::string(family[property_family(*o.property)]) + kind[property_kind(*o.property)] : "unknown";
     }
     return id;
 }
 
 SolvedStateActionBatch solved_state_actions(const CompiledSystem& c, const EquilibriumResult& central, const SolvedStateActionRequest& r) {
     core::Scope scope("solved_state_actions");
-    validate(c, central, r);
+    const auto os = validate(c, central, r.observables, r.directions);
     std::shared_ptr<Center> center;
-    return run_actions(c, central, r.observables, r.directions, false, scope, center).front();
+    return run_actions(c, central, os, r.directions, false, scope, center).front();
 }
 
 struct SolvedStateActionWorkspace {
@@ -1356,11 +1287,11 @@ SolvedStateActionBatch solved_state_actions_prepared(const CompiledSystem& c, co
         }) && std::all_of(r.observables.begin(), r.observables.end(), [](const auto& o) { return o.kind == Kind::PhaseComponentAmount; });
     if (!reusable) return solved_state_actions(c, central, r);
     core::Scope scope("solved_state_actions");
-    validate(c, central, r);
+    const auto os = validate(c, central, r.observables, r.directions);
     if (!workspace || workspace->model != central.model_identity || workspace->declaration != central.declaration ||
         (workspace->center && !core::bitwise_equal(workspace->center->at.point, central.coordinates)))
         workspace = std::make_shared<SolvedStateActionWorkspace>(SolvedStateActionWorkspace{central.model_identity, central.declaration, {}});
-    return run_actions(c, central, r.observables, r.directions, false, scope, workspace->center, true).front();
+    return run_actions(c, central, os, r.directions, false, scope, workspace->center, true).front();
 }
 
 struct SolvedStateCaloricCenter {
@@ -1371,15 +1302,14 @@ struct SolvedStateCaloricCenter {
 };
 
 std::vector<SolvedStateActionBatch> solved_state_first_actions(const CompiledSystem& c, const EquilibriumResult& central,
-    const std::vector<SolvedStateObservable>& os, const std::vector<SolvedStateActionDirection>& ds,
+    const std::vector<SolvedStateObservable>& observables, const std::vector<SolvedStateActionDirection>& ds,
     std::shared_ptr<const SolvedStateCaloricCenter>* cache) {
     core::Scope scope("solved_state_first_actions");
-    if (ds.empty()) throw std::invalid_argument("solved-state action order");
+    const auto os = validate(c, central, observables, ds, true);
     if (!central.has_state()) {
         if (cache) cache->reset();
         return std::vector(ds.size(), empty_batch(c, os, 1));
     }
-    for (const auto& d : ds) validate(c, central, {os, {d}});
     const bool retain = cache && central.declaration && central.model_identity == c.model->identity() && os.size() == 1 &&
         (os.front().kind == Kind::SystemEnthalpy || os.front().kind == Kind::EquilibriumIsobaricHeatCapacity);
     auto center = retain && *cache && (*cache)->model->identity() == central.model_identity &&
@@ -1402,7 +1332,7 @@ SolvedStateActionResult EquilibriumResult::system_property(const CompiledSystem&
         for (const auto activity : solid_activities(*this))
             if (activity) throw std::invalid_argument("the Mole basis counts fluid phases");
     std::shared_ptr<Center> center;
-    auto out = run_actions(c, *this, {{kind}}, {}, false, scope, center).front().results.front();
+    auto out = run_actions(c, *this, {resolved({kind})}, {}, false, scope, center).front().results.front();
     if (molar) {
         out.unit = kind == Kind::SystemEntropy ? "J/(mol K)" : out.unit + "/mol";
         if (out.value) *out.value /= fluid_amount_mol().value();
@@ -1539,35 +1469,64 @@ PhysicalProjection<Base> physical_projection(const CompiledSystem& c, const Phas
 template PhysicalProjection<double> physical_projection(const CompiledSystem&, const PhasePoint&);
 template PhysicalProjection<WiderScalar> physical_projection(const CompiledSystem&, const PhasePointValues<WiderScalar>&);
 
-EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& declared, const EquilibriumResult& result,
-    const PhasePoint* prepared, bool counted, bool plane_rows, const Series& prescribed, bool) {
+template <typename Base>
+static EquilibriumNumericalEstimates numerical_estimates(const CompiledSystem& declared, const EquilibriumResult& result,
+    const PhasePointValues<Base>* prepared, bool plane_rows, const Series& prescribed, bool replay,
+    const std::vector<Base>& internal, const DriverLimits* limits) {
+    using Vector = typename PhysicalProjection<Base>::Vector;
     if (result.has_state() && !same_result_origin(declared, result))
         throw std::invalid_argument("numerical estimate result does not match the compiled system");
-    core::CalculationWork work(counted);
     EquilibriumNumericalEstimates out;
     out.dimension = result.coordinates.size();
+    out.precision_bits = std::numeric_limits<Base>::digits;
     if (!result.has_state() || !result.declaration) {
         out.cause = "original_state_unavailable";
         return out;
     }
     try {
+        if constexpr (std::is_same_v<Base, double>) {
+            const auto* endpoint = result.prepared_endpoint.get();
+            if (!endpoint || !core::bitwise_equal(endpoint->point, result.coordinates)) endpoint = nullptr;
+            if (prepared != endpoint) prepared = nullptr;
+            const auto& stored = result.numerical_estimates;
+            if (!replay && !plane_rows && prescribed.empty() && endpoint && stored
+                && stored->precision_bits == std::numeric_limits<WiderScalar>::digits
+                && stored->dimension == out.dimension && stored->residuals.size() == out.dimension)
+                return *stored;
+        } else {
+            if (!internal.empty() && internal.size() != out.dimension) throw std::invalid_argument("internal coordinate shape");
+            if (!vector(internal).allFinite()) {
+                out.cause = "nonfinite_internal_coordinates";
+                return out;
+            }
+        }
         const auto c = classify_result(declared, result);
-        const bool reuse = prepared && prepared == result.prepared_endpoint.get()
-            && core::bitwise_equal(prepared->point, result.coordinates);
-        const auto owned = reuse ? std::nullopt : std::optional(c.prepare(result.coordinates, false));
+        const auto prepare = [&](const std::vector<Base>& point, bool state_only) {
+            if (limits && (limits->expired() || !limits->spend(limits->evaluations, limits->evaluation_cap)))
+                throw BudgetExhausted("work budget exhausted during returned-point estimate");
+            return c.prepare_values(point, state_only);
+        };
+        const auto exported = [&] {
+            if constexpr (std::is_same_v<Base, double>) return prepare(result.coordinates, false);
+            else return prepare(std::vector<Base>(result.coordinates.begin(), result.coordinates.end()), false);
+        };
+        const auto owned = prepared ? std::nullopt : std::optional(exported());
         const auto& at = owned ? *owned : *prepared;
-        if (!(at.pressure > 0.0 && std::isfinite(at.pressure))) {
+        if (!(at.pressure > 0.0 && wide_math::isfinite(at.pressure))) {
             out.cause = "nonpositive_or_nonfinite_pressure";
             return out;
         }
         const auto n = at.point.size(), m = c.component_count();
-        const auto u = c.row_uncertainty(at);
+        const auto u = [&] {
+            if constexpr (std::is_same_v<Base, double>) return c.row_uncertainty(at);
+            else return c.row_uncertainty_at(at, {});
+        }();
         if (!u.cause.empty() || c.rows.size() != n) {
             out.cause = u.cause.empty() ? "defining_jacobian_shape" : u.cause;
             return out;
         }
         const auto j = matrix(c.jacobian_at(at), n, n);
-        const auto map = plane_rows ? PhysicalProjection<double>{} : physical_projection(c, at);
+        const auto map = plane_rows ? PhysicalProjection<Base>{} : physical_projection(c, at);
         const Vector scale = plane_rows ? physical_scale(c, at) : map.scale;
         Vector floor = row_floor(j, scale, u);
         if (!prescribed.empty()) {
@@ -1591,36 +1550,63 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
         }
         if (!c.reference_diagnostics.empty() || !c.solids.empty())
             out.source_reference_method = "local source-reference error projected by the defining Jacobian";
-        out.row_terms = u.terms;
-        out.row_inner = u.inner;
-        out.row_floor = coefficients(floor);
-        out.physical_scale = coefficients(scale);
+        const auto narrow = [](const auto& values) {
+            return Series(values.data(), values.data() + values.size());
+        };
+        out.row_terms = narrow(u.terms);
+        out.row_inner = narrow(u.inner);
+        out.row_floor = narrow(floor);
+        out.physical_scale = narrow(scale);
         out.cause.clear();
         if (plane_rows) return out;
-        out.residuals = c.evaluate_at(at).values;
-        const EquilibratedFactor f(j);
+        const auto rows = c.evaluate_at(at).values;
+        out.residuals = narrow(rows);
+        const auto f = [&] {
+            if constexpr (std::is_same_v<Base, double>) return EquilibratedFactor(j);
+            // The wide returned-point solve equilibrates J diag(h), with h already included in the floor.
+            else return EquilibratedSystem<Base>(j * scale.asDiagonal());
+        }();
         if (f.factored) {
             out.rank = f.lu.rank();
-            out.threshold = f.lu.threshold();
+            out.threshold = double(f.lu.threshold());
         }
-        if (f.status() != Status::Available || !floor.allFinite() || !all_numeric(out.residuals)) {
+        if (f.status() != Status::Available || !floor.allFinite() || !vector(rows).allFinite()) {
             out.cause = !f.factored ? "nonfinite_defining_jacobian" : out.rank != n ? "defining_jacobian_rank" : "nonfinite_ordinates";
             return out;
         }
-        out.inverse_norm = matrix_norm(f.lu.inverse());
-        out.condition = matrix_norm(f.scaled) * out.inverse_norm;
-        const Vector rhs = f.row.cwiseProduct(vector(out.residuals));
-        const Vector d = f.solve_scaled(rhs);
-        out.backward_error = f.error(core::compensated_defect(f.scaled, d, rhs), d, rhs);
-        Vector radius = f.radii(map.gradient, vector(out.residuals), floor);
+        Vector radius;
+        if constexpr (std::is_same_v<Base, double>) {
+            out.inverse_norm = matrix_norm(f.lu.inverse());
+            out.condition = matrix_norm(f.scaled) * out.inverse_norm;
+            const Vector rhs = f.row.cwiseProduct(vector(rows));
+            const Vector d = f.solve_scaled(rhs);
+            out.backward_error = f.error(core::compensated_defect(f.scaled, d, rhs), d, rhs);
+            radius = f.radii(map.gradient, vector(rows), floor);
+        } else {
+            auto e = core::linear_error(j, vector(rows), map.gradient, floor, f.row, scale.cwiseProduct(f.column), &f.lu);
+            out.inverse_norm = double(e.inverse_norm);
+            out.condition = double(e.condition);
+            out.backward_error = double(e.backward);
+            if (!e.cause.empty()) {
+                out.cause = e.cause;
+                return out;
+            }
+            radius = std::move(e.radius);
+        }
+        Vector before;
+        if (!internal.empty()) before = physical_projection(c, prepare(internal, true)).values;
         const auto project = [&](std::size_t i, double published, bool positive = false) {
+            if (before.size()) radius[i] += positive ? log_difference(map.values[i], before[i])
+                                                   : wide_math::abs(map.values[i] - before[i]);
             auto value = project_numerical_estimate(published, map.values[i], radius[i], positive, map.gradient.row(i).isZero(0.0));
+            if constexpr (!std::is_same_v<Base, double>)
+                if (!value.available && out.cause.empty()) out.cause = value.cause;
             radius[i] = positive ? value.chart : value.absolute;
             return value;
         };
         out.temperature = project(0, *result.temperature);
         out.pressure = project(1, *result.pressure);
-        if (c.problem.loading) out.loading = project(radius.size() - 1, map.values[map.values.size() - 1]);
+        if (c.problem.loading) out.loading = project(radius.size() - 1, double(map.values[map.values.size() - 1]));
         bool domain = radius.allFinite();
         for (std::size_t p = 0; p < at.amount.size(); ++p) {
             const auto i = 2 + p * (3 + m);
@@ -1647,7 +1633,9 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
                 domain &= out.composition.back().absolute <= std::min(x, 1.0 - x);
             }
         }
-        out.physical_radius = physical_radius(c, at, radius);
+        if (limits) limits->check();
+        if (!out.cause.empty()) return out;
+        out.physical_radius = double(physical_radius(c, at, radius));
         if (!domain) {
             out.cause = "unresolved_domain";
             const auto unresolved = [&](auto& e) { e.resolved = false; e.cause = out.cause; };
@@ -1665,9 +1653,17 @@ EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSyst
 }
 
 EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result,
-    const std::vector<WiderScalar>&, const DriverLimits* limits) {
+    const PhasePoint* prepared, bool counted, bool plane_rows, const Series& prescribed, bool replay) {
+    core::CalculationWork work(counted);
+    return numerical_estimates<double>(c, result, prepared, plane_rows, prescribed, replay, {}, nullptr);
+}
+
+EquilibriumNumericalEstimates equilibrium_numerical_estimates(const CompiledSystem& c, const EquilibriumResult& result,
+    const std::vector<WiderScalar>& internal, const DriverLimits* limits) {
     if (limits) limits->check();
-    return equilibrium_numerical_estimates(c, result);
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    core::CalculationWork work(core::CalculationWork::active_limit() != nullptr);
+    return numerical_estimates<WiderScalar>(c, result, nullptr, false, {}, false, internal, limits);
 }
 
 EquilibriumNumericalEstimates equilibrium_numerical_estimates(const HelmholtzModel& model, const EquilibriumResult& result) {

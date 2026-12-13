@@ -46,6 +46,10 @@ inline bool density_temperature_permittivity(core::Declared<PermittivityForm> fo
     return form.is(PermittivityForm::DensityTemperature) || form.is(PermittivityForm::DensityTemperatureArithmetic)
         || density_temperature_ion_suppression(form);
 }
+inline bool condensed_only_permittivity(core::Declared<PermittivityForm> form) {
+    return (form.is(PermittivityForm::DensityTemperatureIonSuppression) || !density_temperature_permittivity(form))
+        && !form.is(PermittivityForm::DipolarPerturbation);
+}
 
 enum class ElectrolyteForm {
     DebyeHuckel = 1,
@@ -70,9 +74,16 @@ enum class IonicDispersion {
     ExcludeSameSign = 2,  // pairs with z_i z_j > 0, the diagonal included, take 0 unless both are charged molecules
 };
 
+enum class PolarFamily { None, DipoleDipole, QuadrupoleQuadrupole, DipoleQuadrupole };
+enum class DipoleChainPolicy { CapMixedAtTwo, RequireAtMostTwo };
 enum class AssociationVolumeScale { SigmaCubed, DiameterCubed };
 enum class AssociationRuleKind { ArithmeticGeometric, WolbachSandler, GeometricMeanStrength, Induced };
 inline constexpr int ASSOCIATION_GEOMETRIC_MEAN_EDGE = 3;
+inline constexpr int ASSOCIATION_ION_PAIR_EDGE = 4;
+
+inline bool association_uses_size_mixing(int edge) {
+    return edge == 1 || edge == 2;
+}
 
 struct AssociationThermalRule {
     AssociationRuleKind kind;
@@ -116,7 +127,7 @@ struct FixedParameters {
     bool ideal_gas = false;
     // Chain and segment geometry
     std::vector<int> sigma_term_component;
-    std::vector<double> sigma_term_amplitude;
+    std::vector<std::string> sigma_term_amplitude_identity;
     std::vector<double> sigma_term_exponent;
     std::vector<double> molar_mass_kg_per_mol;
 
@@ -127,7 +138,7 @@ struct FixedParameters {
     std::vector<std::string> site_ids;  // "component_id/site_id" per site, or empty; names sites in messages
     std::vector<int> site_component;
     std::vector<int> site_multiplicity;
-    std::vector<int> association_active;  // 0 inactive, 1 ordinary, 2 Wolbach--Sandler size factor, 3 geometric-mean strength
+    std::vector<int> association_active;  // 0 inactive, 1 ordinary, 2 Wolbach--Sandler size factor, 3 geometric-mean strength, 4 ion pair
     // Pathway blocks (pathway_weighted_association_helmholtz): per site 0 unweighted, 1 weight w, 2 weight 1 - w;
     // per site 1 for the symmetric_reactive_site_correction. Each empty unless declared.
     std::vector<int> site_pathway;
@@ -162,17 +173,18 @@ struct FixedParameters {
     std::vector<double> ion_solvent_suppression_coefficient;  // symmetric component-pair slots
     std::vector<double> relative_permittivity;
     std::vector<int> permittivity_term_component;
-    std::vector<double> permittivity_term_coefficient;
+    std::vector<std::string> permittivity_term_coefficient_identity;
     std::vector<int> permittivity_term_power;
     std::vector<double> permittivity_reference_temperature_k;
     std::vector<double> dipole_scaling_debye2;
     std::vector<double> polarizability_scaling_angstrom3;
     std::vector<double> correlation_integral_parameter;
 
-    // Optional residual dipole-dipole (ADR 0011) or quadrupole-quadrupole (ADR 0014) term; empty unless declared
-    std::vector<double> dipole_moment_debye;
+    // Legacy packets declare their single family through the moment arrays.
+    core::Declared<PolarFamily> polar_family;
+    DipoleChainPolicy dipole_chain_policy = DipoleChainPolicy::CapMixedAtTwo;
+    std::vector<int> k_ij_qq_declared, k_ij_mu_q_declared;  // reciprocal component-pair masks
     std::vector<double> dipole_count;
-    std::vector<double> quadrupole_moment_debye_angstrom;
     std::vector<double> quadrupole_count;
     AssociationVolumeScale association_volume_scale = AssociationVolumeScale::SigmaCubed;
 
@@ -198,6 +210,14 @@ struct FixedParameters {
         }
         // A distinct tag for diameter-cubed preserves existing optimizer identities.
         if (association_volume_scale == AssociationVolumeScale::DiameterCubed) result.push_back(-2);
+        if (polar_family.is(PolarFamily::DipoleQuadrupole)) result.push_back(-4);  // DD + QQ + FeOs DQ35
+        if (dipole_chain_policy == DipoleChainPolicy::RequireAtMostTwo) result.push_back(-5);
+        if (!k_ij_qq_declared.empty() || !k_ij_mu_q_declared.empty()) {
+            result.push_back(-6);
+            result.insert(result.end(), k_ij_qq_declared.begin(), k_ij_qq_declared.end());
+            result.push_back(-7);
+            result.insert(result.end(), k_ij_mu_q_declared.begin(), k_ij_mu_q_declared.end());
+        }
         return result;
     }
 
@@ -216,12 +236,18 @@ struct ParameterRecord final : FixedParameters {
     std::vector<Scalar> ion_suppression_coefficient;
     std::vector<Scalar> segment_count;
     std::vector<Scalar> sigma_constant;
+    std::vector<Scalar> sigma_term_amplitude;
+    std::vector<Scalar> permittivity_term_coefficient;
+    std::vector<Scalar> dipole_moment_debye;
+    std::vector<Scalar> quadrupole_moment_debye_angstrom;
     std::vector<Scalar> dispersion_energy_over_k;
     std::vector<Scalar> k_ij;
+    std::vector<Scalar> k_ij_qq, k_ij_mu_q;
     std::vector<Scalar> k_ij_reciprocal_temperature_slope;
     std::vector<Scalar> l_ij;
     std::vector<Scalar> association_energy_over_k;
     std::vector<Scalar> association_volume;
+    std::vector<Scalar> contact_distance_angstrom;  // site-pair slots, empty without ion pairs
     std::vector<Scalar> dielectric_volume_m3_per_mol;
     std::vector<Scalar> dielectric_temperature_k;
     std::vector<Scalar> temperature_law_coefficient;

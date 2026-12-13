@@ -159,23 +159,6 @@ Actions actions(const epcsaft::HelmholtzModel& model, double T) {
     return out;
 }
 
-// Central differences of `f` over the step ladder; the best normalized error must be <= 1e-6 and the second
-// rung must improve on the first as second-order differencing does, unless the first is already at that floor.
-void ladder(const std::string& id, const char* unit, double exact, const std::vector<double>& steps,
-            const std::function<double(double)>& f, const std::string& inputs) {
-    std::vector<double> differences, errors;
-    for (const double step : steps) {
-        differences.push_back((f(step) - f(-step)) / (2.0 * step));
-        errors.push_back(std::abs(differences.back() - exact) / std::max(1.0, std::abs(exact)));
-    }
-    const auto best = static_cast<std::size_t>(std::min_element(errors.begin(), errors.end()) - errors.begin());
-    const bool second_order = errors[0] <= 1.0e-6 || errors[1] <= 0.35 * errors[0];
-    CHECK(second_order);
-    normalized(id, "derivative", unit, differences[best], exact, 1.0, 1.0e-6,
-        recording_support::fields({inputs, recording_support::field("steps", steps),
-            recording_support::field("differences", differences), recording_support::field("normalized_errors", errors)}));
-}
-
 epcsaft::Parameters shifted(epcsaft::Parameters parameters, std::size_t slot, double u) {
     parameters.temperature_law_coefficient[slot] += law_scale(slot) * u;
     return parameters;
@@ -638,14 +621,17 @@ void temperature_laws() {
     asymmetric_rule_keys();
     fitted_pathway_weight_document();
     using recording_support::fields;
-    // 1. Published laws. Held 2014 Table 2 water/Na+ 2.37999 - 0.007981 T/K is recentred exactly at 298.15 K:
-    // a0 = 2.37999 - 0.007981(298.15) = 0.00045485. Derived values are equation values, not observations.
+    // 1. Linear controls and published laws. Only exported sources may omit private fixtures.
+#if !__has_include("fixtures/held-2014.inc")
+    static_assert("$Format:%H$"[0] != '$', "Missing Held qualification inputs");
+#endif
     struct Source final { const char* id; double reference; std::array<double, 5> law; double T, expected, tolerance; };
     const std::vector<Source> sources = {
-        {"held2014/water-benzene/298.15", 298.15, {0.0255, 6.07e-4, NAN_TERM, NAN_TERM, NAN_TERM}, 298.15, 0.0255, 1e-14},
-        {"held2014/water-benzene/273.15", 298.15, {0.0255, 6.07e-4, NAN_TERM, NAN_TERM, NAN_TERM}, 273.15, 0.010325, 1e-12},
-        {"held2014/water-na/273.15", 298.15, {0.00045485, -0.007981, NAN_TERM, NAN_TERM, NAN_TERM}, 273.15, 0.19997985, 1e-12},
-        {"held2014/water-na/298.15", 298.15, {0.00045485, -0.007981, NAN_TERM, NAN_TERM, NAN_TERM}, 298.15, 0.00045485, 1e-12},
+        {"linear/reference", 300.0, {0.01, -0.002, NAN_TERM, NAN_TERM, NAN_TERM}, 300.0, 0.01, 1e-14},
+        {"linear/below", 300.0, {0.01, -0.002, NAN_TERM, NAN_TERM, NAN_TERM}, 275.0, 0.06, 1e-12},
+#if __has_include("fixtures/held-2014.inc")
+#include "fixtures/held-2014.inc"
+#endif
         {"uyan2015/co2-water/304", 298.0, {-0.022, 0.00042, -0.0000017, NAN_TERM, NAN_TERM}, 304.0, -0.0195412, 1e-12},
         {"uyan2015/co2-water/348", 298.0, {-0.022, 0.00042, -0.0000017, NAN_TERM, NAN_TERM}, 348.0, -0.00525, 1e-12},
         {"uyan2015/co2-water/422", 298.0, {-0.022, 0.00042, -0.0000017, NAN_TERM, NAN_TERM}, 422.0, 0.0039408, 1e-12},

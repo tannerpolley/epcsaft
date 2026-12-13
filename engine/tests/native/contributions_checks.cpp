@@ -1077,6 +1077,10 @@ void electrolyte_born_and_dielectric_match_independent_equations() {
                recording_support::field("chi_reference_panels", 4000),
                recording_support::field("chi_simpson_bound", chi_quadrature_bound),
            })), 1.0e-10);
+    const std::vector<double> reference_x = {0.5, 0.35, 0.1, 0.05};
+    record("dh-distinct-reference", "debye_huckel", "1",
+           epcsaft::electrolyte_contribution(temperature, density, x, reference_x, p).screening,
+           expected_dh, inputs(p, density, x, recording_support::field("reference_x", reference_x)), 1.0e-10);
     const double dilute_coefficient = -std::sqrt(
         epcsaft::AVOGADRO_PER_MOL * epcsaft::ELEMENTARY_CHARGE_C
         * epcsaft::ELEMENTARY_CHARGE_C * charge_square_sum
@@ -1298,8 +1302,107 @@ struct IdealCase {
     double cp, h, s;
     const char* inputs;
 };
-// Six ideal correlations, each with independent cp, h and s at 550 K and 2e5 Pa.
+// Neumann et al. Table 8 and RMG-Py 3.2.0 ethane. Sensible increments only.
+constexpr double source_R = 8.314462618;
+constexpr double engine_R = epcsaft::GAS_CONSTANT_J_PER_MOL_K;
+const epcsaft::IdealCorrelation mdea{
+    epcsaft::IdealOscillatorSum{{source_R, 4, 31.94, 800, 29.98, 2382}, 298.15, 0, 0}, 1e5};
+const epcsaft::IdealCorrelation ethane{
+    epcsaft::IdealScaledPolynomial{{4*engine_R, 21.5*engine_R, 1068.68, .0977518, -16.3067, 26.2524, -12.6785},
+                                  400, 0, 0}, 1e5};
+
+void anchored_thermal_limits() {
+    using namespace epcsaft;
+    // At 1 K the 800 K oscillator's thermal primitives round to zero.
+    const IdealCorrelation oscillator{IdealOscillatorSum{{2, 0, 3, 800}, 1, 0, 0}, 1e5};
+    const double ln2 = std::log(2.0);
+    const auto half = evaluate_ideal_correlation(oscillator, 800/ln2, 1e5);
+    CHECK(close(half.cp, 12*ln2*ln2, 1e-10));
+    CHECK(close(half.h, 6*800, 1e-10));
+    CHECK(close(half.s, 12*ln2, 1e-10));
+    for (double t : {300., 450., 650.}) {
+        const auto value = evaluate_ideal_correlation(mdea, t, 1e5);
+        const auto first = evaluate_ideal_correlation(
+            {IdealDIPPR107{{4*source_R, 31.94*source_R, 400, 0, 0}, 298.15, 0, 0}, 1e5}, t, 1e5);
+        const auto second = evaluate_ideal_correlation(
+            {IdealDIPPR107{{0, 29.98*source_R, 1191, 0, 0}, 298.15, 0, 0}, 1e5}, t, 1e5);
+        CHECK(close(value.cp, first.cp + second.cp, 1e-10));
+        CHECK(close(value.h, first.h + second.h, 1e-10));
+        CHECK(close(value.s, first.s + second.s, 1e-10));
+    }
+    const IdealCorrelation zero_shape{IdealScaledPolynomial{{30, 90, 500, 0, 0, 0, 0}, 250, 0, 0}, 1e5};
+    CHECK(close(evaluate_ideal_correlation(zero_shape, 500., 1e5).cp, 45., 1e-10));
+    const IdealCorrelation constant{IdealScaledPolynomial{{30, 30, 500, 1, 2, 3, 4}, 250, 17, 9}, 1e5};
+    const auto fixed = evaluate_ideal_correlation(constant, 500., 1e5);
+    CHECK(fixed.cp == 30 && fixed.h == 7517 && close(fixed.s, 9 + 30*ln2, 1e-10));
+
+    // Isolate y^6 so cancellation of the sixth log tail cannot hide behind C_0.
+    const IdealCorrelation sixth{IdealScaledPolynomial{{0, 1, 1, 1, 1, 1, 1}, .0005, 0, 0}, 1e5};
+    const auto tiny = evaluate_ideal_correlation(sixth, .001, 1e5);
+    const auto cp = [](double t) { return std::pow(t/(t+1), 6); };
+    CHECK(close(tiny.h / simpson(cp, .0005, .001), 1., 1e-10));
+    CHECK(close(tiny.s / simpson([&](double t) { return cp(t)/t; }, .0005, .001), 1., 1e-10));
+}
+
+void anchored_thermal_replay() {
+    using namespace epcsaft;
+    using AD = CppAD::AD<double>;
+    using Series = Taylor<5>;
+    for (const auto* form : {&mdea, &ethane}) {
+        std::vector<AD> independent{550.};
+        CppAD::Independent(independent);
+        const auto v = evaluate_ideal_correlation(*form, independent[0], 1e5);
+        CppAD::ADFun<double> tape(independent, {v.cp, v.h, v.s});
+        if (form == &mdea) {
+            for (double t : {0.1, 1e22}) {
+                const auto limit = tape.Forward(0, std::vector<double>{t});
+                CHECK(close(limit[0], source_R*(t < 1 ? 4 : 65.92), 1e-10));
+                CHECK(std::isfinite(limit[1]) && std::isfinite(limit[2]));
+                const auto slope = tape.Forward(1, std::vector<double>{t});
+                CHECK(close(slope[1]/t, limit[0], 1e-10) && close(slope[2], limit[0], 1e-10));
+            }
+        }
+        for (double t : {450., 1068.68, 2000., 1068.679, 1068.681}) {
+            if (form == &mdea && t > 650.) continue;
+            // Independent source Cp series, T = t(1+x). Integrate the coefficients
+            // via dh/dx = t Cp and (1+x) ds/dx = Cp on both sides of y = 1/2.
+            Series T(t), cp;
+            T.c[1] = t;
+            if (form == &mdea) {
+                const auto oscillator = [&](double theta) {
+                    const auto u = Series(theta)/T, q = scalar_exp(u);
+                    return u*u*q/((q-1.)*(q-1.));
+                };
+                cp = source_R*(4. + 31.94*oscillator(800.) + 29.98*oscillator(2382.));
+            } else {
+                const auto y = T/(T+1068.68);
+                cp = engine_R*(4. + 17.5*y*y*(1. + (y-1.)*(.0977518+y*(-16.3067+y*(26.2524-12.6785*y)))));
+            }
+            const auto replay = tape.Forward(0, std::vector<double>{t});
+            const auto direct = evaluate_ideal_correlation(*form, T, 1e5);
+            CHECK(close(replay[0], cp.c[0], 1e-10));
+            CHECK(close(replay[1], direct.h.c[0], 1e-10) && close(replay[2], direct.s.c[0], 1e-10));
+            double entropy = 0;
+            for (int k = 1; k <= 5; ++k) {
+                const auto coefficient = tape.Forward(k, std::vector<double>{k == 1 ? t : 0.});
+                entropy = (cp.c[k-1] - (k-1)*entropy)/k;
+                CHECK(close(coefficient[0], cp.c[k], 1e-10));
+                CHECK(close(coefficient[1], t*cp.c[k-1]/k, 1e-10));
+                CHECK(close(coefficient[2], entropy, 1e-10));
+                CHECK(close(direct.cp.c[k], cp.c[k], 1e-10));
+                CHECK(close(direct.h.c[k], t*cp.c[k-1]/k, 1e-10));
+                CHECK(close(direct.s.c[k], entropy, 1e-10));
+            }
+        }
+    }
+}
+
+// Ideal correlations, each with independent cp, h and s at 550 K and 2e5 Pa.
 const std::vector<IdealCase> ideal_cases = {
+    {"planck-einstein", mdea, 319.7257589393277, 65226.86014667446, 148.75989998768905,
+     "R_s:8.314462618;n0:4;pairs:31.94,800,29.98,2382;Tref:298.15;href:0;sref:0;Psrc:1e5"},
+    {"wilhoit-rmg", ethane, 82.32457870228408, 11057.432361367021, 17.56448833516814,
+     "C0/R:4;Cinf/R:21.5;B:1068.68;a:.0977518,-16.3067,26.2524,-12.6785;Tref:400;href:0;sref:0;Psrc:1e5"},
     {"constant", {epcsaft::IdealPolynomial{{25.0}, 400.0, 1000.0, 2.0}, 1.0e5},
      25.0, 4750.0, 4.198196956319387, "cp:25;Tref:400;href:1000;sref:2;Psrc:1e5"},
     {"polynomial", {epcsaft::IdealPolynomial{{20.0, 0.03, -1.0e-4}, 400.0, 1000.0, 2.0}, 1.0e5},
@@ -1819,6 +1922,8 @@ int main(int argc, char** argv) {
         {{"native.contributions.c1_ideal", "C1"}, ideal_mechanical_owner_preserves_chart},
         {{"native.contributions.c1_thermal", "C1"}, ideal_thermal_forms_match_integrals},
         {{"native.contributions.c1_absolute", "C1"}, ideal_thermal_absolute_values_and_ad_derivatives},
+        {{"native.contributions.c1_anchored_limits", "C1"}, anchored_thermal_limits},
+        {{"native.contributions.c1_anchored_replay", "C1"}, anchored_thermal_replay},
         {{"native.contributions.c1_dippr", "C1"}, dippr_limits_and_pressure_shift_are_exact},
         {{"native.contributions.c1_poly_stability", "C1"}, ideal_polynomial_entropy_is_stable_across_switches},
         {{"native.contributions.c1_intervals", "C1"}, ideal_intervals_require_owned_endpoints},

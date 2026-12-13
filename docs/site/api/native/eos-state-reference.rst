@@ -277,6 +277,11 @@ its numeric integer value, not a physical quantity.
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.ThermodynamicFactor
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 .. autoapiclass:: epcsaft._core.DensePressureActions
    :members:
    :undoc-members:
@@ -359,6 +364,10 @@ its numeric integer value, not a physical quantity.
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.HenryParameterColumn
+   :members:
+   :undoc-members:
+
 .. autoapiclass:: epcsaft._core.HenryConstant
    :members:
    :undoc-members:
@@ -367,9 +376,53 @@ its numeric integer value, not a physical quantity.
 
 .. autoapifunction:: epcsaft._core.henry_constants
 
+.. autoapiclass:: epcsaft._core.SechenovEndpoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.SechenovStatus
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.SechenovSecant
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.sechenov
+
 .. autoapifunction:: epcsaft._core.solvent_reference
 
 .. autoapifunction:: epcsaft._core.solvent_activity
+
+.. autoapiclass:: epcsaft._core.OsmoticPressureStatus
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.OsmoticEndpoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.OsmoticPressure
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.osmotic_pressure
+
+.. autoapiclass:: epcsaft._core.ApparentValue
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.ApparentProperties
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.apparent_properties
+
+.. autoapiclass:: epcsaft._core.AqueousPH
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.aqueous_ph
 
 .. autoapiclass:: epcsaft._core.ElectrolyteActivity
    :members:

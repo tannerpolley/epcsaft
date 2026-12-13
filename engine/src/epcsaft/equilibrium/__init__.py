@@ -15,9 +15,11 @@ Examples
 0.0
 """
 
-from typing import Any, cast
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any, NewType, cast
 
 from .. import _core
+from .._units import si
 from .problem import (
     _call,
     _index,
@@ -26,6 +28,9 @@ from .problem import (
     asl_record,
     IdealMoleFraction,
     reaction_activities,
+    PhaseSnapshot,
+    reaction_affinity,
+    phase_transfer_driving_force,
     solid_activities,
     Continuation,
     Discover,
@@ -39,6 +44,7 @@ from .problem import (
     Phase,
     Problem,
     Reaction,
+    SolvedStateActionDirection,
     Solid,
     tp_flash,
     critical_point,
@@ -46,6 +52,7 @@ from .problem import (
     compile_problem,
     feed_composition,
     continue_equilibrium,
+    trace_characteristic,
     dew_point,
     problem_from_mapping,
     solve_equilibrium,
@@ -56,6 +63,12 @@ from .problem import (
 )
 from .reaction_basis import generate_reaction_basis
 
+# Native records also return base instances of these input types.
+if TYPE_CHECKING:
+    from .._core import BoundaryControls, ReactionLogPolynomial, ReactionReference
+else:
+    from .problem import BoundaryControls, ReactionLogPolynomial, ReactionReference
+
 EquilibriumStart = _core.EquilibriumStart
 EquilibriumWorkLimits = _core.EquilibriumWorkLimits
 EquilibriumStartsResult = _core.EquilibriumStartsResult
@@ -64,28 +77,44 @@ InventoryBound = _core.InventoryBound
 
 EquilibriumResult = _core.EquilibriumResult
 CoexistenceEnthalpyGap = _core.CoexistenceEnthalpyGap
+BoundaryActions = _core.BoundaryActions
+BoundaryBranch = _core.BoundaryBranch
+BoundaryEvent = _core.BoundaryEvent
+BoundaryIndicator = _core.BoundaryIndicator
+BoundaryKind = _core.BoundaryKind
+BoundaryLocation = _core.BoundaryLocation
+BoundaryPath = _core.BoundaryPath
+BoundaryQuantity = _core.BoundaryQuantity
+BoundarySide = _core.BoundarySide
+BoundaryStatus = _core.BoundaryStatus
 TopologyEvent = _core.TopologyEvent
 BranchEndCondition = _core.BranchEndCondition
+CharacteristicCurve = _core.CharacteristicCurve
+CharacteristicCause = _core.CharacteristicCause
+CharacteristicLevel = _core.CharacteristicLevel
+CharacteristicPoint = _core.CharacteristicPoint
+CharacteristicTrace = _core.CharacteristicTrace
 ContinuationResult = _core.ContinuationResult
+# An envelope is a continuation with one local condition per accepted point.
+EnvelopeResult = NewType("EnvelopeResult", ContinuationResult)
 ContinuationStop = _core.ContinuationStop
 SpinodalDeclaration = _core.SpinodalDeclaration
 CriticalDeclaration = _core.CriticalDeclaration
 EnvelopeCondition = _core.EnvelopeCondition
 EnvelopeCoordinate = _core.EnvelopeCoordinate
-ReactionLogPolynomial = _core.ReactionLogPolynomial
-ReactionReference = _core.ReactionReference
 ReferenceSourceBasis = _core.ReferenceSourceBasis
 SpeciesReference = _core.SpeciesReference
 NeutralReferenceStatus = _core.NeutralReferenceStatus
 SolvedStateActionBatch = _core.SolvedStateActionBatch
 SolvedStateActionDiagnostics = _core.SolvedStateActionDiagnostics
-SolvedStateActionDirection = _core.SolvedStateActionDirection
 SolvedStateActionRequest = _core.SolvedStateActionRequest
 SolvedStateActionResult = _core.SolvedStateActionResult
 SolvedStateActionStatus = _core.SolvedStateActionStatus
 SolvedStateObservable = _core.SolvedStateObservable
 SolvedStateObservableKind = _core.SolvedStateObservableKind
 EOS_STANDARD_STATE_ID = _core.EOS_STANDARD_STATE_ID
+DrivingForce = _core.DrivingForce
+DrivingForceStatus = _core.DrivingForceStatus
 IDEAL_MOLE_FRACTION_STANDARD_STATE_ID = _core.IDEAL_MOLE_FRACTION_STANDARD_STATE_ID
 IDEAL_MOLARITY_STANDARD_STATE_ID = _core.IDEAL_MOLARITY_STANDARD_STATE_ID
 solved_state_first_actions = _core.solved_state_first_actions
@@ -97,7 +126,7 @@ PreparedSuppliedTrials = _core.PreparedSuppliedTrials
 
 def prepare_supplied_trials(model: _Model, temperature: float, trials: list[_core.PhaseSpec]) -> PreparedSuppliedTrials:
     """Prepare ordered supplied points at temperature [K] for this fluid model."""
-    return _call(model, _core.prepare_supplied_trials, temperature, trials)
+    return _call(model, _core.prepare_supplied_trials, si(temperature, "K", "temperature"), trials)
 
 
 Quantity = _core.Quantity
@@ -114,40 +143,77 @@ def equilibrium_numerical_estimates(model: _Model | IdealMoleFraction, result: E
     return _call(model, _core.equilibrium_numerical_estimates, result)
 
 
-def derivative(
-    model: _Model, result: EquilibriumResult,
-    of: str | tuple[str, str | int] | tuple[str, str | int, str | int] | SolvedStateObservable,
-    wrt: str | tuple[str, str | int] | SolvedStateActionDirection, *, compiled: _core.CompiledSystem | None = None,
-) -> SolvedStateActionResult:
-    """Read one exact first action using native observable and direction names.
+type _Observable = str | tuple[str, str | int] | tuple[str, str | int, str | int] | SolvedStateObservable
 
-    Observable tuples add a phase name or ordinal and optionally a component
-    id or index. Solid observables take a solid ordinal. Direction tuples
-    select a feed component or active parameter index. A native observable
-    or direction can be passed directly. Named directions use unit increments.
-    By default, compile the declaration recorded by the solve.
-    """
-    if not result._belongs_to(native := model._model):
+
+def _action_system(
+    model: _Model, result: EquilibriumResult, compiled: _core.CompiledSystem | None,
+) -> tuple[_core.CompiledSystem, _core.EquilibriumProblem | None]:
+    if not result._belongs_to(model._model):
         raise ValueError("equilibrium result belongs to a different model")
     declaration = result.declaration
     if compiled is None:
         if declaration is None:
             raise ValueError(f"equilibrium result has no recorded declaration: {result.message}")
         compiled = compile_problem(model, declaration)
-    if not isinstance(of, SolvedStateObservable):
-        kind_name, *indices = (of,) if isinstance(of, str) else of
-        kind = getattr(_core.SolvedStateObservableKind, kind_name)
-        phase, component = indices + [0] * (2 - len(indices))
-        if isinstance(phase, str) and not kind_name.startswith("Solid"):
-            # Without a declaration, native admission refuses the state before using the phase ordinal.
-            try:
-                phase = [spec.name for spec in declaration.phases].index(phase) if declaration is not None else 0
-            except ValueError as error:
-                raise ValueError(f"unknown phase {phase!r}") from error
-        component = _index(model.component_ids, component) if isinstance(component, str) else component
-        of = SolvedStateObservable(kind, cast(int, phase), component)
-    if not isinstance(wrt, SolvedStateActionDirection):
-        feed, active = [0.0] * len(model.component_ids), [0.0] * len(native.active_parameter_values)
+    return compiled, declaration
+
+
+def _observable(model: _Model, declaration: _core.EquilibriumProblem | None,
+                compiled: _core.CompiledSystem, of: _Observable) -> SolvedStateObservable:
+    if isinstance(of, SolvedStateObservable):
+        return of
+    kind_name, *indices = (of,) if isinstance(of, str) else of
+    kind = getattr(SolvedStateObservableKind, kind_name)
+    phase, component = indices + [None] * (2 - len(indices))
+    if isinstance(phase, str):
+        solid = kind_name.startswith("Solid")
+        if solid:
+            names = [spec.name for spec in declaration.solids] if declaration is not None else []
+        else:
+            names = [spec.name for spec in declaration.phases] if declaration is not None else compiled._phase_names()
+        try:
+            phase = names.index(phase)
+        except ValueError as error:
+            raise ValueError(f"unknown {'solid' if solid else 'phase'} {phase!r}") from error
+    component = _index(model.component_ids, component) if isinstance(component, str) else component
+    return SolvedStateObservable(kind, phase, component)
+
+
+def boundary_actions(
+    model: _Model, event: BoundaryEvent, observables: Sequence[_Observable] | None = None,
+    location: BoundaryLocation | None = None, *, compiled: _core.CompiledSystem | None = None,
+) -> BoundaryActions:
+    """Evaluate the requested sides of a supplied or located zero-amount boundary.
+
+    Select observables as in derivative, using the pinned declaration on both
+    sides. An empty sequence requests crossing evidence only. Side actions are
+    per oriented unit arclength. A location request gives the change of its
+    named coordinate per perturbation unit. Inspect event.status, each side's
+    indicator and the separate location cause before using an action.
+    """
+    system, declaration = _action_system(model, event.boundary, compiled)
+    reads = [_observable(model, declaration, system, of) for of in (() if observables is None else observables)]
+    return _core.boundary_actions(system, event, reads, location)
+
+
+def derivative(
+    model: _Model, result: EquilibriumResult,
+    of: _Observable,
+    wrt: str | tuple[str, str | int] | _core.SolvedStateActionDirection, *, compiled: _core.CompiledSystem | None = None,
+) -> SolvedStateActionResult:
+    """Read one exact first action using native observable and direction names.
+
+    Observable tuples add a phase name or ordinal and optionally a component
+    id or index. Solid observables take a solid name or ordinal. Direction tuples
+    select a feed component or active parameter index. A native observable
+    or direction can be passed directly. Named directions use unit increments.
+    By default, compile the declaration recorded by the solve.
+    """
+    compiled, declaration = _action_system(model, result, compiled)
+    of = _observable(model, declaration, compiled, of)
+    if not isinstance(wrt, _core.SolvedStateActionDirection):
+        feed, active = [0.0] * len(model.component_ids), [0.0] * len(model._model.active_parameter_values)
         fields = dict(temperature_k=0.0, pressure_pa=0.0, feed_amounts_mol=feed, active_parameters=active)
         if isinstance(wrt, str):
             fields[wrt] = 1.0
@@ -168,6 +234,11 @@ __all__ = (
     "Amounts",
     "IdealMoleFraction",
     "reaction_activities",
+    "PhaseSnapshot",
+    "DrivingForce",
+    "DrivingForceStatus",
+    "reaction_affinity",
+    "phase_transfer_driving_force",
     "solid_activities",
     "IDEAL_MOLE_FRACTION_STANDARD_STATE_ID",
     "IDEAL_MOLARITY_STANDARD_STATE_ID",
@@ -180,8 +251,15 @@ __all__ = (
     "PreparedSuppliedTrials",
     "prepare_supplied_trials",
     "asl_record",
+    "CharacteristicCurve",
+    "CharacteristicCause",
+    "CharacteristicLevel",
+    "CharacteristicPoint",
+    "CharacteristicTrace",
+    "trace_characteristic",
     "Continuation",
     "ContinuationResult",
+    "EnvelopeResult",
     "ContinuationStop",
     "CriticalDeclaration",
     "SpinodalDeclaration",
@@ -219,6 +297,17 @@ __all__ = (
     "SolvedStateActionStatus",
     "SolvedStateObservable",
     "SolvedStateObservableKind",
+    "BoundaryActions",
+    "BoundaryBranch",
+    "BoundaryControls",
+    "BoundaryEvent",
+    "BoundaryIndicator",
+    "BoundaryKind",
+    "BoundaryLocation",
+    "BoundaryPath",
+    "BoundaryQuantity",
+    "BoundarySide",
+    "BoundaryStatus",
     "TopologyEvent",
     "BranchEndCondition",
     "tp_flash",
@@ -235,5 +324,6 @@ __all__ = (
     "solved_state_actions",
     "solved_state_difference",
     "solved_state_first_actions",
+    "boundary_actions",
     "derivative",
 )

@@ -4,7 +4,7 @@
 #include "core/trace.hpp"
 #include "core/linear_error.hpp"
 #include "contributions/electrolyte.hpp"
-#include "contributions/helmholtz.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
 #include <algorithm>
 #include <array>
@@ -47,6 +47,8 @@ INPUT_FIELDS(IdealInterval, lo, hi, include_lo, include_hi, correlation)
 INPUT_FIELDS(IdealCorrelation, form, pressure)
 INPUT_FIELDS(IdealPolynomial, coefficients, temperature, enthalpy, entropy)
 INPUT_FIELDS(IdealDIPPR107, coefficients, temperature, enthalpy, entropy)
+INPUT_FIELDS(IdealOscillatorSum, coefficients, temperature, enthalpy, entropy)
+INPUT_FIELDS(IdealScaledPolynomial, coefficients, temperature, enthalpy, entropy)
 INPUT_FIELDS(IdealShomate, coefficients, enthalpy)
 INPUT_FIELDS(IdealNASA7, coefficients)
 INPUT_FIELDS(IdealNASA9, coefficients)
@@ -895,6 +897,11 @@ IdealMoleFraction::IdealMoleFraction(std::vector<std::string> ids, std::vector<i
     return std::nullopt;
 }()) {}
 
+// A physical activity contraction must cancel arbitrary single-ion gauge shifts exactly.
+bool conserves_charge(const std::vector<int>& z, const std::vector<double>& nu) {
+    return exact_zero_dot(std::vector<double>(z.begin(), z.end()), nu);
+}
+
 CompiledSystem compile_problem(const IdealMoleFraction& model, const EquilibriumProblem& request) {
     if (request.prescribed_liquid_composition) throw std::invalid_argument("prescribed liquid requires a Helmholtz model");
     core::Scope scope("compile_problem");
@@ -924,7 +931,7 @@ CompiledSystem compile_problem(const IdealMoleFraction& model, const Equilibrium
     for (const auto& reaction : request.reactions) {
         if (reaction.reference || reaction.affinity_j_per_mol)
             throw std::invalid_argument("ideal mole-fraction model refuses reaction references and affinities");
-        if (!exact_zero_dot(z, reaction.stoichiometry)) throw std::invalid_argument("reaction violates z: " + reaction.name);
+        if (!conserves_charge(model.charge_number, reaction.stoichiometry)) throw std::invalid_argument("reaction violates z: " + reaction.name);
     }
     const auto targets = reaction_target_series(request.temperature.value, request.reactions, 0, nullptr,
                                                 model.standard_state_id());
@@ -1072,6 +1079,144 @@ CompiledSystem compile_stability_trial(const HelmholtzModel& model, double T, do
     return compiled;
 }
 
+namespace {
+
+// ALG-DENSITY and generic rank. This changes only the synthetic Jacobian coordinates.
+void ion_pair_rank_point(const CompiledSystem& system, std::size_t phase, double initial_eta,
+                         std::vector<double>& point) {
+    const auto& model = *system.model;
+    const auto& p = model.parameters();
+    const auto& declaration = system.problem.phases[phase];
+    const auto& support = declaration.support;
+    const auto& layout = system.shape[phase];
+    const double t = system.seed_temperature();
+    const bool zuber = p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
+    const auto epsilon = zuber ? component_relative_permittivities(t, p) : std::vector<double>{};
+    std::vector<double> generic(p.component_count());
+    for (std::size_t i = 0; i < support.size(); ++i) generic[support[i]] = std::exp(point[layout.x[i]]);
+
+    double minimum_b = std::numeric_limits<double>::infinity();
+    // Use exactly the log-coordinate amounts and volume consumed by prepare_values.
+    const auto probe = [&](std::vector<double> x) {
+        for (std::size_t i = 0; i < support.size(); ++i) {
+            auto& value = x[support[i]];
+            if (value == 0) continue;  // a limiting anchor can lack support
+            point[layout.x[i]] = std::log(value);
+            value = std::exp(point[layout.x[i]]);
+        }
+        const double total = sum(x);
+        const double packing = detail::packing_terms(p, t, x).coefficient;
+        for (auto& value : x) value /= total;
+        if (ion_suppression_denominator(x, p) < policy::RANK_PROBE_PERMITTIVITY_DENOMINATOR.value) return false;
+        if (zuber) {
+            if (std::none_of(support.begin(), support.end(), [&](auto j) { return p.permittivity_solvent[j] && x[j] > 0; }))
+                return false;
+            const auto [n, d] = weighted_permittivity_terms(epsilon, x, p);
+            if (!(n > 0 && d > 0)) return false;
+        }
+        const auto [lo, hi] = properties::density_search_domain(t, system.seed_pressure(), model.molar_density_upper_bound(t, x));
+        const auto domain = properties::ion_pair_density_domain(t, x, p, lo, hi);
+        minimum_b = std::min(minimum_b, domain.minimum_b);
+        if (domain.intervals.empty()) return false;
+        const double coefficient = packing / total;
+        double eta = initial_eta;
+        if (std::none_of(domain.intervals.begin(), domain.intervals.end(), [&](auto interval) {
+                return eta > coefficient * interval[0] && eta < coefficient * interval[1];
+            })) {
+            const auto [lower, upper] = domain.intervals.front();
+            eta = coefficient * (lower + (upper - lower) * eta / policy::CLOSE_PACKING_FRACTION.value);
+        }
+        point[layout.volume] = std::log(eta);
+        const double rho = total / (packing / std::exp(point[layout.volume]));
+        return rho >= lo && rho <= hi && !properties::ion_pair_density_domain(t, x, p, rho, rho).intervals.empty();
+    };
+    if (probe(generic)) return;
+    const auto from_anchor = [&](std::vector<double> anchor) {
+        const double weight = sum(anchor);
+        if (!(weight > 0)) return false;
+        for (auto& value : anchor) value /= weight;
+        if (!probe(anchor)) return false;
+        auto interior = anchor;
+        for (double fraction = .5; fraction > 0; fraction *= .5) {
+            for (auto j : support) {
+                interior[j] = (1 - fraction) * anchor[j] + fraction * generic[j];
+                if (!(interior[j] > 0)) return false;
+            }
+            if (probe(interior)) return true;
+        }
+        return false;
+    };
+    std::vector<double> anchor(generic.size());
+    if (declaration.composition_guess.size() == support.size()) {
+        for (std::size_t i = 0; i < support.size(); ++i) anchor[support[i]] = declaration.composition_guess[i];
+        if (from_anchor(anchor)) return;
+    }
+    for (auto j : support) anchor[j] = system.feed_composition[j];
+    if (from_anchor(anchor)) return;
+
+    if (!zuber) {
+        for (auto j : support) anchor[j] = p.charge_number[j] ? 0. : generic[j];
+        if (from_anchor(anchor)) return;
+    } else {
+        std::vector<std::size_t> solvents, ions;
+        for (auto j : support) {
+            if (p.permittivity_solvent[j]) solvents.push_back(j);
+            if (p.charge_number[j]) ions.push_back(j);
+        }
+        if (solvents.empty()) throw core::FluidDomainError("permittivity has no solvent denominator");
+        const auto best = *std::max_element(solvents.begin(), solvents.end(),
+            [&](auto i, auto j) { return epsilon[i] < epsilon[j]; });
+        anchor.assign(generic.size(), 0.);
+        anchor[best] = 1.;
+        if (from_anchor(anchor)) return;
+
+        // At fixed solvent volume shares, N-LD is affine in the ion fractions.
+        // Check each ion vertex on N >= 0, including cuts of solvent edges by N = 0.
+        const double limit = properties::maximum_ion_pair_coupling(bjerrum_length_angstrom(t, 1.), p)
+            / policy::EBELING_MAX_B.value;
+        for (auto ion : ions) {
+            const auto factor = [&](std::size_t solvent) {
+                std::vector<double> vertex(generic.size());
+                vertex[solvent] = vertex[ion] = 1.;  // independent solvent shares and ion fractions
+                return weighted_permittivity_terms(epsilon, vertex, p).second;
+            };
+            for (auto i : solvents) {
+                if (!(epsilon[i] > 0)) continue;
+                const double d = factor(i);
+                for (auto j : solvents) {
+                    double share = 0;
+                    if (j != i) {
+                        if (epsilon[j] > 0) continue;
+                        const double cut = epsilon[i] / (epsilon[i] - epsilon[j]);
+                        const double edge = factor(j);
+                        if (!((1 - cut) * d + cut * edge < 0)) continue;
+                        // Move off N=0, retaining D<0 before dilution.
+                        share = (cut + (d > 0 ? d / (d - edge) : 0.)) / 2;
+                    }
+                    anchor.assign(generic.size(), 0.);
+                    anchor[i] = (1 - share) / p.solvent_molar_volume_m3_per_mol[i];
+                    anchor[j] += share / p.solvent_molar_volume_m3_per_mol[j];
+                    anchor[ion] = 1.;
+                    const auto [n, denominator] = weighted_permittivity_terms(epsilon, anchor, p);
+                    const double ceiling = std::min(1., n / limit);
+                    if (!(denominator < ceiling)) continue;
+                    const double target = (std::max(0., denominator) + ceiling) / 2;
+                    const double fraction = (1 - target) / (1 - denominator);
+                    anchor[ion] = 0.;
+                    const double solvent = sum(anchor);
+                    for (auto k : solvents) anchor[k] *= (1 - fraction) / solvent;
+                    anchor[ion] = fraction;
+                    if (from_anchor(anchor)) return;
+                }
+            }
+        }
+    }
+    throw core::FluidDomainError("no admitted ion-pair Ebeling b probe for generic rank in phase " + declaration.name
+        + (std::isfinite(minimum_b) ? "; smallest sampled b=" + core::optional_number(minimum_b) : ""));
+}
+
+}  // namespace
+
 std::vector<double> CompiledSystem::generic_point() const {
     core::Scope scope("equilibrium_generic_point");
     if (ideal) {
@@ -1109,9 +1254,14 @@ std::vector<double> CompiledSystem::generic_point() const {
         for (const std::size_t coordinate : shape[phase].x)
             point[coordinate] = std::log(point[coordinate] / total);
         if (shape[phase].amount.has_value()) point[*shape[phase].amount] = 1.0;
-        point[shape[phase].volume] = model->parameters().ideal_gas
+        const double eta = 0.25 + 0.05 * static_cast<double>(phase);
+        if (!parameters.contact_distance_angstrom.empty()) {
+            ion_pair_rank_point(*this, phase, eta, point);
+            continue;
+        }
+        point[shape[phase].volume] = parameters.ideal_gas
             ? std::log(seed_pressure() / (GAS_CONSTANT_J_PER_MOL_K * seed_temperature()))
-            : std::log(0.25 + 0.05 * static_cast<double>(phase));
+            : std::log(eta);
     }
     for (std::size_t i = 0; i < mode_count; ++i)  // a generic mode direction, aligned with no axis
         point[mode_offset() + i] = (1.0 + 0.29 * static_cast<double>(i)) / static_cast<double>(mode_count + 1);

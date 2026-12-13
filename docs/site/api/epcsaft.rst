@@ -16,6 +16,7 @@ Re-exported names
 * ``epcsaft.ActiveParameter`` → :py:obj:`epcsaft._core.ActiveParameter`
 * ``epcsaft.DenseDensityActions`` → :py:obj:`epcsaft._core.DenseDensityActions`
 * ``epcsaft.DensePressureActions`` → :py:obj:`epcsaft._core.DensePressureActions`
+* ``epcsaft.ThermodynamicFactor`` → :py:obj:`epcsaft.eos.ThermodynamicFactor`
 * ``epcsaft.DensityActionDirection`` → :py:obj:`epcsaft._core.DensityActionDirection`
 * ``epcsaft.DensityBranch`` → :py:obj:`epcsaft._core.DensityBranch`
 * ``epcsaft.DensityDiagnostics`` → :py:obj:`epcsaft._core.DensityDiagnostics`
@@ -59,6 +60,8 @@ Re-exported names
 * ``epcsaft.Parameters`` → :py:obj:`epcsaft.parameters.Parameters`
 * ``epcsaft.Activity`` → :py:obj:`epcsaft._core.ElectrolyteActivity`
 * ``epcsaft.Reference`` → :py:obj:`epcsaft.reference.Reference`
+* ``epcsaft.OsmoticPressureStatus`` → :py:obj:`epcsaft._core.OsmoticPressureStatus`
+* ``epcsaft.SechenovStatus`` → :py:obj:`epcsaft._core.SechenovStatus`
 * ``epcsaft.SolventActivity`` → :py:obj:`epcsaft._core.SolventActivity`
 * ``epcsaft.Stop`` → :py:obj:`epcsaft._core.Stop`
 * ``epcsaft.WorkLimit`` → :py:obj:`epcsaft._core.WorkLimit`

@@ -9,8 +9,8 @@ import pytest
 
 from epcsaft import Mixture, ParameterError, Parameters, Pure, _core
 from epcsaft import regression as reg
-from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, Reaction, solve_equilibrium
-from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_T, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
+from epcsaft.equilibrium import Amounts, CriticalDeclaration, Free, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial, solve_equilibrium
+from tests.native_inputs import ETHANE, HALITE_LN_K, HALITE_PARAMETERS, HALITE_T, aqueous_electrolyte, halite_in_water, held_parameters, p3_forms, parameters as synthetic_parameters, record
 from tests.packets import parameters_json
 
 STATUS = reg.ObservationStatus
@@ -213,11 +213,11 @@ def test_halite_decades_absent_solid_columns_and_recovery(evidence: Any) -> None
     assert available(fluid, cv) == pytest.approx(state.total_isochoric_heat_capacity, rel=1e-10)
     coordinates = [
         reg.coordinate(parameters, [(family, target, 1.0)], origin=origin, scale=scale, bounds=(origin - 2 * scale, origin + 2 * scale))
-        for family, target, origin, scale in (
-            ("dispersion_energy_over_k", "sodium-cation", 230.0, 10.0),
-            ("segment_diameter", "chloride-anion", 2.756, 0.1),
-            ("k_ij", ("chloride-anion", "water"), -0.25, 0.1),
-        )
+        for (family, target, scale), (_, _, origin) in zip((
+            ("dispersion_energy_over_k", "sodium-cation", 10.0),
+            ("segment_diameter", "chloride-anion", 0.1),
+            ("k_ij", ("chloride-anion", "water"), 0.1),
+        ), HALITE_PARAMETERS, strict=True)
     ]
     rows = [amount, shifted[1], cv]
     check_columns(evidence, "halite", parameters, rows, coordinates, thermal)
@@ -246,7 +246,7 @@ def test_cell_potential_calibration(evidence: Any) -> None:
     faraday = 6.02214076e23 * 1.602176634e-19
     molality = 0.1
     truth = (6.0, 120.0, 1.2, 0.0)
-    law = reg.ReactionLogPolynomial(*truth, 300.0, 250.0, 450.0, "Harned")
+    law = ReactionLogPolynomial(*truth, 300.0, 250.0, 450.0, "Harned")
     laws = {law_name: law}
 
     def declaration(T: float, salt: float = molality) -> Problem:
@@ -302,6 +302,17 @@ def test_cell_potential_calibration(evidence: Any) -> None:
         return reg.FitControls(maximum_iterations=50, maximum_elapsed_time_seconds=60, workers=workers,
                                function_tolerance=1e-16, gradient_tolerance=1e-14, parameter_tolerance=1e-12)
 
+    # Two readings of the same cell 30 mV apart. Each anchor changes the calibration intercept.
+    readings = _core.observations_at(parameters._native, coefficients[:1], [0.0], [], [cells[0], cells[0]],
+                                     [-0.01, 0.02], calibration_laws=laws)
+    front = reg.pareto(parameters, coefficients[:1], readings, objectives=[[0], [1]], weights=[4.0, 9.0],
+                       method=reg.EpsilonConstraint(0, [0.25]), controls=controls(1), calibration_laws=laws,
+                       tolerance=1e-7, shared_iterations=100, shared_seconds=60)
+    assert front.stop == "none"
+    assert front.payoff[0] == pytest.approx([0.0, 0.00405], rel=1e-10, abs=1e-12)
+    assert front.payoff[1] == pytest.approx([0.0018, 0.0], rel=1e-10, abs=1e-12)
+    evidence.observe("cell/weighted-payoff", payoff=front.payoff)
+
     runs = []
     for workers in (1, 2):
         result, = reg.fit(parameters, coefficients[:3], observed, starts=[[0.2, -0.2, 0.2]], calibration_laws=laws,
@@ -348,6 +359,71 @@ def test_cell_potential_calibration(evidence: Any) -> None:
         assert refused.status == "invalid_setup" and "shift on a calibration law" in refused.message
     evidence.observe("cell/refusals", charged_terms=True, electron_count=True, missing_law=True,
                      nonpositive_activity=True, name_collision=True, enthalpy_shift=True, log_shift=True)
+
+
+RESPONSES = (
+    (reg.speed_of_sound, "speed_of_sound", "m/s"),
+    (reg.isothermal_compressibility, "isothermal_compressibility", "1/Pa"),
+    (reg.thermal_expansivity, "isobaric_expansivity", "1/K"),
+    (reg.joule_thomson, "joule_thomson_coefficient", "K/Pa"),
+)
+
+
+@pytest.mark.parametrize("fixture", ["propane", "water", "brine"])
+def test_pressure_response_columns_and_recovery(fixture: str, evidence: Any) -> None:
+    if fixture == "brine":
+        parameters = aqueous_electrolyte()
+        x = {"s0": 0.96, "s1": 0.02, "s2": 0.02}
+        directions = [("dispersion_energy_over_k", "s1", 230., 10.),
+                      ("segment_diameter", "s2", 2.756, 0.1),
+                      ("k_ij", ("s0", "s1"), -0.3, 0.1)]
+    else:
+        propane = fixture == "propane"
+        packet = "gross-2001-propane" if propane else "ascani-2022-case-study-2-electrolyte-lle"
+        parameters = Parameters.from_json(parameters_json(packet, 3), components=(fixture,))
+        x = {fixture: 1.}
+        directions = [("dispersion_energy_over_k", fixture, 208.11 if propane else 353.95, 10.),
+                      ("segment_diameter", fixture, 3.6184 if propane else 2.7927, 0.1)]
+    coordinates = [reg.coordinate(parameters, [(family, target, 1.)], origin=origin, scale=scale,
+                                  bounds=(origin - 2 * scale, origin + 2 * scale))
+                   for family, target, origin, scale in directions]
+    if fixture == "water":
+        coordinates.extend(reg.coordinate(parameters, [(family, parameters.site_ids, 1.)], origin=value, scale=step)
+                           for family, value, step in (("association_energy_over_k", 2425.7, 100.), ("association_volume", 0.04509, 0.005)))
+    thermal = record(*(p3_forms()["polynomial"] for _ in x))
+    model = (Mixture if fixture == "brine" else Pure)(parameters, thermochemistry=thermal)
+    rows = []
+    label = f"response/{fixture}"
+    points = [(290., 1e6, "liquid"), (330., 5e5, "vapor")] if fixture == "propane" else [(298.15, 1e5, "liquid")]
+    for T, P, phase in points:
+        state = model.state(T, P=P, x=x, phase=phase, derived_properties=True)
+        for declare, name, unit in RESPONSES:
+            expected = getattr(state, name)
+            assert expected is not None and expected != 0.
+            item = declare(parameters, T, P, x, phase=phase, observed=0., form="difference", scale=abs(expected))
+            prediction = reg.predict(model, item)
+            evidence.compare(f"{label}/{phase}/{name}", prediction.value, expected, unit=prediction.unit)
+            assert prediction.status == STATUS.Available and prediction.unit == unit
+            assert prediction.value == pytest.approx(expected, rel=1e-10, abs=0.)
+            assert prediction.residual == pytest.approx(1. if expected > 0 else -1., rel=1e-10)
+            rows.append(item)
+    check_columns(evidence, label, parameters, rows, coordinates, thermal)
+    if fixture == "propane":
+        for i, (_, name, _) in enumerate(RESPONSES):
+            recovered(evidence, f"{label}/{name}", parameters, rows[i::len(RESPONSES)], coordinates[0], thermal)
+
+
+def test_pressure_response_independent_availability(evidence: Any) -> None:
+    parameters = synthetic_parameters([ETHANE])
+    rows = [declare(parameters, 290., 1e6, {"s0": 1.}, phase="vapor", observed=0., form="difference", scale=1.)
+            for declare, _, _ in RESPONSES]
+    coordinate = reg.coordinate(parameters, [("segment_diameter", "s0", 1.)], origin=ETHANE[2], scale=0.1)
+    for thermal, cause in ((None, "missing_record"), (record(p3_forms()["polynomial"], lower=300.), "outside_interval")):
+        model = Pure(parameters, thermochemistry=thermal)
+        for item in (rows[0], rows[3]):
+            prediction = reg.predict(model, item)
+            assert prediction.status == STATUS.ThermochemistryUnavailable and cause in prediction.message
+        check_columns(evidence, f"response/{cause}", parameters, rows[1:3], [coordinate], thermal)
 
 
 @pytest.mark.parametrize("associated", [False, True])
@@ -435,3 +511,41 @@ def test_virial_admission_and_individual_refusals() -> None:
     log_c = reg.third_virial(parameters, 300., face, observed=positive, form="log_ratio")
     assert reg.predict(model, log_c).residual == 0.
     assert reg.differentiate(model, log_c).value[0] == 0.
+
+
+def test_reference_rows_by_name() -> None:
+    parameters = synthetic_parameters([(16.04, 1., 3.7039, 150.03), ETHANE], [("k_ij", (0, 1), 0.)])
+    model = Mixture(parameters, solver_options={"EQUILIBRIUM_ROW_RESIDUAL": 1e-7})
+    x = {"s1": 0.5, "s0": 0.5}
+    phases = dict.fromkeys(x, "liquid")
+    rows = [
+        declare(parameters, 140., 2e6, x, phase="liquid", pure_phases=phases, observed=0., form="difference", scale=1.)
+        for declare in (reg.excess_enthalpy, reg.excess_volume)
+    ]
+    rows.extend(declare(parameters, 140., 2e6, {"s0": 1.}, phase="liquid", solute="s1", observed=0., form="difference", scale=1.)
+                for declare in (reg.infinite_dilution_activity_coefficient, reg.henry_constant))
+    predictions = [reg.predict(model, item) for item in rows]
+    assert [p.unit for p in predictions] == ["J/mol", "m^3/mol", "1", "Pa"]
+    assert [entry["value"] for p in predictions for entry in p.solver_options
+            if entry["name"] == "EQUILIBRIUM_ROW_RESIDUAL"] == [1e-7] * len(rows)
+    assert all(p.status == STATUS.Available for p in predictions)
+    mixing, insertion = predictions[0].mixing, predictions[-1].insertion
+    assert mixing is not None and insertion is not None
+    assert [p.value for p in predictions] == [v.value for v in mixing.results] + [insertion.log_gamma_infinity, insertion.henry_constant_px]
+    coordinates = [
+        reg.coordinate(parameters, [("segment_diameter", "s0", 1.), ("segment_diameter", "s1", ETHANE[2] / 3.7039)], origin=3.7039, scale=0.1),
+        reg.reaction_coordinate("cal", "a", origin=1., scale=1.),
+    ]
+    laws = {"cal": reg.ReactionLogPolynomial(1., 0., 0., 0., 140., 130., 160., "calibration")}
+    result = reg.differentiate(parameters, coordinates, rows, optimizer=[0., 0.], calibration_laws=laws)
+    assert result.gradient[2::3] == result.optimizer_gradient[1::2] == [0.] * len(rows)
+    assert all(isfinite(v) and v != 0. for v in result.optimizer_gradient[::2])
+    rows[0].pure_branches = [_core.DensityBranch.Liquid, _core.DensityBranch.Unspecified]
+    with pytest.raises(ValueError, match="pure branch"):
+        reg.predict(model, rows[0])
+    rows[-1].branch = _core.DensityBranch.Vapor
+    with pytest.raises(ValueError, match="liquid background"):
+        reg.predict(model, rows[-1])
+    rows[-2].species = [0]
+    with pytest.raises(ValueError, match="absent solute"):
+        reg.predict(model, rows[-2])

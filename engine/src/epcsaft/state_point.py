@@ -5,14 +5,13 @@ from __future__ import annotations
 import re
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
-from decimal import Decimal
 from enum import Enum, auto
-from importlib import import_module
 from math import isfinite
 from numbers import Real
 from typing import Any
 
 from . import _core, equilibrium as eq
+from ._units import StatePointError as StatePointError, quantity, si, values
 from .eos import CaloricBasis, CaloricQuantity, DensityBranch, Mixture, State
 from .reference import Reference
 
@@ -111,7 +110,12 @@ STATE_DERIVATIVE_PHASE_REFUSALS = {
     "Solid": "a stoichiometric solid has no CAPE-OPEN phase properties",
     "multiple": "select a phase",
 }
+_SELECTED_PHASE_OUTPUTS: dict[str, str] = {
+    **{name: f"Phase{_CHART_PROPERTIES[name].name}" for name in (*_RESPONSE_PROPERTIES, "logFugacityCoefficient")},
+    "phaseFraction": "PhaseFraction",
+}
 _EQUILIBRIUM_OUTPUTS = {
+    **_SELECTED_PHASE_OUTPUTS,
     "temperature": "Temperature", "pressure": "Pressure", "fraction": "PhaseMoleFraction", "density": "PhaseMolarDensity",
 }
 _SYSTEM_TOTALS = {"enthalpy": "SystemEnthalpy", "entropy": "SystemEntropy", "internalEnergy": "SystemInternalEnergy",
@@ -177,29 +181,6 @@ _REASONS = {
     )
     for name in names.split()
 }
-
-
-class StatePointError(ValueError):
-    """A state-point specification or property read has no admitted route."""
-
-
-def _si_value(name: str, value: Any) -> Any:
-    if not hasattr(value, "m_as"):
-        if isinstance(value, bool) or not isinstance(value, (Real, Decimal)):
-            raise StatePointError(f"{name}: expected a real number")
-        return value
-    unit = _UNITS[name.removesuffix("_guess")]
-    target = unit or "dimensionless"
-    raw = getattr(value, "magnitude", None)
-    if isinstance(raw, bool) or not isinstance(raw, (Real, Decimal)):
-        raise StatePointError(f"{name}: expected a finite scalar in {target}")
-    try:
-        magnitude = float(value.m_as(unit))
-    except (TypeError, ValueError, OverflowError) as exc:
-        raise StatePointError(f"{name}: expected {target}") from exc
-    if (hasattr(value, "check") and not value.check(unit)) or not isfinite(magnitude):
-        raise StatePointError(f"{name}: expected a finite scalar in {target}")
-    return magnitude
 
 
 def _property_refusal(key: str) -> str:
@@ -354,19 +335,13 @@ class _Reads:
         base, _, derivative = name.lower().partition(".d")
         if (unit := _QUANTITY_UNITS.get(base)) is None:
             raise StatePointError(f"{name}: no state-point quantity unit")
-        try:
-            qty = import_module("pint").get_application_registry().Quantity
-        except ImportError as exc:
-            raise StatePointError("Pint is required for quantity(); install pint to use this method") from exc
         value = self.read(name, basis=basis)
         if basis is not None and basis.lower() == "mass" and _NAMES.get(base) in (*_MASS_FIELDS, *_BASIS_CALORICS, "delta_h_vap"):
             unit = unit.replace("mol", "kg")
         unit = f"({unit or '1'})/{_UNITS[derivative]}" if derivative in ("temperature", "pressure") else unit
         if base == "logfugacitycoefficient" and derivative == "moles":
             unit = "1/mol"
-        if isinstance(value, Sequence) and any(item is None for item in value):
-            return tuple(None if item is None else qty(item, unit) for item in value)
-        return None if value is None else qty(value, unit)
+        return quantity(value, unit)
 
 
 class _Phase(_Reads):
@@ -482,7 +457,7 @@ class _Phase(_Reads):
             case str() if wrt.lower() in coordinates:
                 fields[coordinates[wrt.lower()]] = 1.0
             case ("composition", composition):
-                fields["composition"] = composition
+                fields["composition"] = values(composition, "", "composition")
             case ("active_parameters", _core.ActiveParameter() as parameter):
                 fields["parameter"] = [_core.ParameterActionDirection(parameter.family, parameter.indices, 1.0)]
             case _:
@@ -581,9 +556,9 @@ class StatePoint(_Reads):
         """
         for key, value in pair.items():
             if type(value) not in (float, int) and key in _UNITS:
-                pair[key] = _si_value(key, value)
+                pair[key] = si(value, _UNITS[key], key, error=StatePointError)
         guesses = {
-            key: guess if guess is None or type(guess) in (float, int) else _si_value(f"{key}_guess", guess)
+            key: guess if guess is None or type(guess) in (float, int) else si(guess, _UNITS[key], f"{key}_guess", error=StatePointError)
             for key, guess in (("temperature", temperature_guess), ("pressure", pressure_guess))
         }
         route, target, declared = admit_state_input_pair(
@@ -737,6 +712,23 @@ class StatePoint(_Reads):
             raise StatePointError("reference: the point requires finite temperature and pressure")
         return self._model.reference(temperature, pressure, **kwargs)
 
+    def boundary_actions(
+        self, kind: eq.BoundaryKind, name: str, path: eq.BoundaryPath, observables: Sequence[_ObservableName] | None = None,
+        *, location: eq.BoundaryLocation | None = None, **event_options: Any,
+    ) -> eq.BoundaryActions:
+        """Evaluate one-sided first actions at this point's pinned equilibrium.
+
+        Use the observable names and phase labels of derivative. Pass side,
+        adjacent branches or locator data as BoundaryEvent keyword arguments.
+        The path describes external motion on the adjacent branches, which
+        can include the intensive solved for at the pinned point.
+        """
+        if self.result is None or (declaration := self.result.declaration) is None:
+            raise StatePointError("boundary_actions: a declared equilibrium result is required")
+        event = eq.BoundaryEvent(kind, name, self.result, path, **event_options)
+        reads = [self._equilibrium_observable(of, declaration) for of in (() if observables is None else observables)]
+        return eq.boundary_actions(self._model, event, reads, location, compiled=self._compiled)
+
     def derivative(
         self, of: _ObservableName, wrt: _DirectionName
     ) -> eq.SolvedStateActionResult | _PropertyAction:
@@ -746,18 +738,18 @@ class StatePoint(_Reads):
         ('composition', increments) and ('active_parameters', ActiveParameter).
         Equilibrium directions use ('feed_amounts_mol', component),
         ('active_parameters', index), or ('reaction_coefficients', reaction_index,
-        coefficient_index). Observable tuples select a phase and, for fraction,
-        a component. Molar-volume partials are returned in the native value field.
+        coefficient_index). Observable tuples select a phase and, for fraction and
+        logFugacityCoefficient, a component. Molar-volume partials are returned in the native value field.
         """
-        name, *indices = (of,) if isinstance(of, str) else of
-        key = _NAMES.get(name.lower(), name)
         result = self.result
         if result is not None and (declaration := result.declaration) is not None:
-            observable = self._equilibrium_observable(key, indices, declaration)
+            observable = self._equilibrium_observable(of, declaration)
             return eq.derivative(
                 self._model, result, observable, self._equilibrium_direction(wrt, declaration), compiled=self._compiled
             )
         self._require_state()
+        name, *indices = (of,) if isinstance(of, str) else of
+        key = _NAMES.get(name.lower(), name)
         if indices:
             raise StatePointError(f"{of}: homogeneous derivatives have no phase or component selector")
         phase = next(iter(self._phases.values()))
@@ -774,21 +766,23 @@ class StatePoint(_Reads):
         return phase._chart_action(prop, wrt, pressure_chart=pressure_chart)
 
     def _equilibrium_observable(
-        self, name: str, indices: Sequence[str | int], declaration: _core.EquilibriumProblem
+        self, of: _ObservableName, declaration: _core.EquilibriumProblem
     ) -> _ObservableName | eq.SolvedStateObservable:
+        key, *indices = (of,) if isinstance(of, str) else of
+        name = _NAMES.get(key.lower(), key)
         kind = _EQUILIBRIUM_OUTPUTS.get(name, name)
         if name in _CALORICS:
             kind = "PhaseProperty"
         elif name not in _EQUILIBRIUM_OUTPUTS and name not in _EQUILIBRIUM_NATIVE:
-            subject = "equilibrium phase-fraction" if name == "phaseFraction" else "equilibrium"
-            raise StatePointError(f"{name}: no native {subject} derivative observable")
+            raise StatePointError(f"{name}: no native equilibrium derivative observable")
         if not kind.startswith(("Phase", "Solid")):
             if indices:
                 raise StatePointError(f"{name}: a system quantity takes no phase selector")
             return kind
-        if name == "fraction" and len(indices) != 2:
+        component = name in ("fraction", "logFugacityCoefficient")
+        if component and len(indices) != 2:
             raise StatePointError(f"{name}: select a phase and a component")
-        if name != "fraction" and len(indices) > 1:
+        if not component and (len(indices) > 1 or (name in _SELECTED_PHASE_OUTPUTS and not indices)):
             raise StatePointError(f"{name}: select one phase")
         solid = kind.startswith("Solid")
         phases = {label: view._index for label, view in self._phases.items() if (view.stateOfAggregation == "Solid") == solid}
@@ -801,7 +795,7 @@ class StatePoint(_Reads):
             raise StatePointError(f"{name}: {STATE_DERIVATIVE_PHASE_REFUSALS['multiple']} from {list(phases)}")
         if kind == "PhaseProperty":
             return eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseProperty, phase, 0, _CALORICS[name])
-        return (kind, phase, indices[1]) if name == "fraction" else (kind, phase)
+        return (kind, phase, indices[1]) if component else (kind, phase)
 
     def _equilibrium_direction(
         self, wrt: _DirectionName, declaration: _core.EquilibriumProblem

@@ -388,20 +388,35 @@ struct ReferenceJets final {
     }
 };
 
+template<class Column>
+struct ReferencePartial final {
+    std::size_t temperature_order = 0, pressure_order = 0;
+    std::optional<std::size_t> parameter, second_parameter;
+    Column column;
+
+    // Taylor contribution to the (a,b) partial of g(T,P,theta), using raw source derivatives.
+    template<class Scalar>
+    Scalar term(Scalar value, std::size_t a, std::size_t b, const Scalar& dT, const Scalar& dP,
+                const std::vector<Scalar>& theta) const {
+        for (std::size_t k = 1; k <= pressure_order - b; ++k) value *= dP / double(k);
+        if (parameter) value *= theta[*parameter];
+        if (second_parameter) {
+            value *= theta[*second_parameter];
+            if (second_parameter == parameter) value *= Scalar(0.5);
+        }
+        for (std::size_t k = 1; k <= temperature_order - a; ++k) value *= dT / double(k);
+        return value;
+    }
+};
+
 // derivative[k][i] is d^k (g_i / RT) / dT^k at the prepared temperature.  The
 // pressure fields are the matching first and second derivatives at fixed T.
 struct StandardTerm final {
     std::vector<std::vector<double>> derivative;
     std::vector<double> pressure_derivative;
     std::vector<double> pressure_second_derivative;
-    std::vector<double> temperature_pressure_derivative;  // d2(g_i/RT)/dTdP; empty unless requested
-    // parameter_derivative[a][i] is d(g_i/RT)/dtheta_a at fixed T and P; empty unless requested.
-    std::vector<std::vector<double>> parameter_derivative, temperature_parameter_derivative,
-        pressure_parameter_derivative;
-    std::vector<SolidLogK> solid;  // per solid: the curvature and reference columns the actions move; empty unless requested
-    // parameter_pair_derivative[i][j][k] is d2(g_k/RT)/dtheta_a dtheta_b, a and b from pair_coordinates[i], [j].
-    std::vector<std::size_t> pair_coordinates;
-    std::vector<std::vector<std::vector<double>>> parameter_pair_derivative;
+    std::vector<ReferencePartial<std::vector<double>>> mixed; // remaining nonthermal and mixed partials through cubic
+    std::vector<SolidLogK> solid;
     std::vector<NeutralReferenceReactionDiagnostic> reference_diagnostics;
 };
 
@@ -455,6 +470,24 @@ struct PhaseSeriesValues final {
 };
 using PhaseSeries = PhaseSeriesValues<double>;
 
+// Optional center or first-coefficient error, before cancellation in each defining row.
+struct RowError {
+    double magnitude = 0, inner = 0;
+    std::size_t operations = 0;
+    static double gamma(std::size_t count) {
+        const double m = count * std::numeric_limits<double>::epsilon();
+        return m / (1 - m);
+    }
+    double arithmetic() const { return gamma(operations) * magnitude; }
+    double radius() const { return inner + arithmetic(); }
+};
+
+struct RowSeriesErrors final {
+    std::optional<std::size_t> projected_solid;
+    std::vector<RowError> rows, solid_affinity;
+    std::string reference_cause;
+};
+
 // Defining rows and physical state along y(t) = sum_k y_k t^k with controls
 // q(t) = q0 + t dq, dq = [T, P, n_feed (C), active parameters (A)]; a free T or P entry of
 // dq is unused. `energy` is the worst status of the model's residual contractions.
@@ -463,7 +496,7 @@ struct RowSeries final {
     std::vector<double> temperature, pressure, loading;
     std::vector<PhaseSeries> phase;
     std::vector<std::vector<double>> standard_minus_plane; // species, Taylor coefficient; requested projections only
-    std::array<std::vector<std::vector<double>>, 3> reaction_shift; // L, L_T, L_TT Taylor coefficients
+    std::array<std::vector<Taylor<3>>, 3> reaction_shift; // source increments in g, g_T, g_TT before completion
     std::vector<std::vector<double>> solid_amount, solid_affinity;  // [solid][k]: n_s and A_s/RT
     PropertyActionStatus energy = PropertyActionStatus::Available;
     std::size_t maximum_energy_order = 0;
@@ -628,7 +661,8 @@ struct CompiledSystem final {
 
     RowSeries row_series(RowSeriesWorkspace& workspace, const std::vector<std::vector<double>>& state,
         const std::vector<double>& control, std::size_t order, bool plane = false, bool parameter_pairs = false,
-        const std::vector<std::size_t>& parameter_union = {}, bool declared_targets = false) const;
+        const std::vector<std::size_t>& parameter_union = {}, bool declared_targets = false,
+        RowSeriesErrors* errors = nullptr) const;
 
     std::size_t loading_column() const noexcept { return primal_size - free_intensive_count - 1; }
     template<class Scalar> std::vector<Scalar> feed_at(const std::vector<Scalar>& point) const {
@@ -1059,6 +1093,33 @@ struct ReactionActivities final {
 };
 EPC_API std::vector<ReactionActivities> reaction_activities(const HelmholtzModel&, const EquilibriumResult&);
 EPC_API std::vector<ReactionActivities> reaction_activities(const IdealMoleFraction&, const EquilibriumResult&);
+
+// Independent T,P phase on the supplied model. Composition and stoichiometry use model order.
+struct PhaseSnapshot final {
+    double temperature, pressure;
+    PhaseKind kind;
+    std::vector<double> mole_fractions;
+    std::optional<std::vector<std::size_t>> support;
+    std::optional<double> amount_mol;
+    std::optional<std::string> standard_state_id;  // omitted uses the model standard
+};
+
+enum class DrivingForceStatus { Available, GaugeDependent, SpeciesUnavailable, StandardUnavailable, PhaseUnavailable, Nonfinite };
+
+struct DrivingForce final {
+    DrivingForceStatus status;
+    std::optional<double> affinity_j_per_mol, affinity_over_rt;
+    std::string cause;
+};
+
+// Conserved rows are supplied independently of the products-positive reaction.
+EPC_API DrivingForce reaction_affinity(const HelmholtzModel&, const PhaseSnapshot&, const ReactionSpec&,
+    const std::vector<std::vector<double>>& conserved_rows, const std::optional<NeutralReferenceDeclaration>& source_reference);
+EPC_API DrivingForce reaction_affinity(const IdealMoleFraction&, const PhaseSnapshot&, const ReactionSpec&,
+    const std::vector<std::vector<double>>& conserved_rows);
+EPC_API DrivingForce phase_transfer_driving_force(const HelmholtzModel&, const PhaseSnapshot& donor,
+    const PhaseSnapshot& receiver, const std::vector<double>& transfer);
+
 // Per declared solid: 1 when present, absent otherwise.
 EPC_API std::vector<std::optional<double>> solid_activities(const EquilibriumResult&);
 // Finite non-negative amounts and compositions, positive densities and normalized phases, or throws.
@@ -1298,16 +1359,34 @@ enum class SolvedStateObservableKind {
     Loading,
     PhaseBulkRelativePermittivity,
     AssociationSiteFraction,
-    SystemEntropy, SystemInternalEnergy, SystemVolume
+    SystemEntropy, SystemInternalEnergy, SystemVolume,
+    PhaseCompressibilityFactor,
+    PhaseIsothermalCompressibility,
+    PhaseIsobaricExpansivity,
+    PhaseSpeedOfSound,
+    PhaseJouleThomsonCoefficient,
+    PhaseLogFugacityCoefficient,
+    PhaseFraction  // fluid mole share, distinct from PhaseMoleFraction
 };
 
 struct SolvedStateObservable final {
     SolvedStateObservableKind kind = SolvedStateObservableKind::Temperature;
-    std::size_t phase = 0;
-    std::size_t component = 0;
-    PropertyObservable property = PropertyObservable::IdealEnthalpy;
+    // Legacy kinds default to index zero. New phase reads distinguish omission from explicit zero.
+    static constexpr std::size_t omitted = std::numeric_limits<std::size_t>::max();
+    static constexpr std::size_t default_index(SolvedStateObservableKind k) {
+        return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::PhaseFraction
+            ? omitted : 0;
+    }
+    std::size_t phase = omitted;
+    std::size_t component = omitted;
+    std::optional<PropertyObservable> property{};
     std::optional<std::size_t> site{};
     bool plane_uncertainty = false;
+
+    constexpr std::optional<PropertyObservable> resolved_property() const {
+        if (kind == SolvedStateObservableKind::PhaseProperty && !property) return PropertyObservable::IdealEnthalpy;
+        return property;
+    }
 };
 
 // Physical-unit external controls: a free T or P component must be zero.
@@ -1343,33 +1422,19 @@ struct ReferenceCalorics final {
     std::string numerical_error_cause;
     struct Column final {
         std::vector<double> values, numerical_error;
+        std::vector<double> defect, scale; // incompatible raw columns may cancel in the requested direction
         SolvedStateActionStatus status = SolvedStateActionStatus::Available;
         std::string message;
     };
-    struct Derivative final {
-        std::size_t temperature_order = 0, pressure_order = 0;
-        std::optional<std::size_t> parameter, second_parameter;
-        Column column; // raw derivatives of the record-anchored density-standard g, J/mol
-
-        // Taylor contribution to the (a,b) partial of g(T,P,theta), using raw source derivatives.
-        template<class Scalar>
-        Scalar term(Scalar value, std::size_t a, std::size_t b, const Scalar& dT, const Scalar& dP,
-                    const std::vector<Scalar>& theta) const {
-            for (std::size_t k = 1; k <= pressure_order - b; ++k) value *= dP / double(k);
-            if (parameter) value *= theta[*parameter];
-            if (second_parameter) {
-                value *= theta[*second_parameter];
-                if (second_parameter == parameter) value *= Scalar(0.5);
-            }
-            for (std::size_t k = 1; k <= temperature_order - a; ++k) value *= dT / double(k);
-            return value;
-        }
-    };
+    using Derivative = ReferencePartial<Column>; // raw anchored density-standard g, J/mol
     std::vector<Derivative> gibbs;
     struct SolidCalorics { std::array<double, 3> enthalpy{}, entropy{}; }; // value at P° and first two T derivatives
     std::vector<SolidCalorics> solid_calorics;
     std::vector<std::vector<double>> reaction_map; // anchored inverse of nu_D by reaction
     std::vector<std::vector<double>> reaction_defect; // I - nu_D nu_D^+, admits combined source motions
+    // Extra dimensional source forcing on the solved path. Check the combined RHS against the fixed anchors.
+    Taylor<3> source(const RowSeries&, std::size_t a, std::size_t b, const std::vector<Taylor<3>>& x,
+                     const Taylor<3>& dt, const Taylor<3>& dp, const std::vector<Taylor<3>>& theta) const;
     bool thermal_boundary = false;
     SolvedStateActionStatus status = SolvedStateActionStatus::Available;
     std::string message;
@@ -1390,7 +1455,8 @@ IdealMixtureValue<Scalar> anchored_ideal(const ReferenceCalorics& c, const std::
     for (const auto i : support) {
         std::array<Scalar, 3> g{Scalar(0.0), Scalar(0.0), Scalar(0.0)};  // g, g_T, g_TT
         for (const auto& e : c.gibbs) {
-            if (e.column.status != SolvedStateActionStatus::Available || e.second_parameter || (e.parameter && *e.parameter >= dtheta.size())) continue;
+            if (e.column.status != SolvedStateActionStatus::Available && e.column.defect.empty()) continue;
+            if ((e.parameter && *e.parameter >= dtheta.size()) || (e.second_parameter && *e.second_parameter >= dtheta.size())) continue;
             for (std::size_t m = 0; m < g.size() && m <= e.temperature_order; ++m)
                 g[m] += e.term(Scalar(e.column.values[i]), m, 0, dT, dP, dtheta);
         }
@@ -1430,6 +1496,62 @@ struct SolvedStateActionDiagnostics final {
 struct SolvedStateActionBatch final {
     std::vector<SolvedStateActionResult> results;
     SolvedStateActionDiagnostics diagnostics;
+};
+
+enum class BoundaryKind { PhaseAppears, PhaseDisappears, SolidOnset, SolidExhausted };
+enum class BoundarySide { Before, After, Both };
+enum class BoundaryQuantity { FluidAmountFraction, SolidAmountFraction, StationaryTPD, NegativeSaturationIndex };
+enum class BoundaryStatus {
+    Supplied, Located, Unlocated, Transverse, GrazingEvent, InconsistentEventSide,
+    SimultaneousEvents, CoalescedPhases, SingularJacobian, Unavailable
+};
+
+struct BoundaryIndicator final {
+    BoundaryQuantity quantity = BoundaryQuantity::FluidAmountFraction;
+    std::optional<double> value, slope, error;
+    double correction = 0, floor = 0, defect = 0, center = 0, arithmetic = 0;
+    SolvedStateActionStatus status = SolvedStateActionStatus::CentralSolveUnavailable;
+    double inner = 0;  // propagated error in the direct indicator, in slope units
+    std::string cause;
+    bool resolved() const { return slope && error && std::abs(*slope) > *error; }
+};
+
+struct BoundaryBranch final {
+    // Omit to project this side from the pinned boundary.
+    std::optional<EquilibriumProblem> declaration;
+    BoundaryIndicator indicator;
+    std::optional<SolvedStateActionBatch> actions;
+    // Conversion from one unit of oriented arclength to the external path coordinate.
+    std::optional<double> path_rate;
+};
+
+struct BoundaryPath final {
+    SolvedStateActionDirection direction;
+    std::optional<SolvedStateActionDirection> uncertainty;
+    std::optional<double> lever, arclength;
+};
+
+struct BoundaryControls final {
+    double temperature_k = 0, pressure_pa = 0;
+    std::vector<double> feed_amounts_mol;
+};
+
+// Shared by supplied local actions and the continuation driver's located events.
+struct BoundaryEvent final {
+    BoundaryKind kind;
+    std::string name;
+    EquilibriumResult boundary;
+    BoundaryBranch before, after;
+    BoundaryPath path;
+    BoundarySide side = BoundarySide::Both;
+    std::optional<std::pair<double, double>> bracket;
+    BoundaryStatus status = BoundaryStatus::Supplied;
+    std::string cause;
+    // Import absolute control errors, or supply the signed locating column
+    // for the numerical solid root. A fluid's released intensive is in F.
+    std::optional<BoundaryControls> locator_radii, locator;
+    // Effective center errors after the pinned solve, independent of path rates.
+    std::optional<BoundaryControls> center_radii;
 };
 
 inline const char* solved_state_status_name(SolvedStateActionStatus status) noexcept {
@@ -1475,6 +1597,7 @@ inline SolvedStateActionStatus solved_state_status(PropertyActionStatus status) 
     case PropertyActionStatus::DensityUnavailable: return SolvedStateActionStatus::DensityUnavailable;
     case PropertyActionStatus::PressureSingular: return SolvedStateActionStatus::PressureSingular;
     case PropertyActionStatus::EnergyOrderUnavailable: return SolvedStateActionStatus::EnergyOrderUnavailable;
+    case PropertyActionStatus::UnlikeEnergyRoot:
     case PropertyActionStatus::MissingMolarMass:
     case PropertyActionStatus::CentralPropertyUnavailable: return SolvedStateActionStatus::CentralPropertyUnavailable;
     case PropertyActionStatus::Nonfinite: return SolvedStateActionStatus::Nonfinite;

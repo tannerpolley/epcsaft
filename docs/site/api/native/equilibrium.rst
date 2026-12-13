@@ -87,6 +87,25 @@ Native equilibrium
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.PhaseSnapshot
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.DrivingForce
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.DrivingForceStatus
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapifunction:: epcsaft._core.phase_transfer_driving_force
+
+.. autoapifunction:: epcsaft._core.reaction_affinity
+
 .. autoapiclass:: epcsaft._core.SolidSpec
    :members:
    :undoc-members:
@@ -207,6 +226,32 @@ Native equilibrium
    :show-inheritance:
    :special-members: __init__, __int__, __enter__, __exit__
 
+.. autoapiclass:: epcsaft._core.CharacteristicCurve
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicCause
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicLevel
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicPoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicTrace
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CharacteristicRequest
+   :members:
+   :undoc-members:
+
+.. autoapifunction:: epcsaft._core.trace_characteristic
+
 .. autoapiclass:: epcsaft._core.ContinuationRequest
    :members:
    :undoc-members:
@@ -272,6 +317,63 @@ Native equilibrium
 .. autoapifunction:: epcsaft._core.solved_state_actions
 
 .. autoapifunction:: epcsaft._core.solved_state_first_actions
+
+.. autoapiclass:: epcsaft._core.BoundaryKind
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundarySide
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryQuantity
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryStatus
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryIndicator
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryBranch
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryPath
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryControls
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryEvent
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryLocation
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapiclass:: epcsaft._core.BoundaryActions
+   :members:
+   :undoc-members:
+   :special-members: __init__
+
+.. autoapifunction:: epcsaft._core.boundary_actions
 
 .. autoapifunction:: epcsaft._core.linear_solver
 

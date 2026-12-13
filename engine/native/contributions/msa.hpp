@@ -185,8 +185,10 @@ Scalar msa_gamma(const std::vector<Scalar>& inputs) {
 
 template <typename Scalar>
 // EqID: primitive_msa_helmholtz
-Scalar msa_helmholtz_density(const Scalar& gamma, const std::vector<Scalar>& inputs) {
-    return -inputs.front() * msa_moments<MsaEvaluation::Energy>(gamma, inputs).energy + gamma * gamma * gamma / Scalar(3.0 * PI);
+Scalar msa_helmholtz_density(const Scalar& gamma, const std::vector<Scalar>& inputs, Scalar* coupling = nullptr) {
+    const auto terms = msa_moments<MsaEvaluation::Energy>(gamma, inputs);
+    if (coupling) *coupling = terms.coupling;
+    return -inputs.front() * terms.energy + gamma * gamma * gamma / Scalar(3.0 * PI);
 }
 
 }  // namespace epcsaft

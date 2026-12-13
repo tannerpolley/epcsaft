@@ -13,4 +13,5 @@ Re-exported names
 -----------------
 
 * ``epcsaft.reference.Activity`` → :py:obj:`epcsaft._core.ElectrolyteActivity`
+* ``epcsaft.reference.OsmoticPressureStatus`` → :py:obj:`epcsaft._core.OsmoticPressureStatus`
 * ``epcsaft.reference.SolventActivity`` → :py:obj:`epcsaft._core.SolventActivity`

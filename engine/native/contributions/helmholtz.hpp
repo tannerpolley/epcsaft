@@ -5,6 +5,7 @@
 #include "core/physical_constants.hpp"
 #include "core/scalar.hpp"
 #include "core/convergence.hpp"
+#include "contributions/multipole.hpp"
 
 #include <array>
 #include <algorithm>
@@ -88,43 +89,6 @@ inline constexpr std::array<double, 7> B2 = {
     0.0976883116, -0.2557574982, -9.1558561530, 20.642075974,
     -38.804430052, 93.626774077, -29.666905585,
 };
-
-// EqID: dipolar_integrals
-inline constexpr double DIPOLE_CHAIN_CAP = 2.0;  // Gross and Vrabec (2006), p. 1196
-
-// Gross and Vrabec (2006) Table 1, rows n = 0..4 of the dipolar J integrals.
-inline constexpr std::array<std::array<double, 5>, 3> DIPOLE_A = {{
-    {0.3043504, -0.1358588, 1.4493329, 0.3556977, -2.0653308},
-    {0.9534641, -1.8396383, 2.0131180, -7.3724958, 8.2374135},
-    {-1.1610080, 4.5258607, 0.9751222, -12.281038, 5.9397575},
-}};
-inline constexpr std::array<std::array<double, 5>, 3> DIPOLE_B = {{
-    {0.2187939, -1.1896431, 1.1626889, 0.0, 0.0},
-    {-0.5873164, 1.2489132, -0.5085280, 0.0, 0.0},
-    {3.4869576, -14.915974, 15.372022, 0.0, 0.0},
-}};
-inline constexpr std::array<std::array<double, 5>, 3> DIPOLE_C = {{
-    {-0.0646774, 0.1975882, -0.8087562, 0.6902849, 0.0},
-    {-0.9520876, 2.9924258, -2.3802636, -0.2701261, 0.0},
-    {-0.6260979, 1.2924686, 1.6542783, -3.4396744, 0.0},
-}};
-
-// Gross (2005) Table 2, rows n = 0..4 of the quadrupolar J integrals.
-inline constexpr std::array<std::array<double, 5>, 3> QUADRUPOLE_A = {{
-    {1.2378308, 2.4355031, 1.6330905, -1.6118152, 6.9771185},
-    {1.2854109, -11.465615, 22.086893, 7.4691383, -17.197772},
-    {1.7942954, 0.7695103, 7.2647923, 94.486699, -77.148458},
-}};
-inline constexpr std::array<std::array<double, 5>, 3> QUADRUPOLE_B = {{
-    {0.4542718, -4.5016264, 3.5858868, 0.0, 0.0},
-    {-0.8137340, 10.064030, -10.876631, 0.0, 0.0},
-    {6.8682675, -5.1732238, -17.240207, 0.0, 0.0},
-}};
-inline constexpr std::array<std::array<double, 5>, 3> QUADRUPOLE_C = {{
-    {-0.5000437, 6.5318692, -16.014780, 14.425970, 0.0},
-    {2.0002094, -6.7838658, 20.383246, -10.895984, 0.0},
-    {3.1358271, 7.2475888, 3.0759478, 0.0, 0.0},
-}};
 
 template <typename Scalar>
 struct HelmholtzResult final {
@@ -269,120 +233,6 @@ Scalar hard_sphere_contact_departure(const Fixed& reduced_diameter, const Scalar
         + 3.0 * reduced_diameter * zeta_2 / (one_minus_eta * one_minus_eta)
         + 2.0 * reduced_diameter * reduced_diameter * zeta_2 * zeta_2
             / (one_minus_eta * one_minus_eta * one_minus_eta);
-}
-
-template <typename Scalar, typename Fixed>
-// EqID: dipolar_integrals
-// Coefficient a_n(m) = t0 + (m-1)/m t1 + (m-1)(m-2)/m^2 t2.
-Scalar dipolar_integral(
-    const std::array<std::array<double, 5>, 3>& table,
-    const std::array<std::array<double, 5>, 3>* energy_table,
-    const Fixed& chain, const Fixed& reduced_energy, const Scalar& eta
-) {
-    const Fixed first = (chain - 1.0) / chain;
-    const Fixed second = first * (chain - 2.0) / chain;
-    Scalar value = Scalar(0.0);
-    for (std::size_t n = table[0].size(); n-- > 0;) {
-        Fixed coefficient = table[0][n] + first * table[1][n] + second * table[2][n];
-        if (energy_table != nullptr) {
-            const auto& b = *energy_table;
-            coefficient += (b[0][n] + first * b[1][n] + second * b[2][n]) * reduced_energy;
-        }
-        value = value * eta + coefficient;
-    }
-    return value;
-}
-
-// EqID: cross_dispersion_energy
-// A fixed zero factor has no tangent. The virial chart excludes live singular
-// unlike roots before seeding. On a like pair the admitted energy is nonnegative.
-template <typename Fixed>
-Fixed geometric_energy(const Fixed& a, const Fixed& b, bool like) {
-    if constexpr (is_taylor<Fixed>) {
-        if (a == Fixed(0.0) || b == Fixed(0.0)) return like ? a : Fixed(0.0);
-    }
-    return scalar_sqrt(a * b);
-}
-
-template <typename Scalar, typename ParameterSet, typename Fixed>
-// EqID: dipolar_helmholtz
-// EqID: quadrupolar_helmholtz
-// Gross and Vrabec (2006) Eqs. 7-9 (dipole, n = 3) or Gross (2005) Eqs. 8-10 with J_3,ij = 0 (quadrupole, n = 5),
-// q_i = n_i M_i^2 / (4 pi eps0 k T m_i sigma_i^n) for the moment M. The unlike energy in J2 is sqrt(eps_i eps_j)
-// without k_ij. Only the dipole caps m_ij, m_ijk at 2 (GV2006 p. 1196); Gross (2005) Eqs. 18-19 do not.
-Scalar multipole_helmholtz(
-    const Fixed& temperature, const Scalar& number_density, const Scalar& eta,
-    const std::vector<Fixed>& x, const ParameterSet& parameters,
-    const std::vector<Fixed>& sigma, const std::vector<Fixed>& epsilon, bool quadrupole
-) {
-    const std::size_t size = x.size();
-    const Fixed scale = Fixed(DEBYE_SQUARED_J_ANGSTROM3) / Fixed(BOLTZMANN_J_PER_K);
-    const auto& moment = quadrupole ? parameters.quadrupole_moment_debye_angstrom : parameters.dipole_moment_debye;
-    const auto& count = quadrupole ? parameters.quadrupole_count : parameters.dipole_count;
-    const int power = quadrupole ? 5 : 3;
-    // value * factor^n as repeated left products, keeping the dipole's operation order.
-    const auto times = [](Fixed value, const Fixed& factor, int n) {
-        for (; n > 0; --n) value = value * factor;
-        return value;
-    };
-    const auto chain = [quadrupole](const Fixed& m) {
-        return quadrupole ? m : scalar_select_less(m, Fixed(DIPOLE_CHAIN_CAP), m, Fixed(DIPOLE_CHAIN_CAP));
-    };
-    std::vector<Fixed> q(size, Fixed(0.0));
-    std::vector<std::size_t> polar;
-    for (std::size_t i = 0; i < size; ++i) {
-        if (moment[i] == 0.0 || count[i] == 0.0) continue;
-        polar.push_back(i);
-        q[i] = Fixed(count[i]) * moment[i] * moment[i] * scale / times(temperature * parameters.segment_count[i], sigma[i], power);
-    }
-    Scalar second = Scalar(0.0);
-    Scalar third = Scalar(0.0);
-    for (const std::size_t i : polar) {
-        const Fixed volume_i = times(sigma[i], sigma[i], power - 1);
-        for (const std::size_t j : polar) {
-            const Fixed volume_j = times(sigma[j], sigma[j], power - 1);
-            const Fixed sigma_ij = 0.5 * (sigma[i] + sigma[j]);
-            const Scalar j2 = dipolar_integral<Scalar, Fixed>(
-                quadrupole ? QUADRUPOLE_A : DIPOLE_A, quadrupole ? &QUADRUPOLE_B : &DIPOLE_B,
-                chain(scalar_sqrt(parameters.segment_count[i] * parameters.segment_count[j])),
-                geometric_energy(epsilon[i], epsilon[j], i == j) / temperature, eta);
-            second += x[i] * x[j] * volume_i * volume_j / times(sigma_ij, sigma_ij, 2 * power - 4) * q[i] * q[j] * j2;
-            for (const std::size_t k : polar) {
-                const Scalar j3 = dipolar_integral<Scalar, Fixed>(
-                    quadrupole ? QUADRUPOLE_C : DIPOLE_C, nullptr,
-                    chain(scalar_exp(scalar_log(parameters.segment_count[i]
-                        * parameters.segment_count[j] * parameters.segment_count[k]) / 3.0)),
-                    Fixed(0.0), eta);
-                const Fixed triplet = sigma_ij * 0.5 * (sigma[i] + sigma[k]) * 0.5 * (sigma[j] + sigma[k]);
-                third += times(x[i] * x[j] * x[k] * volume_i * volume_j, sigma[k], power)
-                    / times(triplet, triplet, power - 3) * q[i] * q[j] * q[k] * j3;
-            }
-        }
-    }
-    if constexpr (is_taylor<Scalar>) {
-        if (number_density.c[0] == 0.0) {
-            // At vacuum cancel density before the Padé quotient, retaining its three-body coefficient.
-            const Scalar pair = (quadrupole ? -9.0 * Scalar(PI) / 16.0 : -Scalar(PI)) * second;
-            const Scalar triplet = (quadrupole ? 9.0 * Scalar(PI) * PI / 16.0 : -4.0 * Scalar(PI) * PI / 3.0) * third;
-            if (pair.c[0] == 0.0) {
-                for (const auto i : polar)
-                    if (x[i] > Fixed(0.0))
-                        throw std::runtime_error("zero polar pair coefficient: virial limit unresolved");
-                return number_density * pair;
-            }
-            return number_density * pair * pair / (pair - number_density * triplet);
-        }
-    }
-    // EqID: dipolar_second_order
-    // EqID: quadrupolar_second_order
-    const Scalar a2 = (quadrupole ? -9.0 * Scalar(PI) / 16.0 : -Scalar(PI)) * number_density * second;
-    // EqID: dipolar_third_order
-    // EqID: quadrupolar_third_order
-    const Scalar a3 = (quadrupole ? 9.0 * Scalar(PI) * PI / 16.0 : -4.0 * Scalar(PI) * PI / 3.0) * number_density * number_density * third;
-    // a_polar = A2 / (1 - A3/A2). With every moment absent A2 = A3 = 0 and the Pade factor
-    // is taken as its limit 1; both selected operands avoid 0/0 on the tape.
-    return a2 * scalar_select_less(Scalar(0.0), a2 * a2, a2, Scalar(1.0))
-        / scalar_select_less(Scalar(0.0), a2 * a2, a2 - a3, Scalar(1.0));
 }
 
 template <typename Scalar>
@@ -550,6 +400,11 @@ inline std::string law_domain_failure(const char* quantity, std::size_t slot, st
         + std::to_string(slot % size) + " at T = " + std::to_string(temperature) + " K";
 }
 
+inline bool admitted_law_value(TemperatureLaw target, double value) {
+    return std::isfinite(value) && (target != TemperatureLaw::Lij || value < 1.0)
+        && (target < TemperatureLaw::AssociationEnergyOverK || value >= 0.0);
+}
+
 // The law value owning `slot` (row-major over `size`, smaller index first). An evaluated value outside its
 // quantity's domain is refused with its target and temperature, never clamped: finite k_ij, l_ij < 1
 // (positive unlike diameter), nonnegative association energy and volume.
@@ -560,8 +415,7 @@ std::optional<Fixed> temperature_law_value(const Fixed& temperature, const Param
         if (owner != static_cast<int>(target) || static_cast<std::size_t>(owned) != slot) continue;
         const Fixed& value = laws[static_cast<std::size_t>(law)];
         if constexpr (std::is_same_v<Fixed, double>) {
-            if (!std::isfinite(value) || (target == TemperatureLaw::Lij && !(value < 1.0))
-                || (target >= TemperatureLaw::AssociationEnergyOverK && !(value >= 0.0)))
+            if (!admitted_law_value(target, value))
                 throw core::FluidDomainError(law_domain_failure(
                     target <= TemperatureLaw::Kij ? "k_ij" : target == TemperatureLaw::Lij ? "l_ij"
                     : target == TemperatureLaw::AssociationVolume ? "association_volume" : "association_energy_over_k",
@@ -649,10 +503,16 @@ Fixed dispersion_correction(const Fixed& temperature, const ParameterSet& parame
     return k_ij;
 }
 
+// EqID: same_sign_ionic_dispersion
+inline bool dispersion_excluded(const FixedParameters& p, std::size_t i, std::size_t j) {
+    return p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) && p.charge_number[i] * p.charge_number[j] > 0
+        && !(molecular_ion(p, i) && molecular_ion(p, j));
+}
+
 // Energy-weighted composition-pair moments for dispersion.
 template <typename Fixed, typename ParameterSet>
 std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::vector<Fixed>& mole_fractions,
-    const ParameterSet& parameters, const std::vector<Fixed>& sigma) {
+    const ParameterSet& parameters, const std::vector<Fixed>& sigma, bool checked_roots = false) {
     const std::size_t size = parameters.segment_count.size();
     Fixed first_moment = Fixed(0.0);
     Fixed second_moment = Fixed(0.0);
@@ -666,17 +526,11 @@ std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::ve
                 * (Fixed(1.0) - pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j));
             const Fixed k_ij = dispersion_correction(temperature, parameters, laws, weights, i, j);
             // EqID: cross_dispersion_energy
-            // EqID: same_sign_ionic_dispersion
-            const int charge_i = parameters.charge_number[i];
-            const int charge_j = parameters.charge_number[j];
-            const bool same_sign_excluded =
-                parameters.ionic_dispersion.is(IonicDispersion::ExcludeSameSign)
-                && charge_i * charge_j > 0 && !(molecular_ion(parameters, i) && molecular_ion(parameters, j));
             const Fixed epsilon_i = Fixed(parameters.dispersion_energy_over_k[i]);
             const Fixed epsilon_j = Fixed(parameters.dispersion_energy_over_k[j]);
-            const Fixed epsilon_ij = same_sign_excluded
+            const Fixed epsilon_ij = dispersion_excluded(parameters, i, j)
                 ? Fixed(0.0)
-                : geometric_energy(epsilon_i, epsilon_j, i == j) * (Fixed(1.0) - k_ij);
+                : geometric_energy(epsilon_i, epsilon_j, i == j, checked_roots) * (Fixed(1.0) - k_ij);
             const Fixed weight = mole_fractions[i] * mole_fractions[j] *
                 parameters.segment_count[i] * parameters.segment_count[j] *
                 sigma_ij * sigma_ij * sigma_ij;
@@ -744,7 +598,8 @@ HelmholtzResult<Scalar> residual_helmholtz(
     const std::vector<Fixed>& diameter,
     const std::vector<Scalar>& site_fraction,
     const std::pair<std::vector<Scalar>, std::vector<Scalar>>& products,
-    const IsothermMoments<Fixed>* prepared = nullptr
+    const IsothermMoments<Fixed>* prepared = nullptr, bool checked_roots = false,
+    PolarChecks<Scalar>* polar_checks = nullptr
 ) {
     if (parameters.ideal_gas) return {Scalar(0), Scalar(0), Scalar(0), Scalar(0), Scalar(0)};
     const std::size_t size = parameters.segment_count.size();
@@ -789,22 +644,15 @@ HelmholtzResult<Scalar> residual_helmholtz(
              ((one_minus_eta * (Scalar(2.0) - eta)) *
               (one_minus_eta * (Scalar(2.0) - eta))));
 
-    const auto moments = prepared ? prepared->pair : composition_moments(temperature, mole_fractions, parameters, sigma);
+    const auto moments = prepared ? prepared->pair : composition_moments(temperature, mole_fractions, parameters, sigma, checked_roots);
     const auto& [first_moment, second_moment] = moments;
     // EqID: dispersion_helmholtz
     const Scalar dispersion =
         -2.0 * Scalar(PI) * number_density * integral_1 * first_moment -
         PI * number_density * mean_segment_count * c1 * integral_2 * second_moment;
 
-    // Optional: an undeclared polar family leaves the dipole and quadrupole arrays empty.
-    Scalar dipolar = Scalar(0.0);
-    const bool quadrupole = !parameters.quadrupole_moment_debye_angstrom.empty();
-    if (quadrupole || !parameters.dipole_moment_debye.empty()) {
-        const std::vector<Fixed> epsilon(
-            parameters.dispersion_energy_over_k.begin(), parameters.dispersion_energy_over_k.end());
-        dipolar = multipole_helmholtz(
-            temperature, number_density, eta, mole_fractions, parameters, sigma, epsilon, quadrupole);
-    }
+    const Scalar dipolar = multipole_helmholtz(
+        temperature, number_density, eta, mole_fractions, parameters, sigma, checked_roots, polar_checks).total();
 
     // EqID: association_helmholtz
     // EqID: pathway_weighted_association_helmholtz

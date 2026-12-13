@@ -195,9 +195,11 @@ else
     'native/equilibrium/one_component_two_density.cpp',
     'native/equilibrium/phase_stability.cpp',
     'native/equilibrium/phase_boundary.cpp',
+    'native/equilibrium/characteristic.cpp',
     'native/equilibrium/continuation.cpp',
     'native/equilibrium/superancillary.cpp',
     'native/equilibrium/implicit_sensitivity.cpp',
+    'native/equilibrium/boundary_event.cpp',
     'native/equilibrium/singular_value_decompositions.cpp',
   )
   regression_sources = files(
@@ -369,9 +371,11 @@ properties_checks = executable(
         'tests/native/properties_p2_checks.cpp',
         'tests/native/properties_p3_f9_checks.cpp',
         'tests/native/properties_msa_checks.cpp',
+        'tests/native/properties_ion_pair_checks.cpp',
         'tests/native/properties_p4_checks.cpp',
         'tests/native/properties_log_fugacity_checks.cpp',
         'tests/native/properties_virial_checks.cpp',
+        'tests/native/properties_multipole_checks.cpp',
         'tests/native/properties_temperature_law_checks.cpp',
         'tests/native/properties_pathway_weight_checks.cpp',
         'tests/native/properties_ion_mixing_checks.cpp',
@@ -412,6 +416,7 @@ equilibrium_checks = executable(
         'tests/native/equilibrium_caloric_specification_checks.cpp',
         'tests/native/equilibrium_critical_envelope_checks.cpp',
         'tests/native/equilibrium_superancillary_checks.cpp',
+        'tests/native/equilibrium_characteristic_checks.cpp',
         'tests/native/equilibrium_reactive_caloric_checks.cpp'),
   dependencies: private_check_deps + [ipopt_headers_dep],
   kwargs: private_check_kwargs,
@@ -511,6 +516,14 @@ boundary_checks = executable(
 )
 test('boundary', boundary_checks, timeout: 600)
 
+boundary_event_checks = executable(
+  'boundary_event_checks',
+  'tests/native/boundary_event_checks.cpp',
+  dependencies: private_check_deps,
+  kwargs: private_check_kwargs,
+)
+test('equilibrium/Automatic_fast/boundary-event', boundary_event_checks)
+
 regression_checks = executable(
   'regression_checks',
   files('tests/native/regression_checks.cpp',
@@ -552,11 +565,23 @@ regression_association_site_checks = executable(
 )
 test('regression/Explicit/association-site-fraction', regression_association_site_checks, timeout: 600)
 
+# Inject deterministic deadlines during real observations and sample generation.
+regression_clock_args = linux ? ['-Wl,--wrap=_ZNSt6chrono3_V212steady_clock3nowEv'] : []
+regression_pareto_checks = executable(
+  'regression_pareto_checks',
+  'tests/native/regression_pareto_checks.cpp',
+  dependencies: private_check_deps,
+  link_args: regression_clock_args,
+  kwargs: private_check_kwargs,
+)
+test('regression/Automatic_fast/pareto', regression_pareto_checks)
+
 regression_profile_checks = executable(
   'regression_profile_checks',
   'tests/native/regression_profile_checks.cpp',
-  dependencies: [eigen_dep, cppad_headers_dep] + quadmath_dep,
-  kwargs: check_kwargs,
+  dependencies: private_check_deps,
+  link_args: regression_clock_args,
+  kwargs: private_check_kwargs,
 )
 test('regression/Automatic_fast/profile', regression_profile_checks)
 
@@ -580,6 +605,7 @@ regression_global_checks = executable(
   'regression_global_checks',
   'tests/native/regression_global_checks.cpp',
   dependencies: private_check_deps,
+  link_args: regression_clock_args,
   kwargs: private_check_kwargs,
 )
 test('regression/Automatic_fast/global-fit', regression_global_checks)

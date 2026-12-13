@@ -10,13 +10,13 @@ from typing import Any
 
 import pytest
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, Parameters
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, DomainWarning, Mixture, Parameters, equilibrium as eq
 from epcsaft import regression as reg
 from epcsaft.equilibrium import (
     EquilibriumResult, Free, Pinned, ReactionLogPolynomial, ReactionReference,
     ReferenceSourceBasis, SolvedStateActionDirection, SolvedStateActionRequest, SolvedStateObservable,
-    SolvedStateObservableKind as Kind, compile_problem, solid_activities, solve_equilibrium, solved_state_actions,
-    solved_state_first_actions,
+    SolvedStateActionStatus as Status, SolvedStateObservableKind as Kind, compile_problem, solid_activities, solve_equilibrium,
+    solved_state_actions, solved_state_first_actions,
 )
 from tests.native_inputs import (
     HALITE_LAW as LAW, HALITE_LN_K as LN_K, HALITE_P as P, HALITE_PARAMETERS as PARAMETERS, HALITE_SPECIES as SPECIES,
@@ -26,6 +26,7 @@ from tests.native_inputs import (
 from tests.packets import parameters_json
 
 MEASURED = 6.1476  # mol/kg, Table 17A
+MISSING_HALITE_SLOPE = "solid halite has no admitted ln K temperature slope"
 
 
 @cache
@@ -37,8 +38,14 @@ def law(a: float = LAW.a) -> ReactionLogPolynomial:
     return ReactionLogPolynomial(a, LAW.b, LAW.c, LAW.d, LAW.reference_temperature, 288.15, 308.15, "molality-infinite-dilution")
 
 
-def solve(molality: float, amount: Free | Pinned = Free(), temperature: float = T, pressure: float = P) -> EquilibriumResult:
-    result = solve_equilibrium(model(), problem(molality, amount, temperature, pressure))
+def solve(molality: float, amount: Free | Pinned = Free(), temperature: float = T, pressure: float = P,
+          *, scalar_k: bool = False) -> EquilibriumResult:
+    declaration = problem(molality, amount, temperature, pressure)
+    if scalar_k:
+        assert declaration.solids
+        declaration.solids[0].correlation = None
+        declaration.solids[0].equilibrium_constant = math.exp(LN_K)
+    result = solve_equilibrium(model(), declaration)
     assert result.success, result.message
     assert max(abs(r) for r in result.classified_residuals) <= 1e-10
     return result
@@ -52,6 +59,85 @@ def reference_log_ip(molality: float) -> float:
     """2 ln(m gamma_pm) - ln K from the independent Reference.activity owner; both use one infinite-dilution limit."""
     reference = model().reference(T, P, solvent_fractions=[1.0, 0.0, 0.0], ions=SPECIES[1:], stoichiometry=(1, 1))
     return 2.0 * math.log(molality * reference.activity(molality).mean_ionic_molality_scale) - LN_K
+
+
+@pytest.mark.parametrize("scalar_k", [False, True], ids=["correlated_K", "scalar_K"])
+def test_halite_exhaustion_actions(evidence: Any, scalar_k: bool) -> None:
+    saturation = liquid_molality(solve(6.5))
+    center = solve(saturation, Pinned(0.), scalar_k=scalar_k)
+    water = eq.BoundaryPath(SolvedStateActionDirection(0., 0., [1. / MW, 0., 0.], []))
+    warm = eq.BoundaryPath(SolvedStateActionDirection(1., 0., [0.] * 3, []))
+    kind = eq.BoundaryKind.SolidExhausted
+    missing = eq.BoundaryEvent(kind, "halite", center, water, status=eq.BoundaryStatus.Located)
+    with pytest.warns(DomainWarning):
+        refused = eq.boundary_actions(model(), missing).event
+    assert refused.status == eq.BoundaryStatus.Unavailable and refused.cause == "missing_solid_locator"
+    assert refused.boundary.solid_amounts == [0.]
+    event = eq.BoundaryEvent(kind, "halite", center, water, status=eq.BoundaryStatus.Located,
+                             locator=eq.BoundaryControls(0., 0., [0., 1., 1.]))
+    location = eq.BoundaryLocation("water_kg", water, warm)
+    with pytest.warns(DomainWarning):
+        result = eq.boundary_actions(model(), event, [("SolidAmount", "halite"), ("SolidSaturationIndex", "halite")], location)
+    assert {v.phase for v in result.domain_violations or ()} == {0}
+    assert result.event.status == eq.BoundaryStatus.Transverse, result.event.cause
+    assert result.event.boundary.success and result.event.boundary.solid_amounts == [0.]
+    assert result.event.boundary.coordinates == center.coordinates
+    assert result.event.center_radii is not None
+    _, sodium, chloride = result.event.center_radii.feed_amounts_mol
+    assert sodium == chloride > 0.
+    present, absent = result.event.before, result.event.after
+    assert present.actions is not None and absent.actions is not None
+    assert all(row.status == Status.Available for row in present.actions.results + absent.actions.results)
+    assert present.indicator.quantity == eq.BoundaryQuantity.SolidAmountFraction
+    assert absent.indicator.quantity == eq.BoundaryQuantity.NegativeSaturationIndex
+    amount, index = present.actions.results
+    assert amount.unit == "mol" and amount.value == 0. and present.path_rate is not None
+    # Each kg of added water dissolves the saturation molality while solid remains.
+    same(evidence, "halite/event/solid_mol_per_arc", amount.action, -saturation * present.path_rate, rtol=1e-10)
+    assert index.action == 0. and absent.actions.results[0].action == 0.
+    assert absent.indicator.slope is not None and absent.indicator.slope > 0.
+    same(evidence, "halite/event/SI_per_arc", absent.actions.results[1].action, -absent.indicator.slope, rtol=1e-10)
+
+    assert result.location is not None
+    location = result.location
+    denominator, numerator = location.denominator, location.numerator
+    assert denominator.status == Status.Available and denominator.resolved
+    assert denominator.slope is not None and denominator.slope > 0.
+    direct = eq.derivative(model(), center, ("SolidSaturationIndex", "halite"), warm.direction)
+    if scalar_k:
+        assert direct.status == Status.ReferenceUnavailable and direct.diagnostic_message is not None
+        assert MISSING_HALITE_SLOPE in direct.diagnostic_message
+        assert location.action is None and numerator.slope is None
+        assert numerator.status == Status.ReferenceUnavailable, numerator.cause
+        assert MISSING_HALITE_SLOPE in numerator.cause and location.cause == numerator.cause
+    else:
+        assert direct.status == Status.Available and direct.action is not None
+        assert numerator.status == Status.Available and numerator.resolved and location.cause == ""
+        same(evidence, "halite/event/water_kg_per_K", location.action, direct.action / denominator.slope, rtol=1e-10)
+
+
+@pytest.mark.parametrize("scalar_k", [False, True], ids=["correlated_K", "scalar_K"])
+def test_halite_exhaustion_temperature_indicators(scalar_k: bool) -> None:
+    center = solve(liquid_molality(solve(6.5)), Pinned(0.), scalar_k=scalar_k)
+    warm = eq.BoundaryPath(SolvedStateActionDirection(1., 0., [0.] * 3, []))
+    event = eq.BoundaryEvent(eq.BoundaryKind.SolidExhausted, "halite", center, warm,
+                             locator=eq.BoundaryControls(0., 0., [0., 1., 1.]))
+    with pytest.warns(DomainWarning):
+        result = eq.boundary_actions(model(), event, []).event
+    assert result.boundary.success and result.boundary.coordinates == center.coordinates
+    assert result.before.actions is None and result.after.actions is None
+    before, after = result.before.indicator, result.after.indicator
+    if scalar_k:
+        assert result.status == eq.BoundaryStatus.Unavailable
+        assert before.slope is None and after.slope is None
+        assert (before.status, after.status) == (Status.ReferenceUnavailable, Status.ReferenceUnavailable), (
+            before.cause, after.cause,
+        )
+        assert all(MISSING_HALITE_SLOPE in cause for cause in (before.cause, after.cause, result.cause))
+    else:
+        assert result.status == eq.BoundaryStatus.Transverse, result.cause
+        assert before.resolved and after.resolved
+        assert before.slope is not None and after.slope is not None and before.slope < 0. < after.slope
 
 
 def test_halite_solubility_and_complementarity(evidence: Any) -> None:

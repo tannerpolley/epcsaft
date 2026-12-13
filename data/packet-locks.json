@@ -548,6 +548,69 @@
       "packet_path": "data/packets/held-2014-nacl-temperature-refit/1",
       "packet_fingerprint": "4894ebe450f9b87306b62e08ab7e82cc993b46a0ba6ba2eab4afff3043e651f1",
       "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "bulow-2021-emim-ntf2",
+      "packet_version": "1",
+      "packet_path": "data/packets/bulow-2021-emim-ntf2/1",
+      "packet_fingerprint": "c4726a92caa552bee3862e0de17971ad39a6a75d67936114b6c02d9d959d1568",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "doghieri-2024-polycarbonate",
+      "packet_version": "1",
+      "packet_path": "data/packets/doghieri-2024-polycarbonate/1",
+      "packet_fingerprint": "f09a7af0e7cd4e0f0acbf4226ada567bebf28ed79476572001c8b88723b869f1",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "luebbert-2017-felodipine",
+      "packet_version": "1",
+      "packet_path": "data/packets/luebbert-2017-felodipine/1",
+      "packet_fingerprint": "7eccded1d5dc85fb5088035d5ec107ed546724fd251b88c37f0b6a94f17cc862",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "feos-sauer2014-homo",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-sauer2014-homo/1",
+      "packet_fingerprint": "3ad98016998a81d5a6b81b1300722793d875316e3a3087b41f1292461a478683",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "feos-sauer2014-hetero",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-sauer2014-hetero/1",
+      "packet_fingerprint": "2ef1730532e8b34000fbf0cd92ffdb440b51465858b84ee8e7c7222469fda1c7",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "feos-rehner2023-homo",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-rehner2023-homo/1",
+      "packet_fingerprint": "22d639d2787be55ae76c01891bac504770b1b859554c8ba755bb9b3812b0513b",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "feos-rehner2023-hetero",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-rehner2023-hetero/1",
+      "packet_fingerprint": "58f70026dd915bd191eb22a97a7639ea39b74a5da918503409f01ac19a9b06e3",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "nguyen-thi2005",
+      "packet_version": "1",
+      "packet_path": "data/packets/nguyen-thi2005/1",
+      "packet_fingerprint": "e41f1321797b8c77f8cbf48239cdaa17db93c8a3b39294e57d289870c267c1f6",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "tihic2008",
+      "packet_version": "1",
+      "packet_path": "data/packets/tihic2008/1",
+      "packet_fingerprint": "d192c6e25387061efaa5263b09e3bffb34e7242780e35457abac31d63a32bc99",
+      "materialization": "byte-for-byte"
     }
   ]
 }

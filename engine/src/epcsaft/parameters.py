@@ -368,12 +368,22 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
         pair = tuple(sites[end][0] for end in ends)
         source = _mapping(edge.get("source"), "topology edge source")
         coefficients = {}
-        if source.get("kind") == "explicit":
+        kind = source.get("kind")
+        if "contact_distance" in edge and kind != "ion-pair":
+            raise ParameterError("contact_distance requires an ion-pair edge")
+        if kind == "ion-pair":
+            for field in (*_ASSOCIATION_FIELDS, *_ASSOCIATION_CORRECTIONS, "inputs", "rule_id"):
+                if field in edge or field in source:
+                    raise ParameterError(f"unconsumed {field} on ion-pair edge")
+        elif kind == "explicit":
             for correction in _ASSOCIATION_CORRECTIONS:
                 if correction in edge:
                     raise ParameterError(f"unconsumed {correction} on explicit edge {ends[0]}/{ends[1]}")
-            for name in _ASSOCIATION_FIELDS:
+        if kind in ("explicit", "ion-pair"):
+            for name in ("contact_distance",) if kind == "ion-pair" else _ASSOCIATION_FIELDS:
                 record = coefficients[name] = _mapping(edge.get(name), f"association {name}")
+                if kind == "ion-pair" and "temperature_law" in record:
+                    raise ParameterError("ion-pair contact_distance requires a constant value")
                 identity = record.get("identity")
                 if not isinstance(identity, str):
                     raise ParameterError("association edge identities must be strings")
@@ -394,10 +404,10 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
 
     for pair, edge, source, coefficients in edges:
         kind = source.get("kind")
-        if kind == "explicit":
+        if kind in ("explicit", "ion-pair"):
             entries.cite(_own(edge, source))
             for name, record in coefficients.items():
-                _scalar(record, _ASSOCIATION_FIELDS[name], pair, laws, entries)
+                _scalar(record, _ASSOCIATION_FIELDS.get(name, name), pair, laws, entries)
         elif kind == "combining-rule":
             inputs = _mapping(source.get("inputs"), "combining rule inputs")
             rule = source.get("rule_id")

@@ -414,7 +414,239 @@ void solvent_activity_properties() {
         && !vapor_refused.osmotic_coefficient && vapor_refused.osmotic_cause.empty());
 }
 
+void osmotic_pressure_equality() {
+    using namespace epcsaft;
+    using namespace recording_support;
+    constexpr double t = 298.15, p = 5e7, rt = GAS_CONSTANT_J_PER_MOL_K * t;
+    const HelmholtzModel model(properties_support::aqueous_electrolyte());
+    const std::vector<double> solvent{1, 0, 0};
+    const auto ref = solvent_reference(model, t, p, solvent);
+    const auto& start = ref.pure_solvent_state.value();
+    double previous = INFINITY;
+    for (double molality : {3., 0.01, 0.005, 0.0025}) {
+        const auto x = formula_composition(solvent, model.parameters(), {1, 2}, {1, 1}, molality);
+        const auto result = osmotic_pressure(model, t, p, x, 0);
+        CHECK(result.status == OsmoticPressureStatus::Available);
+        const double pi = result.value().value(), cv = result.osmotic_pressure_constant_volume.value();
+        const auto& best = *result.candidate();
+        CHECK(pi > 0 && pi < p && result.lower->residual_j_per_mol <= 0 && result.upper->residual_j_per_mol >= 0);
+        CHECK(std::abs(best.residual_j_per_mol) <= rt * model.solver_options().value(policy::row));
+        CHECK(best.projected_error_pa <= best.pressure_tolerance_pa);
+        // Cold, independent pressure closures. Compare the solvent fugacities instead of the density-standard row.
+        const auto pure = model.state_at_pressure(t, p - pi, solvent, DensityBranch::Liquid);
+        const auto solution = model.state_at_pressure(t, p, x, DensityBranch::Liquid);
+        CHECK(pure.density_pressure_closure->requested_tolerance_met && solution.density_pressure_closure->requested_tolerance_met);
+        const double residual = rt * std::log(pure.fugacity->at(0).value() / solution.fugacity->at(0).value());
+        const double projected = std::abs(residual) * pure.molar_density;
+        CHECK(std::abs(best.projected_error_pa - std::abs(best.residual_j_per_mol) / pure.molar_volume()) <=
+              1e-10 * best.projected_error_pa);
+        const auto id = "osmotic/" + number(molality);
+        const auto inputs = fields({field("T", t), field("P", p), field("x", x), field("Pi", pi), field("Pi_cv", cv),
+                                    field("p_star", pure.requested_pressure), field("residual_J_mol", best.residual_j_per_mol),
+                                    field("projected_Pa", best.projected_error_pa)});
+        compare(id + "/mu", "chemical potential residual", "J/mol", residual, 0, Rule::Absolute,
+                rt * model.solver_options().value(policy::row), 0, "independent fugacity closure", inputs);
+        compare(id + "/pressure", "projected error", "Pa", projected, 0, Rule::Absolute,
+                rt * pure.molar_density * model.solver_options().value(policy::density), 0, "pure molar volume", inputs);
+        const double activity = solvent_activity(model, t, p, x, ref).solvent_activity.value();
+        const double closure = rt * start.molar_density * model.solver_options().value(policy::density);
+        compare(id + "/volume", "constant volume pressure", "Pa", cv, -rt * std::log(activity) * start.molar_density,
+                Rule::Absolute, closure, 0, "common-pressure solvent activity", inputs);
+        // On this compressed liquid the largest |dv/dp| occurs at the low-pressure end.
+        const double dv = pure.molar_volume() * pure.molar_volume() / pure.pressure_density_derivative;
+        const double bound = dv * pi * pi / (2 * start.molar_volume()) + projected + closure;
+        const double difference = std::abs(cv - pi);
+        compare_custom(id + "/quadratic", "constant volume error", "Pa", difference, bound,
+                       "absolute error decreases and stays within the curvature and closure bound",
+                       std::isfinite(bound) && difference <= bound && difference < previous,
+                       "volume derivative bound", inputs);
+        previous = difference;
+    }
+}
+
+void osmotic_pressure_actions() {
+    using namespace epcsaft;
+    using namespace recording_support;
+    using Request = OsmoticRequest;
+    using Status = OsmoticPressureStatus;
+    constexpr double t = 298.15, p = 5e7;
+    const auto parameters = properties_support::aqueous_electrolyte();
+    const auto energy = ParameterFamily::DispersionEnergyOverK;
+    const HelmholtzModel model(parameters, {{energy, {0}}});
+    const std::vector<double> x{0.92, 0.04, 0.04}, zero(3);
+    // Physical increments per dimensionless step, including an electroneutral salt increment.
+    const std::vector<PressureActionDirection> axes{{4, 0, zero, {}}, {0, 4e6, zero, {}},
+        {0, 0, {-0.012, 0.006, 0.006}, {}}, {0, 0, zero, {{energy, {0}, 4}}}};
+    const std::array axis{"T", "P", "salt", "epsilon"};
+    const std::array names{"Pi", "Pi_cv", "ln_a"};
+    OsmoticPressureChart chart;
+    const auto &common = chart.prepare(model, t, p, x, 0, Request::ConstantVolume);
+    CHECK(common.status == Status::ConstantVolumeOnly && !common.value());
+    const auto cv = common.osmotic_pressure_constant_volume;
+    const auto first = chart.derivatives(model, axes, false);
+    CHECK(first.second.empty() && !first.first[0][0].action);
+    const auto &center = chart.prepare(model, t, p, x, 0, Request::Exact);
+    CHECK(center.status == Status::Available && center.osmotic_pressure_constant_volume == cv);
+    core::CalculationWork work;
+    const auto gradient = chart.derivatives(model, axes, false);
+    chart.prepare(model, t, p, x, 0, Request::ConstantVolume);
+    CHECK(!chart.derivatives(model, {axes[0]}, false).first[0][0].action);
+    chart.prepare(model, t, p, x, 0, Request::Exact);
+    const auto exact = chart.derivatives(model, axes, true);
+    const auto reversed = chart.derivatives(model, {axes.rbegin(), axes.rend()}, true);
+    CHECK(work.counts().root_calls == 0);
+    for (std::size_t i = 0; i < axes.size(); ++i)
+        for (std::size_t row = 0; row < 3; ++row) {
+            CHECK(gradient.first[i][row].action == exact.first[i][row].action);
+            if (row) CHECK(first.first[i][row].action == exact.first[i][row].action);
+        }
+
+    // Rebuild a parameter-free tape at the perturbed physical parameters. Independently close
+    // the solution and both pure liquids and read fugacities instead of the reduced residual.
+    struct Sample { std::array<double, 3> value, floor; };
+    const auto sample = [&](std::size_t i, double a, std::size_t j, double b) {
+        auto pars = parameters;
+        auto composition = x;
+        double T = t, P = p;
+        for (auto [k, h] : {std::pair{i, a}, std::pair{j, b}}) {
+            T += h * axes[k].temperature;
+            P += h * axes[k].pressure;
+            for (std::size_t l = 0; l < x.size(); ++l) composition[l] += h * axes[k].composition[l];
+            if (k == 3) pars.dispersion_energy_over_k[0] += h * axes[k].parameter[0].value;
+        }
+        const HelmholtzModel neighbor(pars);
+        const auto result = osmotic_pressure(neighbor, T, P, composition, 0);
+        CHECK(result.status == Status::Available);
+        const double pi = *result.value(), rt = GAS_CONSTANT_J_PER_MOL_K * T;
+        const auto state = [&](double pressure, const auto &fractions, double anchor) {
+            auto point = neighbor.state_at_pressure(T, pressure, fractions, DensityBranch::Liquid, anchor, true);
+            CHECK(point.density_pressure_closure->requested_tolerance_met && !point.density_branch_mismatch()
+                  && point.pressure_density_derivative > 0);
+            return point;
+        };
+        const std::vector<double> pure{1, 0, 0};
+        const auto sol = state(P, composition, center.solution->molar_density);
+        const auto ref = state(P, pure, center.pure_at_solution_pressure->molar_density);
+        const auto end = state(P - pi, pure, center.candidate()->pure.molar_density);
+        const auto dp = [](const State &z) { return std::abs(z.density_pressure_closure->signed_residual_pa); };
+        // d ln f_s/dP = Vbar_s/(RT). Include both independently closed and returned roots.
+        const auto error = [&](const State &z, const State &returned) {
+            return std::abs(z.partial_molar_volume->at(0).value()) * (dp(z) + dp(returned)) / rt
+                + 1e-12 * std::max(1., std::abs(z.log_fugacity_coefficient->at(0).value()));
+        };
+        const double e_sol = error(sol, *result.solution);
+        const double e_a = e_sol + error(ref, *result.pure_at_solution_pressure);
+        const double e_pi = result.candidate()->projected_error_pa +
+            rt * end.molar_density * (e_sol + error(end, result.candidate()->pure));
+        const auto fugacity = [](const State &z) { return z.fugacity->at(0).value(); };
+        CHECK(std::abs(std::log(fugacity(end) / fugacity(sol))) * rt * end.molar_density <= e_pi);
+        const double activity = std::log(fugacity(sol) / fugacity(ref));
+        const double e_cv = rt * (ref.molar_density * e_a +
+            std::abs(activity) * dp(ref) / ref.pressure_density_derivative);
+        return Sample{{pi, -rt * ref.molar_density * activity, activity}, {e_pi, e_cv, e_a}};
+    };
+    const auto check = [&](std::size_t i, std::size_t j, bool mixed) {
+        const auto &rows = mixed ? exact.second[i][j] : exact.first[i];
+        const auto id = std::string("osmotic/action/") + axis[i] + (mixed ? std::string("-") + axis[j] : "");
+        std::array<double, 3> previous{}, coarse{}, previous_floor{};
+        for (double h : {1., 0.5, 0.25}) {
+            const auto side = [&](double step) {
+                if (!mixed) return sample(i, step, j, 0.);
+                auto high = sample(i, step, j, h);
+                const auto low = sample(i, step, j, -h);
+                for (std::size_t k = 0; k < 3; ++k) {
+                    high.value[k] = (high.value[k] - low.value[k]) / (2 * h);
+                    high.floor[k] = (high.floor[k] + low.floor[k]) / (2 * h);
+                }
+                return high;
+            };
+            const auto plus = side(h), minus = side(-h);
+            for (std::size_t k = 0; k < 3; ++k) {
+                const auto name = id + "/" + names[k];
+                const auto unit = k == 2 ? "1" : "Pa";
+                const double action = rows[k].action.value();
+                if (mixed && j < i && h == 1.) {
+                    const auto reverse = reversed.second[axes.size() - 1 - j][axes.size() - 1 - i][k];
+                    compare(name + "/symmetry", names[k], unit, action, reverse.action.value(),
+                            Rule::Absolute, 1e-10 * std::abs(action), 0, "reversed pressure-chart axes");
+                }
+                const double d = (plus.value[k] - minus.value[k]) / (2 * h);
+                const double change = std::abs(d - previous[k]);
+                // The last halving removes three times the leading centered error.
+                const double tau = std::max(1e-12, 2 * change / (3 * std::abs(action)));
+                const auto test = core::difference_check(name, action, plus.value[k], minus.value[k],
+                    plus.floor[k], minus.floor[k], h, tau, 1.);
+                const auto inputs = fields({field("step", h), field("change", change),
+                    field("roundoff", test.roundoff), field("tau", tau), field("ratio", test.ratio)});
+                observe(name + "/" + number(h), names[k], unit, action, d, "centered value stencil", inputs);
+                if (h == 0.5) coarse[k] = change;
+                if (h == 0.25)
+                    compare_custom(name, names[k], unit, action, d, "resolved action with contracting centered differences",
+                        test.status == "passed" && std::abs(action) > tau * std::abs(action) + test.roundoff &&
+                        change <= coarse[k] + previous_floor[k] + test.roundoff, "closure and refinement", inputs);
+                previous[k] = d;
+                previous_floor[k] = test.roundoff;
+            }
+        }
+    };
+    for (std::size_t i = 0; i < axes.size(); ++i) {
+        check(i, i, false);
+        for (std::size_t j = 0; j <= i; ++j) check(i, j, true);
+    }
+    // At the ion-free face the screening term starts at I^(3/2). Its salt slope
+    // vanishes, but the transverse second action is singular.
+    const auto &water = chart.prepare(model, t, p, {1, 0, 0}, 0, Request::Exact);
+    const auto dilution = chart.derivatives(model, axes, true);
+    const double ideal = -axes[2].composition[0] * GAS_CONSTANT_J_PER_MOL_K * t * water.solution->molar_density;
+    for (std::size_t k = 0; k < 3; ++k) {
+        CHECK(close(dilution.first[2][k].action.value(), k == 2 ? axes[2].composition[0] : ideal, 1e-10));
+        CHECK(dilution.second[2][2][k].status == PropertyActionStatus::IonicInsertion);
+        CHECK(dilution.first[3][k].action == 0 && dilution.second[1][3][k].action == 0);
+    }
+    // Identical ethane components give a_s = x_s. A pure endpoint has zero tangent
+    // response but a nonzero dilution derivative, even when the solvent is component 1.
+    const HelmholtzModel ethane(properties_support::identical_ethane_pair());
+    const std::vector<PressureActionDirection> directions{{1, 0, {0, 0}, {}}, {0, 0, {1, -1}, {}}};
+    constexpr double rt = GAS_CONSTANT_J_PER_MOL_K * 200.;
+    for (double pressure : {1.5, 2., 1e5}) {
+        const auto &endpoint = chart.prepare(ethane, 200., pressure, {0, 1}, 1, Request::Exact);
+        CHECK(endpoint.value() == 0 && endpoint.ln_solvent_activity == 0);
+        const auto at_zero = chart.derivatives(ethane, directions, true);
+        for (const auto &row : at_zero.first[0]) CHECK(row.action == 0);
+        const double scale = rt * endpoint.solution->molar_density;
+        for (auto k : {0, 1}) CHECK(close(at_zero.first[1][k].action.value(), scale, 1e-10));
+        CHECK(close(at_zero.second[1][1][2].action.value(), -1., 1e-10));
+        // Differentiate ln(1-u) = integral_P^(P-Pi) dp/(RT rho) twice at u = 0.
+        const double slope = endpoint.solution->pressure_density_derivative;
+        const double curvature = scale * (1. - rt / slope);
+        compare("osmotic/dilution/" + number(pressure), "Pi_uu", "Pa", at_zero.second[1][1][0].action.value(),
+                curvature, Rule::SymmetricClose, 0., 1e-10, "pure liquid pressure slope",
+                fields({field("P", pressure), field("P_rho", slope)}));
+    }
+    const auto &missing = chart.prepare(ethane, 200., 1e5, {0.5, 0.5}, 1, Request::Exact);
+    CHECK(missing.status == Status::NoCrossing && !missing.value() && !missing.cause.empty());
+    CHECK(close(missing.ln_solvent_activity.value(), std::log(0.5), 1e-10));
+    const double scale = rt * missing.pure_at_solution_pressure->molar_density;
+    const auto refused = chart.derivatives(ethane, directions, true);
+    CHECK(!refused.second[1][1][0].action && close(refused.second[1][1][1].action.value(), 4 * scale, 1e-10)
+          && close(refused.second[1][1][2].action.value(), -4., 1e-10));
+    // A row tolerance below binary64 resolution refuses only the shifted equality.
+    policy::SolverOptions options;
+    options.set(policy::row, std::pow(std::numeric_limits<double>::epsilon(), 2));
+    const HelmholtzModel tight(parameters, {}, {}, options);
+    const auto &unresolved = chart.prepare(tight, t, p, {0.9, 0.05, 0.05}, 0, Request::Exact);
+    CHECK(unresolved.status == Status::Unresolved && !unresolved.cause.empty() &&
+          std::abs(unresolved.candidate()->residual_j_per_mol) > unresolved.chemical_tolerance_j_per_mol);
+    const auto partial = chart.derivatives(tight, {axes[2]}, false);
+    CHECK(!partial.first[0][0].action && partial.first[0][1].action && partial.first[0][2].action);
+    const auto &limit = chart.prepare(model, 650., 100., {1, 0, 0}, 0, Request::Exact);
+    CHECK(limit.status == Status::PressureLimit && !limit.cause.empty() &&
+          !limit.osmotic_pressure_constant_volume && !limit.ln_solvent_activity);
+}
+
 void density_and_reference() {
+    osmotic_pressure_equality();
+    osmotic_pressure_actions();
     solvent_activity_properties();
     epcsaft::HelmholtzModel ethane(properties_support::ethane());
     const auto reference_rows = std::array<std::tuple<double, double, double, double>, 2>{
@@ -850,6 +1082,262 @@ void core_c2_parameter_coordinates() {
         recording_support::Rule::ReferenceOrOne, 0.0, 5e-6, "scaled-coordinate",
         recording_support::fields({recording_support::field("h", h),
                                    recording_support::field("S", std::vector<double>{2.0, 3.0})}));
+}
+
+void apparent_formula() {
+    using namespace epcsaft;
+    using namespace recording_support;
+    using O = PropertyObservable;
+    constexpr double t = 298.15, p = 2e6, amount = 0.2;
+    const auto check = [](const std::string& name, double actual, double expected, const char* unit = "1") {
+        compare(name, name.c_str(), unit, actual, expected, Rule::SymmetricClose, 0, 1e-10, "independent endpoints");
+    };
+    for (bool calcium : {false, true}) {
+        auto pars = properties_support::aqueous_electrolyte();
+        if (calcium) {
+            // Manufactured 2:1 liquid with unequal solvent masses. No packet fit is implied.
+            pars = properties_support::parameters(4);
+            pars.segment_count = {1.2047, 2, 1, 1};
+            pars.sigma_constant = {2.7927, 3.1, 3.2648, 2.756};
+            pars.dispersion_energy_over_k = {353.95, 320, 1060, 170};
+            pars.molar_mass_kg_per_mol = {0.01801528, 0.04607, 0.040078, 0.035453};
+            pars.charge_number = {0, 0, 2, -1};
+            pars.packing_diameter_angstrom = {0, 0, 2.873024, 2.42528};
+            pars.debye_huckel_diameter_angstrom = pars.packing_diameter_angstrom;
+            pars.relative_permittivity = {78.09, 25, 0, 0};
+            pars.electrolyte_form = ElectrolyteForm::DebyeHuckel;
+            pars.ionic_dispersion = IonicDispersion::ExcludeSameSign;
+            pars.permittivity_form = PermittivityForm::IonSuppression;
+        }
+        const auto width = pars.component_count();
+        const std::array<std::size_t, 2> ions{width - 2, width - 1};
+        const std::array<int, 2> nu{1, calcium ? 2 : 1};
+        auto thermal = p3_binary_record();
+        thermal.component_intervals.resize(width, thermal.component_intervals.front());
+        const HelmholtzModel model(pars, {}, thermal);
+        const std::string salt = calcium ? "CaCl2/" : "NaCl/";
+        const std::vector<double> solvent = calcium ? std::vector<double>{0.8, 0.2, 0, 0}
+                                                   : std::vector<double>{1, 0, 0};
+        const auto ref = infinite_dilution_reference(model, t, p, solvent, ions, nu);
+        const auto activity = electrolyte_activity(model, t, p, solvent, ions, nu, 0.5, ref);
+        const double mass = std::inner_product(solvent.begin(), solvent.end(), pars.molar_mass_kg_per_mol.begin(), 0.);
+        const double total = 1 / mass + 0.5 * (1 + nu[1]), rho = activity.state.molar_density;
+        const double dilute = ref.solvent_state->molar_density;
+        CHECK(rho != dilute);
+        for (std::size_t j = 0; j < ions.size(); ++j) {
+            check(salt + "m/" + std::to_string(j), activity.solute_molalities[ions[j]], 0.5 * nu[j], "mol/kg");
+            check(salt + "c/" + std::to_string(j), activity.solute_molarities[ions[j]] / rho * total,
+                  0.5 * nu[j], "mol/kg");
+        }
+        const double strength = calcium ? 1.5 : 0.5;
+        check(salt + "Im", activity.ionic_strength_mol_per_kg, strength, "mol/kg");
+        check(salt + "Ic", activity.ionic_strength_mol_per_m3, strength * rho / total, "mol/m3");
+        const double gx = std::pow(activity.single_ion[0] * std::pow(activity.single_ion[1], nu[1]), 1. / (1 + nu[1]));
+        check(salt + "gamma-x", activity.mean_ionic_mole_fraction_scale, gx);
+        check(salt + "gamma-m", activity.mean_ionic_molality_scale * total * mass, gx);
+        check(salt + "gamma-c", activity.mean_ionic_molarity_scale * rho / dilute, gx);
+
+        const auto inventory = [&](double salt_mol) {
+            auto n = solvent;
+            for (auto& ni : n) ni *= 10;
+            n[ions[0]] = salt_mol;
+            n[ions[1]] = salt_mol * nu[1];
+            return n;
+        };
+        const auto endpoint = [&](double temp, double pressure, double salt_mol) {
+            auto x = inventory(salt_mol);
+            const double n = std::accumulate(x.begin(), x.end(), 0.);
+            for (auto& xi : x) xi /= n;
+            const auto s = model.state_at_pressure(temp, pressure, x, DensityBranch::Liquid, {}, true);
+            CHECK(s.returned_density_branch() == DensityBranch::Liquid && s.density_pressure_closure->requested_tolerance_met);
+            const double v = n * s.molar_volume(), h = n * s.caloric(O::TotalEnthalpy).value(), g = n * s.total_gibbs.value();
+            const double dp = std::abs(s.density_pressure_closure->signed_residual_pa);
+            // dH/dP = V(1-T alpha), dG/dP = V. Use the normalized evaluation floor per operand.
+            struct Sample { double v, h, cp, g, eh, eg; };
+            return Sample{v, h, n * s.caloric(O::TotalIsobaricHeatCapacity).value(), g,
+                dp * v * std::abs(1 - temp * s.isobaric_expansivity.value()) + 1e-12 * std::abs(h),
+                dp * v + 1e-12 * std::abs(g)};
+        };
+        const double start = calcium ? 0 : 0.1;
+        const auto a = endpoint(t, p, start), b = endpoint(t, p, start + amount);
+        const auto props = apparent_properties(model, t, p, inventory(start), ions, nu, amount, amount / 2);
+        const auto read = [](const ApparentValue& q) {
+            if (q.status != PropertyActionStatus::Available) throw Failure(q.cause);
+            return q.value.value();
+        };
+        check(salt + "V", amount * read(props.volume), b.v - a.v, "m3");
+        check(salt + "Cp", amount * read(props.isobaric_heat_capacity), b.cp - a.cp, "J/K");
+        check(salt + "H", amount * read(props.enthalpy), b.h - a.h, "J");
+        const auto c = endpoint(t, p, start + amount / 2);
+        check(salt + "dilution", amount * read(*props.dilution_enthalpy), 2 * (c.h - a.h) - (b.h - a.h), "J");
+        const auto no_ideal = apparent_properties(HelmholtzModel(pars), t, p, inventory(start), ions, nu, amount);
+        CHECK(no_ideal.enthalpy.status == PropertyActionStatus::MissingThermochemistry &&
+              no_ideal.isobaric_heat_capacity.status == PropertyActionStatus::MissingThermochemistry);
+        check(salt + "L", read(no_ideal.relative_enthalpy), read(props.enthalpy) - read(props.enthalpy_limit), "J/mol");
+        for (bool pressure : {false, true}) {
+            const auto sample = [&](double h) {
+                const double T = pressure ? t : t + h, P = pressure ? p + h : p;
+                const auto lo = endpoint(T, P, start), hi = endpoint(T, P, start + amount);
+                return pressure ? std::pair{hi.g - lo.g, lo.eg + hi.eg} : std::pair{hi.h - lo.h, lo.eh + hi.eh};
+            };
+            const double exact = amount * read(pressure ? props.volume : props.isobaric_heat_capacity);
+            const auto name = salt + (pressure ? "dG/dP" : "dH/dT");
+            double prev = 0, coarse = 0;
+            for (int k = 0; k < 3; ++k) {
+                const double h = (pressure ? 8e5 : 2.) / (1 << k);
+                const auto [plus, ep] = sample(h);
+                const auto [minus, em] = sample(-h);
+                const double d = (plus - minus) / (2 * h), change = std::abs(d - prev);
+                const double tau = std::max(1e-12, 2 * change / (3 * std::abs(exact)));
+                const auto test = core::difference_check(name, exact, plus, minus, ep, em, h, tau, 1.);
+                const auto inputs = fields({field("step", h), field("roundoff", test.roundoff), field("change", change)});
+                observe(name + "/" + std::to_string(k), name.c_str(), pressure ? "m3" : "J/K", d, exact,
+                        "central extensive differences", inputs);
+                if (k == 1) coarse = change;
+                if (k == 2) CHECK(change < coarse && test.status == "passed");
+                prev = d;
+            }
+        }
+        for (double initial : {0., 0.1}) {
+            if (calcium && initial > 0.) continue;
+            const auto base = endpoint(t, p, initial);
+            double prev = 0, prev_floor = 0;
+            for (int k = 0; k < 3; ++k) {
+                // Each step halves the leading error, O(sqrt(xi)) without ions and O(xi) in brine.
+                const double xi = initial ? 0.01 / (1 << k) : 1e-5 / (1 << (2 * k));
+                const auto point = endpoint(t, p, initial + xi);
+                const auto q = apparent_properties(model, t, p, inventory(initial), ions, nu, xi);
+                const double limit = read(q.enthalpy_limit), finite = (point.h - base.h) / xi, error = finite - limit;
+                const double floor = (base.eh + point.eh) / xi + q.relative_enthalpy.subtraction_error.value();
+                const auto id = salt + (initial ? "brine/" : "ion-free/") + std::to_string(k);
+                compare(id, "L", "J/mol", read(q.relative_enthalpy), error, Rule::SymmetricClose, floor, 1e-10,
+                        "extensive enthalpy quotient", fields({field("xi", xi), field("Hphi", finite),
+                            field("limit", limit), field("floor", floor)}));
+                CHECK(std::abs(error) > floor);
+                // Distinguish the predicted half from the adjacent quarter and unit ratios.
+                if (k) CHECK(std::abs(error - prev / 2) + floor + prev_floor / 2 < std::abs(prev) / 8);
+                prev = error;
+                prev_floor = floor;
+            }
+        }
+    }
+
+    // Use the H3O+/OH- pair. Determine the standard for a_H = 0.001 from
+    // the fugacity ratio independently of the species activity evaluator.
+    const HelmholtzModel aqueous(properties_support::nine_species());
+    const std::vector<double> water{1, 0, 0, 0, 0, 0, 0, 0, 0};
+    const auto acid = infinite_dilution_reference(aqueous, t, p, water, {8, 7}, {1, 1});
+    const std::vector<double> x{0.99996, 0, 0, 0, 0, 0, 0, 0.00002, 0.00002};
+    const auto liquid = aqueous.state_at_pressure(t, p, x, DensityBranch::Liquid);
+    const double ratio = std::exp(liquid.log_fugacity_coefficient->at(7).value() - acid.log_fugacity[1]);
+    const double standard = x[7] * ratio / (aqueous.parameters().molar_mass_kg_per_mol[0] * 0.001);
+    const auto result = aqueous_ph(aqueous, t, p, x, acid, 7, 0, standard, "eos");
+    check("hydrogen activity", result.activity.value(), 0.001);
+    check("aqueous pH", result.ph.value(), 3.);
+    std::printf("aqueous standard mol/kg = %.17g\n", standard);
+}
+
+static void check_henry_column(const epcsaft::Parameters& parameters, const std::vector<double>& background,
+    std::size_t probe, double t, double p, const epcsaft::ActiveParameter& coordinate,
+    const epcsaft::HenryParameterColumn& column, const std::string& label, double step) {
+    using namespace epcsaft;
+    using namespace recording_support;
+    constexpr auto liquid = DensityBranch::Liquid;
+    std::vector<double> pure(background.size());
+    pure[probe] = 1;
+    const bool diameter = coordinate.family == ParameterFamily::SigmaConstant;
+    // Independent pressure closures. A solvent parameter moves the background density;
+    // a probe parameter moves the pure denominator even at zero probe concentration.
+    struct Sample { std::array<double, 3> value, error; };
+    const auto sample = [&](double h) {
+        auto shifted = parameters;
+        detail::family_values(shifted, coordinate.family).first[coordinate.indices.front()] += h;
+        const HelmholtzModel neighbor(shifted);
+        const auto state = [&](const auto& x) {
+            const auto s = neighbor.state_at_pressure(t, p, x, liquid, {}, true);
+            CHECK(s.returned_density_branch() == liquid && s.density_pressure_closure->requested_tolerance_met);
+            // d ln(f_i/x_i) / dP = partial molar volume / RT.
+            const double log_phi = s.log_fugacity_coefficient->at(probe).value();
+            const double error = std::abs(s.partial_molar_volume->at(probe).value() *
+                s.density_pressure_closure->signed_residual_pa) / (GAS_CONSTANT_J_PER_MOL_K * t)
+                + policy::REFERENCE_LOG_FLOOR.value * std::max(1., std::abs(log_phi));
+            return std::pair{log_phi, error};
+        };
+        const auto [a, ea] = state(background);
+        const auto [b, eb] = state(pure);
+        const double henry = p * std::exp(a);
+        return Sample{{a + std::log(p), henry, a - b}, {ea, henry * ea, ea + eb}};
+    };
+    const std::array exact{column.log_henry.value(), column.henry_constant_px.value(),
+                           column.log_gamma_infinity.value()};
+    const std::array names{"lnH", "H", "lnGamma"};
+    std::array<double, 3> previous{}, rounding{}, coarse_change{};
+    for (double h : {step, step / 2, step / 4}) {
+        const auto plus = sample(h), minus = sample(-h);
+        for (std::size_t k = 0; k < exact.size(); ++k) {
+            const auto name = "henry/" + label + "/" + names[k];
+            const double difference = (plus.value[k] - minus.value[k]) / (2 * h);
+            const double change = std::abs(difference - previous[k]);
+            // Halving a centered step removes three times the fine leading error.
+            const double tau = std::max(1e-12, 2 * change / (3 * std::abs(exact[k])));
+            const auto check = core::difference_check(name, exact[k], plus.value[k], minus.value[k],
+                plus.error[k], minus.error[k], h, tau, 1.);
+            const auto inputs = fields({field(diameter ? "step_A" : "step_K", h), field("plus", plus.value[k]),
+                field("minus", minus.value[k]), field("roundoff", check.roundoff), field("tau", tau)});
+            const auto unit = diameter ? (k == 1 ? "Pa/A" : "1/A") : (k == 1 ? "Pa/K" : "1/K");
+            observe(name + "/" + std::to_string(h), names[k], unit, exact[k], difference, "central", inputs);
+            if (h == step / 2) coarse_change[k] = change;
+            if (h == step / 4) {
+                const double richardson = (4 * difference - previous[k]) / 3;
+                const double floor = (4 * check.roundoff + rounding[k]) / 3;
+                compare_custom(name, names[k], unit, exact[k], richardson,
+                    "contracting central differences within propagated error and Richardson rtol 1e-7",
+                    change < coarse_change[k] && check.status == "passed" &&
+                    std::abs(richardson - exact[k]) <= 1e-7 * std::abs(exact[k]),
+                    "Richardson", fields({inputs, field("richardson_floor", floor)}));
+            }
+            previous[k] = difference;
+            rounding[k] = check.roundoff;
+        }
+    }
+}
+
+void henry_columns() {
+    using namespace epcsaft;
+    constexpr double t = 298.15, p = 1e5;
+    const auto parameters = properties_support::nine_species();
+    const std::vector<double> brine{0.96, 0, 0, 0.02, 0.02, 0, 0, 0, 0};
+    const auto family = ParameterFamily::DispersionEnergyOverK;
+    const HelmholtzModel model(parameters, {{family, {0}}, {family, {1}}});
+    const auto row = henry_constants(model, t, p, brine, {1}).front();
+    CHECK(row.henry_constant_px && row.log_gamma_infinity && row.parameter_columns.size() == 2);
+    for (std::size_t j : {0, 1})
+        check_henry_column(parameters, brine, 1, t, p, model.active_parameters()[j], row.parameter_columns[j],
+            std::to_string(j), 0.1);
+
+    // The zero-energy species is a spectator for methane, then the probe itself on the same pressure lift.
+    auto ternary = properties_support::neutral_ternary();
+    ternary.dispersion_energy_over_k[1] = 0;
+    const ActiveParameter energy{family, {1}}, sigma{ParameterFamily::SigmaConstant, {2}};
+    const std::vector<double> propane{0, 0, 1};
+    const auto both = henry_constants(HelmholtzModel(ternary, {energy, sigma}), 140, 1e6, propane, {0, 1});
+    const auto alone = henry_constants(HelmholtzModel(ternary, {sigma}), 140, 1e6, propane, {0}).front();
+    const auto& spectator = both[0].parameter_columns[0];
+    CHECK(spectator.henry_constant_px == 0 && spectator.log_gamma_infinity == 0);
+    const auto& diameter = both[0].parameter_columns[1];
+    using namespace recording_support;
+    compare("henry/combined/H", "H", "Pa/A", diameter.henry_constant_px.value(),
+        alone.parameter_columns[0].henry_constant_px.value(), Rule::SymmetricClose, 0, 1e-10, "single coordinate");
+    compare("henry/combined/lnGamma", "lnGamma", "1/A", diameter.log_gamma_infinity.value(),
+        alone.parameter_columns[0].log_gamma_infinity.value(), Rule::SymmetricClose, 0, 1e-10, "single coordinate");
+    check_henry_column(ternary, propane, 0, 140, 1e6, sigma, diameter, "diameter", 0.002);
+    const auto& singular = both[1].parameter_columns[0];
+    CHECK(both[1].henry_constant_px && both[1].parameter_columns[1].henry_constant_px &&
+        singular.insertion_status == PropertyActionStatus::UnlikeEnergyRoot && !singular.log_henry && !singular.henry_constant_px);
+    // With the unlike attraction disabled, the probe's effective diameter still depends on its energy.
+    ternary.k_ij[5] = ternary.k_ij[7] = 1;
+    const auto smooth = henry_constants(HelmholtzModel(ternary, {energy}), 140, 1e6, propane, {1}).front();
+    CHECK(smooth.parameter_columns[0].log_henry.value() > 0);
 }
 
 // #423: a sole cold root below the stored negative-slope sample is vapor-side and is no liquid reference.

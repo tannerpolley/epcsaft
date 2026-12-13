@@ -65,6 +65,7 @@ jobs:
           echo "digest=$digest" >> "$GITHUB_OUTPUT"
           mkdir source
           tar -xzf "$archive" --strip-components=1 -C source
+          python3 data/tools/qualification_inputs.py check source
           uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: inputs.candidate_artifact == ''
@@ -107,6 +108,8 @@ jobs:
         id: build
         working-directory: source
         run: bash tools/setup.sh --install-wheel
+      - name: Supply private test inputs from the candidate revision
+        run: python3 data/tools/qualification_inputs.py restore source
       - name: Install cyipopt for the import-order test
         run: |
           sudo apt-get update -qq

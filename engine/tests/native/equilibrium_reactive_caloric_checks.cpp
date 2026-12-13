@@ -63,7 +63,7 @@ inline std::vector<NamedDirection> directions(const Case& c) {
 inline std::vector<Quantity> quantities(std::size_t n,bool calorics=true) {
     std::vector<Quantity> q;
     auto put=[&](const char* name,const char* unit,double atol,SolvedStateObservableKind kind,std::size_t component=0) {
-        Observable o;o.kind=kind;o.component=component;q.push_back({name,unit,atol,o});
+        q.push_back({name,unit,atol,{kind,0,component}});
     };
     put("T","K",1e-8,SolvedStateObservableKind::Temperature);
     put("P","Pa",1e-3,SolvedStateObservableKind::Pressure);
@@ -84,14 +84,14 @@ inline std::vector<Quantity> quantities(std::size_t n,bool calorics=true) {
     if(!calorics) return q;
     const char* names[]={"h","u_G","s","cp","cv_G"};
     for(std::size_t family:{0U,10U}) for(std::size_t k=0;k<5;++k) {
-        Observable o;o.kind=SolvedStateObservableKind::PhaseProperty;o.property=static_cast<PropertyObservable>(family+k);
+        Observable o{SolvedStateObservableKind::PhaseProperty,0,0,static_cast<PropertyObservable>(family+k)};
         q.push_back({std::string(family==0?"ideal-":"total-")+names[k],k<2?"J/mol":"J/(mol K)",k<2?1e-5:1e-7,o});
     }
     put("v_G","m^3/mol",1e-12,SolvedStateObservableKind::PhaseGibbsMolarVolume);
     // Last four quantities are native extensive products; no second runtime owner.
     for(auto item:{std::tuple{"H","J",1e-5},std::tuple{"U_G","J",1e-5},
                    std::tuple{"S","J/K",1e-7},std::tuple{"V_G","m^3",1e-12}})
-        q.push_back({std::get<0>(item),std::get<1>(item),std::get<2>(item),{}});
+        q.push_back({std::get<0>(item),std::get<1>(item),std::get<2>(item),{.phase=0}});
     return q;
 }
 inline std::size_t index(const std::vector<Quantity>& q,const std::string& name) {
@@ -187,6 +187,7 @@ inline Sample values(const HelmholtzModel& model,const CompiledSystem& compiled,
     CHECK(solved.residual_norm()<=compiled.problem.solver_options.value(epcsaft::policy::row));
     for(const auto& item:q) {
         const auto& o=item.observable;const auto phase=o.phase;
+        CHECK(phase < phases.size());
         const double n=solved.amounts[phase],rho=solved.molar_densities[phase];
         const auto& state=states[phase];const auto& caloric=phases[phase];
         const auto x=solved.mole_fractions.begin()+phase*components;double value=0;
@@ -203,7 +204,7 @@ inline Sample values(const HelmholtzModel& model,const CompiledSystem& compiled,
         case SolvedStateObservableKind::PhaseResidualChemicalPotentialOverRt:value=require_component_property(state.residual_chemical_potential_over_rt[o.component]);break;
         case SolvedStateObservableKind::PhaseLogActivity:value=std::log(x[o.component]*rho)+require_component_property(state.residual_chemical_potential_over_rt[o.component]);break;
         case SolvedStateObservableKind::PhaseGibbsMolarVolume:value=caloric.v;break;
-        case SolvedStateObservableKind::PhaseProperty:{auto k=std::size_t(o.property);value=k<5?caloric.ideal[k]:caloric.total[k-10];break;}
+        case SolvedStateObservableKind::PhaseProperty:{auto k=std::size_t(o.property.value());value=k<5?caloric.ideal[k]:caloric.total[k-10];break;}
         }
         if(item.name=="H") value=n*sample.phase.total[0];
         if(item.name=="U_G") value=n*sample.phase.total[1];
@@ -1459,10 +1460,53 @@ void run() {
         second(tag + "/A2/H-epsilon", exact({dH, dtheta}), 0.02, [&](double s) {
             auto v = c; v.parameters.dispersion_energy_over_k[0] += s; return at(v, q); });
         second(tag + "/A2/H-P", exact({dH, dP}), 0.02, [&](double s) { auto v = q; v.pressure.value += s * dP.pressure_pa; return at(c, v); });
-        for (const auto& ds : std::vector<std::vector<Direction>>{{dH, source}, {dtheta, dtheta}}) {
-            const auto cause = recording_support::refusal([&] { (void)exact(ds); });
-            near(tag + "/refused-" + std::string(ds[0].reaction_coefficients.empty() && ds[1].reaction_coefficients.empty() ? "parameter-pair" : "source"),
-                 cause.find("anchored PH/PS admits at most one EOS-parameter direction and no reaction-law direction") != std::string::npos, 1, 1, 0);
+        // Polarization subtracts two O(1 K) curvatures to recover O(1e-8 K) for H/source.
+        // Carry the diagnostic errors of those operands as well as the re-solved first actions.
+        const auto temperature = [](const auto& system, const auto& state, const std::vector<Direction>& ds) {
+            const auto batch = solved_state_actions(system, state, {{{SolvedStateObservableKind::Temperature}}, ds});
+            const auto& d = batch.diagnostics;
+            CHECK(d.maximum_linear_residual.value() <= 1e-10 && d.central_residual.value() <= 1e-10);
+            const double error = *d.condition_estimate * (std::max(*d.central_residual, d.central_floor.value_or(0.0))
+                + ds.size() * std::max(*d.maximum_linear_residual, std::numeric_limits<double>::epsilon()));
+            return std::pair{batch.results.front().action.value(), error};
+        };
+        for (bool law : {true, false}) {
+            const auto id = tag + (law ? "/A2/H-source" : "/A2/epsilon-epsilon");
+            const auto& a = law ? dH : dtheta;
+            const auto& b = law ? source : dtheta;
+            const auto [mixed, relative] = temperature(pc, pr, {a, b});
+            const double radius = relative * (std::abs(mixed) + (std::abs(exact({a, a})) + std::abs(exact({b, b}))) / 2);
+            const auto sample = [&](double step) {
+                auto v = c;
+                auto cell = q;
+                if (law) *cell.enthalpy_j += step * dH.enthalpy_j;
+                else v.parameters.dispersion_energy_over_k[0] += step;
+                const HelmholtzModel shifted(v.parameters, v.active, v.records);
+                const auto state = solve_equilibrium_from_coordinates(shifted, cell, pr.coordinates);
+                CHECK(state.success && state.phase_count == pr.phase_count && state.mole_fractions[1] > 0);
+                const auto [value, error] = temperature(compile_problem(shifted, cell), state, {b});
+                return std::pair{value, std::abs(value) * error};
+            };
+            double previous = 0, change = 0;
+            for (const double h : {0.02, 0.01, 0.005}) {
+                const auto [plus, ep] = sample(h);
+                const auto [minus, em] = sample(-h);
+                const double slope = (plus - minus) / (2 * h), delta = slope - previous;
+                const double truncation = (std::abs(delta) + std::abs(delta - change / 4)) / 3;
+                const auto check = core::difference_check(id, mixed, plus, minus, ep, em, h,
+                    (truncation + radius) / std::abs(mixed), 1);
+                std::printf("%s h=%g exact=%.17g slope=%.17g mixed_radius=%g slope_radius=%g\n",
+                    id.c_str(), h, mixed, slope, radius, check.roundoff);
+                if (h == 0.005) {
+                    const auto band = truncation + radius + check.roundoff;
+                    recording_support::compare_custom("charged-PH-PS/" + id, "temperature", "K", mixed, slope,
+                        "centered refinement plus propagated closure and action errors, excluding zero",
+                        check.status == "passed" && band < std::abs(slope) && std::abs(delta) < std::abs(change) / 2 + check.roundoff,
+                        "re-solved lower action", recording_support::fields({recording_support::field("band", band)}));
+                }
+                previous = slope;
+                change = delta;
+            }
         }
     }
     // Named refusals: partial ion records, conflicting ion records and internal energy.

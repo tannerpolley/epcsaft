@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -160,7 +161,7 @@ enum class PropertyActionStatus {
     Available, MissingThermochemistry, OutsideInterval, ThermalBoundary,
     SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
     AssociationResidual, DensityUnavailable, PressureSingular,
-    CentralPropertyUnavailable, Nonfinite, MissingMolarMass, EnergyOrderUnavailable
+    CentralPropertyUnavailable, Nonfinite, MissingMolarMass, EnergyOrderUnavailable, UnlikeEnergyRoot
 };
 struct EPC_EXCEPTION AssociationJacobianFailure final : std::runtime_error {
     AssociationJacobianFailure(PropertyActionStatus status, const std::string& message)
@@ -193,6 +194,28 @@ struct DensePropertyActions final {
     std::vector<std::string> units;  // per row, for physical increments
     bool formal_ionic = false;
 };
+// One normalization row, and optionally one charge row, determine the dependent increments.
+inline void close_composition_column(std::vector<double>& column, const std::vector<int>& z,
+    std::size_t j, const std::vector<std::size_t>& dependent) {
+    column[j] = 1;
+    const auto d = dependent[0];
+    column[d] = -1;
+    if (dependent.size() == 2) {
+        const auto e = dependent[1];
+        column[d] = (double(z[e]) - z[j]) / (double(z[d]) - z[e]);
+        column[e] = -1 - column[d];
+    }
+}
+
+struct ThermodynamicFactor final {
+    std::vector<std::size_t> axes, dependent;
+    std::string basis;
+    std::vector<std::vector<double>> chart;
+    using Matrix = std::vector<std::vector<std::optional<double>>>;
+    Matrix gamma, eos_gauge_rows, neutral_actions;
+    std::vector<std::vector<PropertyActionStatus>> row_status, neutral_status;
+};
+
 using DensePressureActions = DensePropertyActions<PressureActionDirection>;
 using DenseDensityActions = DensePropertyActions<DensityActionDirection>;
 
@@ -209,6 +232,8 @@ struct DensityLoopWitnesses {
     std::optional<double> outer(DensityBranch branch) const;
     DensitySide density_side(DensityBranch branch, double density) const;
     std::optional<std::string> density_reference_refusal(DensityBranch branch, double density, DensityBranch requested) const;
+    std::optional<std::string> snapshot_refusal(DensityBranch branch, double density, DensityBranch requested,
+        const Parameters&, const std::vector<double>& x) const;
 };
 
 }  // namespace properties
@@ -254,6 +279,17 @@ struct PropertyActionDiagnostics final {
     std::optional<std::size_t> stable_root_count;
     std::optional<core::Convergence> first_numerical_failure;
     std::shared_ptr<core::NumericalRank> site_conditioning;
+    std::string site_adjoint_error(const char* source) const;
+    void add_work(const PropertyActionDiagnostics& part) {
+        site_factorizations += part.site_factorizations;
+        site_solves += part.site_solves;
+        pressure_factorizations += part.pressure_factorizations;
+        pressure_solves += part.pressure_solves;
+        thermal_evaluations += part.thermal_evaluations;
+        recordings += part.recordings;
+        directional_paths += part.directional_paths;
+        forward_sweeps += part.forward_sweeps;
+    }
 };
 struct PropertyActionBatch final {
     policy::SolverOptions solver_options;
@@ -290,7 +326,9 @@ class ReferenceTaylorBatch final {
     friend class HelmholtzModel;
 public:
     explicit ReferenceTaylorBatch(core::ModelToken owner) : model(std::move(owner)) {}
+    ReferenceTaylorBatch(const HelmholtzModel&, const std::vector<double>& neutral_probe_background);
 private:
+    const std::vector<double> probe_background;
     const core::ModelToken model;
     std::mutex mutex;
     std::map<std::vector<double>, std::shared_ptr<const ReferenceTaylorPreparation>, ReferenceTaylorKeyLess> paths;
@@ -302,13 +340,22 @@ struct ReferenceTaylor final {
     PropertyActionDiagnostics diagnostics;
 };
 struct ReferenceTaylorError final {
+    // Same physical path as ReferenceTaylor. Pressure and its floor are in Pa per path unit.
     std::array<double, 2> fixed{}, pressure{}, pressure_floor{};
     double temperature_coefficient = 0.0;
+    std::string cause;  // When nonempty the error estimates are unavailable.
 };
 inline double require_component_property(const std::optional<double>& value) {
     if (!value) throw std::invalid_argument("ionic_insertion: absent charged component property");
     return *value;
 }
+enum class CharacteristicCurve { Zeno, Boyle, Amagat, Charles };
+struct CharacteristicLevel final {
+    double pressure, residual, residual_error;
+    std::array<double, 2> gradient, gradient_error;
+    double mechanical_slope, mechanical_error;  // P_rho/(RT)
+};
+
 enum class VirialParameterStatus { Available, DipolarChainCap, UnlikeEnergyRoot, UndefinedLoading, Nonfinite };
 struct VirialParameterColumn final {
     VirialParameterStatus status;
@@ -443,12 +490,14 @@ struct DensityRoot final {
 };
 
 namespace properties {
+double safeguarded_step(double lower, double upper, double proposal);
 struct PressurePoint final {
     double density = 0, pressure = 0, slope = 0, curvature = 0;
     double uncertainty = 0, site_uncertainty = 0;
     std::optional<core::Convergence> association_refinement, first_numerical_failure;
 };
 
+bool law_interval_admitted(const Parameters&, double from, double to);
 double pressure_limit(double density, double rt, double target, double reduced_tolerance);
 double pressure_roundoff(double rt, double density, double phi_v);
 bool pressure_cancellation(double pressure, double uncertainty);
@@ -621,6 +670,8 @@ struct ReferenceColumn final {
     ReferenceColumnState state;
     double value = 0.0;
     const std::string* cause = nullptr;
+    std::optional<double> error{};
+    const std::string* error_cause = nullptr;
 };
 
 struct NeutralReferenceTrace;
@@ -641,13 +692,16 @@ struct NeutralReferenceReactionDiagnostic final {
         std::optional<double> value;
         std::string message;
         std::optional<PropertyActionStatus> action_status;
+        std::optional<double> error{};
+        std::string error_cause{};
     };
     std::vector<Derivative> derivatives;  // raw SI partials; system-P zeros for fixed sources
     ReferenceColumn column(std::size_t a, std::size_t b, std::optional<std::size_t> p,
                            std::optional<std::size_t> q = std::nullopt) const {
         for (const auto& d : derivatives)
             if (d.temperature_order == a && d.pressure_order == b && d.parameter == p && d.second_parameter == q)
-                return d.value ? ReferenceColumn{ReferenceColumnState::Available, *d.value}
+                return d.value ? ReferenceColumn{ReferenceColumnState::Available, *d.value, nullptr, d.error,
+                                                 d.error_cause.empty() ? nullptr : &d.error_cause}
                                : ReferenceColumn{ReferenceColumnState::Refused, 0.0, &d.message};
         const bool reached = status == NeutralReferenceStatus::Available;
         return {reached ? ReferenceColumnState::NotRequested : ReferenceColumnState::Refused, 0.0, &message};
@@ -686,8 +740,9 @@ public:
         DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false
     ) const;
     // Errors of E's ordinary Taylor coefficients on a requested path, including the site recurrence.
+    // When requested, accumulate work and the adjoint residual of the final coefficient consumed on each path.
     EPC_API std::vector<double> residual_coefficient_errors(const std::vector<std::vector<double>>& regular,
-        const std::vector<double>& sites) const;
+        const std::vector<double>& sites, PropertyActionDiagnostics* adjoints = nullptr) const;
     // Mixed contraction of the extensive residual Helmholtz scalar with three to five
     // directions of width 2 + C + A in [T, V, n, active parameters]: E3, E4 or E5.
     EPC_API std::pair<PropertyActionStatus, std::vector<double>> contracted_energy_hessian(double, double, const std::vector<double>&,
@@ -757,6 +812,9 @@ public:
     EPC_API DensePressureActions pressure_derivatives(double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&, bool hessian,
         std::optional<double> anchor = std::nullopt) const;
+    EPC_API ThermodynamicFactor thermodynamic_factor(double, double, const std::vector<double>&, DensityBranch,
+        double amount_mol, const std::vector<std::size_t>& dependent,
+        const std::vector<std::vector<double>>& neutral_combinations = {}) const;
     EPC_API DensePressureActions log_fugacity_amount_jacobian(double, double, const std::vector<double>&, DensityBranch,
         double amount_mol, std::optional<double> anchor = std::nullopt) const;
     // Independent first actions on one pressure-closed center, in input direction order.
@@ -804,6 +862,8 @@ public:
         const std::vector<Base>& amounts, const std::vector<double>* sites = nullptr,
         const AssociationJacobian* prepared = nullptr, Eigen::MatrixXd* site_sensitivity = nullptr,
         const AssociationAction* association = nullptr) const;
+    EPC_API CharacteristicLevel characteristic_level(CharacteristicCurve, double temperature, double molar_density,
+        const std::vector<double>& composition, double temperature_scale, double density_scale) const;
     EPC_API VirialCoefficients virial_coefficients(double temperature, const std::vector<double>& composition,
         bool fourth = false, bool parameter_columns = false) const;
     EPC_API VirialCoefficientActions virial_coefficient_actions(double temperature, const std::vector<double>& composition,
@@ -817,8 +877,15 @@ public:
 
     void validate_virial_inputs(double temperature, const std::vector<double>& composition) const;
     void validate_composition(const std::vector<double>& composition) const;
+    void close_reference(MixingReference&, double, double, const std::vector<double>&, DensityBranch,
+        DensityScanCache*, bool sibling = false, bool derived = false) const;
+    MixingReference pure_reference(double, double, std::size_t, DensityBranch,
+        const MixingReference* endpoint = nullptr) const;
 
 private:
+    friend class OsmoticPressureChart;
+    // Replay ln(P phi_i / RT) on an admitted, model-owned liquid without another density solve.
+    void liquid_fugacity_actions(const State&, const std::function<void(const PressureAction&)>&) const;
     State state_at_pressure_cached(
         double temperature, double pressure, const std::vector<double>& mole_fractions, DensityBranch branch,
         std::optional<double> anchor_density, bool derived_properties, bool fixed_parameters, DensityScanCache* scan,
@@ -842,6 +909,8 @@ private:
     friend struct detail::HelmholtzWorkspaceChecks;
     static std::size_t idle_workspace_count();
     struct PressureActionCenter;
+    DensePressureActions amount_jacobian(double, double, const std::vector<double>&, DensityBranch, double,
+        std::optional<double> anchor, bool require_snapshot) const;
     PropertyActionBatch pressure_action(detail::HelmholtzWorkspace&, double, double, const std::vector<double>&, DensityBranch,
         const std::vector<PropertyObservable>&, const std::vector<PressureActionDirection>&,
         std::optional<double>, std::optional<DensityRoot>*, PressureActionCenter*) const;
@@ -952,20 +1021,50 @@ EPC_API std::vector<NeutralReferenceReactionDiagnostic> reaction_references(
     std::size_t reference_order = 0,  // consumed C3/C4 and one-theta columns; 0 preserves lower work
     std::vector<std::vector<NeutralReferenceReactionDiagnostic::Derivative>>* species_values = nullptr,
     const std::vector<std::size_t>& pair_coordinates = {},  // ascending; d2C/dtheta_a dtheta_b for a <= b among them
-    bool temperature_parameter_jets = true  // include d2C/dT dtheta when T and parameter jets are requested
+    bool temperature_parameter_jets = true,  // include d2C/dT dtheta when T and parameter jets are requested
+    bool errors = false  // absolute errors for the center and first partials in their own SI units
 );
 
-// Fugacity-based Henry constant H_i^px = lim f_i/x_i = RT rho0 exp(L_i) of a neutral solute in one
-// pure solvent of an all-neutral model (EqID: henry_constant_px), from one unit reaction_references row.
+// Fixed T, P and background, in active parameter order. Log derivatives use natural logs.
+struct HenryParameterColumn final {
+    std::optional<double> log_henry, henry_constant_px, log_gamma_infinity;
+    PropertyActionStatus insertion_status = PropertyActionStatus::CentralPropertyUnavailable;
+    PropertyActionStatus pure_status = PropertyActionStatus::CentralPropertyUnavailable;
+};
 struct HenryConstant final {
     std::size_t component_index = 0;
-    std::optional<double> raw_log_reference;  // admitted limit of ln(rho/rho0) + mu_i^res/RT, rho0 = 1 mol/m3
-    std::optional<double> henry_constant_px;  // Pa
+    std::optional<double> raw_log_reference, henry_constant_px;  // density standard 1 mol/m3, H in Pa
     NeutralReferenceStatus status = NeutralReferenceStatus::Nonfinite;
     std::string message;
+    MixingReference pure_liquid;
+    std::optional<double> log_gamma_infinity, gamma_infinity;
+    std::optional<double> log_uncertainty;  // endpoint evaluation for a secant
+    std::vector<HenryParameterColumn> parameter_columns;
 };
 EPC_API std::vector<HenryConstant> henry_constants(const HelmholtzModel& model, double temperature, double pressure,
-    const std::vector<double>& solvent_fractions, const std::vector<std::size_t>& solute_indices);
+    const std::vector<double>& background, const std::vector<std::size_t>& solute_indices,
+    const std::vector<std::size_t>* activity_solutes = nullptr);  // Default: qualify pure liquids for all probes.
+
+struct SechenovEndpoint final {
+    double molality;  // mol of formula units / kg of solvent
+    std::optional<double> log_henry_pm;  // natural log relative to 1 Pa kg/mol
+    NeutralReferenceStatus status;
+    std::string message;
+};
+enum class SechenovStatus { EndpointUnavailable, Nonfinite, Unresolved, Available };
+struct SechenovSecant final {
+    std::size_t component_index;
+    SechenovEndpoint salt_free, brine;
+    SechenovStatus status = SechenovStatus::EndpointUnavailable;
+    std::optional<double> candidate, uncertainty;  // kg/mol of formula units
+    std::optional<double> coefficient() const {
+        return status == SechenovStatus::Available ? candidate : std::nullopt;
+    }
+};
+EPC_API std::vector<SechenovSecant> sechenov(const HelmholtzModel&, double temperature, double pressure,
+    const std::vector<double>& solvent_fractions, const std::vector<std::size_t>& solute_indices,
+    const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry, double molality,
+    std::vector<double>* brine_composition = nullptr);
 
 struct EPC_EXCEPTION IonicReferenceBackground final : std::invalid_argument {
     using std::invalid_argument::invalid_argument;
@@ -1023,6 +1122,81 @@ EPC_API SolventActivity solvent_activity(const HelmholtzModel&, double, double, 
     const InfiniteDilutionReference&, std::optional<State> state = std::nullopt,
     std::optional<double> formula_solute_ratio = std::nullopt);
 
+enum class OsmoticPressureStatus { Available, ConstantVolumeOnly, PressureLimit, NoCrossing, Unresolved };
+struct OsmoticEndpoint final {
+    State pure;
+    double osmotic_pressure_pa, residual_j_per_mol, projected_error_pa, pressure_tolerance_pa;
+};
+struct OsmoticPressure final {
+    OsmoticPressureStatus status = OsmoticPressureStatus::Unresolved;
+    std::string cause;
+    std::optional<State> solution, pure_at_solution_pressure;
+    std::optional<OsmoticEndpoint> lower, upper;
+    std::optional<double> osmotic_pressure_constant_volume, ln_solvent_activity, trial_pressure_pa;
+    std::optional<DensityPressureClosure> trial_closure;
+    double chemical_tolerance_j_per_mol;
+    const OsmoticEndpoint* candidate() const {
+        if (!lower) return nullptr;
+        return std::abs(lower->residual_j_per_mol) <= std::abs(upper->residual_j_per_mol) ? &*lower : &*upper;
+    }
+    std::optional<double> value() const {
+        if (status != OsmoticPressureStatus::Available) return {};
+        return candidate()->osmotic_pressure_pa;
+    }
+};
+enum class OsmoticRequest { Exact, ConstantVolume };
+EPC_API OsmoticPressure osmotic_pressure(const HelmholtzModel&, double temperature, double pressure,
+    const std::vector<double>& composition, std::size_t solvent, OsmoticRequest request = OsmoticRequest::Exact,
+    const InfiniteDilutionReference* reference = nullptr);
+
+struct OsmoticAction final {
+    std::optional<double> action;
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+};
+// Directional increments of Pi [Pa], Pi_cv [Pa], ln(a_s) [1], in that order.
+using OsmoticRows = std::array<OsmoticAction, 3>;
+struct OsmoticDerivatives final {
+    std::vector<OsmoticRows> first;
+    std::vector<std::vector<OsmoticRows>> second;  // symmetric, indexed by the two input axes
+};
+
+// One caller-owned liquid point. ConstantVolume prepares both common-pressure rows.
+// Exact promotes that same point once, retaining the endpoint or its refusal across orders.
+class OsmoticPressureChart final {
+    std::size_t solvent_ = 0;
+    OsmoticRequest request_ = OsmoticRequest::ConstantVolume;
+    OsmoticPressure closure_{};
+public:
+    const OsmoticPressure& prepare(const HelmholtzModel&, double temperature, double pressure,
+        const std::vector<double>& composition, std::size_t solvent, OsmoticRequest);
+    OsmoticDerivatives derivatives(const HelmholtzModel&,
+        const std::vector<PressureActionDirection>& axes, bool hessian) const;
+};
+
+struct ApparentValue final {
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+    std::string cause;
+    std::optional<double> value, subtraction_error;
+};
+struct ApparentProperties final {
+    MixingReference background, solution;
+    std::optional<MixingReference> diluted;
+    ApparentValue volume, isobaric_heat_capacity, enthalpy, enthalpy_limit, relative_enthalpy;
+    std::optional<ApparentValue> dilution_enthalpy;
+};
+EPC_API ApparentProperties apparent_properties(const HelmholtzModel&, double, double,
+    const std::vector<double>& background_moles, const std::array<std::size_t, 2>& ions,
+    const std::array<int, 2>& stoichiometry, double increment_mol, std::optional<double> final_increment_mol = {});
+
+struct AqueousPH final {
+    PropertyActionStatus status = PropertyActionStatus::CentralPropertyUnavailable;
+    std::string cause;
+    std::optional<double> activity, ph;
+};
+EPC_API AqueousPH aqueous_ph(const HelmholtzModel&, double, double, const std::vector<double>&,
+    const InfiniteDilutionReference&, std::size_t hydrogen, std::size_t water, double standard_molality,
+    const std::string& gauge);
+
 struct ElectrolyteActivity final {
     policy::SolverOptions solver_options;
     std::vector<double> reference_solvent_fractions;
@@ -1030,6 +1204,9 @@ struct ElectrolyteActivity final {
     double mean_ionic_mole_fraction_scale = 0.0;
     double mean_ionic_log_molality_scale = 0.0;
     double mean_ionic_molality_scale = 0.0;
+    double mean_ionic_molarity_scale = 0.0;
+    double ionic_strength_mol_per_kg = 0.0, ionic_strength_mol_per_m3 = 0.0;
+    std::vector<double> solute_molalities, solute_molarities;
     std::optional<std::variant<double, core::Stop>> osmotic_coefficient;
     std::vector<double> osmotic_parameter_derivative;
     std::vector<ResidualEnergyAction> mean_ionic_parameter_derivative;
@@ -1108,13 +1285,30 @@ bool regular_density(double density, double slope, const std::optional<core::Con
 // ALG-DENSITY search domain in mol/m3: DENSITY_LOWER_FRACTION of P/RT to DENSITY_UPPER_FRACTION of the
 // admitted density cap; log_nodes spaces `intervals` cells geometrically.
 std::array<double, 2> density_search_domain(double temperature, double pressure, double cap);
+// Bisect a declared feasible/infeasible interval to adjacent representable endpoints.
+template<class Predicate>
+void finite_boundary(double& inside, double& outside, Predicate admitted) {
+    while (std::nextafter(inside, outside) != outside) {
+        const double mid = inside + (outside - inside) / 2;
+        (admitted(mid) ? inside : outside) = mid;
+    }
+}
+
+struct IonPairDensityDomain {
+    std::vector<std::array<double, 2>> intervals;
+    double minimum_b = std::numeric_limits<double>::infinity();
+};
+double maximum_ion_pair_coupling(double bjerrum_length, const Parameters& parameters);
+IonPairDensityDomain ion_pair_density_domain(double temperature, const std::vector<double>& composition,
+    const Parameters& parameters, double lower, double upper, double amount = 1.);
 std::vector<double> log_nodes(double log_lower, double log_upper, std::size_t intervals);
 inline std::optional<std::string> liquid_reference_refusal(const State& state) {
     return state.density_loop.density_reference_refusal(state.density_branch, state.molar_density, DensityBranch::Liquid);
 }
 // Anchored closure, regularity-checked; a failed anchor is retried once cold on the same branch.
 State close_density(const HelmholtzModel& model, double temperature, double pressure,
-                    const std::vector<double>& composition, DensityBranch branch, std::optional<double> prior_density, bool fixed_parameters = false);
+                    const std::vector<double>& composition, DensityBranch branch, std::optional<double> prior_density, bool fixed_parameters = false,
+                    bool derived_properties = false);
 }  // namespace properties
 
 }  // namespace epcsaft

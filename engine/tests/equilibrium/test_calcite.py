@@ -15,7 +15,7 @@ import pytest
 from epcsaft import Mixture, Parameters, regression
 from epcsaft.equilibrium import (
     EquilibriumResult, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, Solid,
-    reaction_activities, solid_activities, solve_equilibrium,
+    SolvedStateActionDirection, derivative, reaction_activities, solid_activities, solve_equilibrium,
 )
 from tests.equilibrium.pitzer import LN10, REFERENCE, dissolution_law, ln_k
 from tests.native_inputs import HALITE_P as P, HALITE_T as T, WATER_MOLAR_MASS as MW, same
@@ -25,7 +25,6 @@ WATER, CALCIUM, BICARBONATE, CARBONATE, HYDRONIUM, HYDROXIDE = SPECIES = (
     "water", "calcium-cation", "bicarbonate-anion", "carbonate-anion", "hydronium-cation", "hydroxide-anion",
 )
 SODIUM, CHLORIDE = "sodium-cation", "chloride-anion"
-HELD = parameters_json("held-2014-strategy2", 2)
 MEA = parameters_json("mea-co2-h2o-nine-species-estimation", 5)
 
 # pitzer.dat PHASES, Calcite, Vm = 36.9 cm³/mol. Appelo (2015), Ellis (1959)
@@ -42,7 +41,7 @@ UNDERSATURATED_FEED = 1e-4
 
 @cache
 def calcite_parameters(salt: int, diameter_offset: float = 0.0) -> tuple[Parameters, float]:
-    held = json.loads(HELD.read_text())
+    held = json.loads(parameters_json("held-2014-strategy2", 2).read_text())
     mea = json.loads(MEA.read_text())
     species = (*SPECIES, SODIUM, CHLORIDE) if salt else SPECIES
     borrowed = {BICARBONATE, CARBONATE, HYDRONIUM, HYDROXIDE}
@@ -188,6 +187,41 @@ def test_calcite_solubility_with_and_without_hydrolysis(evidence: Any) -> None:
     ratio = calcium_water_ratio(results[0]) / calcium_water_ratio(results[1])
     evidence.observe("calcite/hydrolysis/calcium-molality-ratio", model=ratio, lower_limit=1.5)
     assert ratio > 1.5
+
+
+@pytest.mark.parametrize("feed", [UNDERSATURATED_FEED, SATURATED_FEED])
+def test_calcite_hydrolysis_action(evidence: Any, feed: float) -> None:
+    """Vary only carbonate hydrolysis ln K, holding the calcite dissolution law fixed."""
+    model = Mixture(calcite_parameters(0)[0])
+    present = feed == SATURATED_FEED
+    observable = "SolidAmount" if present else "SolidSaturationIndex"
+    label = f"calcite/hydrolysis/{observable}"
+
+    def shifted(delta: float) -> EquilibriumResult:
+        problem = calcite_problem(feed, Free(), 0)
+        problem.reactions[1].equilibrium_constant = math.exp(LN_K_HYDROLYSIS + delta)
+        state = solve(evidence, f"{label}/{delta}", model, problem)
+        amount, si = state.solid_amounts[0], state.solid_affinity_decades[0]
+        assert math.isfinite(amount) and math.isfinite(si)
+        if present:
+            assert amount > 0.0 and abs(si) <= 1e-10
+        else:
+            assert amount == 0.0 and si < 0.0
+        return state
+
+    direction = SolvedStateActionDirection(0.0, 0.0, [0.0] * len(SPECIES), [], [[0.0] * 4, [1.0, 0.0, 0.0, 0.0]])
+    read = derivative(model, shifted(0.0), (observable, 0), direction)
+    assert read.action is not None and math.isfinite(read.action), read.status
+    slopes = []
+    for step in (0.004, 0.002, 0.001):
+        plus, minus = shifted(step), shifted(-step)
+        change = (plus.solid_amounts[0] - minus.solid_amounts[0] if present
+                  else plus.solid_affinity_decades[0] - minus.solid_affinity_decades[0])
+        slopes.append(change / (2 * step))
+        same(evidence, f"{label}/{step}/slope", read.action, slopes[-1], atol=0.0, rtol=1e-6)
+    # Centered differences have O(h²) truncation. Require the extrapolate within the observed correction.
+    correction = (slopes[2] - slopes[1]) / 3
+    same(evidence, f"{label}/refined", read.action, slopes[2] + correction, atol=abs(correction), rtol=0.0)
 
 
 @pytest.mark.release

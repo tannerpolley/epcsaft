@@ -52,6 +52,7 @@ jobs:
           git archive --prefix="epcsaft-$version/" HEAD | gzip -n > "$archive"
           mkdir source
           tar -xzf "$archive" --strip-components=1 -C source
+          python3 data/tools/qualification_inputs.py check source
           uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
           bad=$(find source \( -name '*.pdf' -o -name 'libhsl.so*' -o -name '*.pem' -o -name '.env' \
             -o -name feos-esper-2023 -o -name feos-rehner-2023 -o -name esper-parameters.json \

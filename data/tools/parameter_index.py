@@ -11,8 +11,24 @@ from collections import defaultdict
 from pathlib import Path
 
 from chemicals.identifiers import search_chemical
+from qualification_inputs import PUBLIC_ARCHIVE, private_packet
+from validate_packets import packet_fingerprint
 
 DATA = Path(__file__).resolve().parents[1]
+
+
+def archived_components() -> dict[str, list[str]]:
+    if not PUBLIC_ARCHIVE:
+        return {}
+    # The catalog retains component membership but no parameter values for omitted packets.
+    omitted = defaultdict(list)
+    catalog = (DATA / "docs/parameter-index.md").read_text(encoding="utf-8")
+    table = catalog.partition("\n## Components\n")[2].partition("\n## ")[0]
+    for component, packets in re.findall(r"^\| `([^`]+)` \| (.+) \|$", table, re.MULTILINE):
+        for ref in re.findall(r"`([^`]+)`", packets):
+            if private_packet(ref):
+                omitted[ref].append(component)
+    return omitted
 
 
 def validate_index(index: dict, locked: dict[str, list[str]]) -> None:
@@ -30,7 +46,7 @@ def validate_index(index: dict, locked: dict[str, list[str]]) -> None:
                 if field == "component_ids":
                     by_id[value] = row
 
-    present = set()
+    present = {component for ids in omitted.values() for component in ids}
     for packet, versions in locked.items():
         for version in versions:
             for path in (DATA / "packets" / packet / version / "parameters").glob("*.json"):
@@ -79,7 +95,7 @@ def components(packet: Path) -> list[str]:
     for path in sorted((packet / "parameters").glob("*")):
         if path.suffix == ".json":
             found += [item["component_id"] for item in json.loads(path.read_text()).get("components", [])]
-        elif path.suffix == ".csv":
+        elif path.suffix == ".csv" and path.name != "groups.csv":
             found += [row["component_id"] for row in csv.DictReader(path.open())]
     return list(dict.fromkeys(found))
 
@@ -87,7 +103,15 @@ def components(packet: Path) -> list[str]:
 locked: dict[str, list[str]] = defaultdict(list)
 for lock in json.loads((DATA / "packet-locks.json").read_text())["packets"]:
     locked[lock["packet_id"]].append(lock["packet_version"])
+    ref = f"{lock['packet_id']}/{lock['packet_version']}"
+    if private_packet(ref) and not PUBLIC_ARCHIVE:
+        packet = DATA / "packets" / ref
+        if not (packet / "packet.toml").is_file():
+            raise SystemExit(f"Missing locked packet {ref}")
+        if packet_fingerprint(packet) != lock["packet_fingerprint"]:
+            raise SystemExit(f"Fingerprint mismatch for locked packet {ref}")
 index = json.loads((DATA / "packet-index.json").read_text(encoding="utf-8"))
+omitted = archived_components()
 validate_index(index, locked)
 
 print("# Parameter index\n")
@@ -104,7 +128,7 @@ for packet_id in sorted(locked):
     print(f"| `{packet_id}` | {versions[-1]} | {', '.join(versions)} | {index['packets'][packet_id]} |")
     packet_ref = f"`{packet_id}/{versions[-1]}`"
     packet = DATA / "packets" / packet_id / versions[-1]
-    for component in components(packet):
+    for component in omitted.get(f"{packet_id}/{versions[-1]}") or components(packet):
         holders[component].append(packet_ref)
     for filename, form in (("nasa9-records.json", "NASA9"), ("ideal-gas-cp-polynomial-records.json", "Polynomial")):
         path = packet / "parameters" / filename

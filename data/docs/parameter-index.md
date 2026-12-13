@@ -9,12 +9,18 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | packet | current | locked | intended use |
 |---|---|---|---|
 | `ascani-2022-case-study-2-electrolyte-lle` | 3 | 2, 3 | Ascani 2022 case study 2: water/1-butanol with NaCl and KCl, electrolyte LLE at 298.15 K and 1 bar. |
+| `bulow-2021-emim-ntf2` | 1 | 1 | Bülow et al. Table 4, molecular [EMIM][NTf₂] with 2B association at 362–395 K. No free ions. |
 | `crespo-2021-deea` | 3 | 2, 3 | Pure diethylethanolamine (neutral PC-SAFT, Crespo 2021). |
 | `dielectric-response-records` | 1 | 1 | Density-dependent relative-permittivity relations (Schreckenberg, Rueben) for water, Na+ and Cl-; formulation records, not a complete parameter set. |
+| `doghieri-2024-polycarbonate` | 1 | 1 | Doghieri Table 1, nonassociating polycarbonate melt. Select one finite chain at 20, 200 or 2000 kg/mol to approach the infinite-chain limit. |
 | `el-guendouzi-2004-licl-nacl-observations` | 1 | 1 | El Guendouzi 2004 LiCl-NaCl observations read from Lassin 2015 Fig. 22; inverted legend reading retained, original table not checked. |
 | `feos-gross-sadowski-2001` | 1 | 1 | Gross and Sadowski 2001 Table 2 nonassociating pure fluids as distributed by FeOs; values equal gross-sadowski-2001. |
 | `feos-gross-sadowski-2002` | 1 | 1 | Gross and Sadowski 2002 Table 1 associating pure fluids (FeOs) with explicit Wolbach-Sandler rules; supply k_ij for a mixture. |
 | `feos-gross-sadowski-2002-binary` | 1 | 1 | Nine FeOs Gross–Sadowski 2002 constant binary dispersion interactions paired with the exact FeOs 2001/1 and 2002/1 pure records. |
+| `feos-rehner2023-hetero` | 1 | 1 | Rehner 2023 heterosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
+| `feos-rehner2023-homo` | 1 | 1 | Rehner 2023 homosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
+| `feos-sauer2014-hetero` | 1 | 1 | Sauer 2014 heterosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
+| `feos-sauer2014-homo` | 1 | 1 | Sauer 2014 homosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
 | `figiel-2025-aqueous-iodides` | 3 | 2, 3 | Figiel 2025 aqueous NaI and KI at 298.15 K and 1 bar. |
 | `figiel-2025-chloride-activity-refit` | 2 | 2 | Provisional (relaxed target): aqueous MgCl2 and CaCl2 refit on the Figiel 2025 set; the packet description states its measured errors. |
 | `figiel-2025-chloride-mixture-refit` | 4 | 1, 2, 3, 4 | Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. See each packet's domain and claim limits. |
@@ -38,12 +44,14 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `iapws-2009-ice-ih` | 1 | 1 | Local Ice Ih fusion law on the pure-liquid water standard, 272.15–273.16 K and 1–1.01325 bar. Anchored to IAPWS normal melting; includes the constant Ice Ih molar volume for pressure correction. |
 | `iron-iii-chloride-fixed-geometry` | 1 | 1 | Exploratory five-species Fe(III) chloride under fixed research geometry; hydrolysis omitted, untested; identification unresolved; checked_domain_ids=[]; no checked Fe activity domain. |
 | `khudaida-2026-figure-2-electrolyte-lle` | 7 | 5, 6, 7 | Khudaida 2026 Figure 2: water/ethanol/isobutanol/NaCl electrolyte LLE. |
+| `luebbert-2017-felodipine` | 1 | 1 | Luebbert et al. Table 9, pure felodipine liquid with two donors and two acceptors. No solid, solvent or solubility model. |
 | `mea-co2-h2o-nine-species-estimation` | 5 | 2, 3, 4, 5 | CO2-MEA-water nine-species model under development; carries only reactions R4 and R5 and Born constants 0 (see engine/README.md, reaction sets). |
 | `mixed-chloride-water-observations` | 1 | 1 | Source observations and reference conversions for NaCl-MgCl2 and NaCl-CaCl2 water properties at 298.15 K; no model qualification or pointwise weights. |
 | `nasa-cea-condensed-thermochemistry` | 1 | 1 | NASA CEA condensed thermochemistry at 1 atm, with NASA9 fits or assigned reactant enthalpies. |
 | `nasa-glenn-2002-hda-species` | 1 | 1 | NASA9 ideal-gas records for H2, CH4, benzene and toluene at 1 bar. Superseded by `nasa-glenn-2002-ideal-gas/1`. |
 | `nasa-glenn-2002-ideal-gas` | 2 | 1, 2 | NASA9 product gas records at 1 bar from the pinned 2021 CEA catalog. Version 1 uses Appendix D bounds for 17 gases. |
 | `nasrifar-2010-mdea` | 1 | 1 | Nasrifar and Tafazzol 2010 molecular PC-SAFT: MDEA 3B and water 2B with neutral gases; no reactive or electrolyte calculation. |
+| `nguyen-thi2005` | 1 | 1 | PC-SAFT CH3 and CH2 group estimates for C2–C10 n-alkanes. No ester groups. |
 | `nist-janaf-1998-halite` | 2 | 1, 2 | Crystalline halite calorics at 1 bar, Clarke–Glew dissolution properties and the PHREEQC molar volume for NaCl precipitation energy balances. |
 | `pahlavanzadeh-2013-mdea` | 1 | 1 | Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry. |
 | `phreeqc-bischofite` | 1 | 1 | Bischofite MgCl₂·6H₂O dissolution on the common molality standard, with six solvent waters; pair with separately selected liquid parameters. |
@@ -55,6 +63,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `saad-padova-marcus-1980-nacl-kcl-cacl2-observations` | 1 | 1 | Observations, not parameters: isopiestic NaCl-KCl-CaCl2 osmotic coefficients at 298.15 K (Saad, Padova and Marcus 1980). |
 | `schick-2023-co2-thf` | 1 | 1 | Schick 2023 dry CO2-THF binary: published pure records and k_ij for full binary VLE replay of Table S10 (no water, salts or reactions). |
 | `sodium-acetate-butanol-reacting-lle` | 1 | 1 | Seven-species reacting liquid-liquid equilibrium of sodium acetate, water and 1-butanol at 298.15 K and 1 bar, with acetic acid dissociation and water autoprotolysis. |
+| `tihic2008` | 1 | 1 | Pure-component sPC-SAFT estimates from first- and second-order group counts. No mixture claims. |
 | `yao-1992-licl-mgcl2-observations` | 1 | 1 | Yao 1992 Table 1 LiCl-MgCl2 isopiestic observations; printed typos and the illegible row remain flagged. |
 | `zhang-2011-mea-ideal-gas-cp` | 1 | 1 | Zhang 2011 Table 3 ideal-gas MEA heat capacity with a declared sensible-property zero. |
 | `zuber-2014-electrolyte-permittivity` | 1 | 1 | Zuber 2014 ion-specific dielectric suppression coefficients in water, methanol and ethanol. |
@@ -150,6 +159,7 @@ Current packet versions whose parameter files hold the component.
 | `dimethyl-sulfoxide` | `gross-vrabec-2006/1` |
 | `dodecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `eicosane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
+| `emim-ntf2` | `bulow-2021-emim-ntf2/1` |
 | `ethane` | `feos-gross-sadowski-2001/1`, `gross-2001-methane-ethane/4`, `gross-sadowski-2001/4` |
 | `ethanol` | `feos-gross-sadowski-2002/1`, `feos-gross-sadowski-2002-binary/1`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `khudaida-2026-figure-2-electrolyte-lle/7` |
 | `ethyl ethanoate` | `feos-gross-sadowski-2001/1` |
@@ -163,6 +173,7 @@ Current packet versions whose parameter files hold the component.
 | `ethylcyclohexane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `ethylcyclopentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `ethylene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
+| `felodipine` | `luebbert-2017-felodipine/1` |
 | `fluoride-anion` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
 | `heptadecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `heptane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
@@ -226,6 +237,9 @@ Current packet versions whose parameter files hold the component.
 | `pentadecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `pentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `perchlorate-anion` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
+| `polycarbonate-2000kg-mol` | `doghieri-2024-polycarbonate/1` |
+| `polycarbonate-200kg-mol` | `doghieri-2024-polycarbonate/1` |
+| `polycarbonate-20kg-mol` | `doghieri-2024-polycarbonate/1` |
 | `potassium-cation` | `ascani-2022-case-study-2-electrolyte-lle/3`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `propanal` | `gross-vrabec-2006/1` |
 | `propane` | `feos-gross-sadowski-2001/1`, `gross-2001-propane/4`, `gross-sadowski-2001/4` |

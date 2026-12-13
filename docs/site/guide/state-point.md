@@ -190,10 +190,32 @@ For independent arrays of homogeneous inputs use
 
 ### Optional Pint quantities
 
-Install `pint` to supply quantities for scalar state inputs and guesses. The
-point converts them to the SI units in the tables above, including offset
-temperatures. Incompatible dimensions raise `StatePointError` and report
-the expected unit. Use molar units for molar inputs.
+Install `epcsaft[units]` to supply Pint scalars or arrays to state and
+reference calls, equilibrium declarations, action directions and fit
+observations. Plain numbers keep their documented units. Use absolute
+temperatures such as `degC` for a state or guess and `delta_degC` or K for
+a temperature direction, residual scale or standard deviation.
+Incompatible dimensions raise `StatePointError` for state-point inputs and
+`ParameterError` for model inputs.
+
+Keep extensive and molar targets distinct. For example, use kJ for
+`enthalpy_j` and kJ/mol for `enthalpy_j_per_mol`. A species mass supplied
+to `Amounts` requires its declared molar mass. In `Molalities`, solutes
+use mol/kg of solvent and solvent entries give relative mol amounts.
+
+Parameter increments follow their native family units. Supply
+`parameters=model.parameters` to `ParameterActionDirection` for a
+temperature-law coefficient whose unit depends on its polynomial power.
+For `SolvedStateActionDirection`, pass the same ordered list of
+`ActiveParameter` objects used to construct the model as
+`parameter_descriptors`, along with `parameters=model.parameters`.
+This distinguishes, for example, a dimensionless intercept from a slope
+in 1/K. When the family alone determines each unit, you can supply
+`parameter_families` instead. Plain increments keep their native units
+even when mixed with quantities.
+
+Use `regression.measurement_uncertainty` to convert output standard
+deviations and covariance entries in observation order.
 
 `point.quantity(name)` and `point.phase(label).quantity(name)` return values
 in canonical SI units using Pint's application registry. They also wrap
@@ -208,6 +230,9 @@ work without Pint.
 >>> Q_ = get_application_registry().Quantity
 >>> propane = Pure(Parameters.from_packets("data/packets", [("feos-gross-sadowski-2001/1", ["propane"])]))
 >>> point = StatePoint(propane, temperature=Q_(26.85, "degC"), pressure=Q_(1, "bar"), phase="Vapor")
+>>> batch = propane.states(Q_([20, 26.85], "degC"), P=Q_(1, "bar"), phase="vapor")
+>>> batch.molar_density[1] == point.density
+True
 >>> point.quantity("temperature").to("K").magnitude
 300.0
 >>> point.phase("V").quantity("pressure").to("bar").magnitude
@@ -222,6 +247,14 @@ and returns the Engine's `Reference`. An unsuccessful point or one without
 finite temperature and pressure raises `StatePointError`. Read activities and
 osmotic coefficients through that reference so their standard state is explicit.
 
+For a neutral solute absent from the liquid, `reference.henry_constants`
+accepts an electroneutral `background` in component order as mole fractions
+or a Pint percentage array. Omitting it uses the stored solvent blend.
+With a declared salt formula, `reference.sechenov` takes the formula
+molality in mol/kg of that blend or an equivalent Pint quantity. Its
+coefficient is in kg/mol. Check `status` for an unresolved sign or an
+unavailable endpoint before using the coefficient.
+
 ```{doctest}
 >>> from epcsaft import Mixture, Parameters, StatePoint, equilibrium as eq
 >>> ions = ("sodium-cation", "chloride-anion")
@@ -235,6 +268,30 @@ osmotic coefficients through that reference so their standard state is explicit.
 >>> activity.mean_ionic_molality_scale == direct.mean_ionic_molality_scale
 True
 ```
+
+The same activity result gives `mean_ionic_mole_fraction_scale`,
+`mean_ionic_molality_scale` and `mean_ionic_molarity_scale`. The molarity
+conversion uses the density of the salt-free blend at the same temperature
+and pressure. `ionic_strength_mol_per_kg` counts every ion per kilogram of
+the declared solvents. `ionic_strength_mol_per_m3` uses solution volume.
+
+To add salt to a liquid, pass the actual background amounts in component order.
+For example, `point.reference(**options).apparent_properties(background_moles=(55, 1, 1), increment_mol=0.5, final_increment_mol=0.1)`
+compares two additions to 55 mol of water already containing 1 mol of each
+ion. Each result is per mole of added NaCl. Chemistry stays frozen.
+`dilution_enthalpy` is the final minus initial apparent enthalpy in J/mol.
+`relative_enthalpy` uses the zero-addition limit in that brine. Both cancel
+the ideal enthalpy. Absolute enthalpy and heat capacity require caloric records
+for the formula ions. Check each quantity's `status`, `cause` and
+`subtraction_error` before using its `value`. An unresolved small difference
+retains its estimate.
+
+For a hydrogen-ion reference with water as its sole solvent, call
+`reference.aqueous_ph(x=x, hydrogen_ion="hydronium-cation", aqueous_solvent="water", standard_molality=1.0, gauge="eos")`
+with the matching component names. The dimensionless `activity` and `ph`
+use the declared standard in mol/kg and the EOS single-ion gauge. The caller
+identifies the chemical species. The Engine does not infer pH from a salt
+loading or solve for speciation.
 
 ## Derivatives by CAPE-OPEN name
 
@@ -312,6 +369,18 @@ retains its observable, component, value, action and availability cause.
 The returned `units` follow the expanded rows. The separate
 `model.log_fugacity_amount_jacobian` requires a positive `amount_mol`.
 
+For a positive composition use
+`model.thermodynamic_factor(T, P, x=x, phase="liquid", amount_mol=N, dependent="water")`.
+The dimensionless `gamma` matrix uses `axis_ids` for both rows and columns.
+The full `chart` and `eos_gauge_rows` use `row_ids` by `axis_ids`. For ions,
+one dependent gives formal normalization-only columns. Pass two dependent
+names with different charges for a neutral chart. Supply `neutral_combinations`
+as a sequence of species mappings to read `neutral_actions` in that order.
+These contract log activities before weighting. Check `row_status` and
+`neutral_status` for the availability of each entry. A root on the opposite
+side or between loops gives `DensityUnavailable`. Charged compositions with
+permittivity lacking a unit vacuum limit require a liquid-side witness.
+
 On an equilibrium point, select a phase or component using a tuple such as
 `("density", "L")` or `("fraction", "V", "methane")`. Native observables
 `PhaseAmount`, `PhaseVolume`, `SystemEnthalpy`, `SystemEntropy`,
@@ -320,13 +389,43 @@ On an equilibrium point, select a phase or component using a tuple such as
 component ID or index, for example `wrt=("feed_amounts_mol", "methane")`.
 Active parameters take their native index. Reaction-law directions take
 `("reaction_coefficients", reaction_index, coefficient_index)` with zero-based
-indices. The Engine has no solved-state action for `phaseFraction` as an
-observable or as a direction, or for `logFugacityCoefficient`,
-`compressibilityFactor`, `compressibility`, `speedOfSound` or
-`jouleThomsonCoefficient` as observables.
+indices.
 
-Read `status` and `action` on the native result. The component-wise
+On a solved equilibrium, always select one fluid phase for
+`compressibilityFactor`, `compressibility`, `isobaricExpansivity`,
+`speedOfSound`, `jouleThomsonCoefficient` and `phaseFraction`. For example,
+`point.derivative(("phaseFraction", "V"), "temperature")` follows the vapor
+share of total fluid moles, excluding solids. The pinned `phaseFraction`
+cannot be used as a direction. Select both phase and component for
+`("logFugacityCoefficient", "L", "methane")` and for the mole fraction
+`("fraction", "L", "methane")`. Each returns one result along the solved
+path, including changes in composition and density.
+
+Read `status` and `action` on the native result. On a homogeneous point,
 `logFugacityCoefficient` returns a list of native results. Molar-volume
 partials are native observables whose derivative is in `value`. Equilibrium
 results retain `diagnostic_message` when the native calculation supplies one.
 Each named scalar direction applies a unit physical increment.
+
+## Cross a supplied boundary
+
+At a binary bubble point, use the same phase labels and observable names
+as for `point.derivative`. For CO₂ followed by nitrogen with no active
+parameters, a pressure drop at fixed temperature gives the following
+vapor-side request.
+
+```python
+point = StatePoint(model, temperature=240., phaseFraction=0.,
+                   fraction=(.95, .05), pressure_guess=5.15e6)
+drop = eq.BoundaryPath(eq.SolvedStateActionDirection(0., -1., [0., 0.], []))
+answer = point.boundary_actions(
+    eq.BoundaryKind.PhaseAppears, "V", drop,
+    [("phaseFraction", "V"), ("logFugacityCoefficient", "V", "nitrogen")],
+    side=eq.BoundarySide.After,
+)
+```
+
+The call reuses the point's equilibrium and leaves the point unchanged.
+The path can vary pressure even though the pinned bubble calculation solved
+for it. Check `answer.event.status` and `answer.event.after.actions` before
+reading the [one-sided actions](solved-state-derivatives.md#one-sided-actions-at-a-phase-boundary).

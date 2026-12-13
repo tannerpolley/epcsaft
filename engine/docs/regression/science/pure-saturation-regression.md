@@ -61,9 +61,17 @@ declared problem; a mass basis multiplies by the fixed molar masses.
 | LogEquilibriumConstant | fixed positive `problem.temperature.value`, named `reaction`, declared source record | `evaluate_reaction_properties` for a/b/c/d, or ln(scalar K); no equilibrium solve | 1 |
 | SecondVirial | positive $T$ (K), normalized mole fractions, neutral model | Properties $B$ at zero density (EqID: `neutral_virial_coefficients`) | m³/mol |
 | ThirdVirial | same as SecondVirial | Properties $C$ at zero density (EqID: `neutral_virial_coefficients`) | m⁶/mol² |
+| ExcessEnthalpy | $T,P,x$, mixture branch and occupied pure branches | $h^E$ from residual enthalpies (EqID: `excess_and_mixing_properties`) | J/mol |
+| ExcessVolume | same as ExcessEnthalpy | $v^E$ from molar volumes (EqID: `excess_and_mixing_properties`) | m³/mol |
+| InfiniteDilutionActivityCoefficient | $T,P$, liquid background and absent neutral probe $i$ | $\ln\gamma_i^\infty$ relative to pure liquid (EqID: `henry_constant_px`) | 1 |
+| HenryConstant | same as InfiniteDilutionActivityCoefficient | $H_i^{px}$ independent of pure liquid availability (EqID: `henry_constant_px`) | Pa |
 | CellPotential | One fixed-T/P liquid, positive electron count, charge-neutral activity terms and named calibration law | Nernst potential using the solved liquid activities and a separate four-coefficient calibration law | V |
 | IsobaricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, fixed thermochemistry record | pressure closure `state_at_pressure`; total molar $c_p$ | J mol$^{-1}$ K$^{-1}$ |
 | IsochoricHeatCapacity | $T$, $P$, normalized $\mathbf{x}$, declared branch, thermochemistry covering $T$ | pressure closure and Properties first actions for total molar $c_v$ (EqID: `total_heat_capacity_cv`) | J mol$^{-1}$ K$^{-1}$ |
+| IsothermalCompressibility | fixed $T$, $P$, normalized $\mathbf{x}$ and declared branch | State and Properties pressure actions (EqID: `isothermal_compressibility`) | Pa$^{-1}$ |
+| ThermalExpansivity | same as IsothermalCompressibility | isobaric expansivity (EqID: `isobaric_expansivity`) | K$^{-1}$ |
+| JouleThomson | same state with thermochemistry covering $T$ | Joule–Thomson coefficient (EqID: `joule_thomson_coefficient`) | K/Pa |
+| SpeedOfSound | same as JouleThomson with molar masses for all occupied species | frozen-composition sound speed (EqID: `speed_of_sound`) | m/s |
 | EquilibriumIsobaricHeatCapacity | driven $T/P$ or PH (free $T$, fixed $P$, enthalpy target), declared equilibrium/feed, fixed record thermochemistry and source references | Equilibrium's extensive H thermal A1 divided by the feed sum and thermal increment (driven $T/P$), or the enthalpy increment over the feed sum and the temperature A1 along the enthalpy target (PH) (EqID: `equilibrium_isobaric_heat_capacity`) | J mol-feed$^{-1}$ K$^{-1}$ |
 | AdditionEnthalpy | declared initial and final `Problem`s, positive `feed_amount` $n_{add}$, and feed `temperature`, `pressure`, `composition` $\mathbf y$, and `branch` | Parameter regression; total-system enthalpy increment less feed enthalpy (EqID: `finite_addition_enthalpy`) | J mol$^{-1}$ of total added feed |
 | PhaseDensity | a declared specification, phase $p$ | the driver's phase molar density | mol m$^{-3}$ or kg m$^{-3}$ |
@@ -251,7 +259,7 @@ absent from the active list is fixed. EqID: `affine_parameter_coordinate_map`
 owns the optimizer mapping. A `CoordinateTarget` declares a family, indices
 and a finite nonzero coefficient. Global dimensionless Born scalars own index
 `[0]`; their Python targets use `(family, None, coefficient)` with no component
-name. Other targets own component or reciprocal-pair indices. One coordinate
+name. Exponential diameter amplitudes own term indices. One coordinate
 may drive targets across families; its positive scale and inclusive bounds
 apply to the base value q. A reciprocal pair is one physical row. Independent
 EOS rows follow coordinate and target declaration order, followed by held Born
@@ -262,6 +270,32 @@ The public point reader's `optimizer_gradient` is dy/dv;
 Difference scale 1; otherwise Difference divides by its declared scale and
 natural-log LogRatio divides by the native prediction. Ceres applies its row
 weights to residual columns; minimax applies native check slopes to prediction columns.
+
+The optional `dipole_moment` (debye) and `quadrupole_moment` (debye Å)
+coordinates refer to a component of the corresponding declared polar family.
+A fitted moment is an effective parameter of a documented refit under ADRs
+0011 and 0014. Require positive initial moment and count. For each moment
+target $M=cq$, require $c q_{\min}>0$ for $c>0$ or $c q_{\max}>0$ for $c<0$.
+The count stays fixed. For a pure nonassociating fluid with constant diameter,
+the reduced moments in `dipolar_second_order` and `quadrupolar_second_order`
+are invariant at fixed temperature under $D=\sigma\partial_\sigma+
+(p/2)M\partial_M$ with $p=3$ and $5$, respectively. At fixed reduced
+density $\rho\sigma^3$ the residual Helmholtz energy is also invariant,
+so $D T_c=0$ and $D P_c=-3P_c$.
+
+For `sigma_term_amplitude` (Å), supply the identity of the amplitude in
+the selected component's exponential diameter correlation. Terms may have
+signed amplitudes. Exponents and term membership remain fixed. The
+`segment_diameter` coordinate selects the constant part alone.
+
+For `permittivity_term_coefficient`, supply the identity of a polynomial
+term coefficient ($\mathrm{K}^{-p}$ for integer $p\ge0$) or of the
+reciprocal-temperature coefficient (K). Only a component law consumed by
+the selected bulk rule supplies coordinates. Keep the constant, reference
+temperature, powers and term membership fixed. A single normalized solvent
+has the component slopes in `component_permittivity_temperature_polynomial`
+and `component_permittivity_reciprocal_temperature`. Distinct temperatures
+can separate the two columns when their basis values are linearly independent.
 
 Native `CoordinateSet.start()` divides the first target value by its coefficient
 and inverts the base origin/scale. Every stored target and mirrored entry must
@@ -657,6 +691,17 @@ scores use the Gaussian information in the declared observation and prior
 scales. A candidate contributes its residual-chart derivative at fixed
 inputs. The resulting D, E and G scores compare prospective measurements
 around that point under the declared uncertainty model.
+
+## Local trade-offs between data groups
+
+The [Pareto sweep](../../science/algorithms.md#local-pareto-sweeps) compares
+grouped least-squares objectives in the same bounded optimizer chart.
+The anchor payoff table estimates the range of each objective over the
+sampled local solutions. A zero range means that the anchors revealed no
+trade-off for that group. The epsilon levels refer to fractions of these
+ranges. Chebyshev weights multiply the normalized costs. Nondominance
+concerns the returned usable points only. Neither method certifies the
+complete front or gives sampling uncertainty for a trade-off.
 
 ## Native constrained estimation
 

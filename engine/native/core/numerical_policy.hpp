@@ -69,6 +69,7 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     A(DENSITY_SLOPE_SEPARATION, 1.0e-6, "relative density separation above which two samples' P_rho order is inspected; not a rounding bound") \
     A(DENSITY_STRUCTURE_ROUNDOFF, 16.0 * std::numeric_limits<double>::epsilon() / (1.0 - 16.0 * std::numeric_limits<double>::epsilon()), "ALG-DENSITY local derivative assembly and comparison gamma_16") \
     A(COMPOSITION_SUM_TOLERANCE, 1.0e-12, "absolute defect of a unit sum or charge balance of O(1) terms, about 4500 ulp at 1") \
+    A(REFERENCE_LOG_FLOOR, 1.0e-12, "#469 and CODING_STANDARDS: normalized arithmetic floor for Henry log fugacity endpoints") \
     A(OSMOTIC_MOLALITY_FLOOR, 1.0e-8, "owner decision #214: common-pressure scalar cancellation reporting floor, mol/kg") \
     A(EQUILIBRIUM_COMPOSITION_BOX, 1.0e-8, "Pereira 2012 inner-problem composition bound; a regularising barrier, not a solution domain or accuracy bound") \
     A(EQUILIBRIUM_BOX_INVENTORY_FRACTION, 1.0e-2, "largest fraction of a species' attainable inventory held by the composition box; not an accuracy bound") \
@@ -118,6 +119,8 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
     A(PACKING_FRACTION_BOX_FLOOR, 1.0e-12, "lower ln eta bound of multi-phase and feasibility-cell optimizer boxes; its barrier is the " "#314 trust region") \
     A(ION_MIXING_JOIN_LOW, 0.5, "#467 R3 lower end of the logarithmic series and Chebyshev overlap") \
     A(ION_MIXING_JOIN_HIGH, 2.0, "#467 R3 upper end of the degree-40 logarithmic series bound through order three") \
+    A(EBELING_MAX_B, 30.0, "#467 R1 certified upper bound of the ion-pair strength domain") \
+    A(EBELING_LAST_M, 44.0, "#467 Addendum 1 geometric tail below binary64 unit roundoff through Helmholtz order five at b=30") \
     A(SCREENING_SERIES_SWITCH, 0.2, "crossover of closed-form cancellation and the 24-term series truncation in chi and its derivatives") \
     A(FLOOR_MARGIN, 10.0, "provisional guessed decade of slack across first-order bound norm inequalities; " "predicate: residual <= FLOOR_MARGIN * floor; failure meaning: classified " "converged_to_floor; numerical adequacy/calibration remains open, not an accuracy bound") \
     A(STALL_WINDOW, 5.0, "provisional guessed window below Ipopt acceptable_iter default 15; predicate: " "residual history has STALL_WINDOW entries without contraction; failure meaning: " "classified stalled; numerical adequacy/calibration remains open, not an accuracy bound")

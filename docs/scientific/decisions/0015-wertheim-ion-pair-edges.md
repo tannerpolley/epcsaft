@@ -52,8 +52,17 @@ partner present, and the $5/4$ coefficient of the first screening correction
 in the normalized dilute 2:2 mean chemical-potential shift. Include the
 density-root correction at fixed temperature, pressure and molality.
 
-IP2 follows IP1 and compares primitive-model simulations, aqueous 2:2 salts
-and dissociation inferred from conductivity in alcohols. The choice supplies
-no predictive qualification. Defer pair-dependent screening (joint BiMSA
-or binding Debye–Hückel), Born energy and permittivity until IP2 supplies
-evidence for [D6](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7567218672).
+[IP2](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7676856273)
+evaluated primitive-model 2:2 simulations, matched aqueous MgSO₄ refits
+with a held-out 323.15 K isotherm, and conductivity-inferred LiCl
+dissociation in methanol and ethanol. Adding the dissociated-reference
+edge worsened all six held-out MgSO₄ osmotic rows beyond experimental
+scatter ($G = -0.04372$ versus mean $u = 0.00913$, surviving all four
+source-shift refits and all nine profile combinations), split in sign
+between primitive MSA and DH references, and moved closer to the indirect
+alcohol conductivity proxy. This choice supplies no general predictive
+qualification. Decision
+[D6](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7567218672)
+on pair-dependent screening (joint BiMSA or binding Debye–Hückel), Born
+energy and permittivity remains deferred because IP2 cannot isolate
+screening feedback from reference, contact-distance and proxy errors.

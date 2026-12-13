@@ -131,6 +131,14 @@ void register_thermal_inputs(nb::module_& module) {
         .def(nb::init<std::array<double, 5>, double, double, double>(), "coefficients"_a, "reference_temperature"_a,
             "reference_enthalpy"_a, "reference_entropy"_a)
         EPCSAFT_READWRITE(IdealDIPPR107, coefficients, reference_temperature, reference_enthalpy, reference_entropy);
+    EPCSAFT_CLASS(module, IdealOscillatorSum)
+        .def(nb::init<std::vector<double>, double, double, double>(), "coefficients"_a, "reference_temperature"_a,
+            "reference_enthalpy"_a, "reference_entropy"_a)
+        EPCSAFT_READWRITE(IdealOscillatorSum, coefficients, reference_temperature, reference_enthalpy, reference_entropy);
+    EPCSAFT_CLASS(module, IdealScaledPolynomial)
+        .def(nb::init<std::array<double, 7>, double, double, double>(), "coefficients"_a, "reference_temperature"_a,
+            "reference_enthalpy"_a, "reference_entropy"_a)
+        EPCSAFT_READWRITE(IdealScaledPolynomial, coefficients, reference_temperature, reference_enthalpy, reference_entropy);
     EPCSAFT_CLASS(module, IdealCorrelation)
         .def(nb::init<decltype(IdealCorrelation::form), double>(), "form"_a, "source_pressure"_a)
         EPCSAFT_READWRITE(IdealCorrelation, form, source_pressure);
@@ -161,7 +169,7 @@ void register_thermal_inputs(nb::module_& module) {
             DebyeHuckelDiameter, PackingDiameter, IonSuppressionCoefficient, SegmentCount, SigmaConstant,
             DispersionEnergyOverK, Kij, Lij, AssociationEnergyOverK, AssociationVolume, KijReciprocalTemperatureSlope,
             DielectricVolume, DielectricTemperature, TemperatureLawCoefficient, CationPairMixing, CationTripleMixing, PathwayWeight,
-            MsaDiameter);
+            MsaDiameter, DipoleMoment, QuadrupoleMoment, SigmaTermAmplitude, PermittivityTermCoefficient, ContactDistance);
     // Native slot indices of one coordinate; a reciprocal pair lists both of its slots.
     EPCSAFT_CLASS(module, ActiveParameter)
         .def(nb::init<ParameterFamily, std::vector<std::size_t>>(), "family"_a, "indices"_a)
@@ -200,6 +208,10 @@ void register_eos(nb::module_& module) {
         .def(nb::init<const ParameterDocument&>(), "source"_a)
         EPCSAFT_COPIED(ParameterDocument, entries);
     module.def("build_parameters", &build_parameters, "document"_a);
+    module.def("validate_thermochemistry", [](const ThermochemistryRecord& record, std::size_t count) {
+        core::Scope scope("validate_thermochemistry");
+        validate_thermochemistry(record, count);
+    }, "record"_a, "component_count"_a);
     module.def("prepare_thermochemistry", &prepare_thermochemistry, "record"_a, "source_gas_constant"_a);
     module.def("fitted_document", &fitted_document, "start"_a, "fitted"_a);
 
@@ -209,6 +221,10 @@ void register_eos(nb::module_& module) {
         .def_ro("ideal_gas", &Parameters::ideal_gas)
         .def_ro("molar_masses", &Parameters::molar_mass_kg_per_mol, "kg/mol, in component_ids order")
         .def_ro("charge_number", &Parameters::charge_number, "elementary charges, in component_ids order")
+        .def_ro("sigma_term_amplitude_identities", &Parameters::sigma_term_amplitude_identity,
+            "source identity of each SigmaTermAmplitude slot")
+        .def_ro("permittivity_term_coefficient_identities", &Parameters::permittivity_term_coefficient_identity,
+            "source identity of each PermittivityTermCoefficient slot")
         .def_ro("temperature_law_coefficient_identities", &Parameters::temperature_law_coefficient_identity,
             "source identity of each TemperatureLawCoefficient slot");
     EPCSAFT_ENUM(module, DerivativeOrder, Value, Gradient, PressureSlope, Hessian);
@@ -223,7 +239,7 @@ void register_eos(nb::module_& module) {
     EPCSAFT_ENUM(module, PropertyActionStatus, Available, MissingThermochemistry, OutsideInterval,
             ThermalBoundary, SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
             AssociationResidual, DensityUnavailable, PressureSingular, CentralPropertyUnavailable, Nonfinite,
-            MissingMolarMass, EnergyOrderUnavailable);
+            MissingMolarMass, EnergyOrderUnavailable, UnlikeEnergyRoot);
     // A native family/slot coordinate increment in its ALG-PARAMETERS unit.
     EPCSAFT_CLASS(module, ParameterActionDirection)
         .def(nb::init<ParameterFamily, std::vector<std::size_t>, double>(), "family"_a, "indices"_a, "value"_a)
@@ -241,6 +257,9 @@ void register_eos(nb::module_& module) {
     EPCSAFT_RESULT(module, PropertyActionResult, observable, component, value, action, status, energy_order);
     EPCSAFT_DOMAIN_CLASS(module, DenseDensityActions)
         EPCSAFT_READONLY(DenseDensityActions, axes, jacobian, hessian, units, formal_ionic);
+    EPCSAFT_DOMAIN_CLASS(module, ThermodynamicFactor)
+        EPCSAFT_READONLY(ThermodynamicFactor, axes, dependent, basis, chart, gamma, eos_gauge_rows, neutral_actions,
+            row_status, neutral_status);
     EPCSAFT_DOMAIN_CLASS(module, DensePressureActions)
         EPCSAFT_READONLY(DensePressureActions, axes, jacobian, hessian, units, formal_ionic);
     EPCSAFT_ENUM(module, DensityBranch, Unspecified, Vapor, Liquid)
@@ -478,6 +497,16 @@ void register_eos(nb::module_& module) {
             return domain_point_if(model.pressure_derivatives(t, p, x, branch, rows, axes, hessian, anchor),
                 model, x, t, p, std::nullopt, dense_available);
         }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a, "observables"_a, "axes"_a, "hessian"_a, "anchor_density"_a)
+        .def("thermodynamic_factor", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+            DensityBranch branch, double amount, const std::vector<std::size_t>& dependent,
+            const std::vector<std::vector<double>>& combinations) {
+            return domain_point_if(model.thermodynamic_factor(t, p, x, branch, amount, dependent, combinations),
+                model, x, t, p, std::nullopt, [](const ThermodynamicFactor& factor) {
+                    for (const auto& row : factor.row_status)
+                        if (std::find(row.begin(), row.end(), PropertyActionStatus::Available) != row.end()) return true;
+                    return false;
+                });
+        }, "temperature"_a, "pressure"_a, "mole_fractions"_a, "branch"_a, "amount_mol"_a, "dependent"_a, "neutral_combinations"_a)
         .def("log_fugacity_amount_jacobian", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
                                                  DensityBranch branch, double n, std::optional<double> anchor) {
             return domain_point_if(model.log_fugacity_amount_jacobian(t, p, x, branch, n, anchor),
@@ -529,13 +558,30 @@ void register_eos(nb::module_& module) {
         EPCSAFT_READONLY(SolventActivity, solvent_activity, osmotic_coefficient,
             solvent_activity_parameter_derivative, osmotic_parameter_derivative, parameter_status, parameter_cause,
             status, cause, osmotic_cause, state);
+    EPCSAFT_RESULT(module, HenryParameterColumn, log_henry, henry_constant_px, log_gamma_infinity,
+        insertion_status, pure_status);
     EPCSAFT_DOMAIN_CLASS(module, HenryConstant)
-        EPCSAFT_READONLY(HenryConstant, component_index, raw_log_reference, henry_constant_px, status, message);
+        EPCSAFT_READONLY(HenryConstant, component_index, raw_log_reference, henry_constant_px, status, message,
+            pure_liquid, log_gamma_infinity, gamma_infinity, parameter_columns);
     module.def("henry_constants", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
         const std::vector<std::size_t>& solutes) {
         return domain_point_if(henry_constants(model, t, p, x, solutes), model, x, t, p, std::nullopt,
             bindings::any_available<&HenryConstant::henry_constant_px>);
     }, "model"_a, "temperature"_a, "pressure"_a, "solvent_fractions"_a, "solute_indices"_a);
+    EPCSAFT_RESULT(module, SechenovEndpoint, molality, log_henry_pm, status, message);
+    EPCSAFT_ENUM(module, SechenovStatus, EndpointUnavailable, Nonfinite, Unresolved, Available);
+    EPCSAFT_DOMAIN_CLASS(module, SechenovSecant)
+        EPCSAFT_READONLY(SechenovSecant, component_index, salt_free, brine, status, candidate, uncertainty)
+        .def_prop_ro("coefficient", &SechenovSecant::coefficient);
+    module.def("sechenov", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& solvent,
+        const std::vector<std::size_t>& solutes, const std::array<std::size_t, 2>& ions,
+        const std::array<int, 2>& stoichiometry, double molality) {
+        std::vector<double> x;
+        auto result = sechenov(model, t, p, solvent, solutes, ions, stoichiometry, molality, &x);
+        return domain_point_if(std::move(result), model, x, t, p, std::nullopt,
+            bindings::any_available<&SechenovSecant::candidate>);
+    }, "model"_a, "temperature"_a, "pressure"_a, "solvent_fractions"_a, "solute_indices"_a, "ion_indices"_a,
+       "stoichiometry"_a, "molality"_a);
     module.def("solvent_reference", [](const HelmholtzModel& model, double T, double P, const std::vector<double>& x) {
         return domain_point_if(epcsaft::solvent_reference(model, T, P, x), model, x, T, P, std::nullopt,
             bindings::available<&InfiniteDilutionReference::pure_solvent_log_fugacity>);
@@ -545,12 +591,59 @@ void register_eos(nb::module_& module) {
         return domain_point_if(epcsaft::solvent_activity(model, T, P, x, reference), model, x, T, P, std::nullopt,
             bindings::available<&SolventActivity::solvent_activity>);
     }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "reference"_a);
+    EPCSAFT_ENUM(module, OsmoticPressureStatus, Available, ConstantVolumeOnly, PressureLimit, NoCrossing, Unresolved);
+    EPCSAFT_RESULT(module, OsmoticEndpoint, pure, osmotic_pressure_pa, residual_j_per_mol, projected_error_pa,
+        pressure_tolerance_pa);
+    EPCSAFT_DOMAIN_CLASS(module, OsmoticPressure)
+        EPCSAFT_READONLY(OsmoticPressure, status, cause, solution, pure_at_solution_pressure, lower, upper,
+            osmotic_pressure_constant_volume, chemical_tolerance_j_per_mol, trial_pressure_pa, trial_closure)
+        .def_prop_ro("candidate", &OsmoticPressure::candidate, nb::rv_policy::reference_internal)
+        .def_prop_ro("value", &OsmoticPressure::value);
+    module.def("osmotic_pressure", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+        std::size_t solvent, const InfiniteDilutionReference& reference, bool constant_volume_only) {
+        const auto request = constant_volume_only ? OsmoticRequest::ConstantVolume : OsmoticRequest::Exact;
+        return domain_result(osmotic_pressure(model, t, p, x, solvent, request, &reference), &model,
+            [&](auto& rows, const OsmoticPressure& result) {
+                if (result.solution) outside_domains(rows, model.parameters(), model.domains.get(), x, t, p, 0);
+                if (const auto* candidate = result.candidate())
+                    outside_domains(rows, model.parameters(), model.domains.get(), candidate->pure.composition,
+                        t, candidate->pure.requested_pressure, 1);
+            });
+    }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "solvent"_a, "reference"_a, "constant_volume_only"_a);
+    EPCSAFT_RESULT(module, ApparentValue, status, cause, value, subtraction_error);
+    EPCSAFT_DOMAIN_CLASS(module, ApparentProperties)
+        EPCSAFT_READONLY(ApparentProperties, background, solution, diluted, volume, isobaric_heat_capacity,
+            enthalpy, enthalpy_limit, relative_enthalpy, dilution_enthalpy);
+    module.def("apparent_properties", [](const HelmholtzModel& model, double t, double p,
+        const std::vector<double>& background, const std::array<std::size_t, 2>& ions,
+        const std::array<int, 2>& nu, double increment, std::optional<double> final) {
+        return domain_result(apparent_properties(model, t, p, background, ions, nu, increment, final), &model,
+            [&](auto& rows, const ApparentProperties& result) {
+                const auto check = [&](const MixingReference& ref, std::size_t i) {
+                    if (ref.state) outside_domains(rows, model.parameters(), model.domains.get(),
+                        ref.state->composition, t, p, i);
+                };
+                check(result.background, 0);
+                check(result.solution, 1);
+                if (result.diluted) check(*result.diluted, 2);
+            });
+    }, "model"_a, "temperature"_a, "pressure"_a, "background_moles"_a, "ion_indices"_a, "stoichiometry"_a,
+       "increment_mol"_a, "final_increment_mol"_a = nb::none());
+    EPCSAFT_DOMAIN_CLASS(module, AqueousPH)
+        EPCSAFT_READONLY(AqueousPH, status, cause, activity, ph);
+    module.def("aqueous_ph", [](const HelmholtzModel& model, double t, double p, const std::vector<double>& x,
+        const InfiniteDilutionReference& reference, std::size_t hydrogen, std::size_t water,
+        double standard, const std::string& gauge) {
+        return domain_point(aqueous_ph(model, t, p, x, reference, hydrogen, water, standard, gauge), model, x, t, p);
+    }, "model"_a, "temperature"_a, "pressure"_a, "composition"_a, "reference"_a, "hydrogen_ion"_a,
+       "aqueous_solvent"_a, "standard_molality"_a, "gauge"_a);
     nb::class_<ElectrolyteActivity>(module, "ElectrolyteActivity", "Selected salt coefficients on the declared solvent infinite-dilution reference; mean_ionic_molality_scale is the molality-scale gamma+-.", nb::dynamic_attr())
         EPCSAFT_DOMAIN_VIOLATIONS
         EPCSAFT_SOLVER_OPTIONS(ElectrolyteActivity, PROPERTY_SCOPE)
         EPCSAFT_READONLY(ElectrolyteActivity, single_ion, mean_ionic_mole_fraction_scale,
             mean_ionic_log_molality_scale, mean_ionic_molality_scale, osmotic_coefficient, mean_ionic_parameter_derivative,
-            reference_solvent_fractions)
+            mean_ionic_molarity_scale, ionic_strength_mol_per_kg, ionic_strength_mol_per_m3,
+            solute_molalities, solute_molarities, reference_solvent_fractions)
         EPCSAFT_REPR(ElectrolyteActivity, "mean_ionic_molality_scale", "osmotic_coefficient", "single_ion");
     module.def("infinite_dilution_reference", [](const HelmholtzModel& model, double temperature, double pressure,
         const std::vector<double>& solvent, const std::array<std::size_t, 2>& ions, const std::array<int, 2>& stoichiometry) {

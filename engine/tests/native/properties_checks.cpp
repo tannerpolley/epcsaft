@@ -33,6 +33,7 @@ void cache_invariance();
 void modular_permittivity_actions();
 void solvent_mixture_permittivity();
 void primitive_msa();
+void ion_pair();
 void density_correlated_ion_suppression();
 void pressure_closed_ion_suppression_fit();
 void electrolyte_parameter_actions();
@@ -40,10 +41,13 @@ void energy_e5_ladder();
 void energy_action_ladders();
 void neutral_property_pressure_hessian();
 void log_fugacity_actions();
+void apparent_formula();
+void henry_columns();
 void mixing_properties();
 void liquid_reference_branch_evidence();
 void joule_thomson_identities();
 void virial();
+void multipole();
 void temperature_laws();
 void cation_mixing();
 void ion_mixing();
@@ -82,6 +86,7 @@ int main(int argc, char** argv) {
         {{"native.properties.p4", "P4"}, properties_p4, "P4"},
         {{"native.properties.m9", "M9"}, cache_invariance},
         {{"native.properties.issue26", "Issue26"}, modular_permittivity_actions},
+        {{"native.properties.ion-pair", "IonPair"}, ion_pair},
         {{"native.properties.primitive-msa", "PrimitiveMSA"}, primitive_msa},
         {{"native.properties.solvent-mixture-permittivity", "SolventMixturePermittivity"}, solvent_mixture_permittivity},
         {{"native.properties.density-correlated-ion-suppression", "DensityCorrelatedIonSuppression"}, density_correlated_ion_suppression},
@@ -94,8 +99,11 @@ int main(int argc, char** argv) {
         {{"native.properties.cation-mixing", "CationMixing"}, cation_mixing},
         {{"native.properties.ion-mixing", "IonMixing"}, ion_mixing},
         {{"native.properties.virial", "Virial"}, virial},
+        {{"native.properties.multipole", "Multipole"}, multipole},
         {{"native.properties.temperature-laws", "TemperatureLaws"}, temperature_laws},
         {{"native.properties.pathway-weight", "PathwayWeight"}, pathway_weight},
+        {{"native.properties.apparent", "Apparent"}, apparent_formula},
+        {{"native.properties.henry", "Henry"}, henry_columns},
         {{"native.properties.mixing", "Mixing"}, mixing_properties},
         {{"native.properties.issue423", "Issue423"}, liquid_reference_branch_evidence},
         {{"native.properties.joule-thomson", "JouleThomson"}, joule_thomson_identities},
