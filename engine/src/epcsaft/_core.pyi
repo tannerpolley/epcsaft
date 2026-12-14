@@ -6039,6 +6039,17 @@ class Coordinate:
     upper: float
     """Inclusive upper physical bound on q, in q units; may be positive infinity when undeclared."""
 
+class DenseAffineBlock:
+    """Dense affine coordinate map from optimizer base coordinates to physical EOS targets."""
+    targets: list[CoordinateTarget]
+    offset: list[float]
+    matrix: list[float]
+    def __init__(self, targets: Sequence[CoordinateTarget] = ..., offset: Sequence[float] = ...,
+                 matrix: Sequence[float] = ...) -> None: ...
+
+def chebyshev_reciprocal_map(parameters: Parameters, targets: Sequence[CoordinateTarget], center: float, half_width: float,
+                             reference: float, terms: Sequence[int]) -> DenseAffineBlock: ...
+
 class CoordinateSet:
     """Ordered affine parameter coordinates for native estimation.
 
@@ -6048,6 +6059,10 @@ class CoordinateSet:
     """
     coordinates: list[Coordinate]
     """Optimizer coordinates in declaration order; this order owns all optimizer columns."""
+    dense: Optional[DenseAffineBlock]
+    """Optional dense affine coordinate block mapping optimizer base coordinates to physical targets."""
+    def __init__(self, coordinates: Sequence[Coordinate] = ..., dense: Optional[DenseAffineBlock] = ...) -> None: ...
+    def physical(self, arg: Sequence[float]) -> list[float]: ...
     def active(self) -> list[ActiveParameter]:
         """Read EOS physical derivative directions from the coordinate declarations.
 
@@ -6206,6 +6221,35 @@ class TrialFailure:
     first_numerical_failure: Optional[Convergence]
     """First cause in this trial's serial row prefix."""
 
+class ProjectedInformation:
+    """Nuisance-projected conditional information I_{beta|eta} and its spectrum."""
+    interest: list[int]
+    nuisance: list[int]
+    scales: list[float]
+    singular_values: list[float]
+    right_vectors: list[float]
+    information: list[float]
+    nuisance_rank: int
+    rank: int
+    rank_floor: float
+    @property
+    def status(self) -> str: ...
+
+class ConditionalInformation:
+    """Data-only and prior-augmented conditional information, unconstrained and on active-bound tangents."""
+    data: ProjectedInformation
+    tangent: ProjectedInformation
+    augmented: ProjectedInformation
+    augmented_tangent: ProjectedInformation
+
+def project_information(jacobian: Sequence[float], column_scales: Sequence[float], interest: Sequence[int],
+                        nuisance: Sequence[int], scales: Sequence[float],
+                        active_bounds: Sequence[int] = ...,
+                        prior_jacobian: Sequence[float] = ...) -> ConditionalInformation: ...
+
+def conditional_information(result: FitResult, interest: Sequence[int], nuisance: Sequence[int],
+                            scales: Sequence[float]) -> ConditionalInformation: ...
+
 class FitCovariance:
     """Local inverse information, sandwich covariance and rank evidence.
 
@@ -6272,6 +6316,8 @@ class FitCovariance:
     corrections; native column-major storage (symmetry gives the same flat order as row-major).
     Empty unless available.
     """
+    base: list[float]
+    """Flattened symmetric (u, u) base-coordinate covariance D C_v D^T."""
     physical: list[float]
     """Flattened symmetric (r, r) covariance D*optimizer*D^T in physical-row order; units are
     products of physical-row units. Empty unless available.
@@ -6918,7 +6964,7 @@ class GlobalFitResult:
     declared_start_guarantee_established: bool
 
 def global_fit(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
-        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], weights: Sequence[float],
         fit_controls: FitControls, controls: GlobalFitControls, holds: Sequence[HydrationHold],
         checks: Sequence[CheckGroup], baseline: Parameters | None, singular_vectors: bool,
         minimax: MinimaxRequest | None, uncertainty: MeasurementUncertainty | None, groups: Sequence[int],
@@ -6974,7 +7020,7 @@ class ParetoResult:
     stop: str
 
 def pareto(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
-        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], weights: Sequence[float],
         controls: FitControls, holds: Sequence[HydrationHold], minimax: MinimaxRequest | None,
         uncertainty: MeasurementUncertainty | None, priors: Sequence[GaussianPrior],
         calibration_laws: Mapping[str, ReactionLogPolynomial], objectives: Sequence[Sequence[int]],
@@ -7047,7 +7093,7 @@ class LogTargetResult:
 
 class LogTargetEvaluator:
     def __init__(self, parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
-        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], weights: Sequence[float],
         controls: FitControls, holds: Sequence[HydrationHold], minimax: MinimaxRequest | None,
         uncertainty: MeasurementUncertainty | None, priors: Sequence[GaussianPrior],
         calibration_laws: Mapping[str, ReactionLogPolynomial]) -> None: ...
@@ -7087,7 +7133,7 @@ class DesignResult:
     greedy: list[DesignStep]
 
 def score_design(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
-        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], weights: Sequence[float],
         controls: FitControls, holds: Sequence[HydrationHold], minimax: MinimaxRequest | None,
         uncertainty: MeasurementUncertainty | None, priors: Sequence[GaussianPrior],
         calibration_laws: Mapping[str, ReactionLogPolynomial], point: Sequence[float],
@@ -7095,14 +7141,14 @@ def score_design(parameters: Parameters, thermochemistry: ThermochemistryRecord 
         greedy_count: int) -> DesignResult: ...
 
 def profile_likelihood(parameters: Parameters, thermochemistry: ThermochemistryRecord | None,
-        coordinates: Sequence[Coordinate], observations: Sequence[Observation], weights: Sequence[float],
+        coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], weights: Sequence[float],
         controls: FitControls, base: FitResult, coordinate: int, grid: Sequence[float], thresholds: Sequence[float],
         noise_scale: ProfileNoiseScale, seconds: float, point_iterations: Sequence[int], holds: Sequence[HydrationHold],
         checks: Sequence[CheckGroup], baseline: Parameters | None, minimax: MinimaxRequest | None,
         uncertainty: MeasurementUncertainty | None, groups: Sequence[int], priors: Sequence[GaussianPrior],
         calibration_laws: Mapping[str, ReactionLogPolynomial]) -> ProfileResult: ...
 
-def fit(parameters: Parameters, thermochemistry: Optional[ThermochemistryRecord], coordinates: Sequence[Coordinate],
+def fit(parameters: Parameters, thermochemistry: Optional[ThermochemistryRecord], coordinates: Sequence[Coordinate] | CoordinateSet,
         observations: Sequence[Observation], weights: Sequence[float], controls: FitControls, holds: Sequence[HydrationHold] = ...,
         checks: Sequence[CheckGroup] = ..., baseline: Parameters | None = ..., singular_vectors: bool = ...,
         starts: Optional[Sequence[Sequence[float]]] = None, iterations: Optional[int] = None,
@@ -7385,7 +7431,7 @@ def evaluate_checks(stored: Parameters, observations: Sequence[Observation], che
     """
     ...
 
-def observations_at(parameters: Parameters, coordinates: Sequence[Coordinate], optimizer: Sequence[float], holds: Sequence[HydrationHold], observations: Sequence[Observation], errors: Sequence[float],
+def observations_at(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, optimizer: Sequence[float], holds: Sequence[HydrationHold], observations: Sequence[Observation], errors: Sequence[float],
     thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None,
     calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> list[Observation]:
     """Construct observation values at a declared native parameter point with signed errors.
@@ -7472,7 +7518,7 @@ class ObservationEvaluation:
     """Evaluated physical coordinate map, held diameters and completed reaction laws."""
     statuses: list[ObservationStatus]
     """One availability or refusal cause per observation in input order."""
-def evaluate_observations(parameters: Parameters, coordinates: Sequence[Coordinate], optimizer: Sequence[float],
+def evaluate_observations(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, optimizer: Sequence[float],
     holds: Sequence[HydrationHold], observations: Sequence[Observation],
     thermochemistry: Optional[ThermochemistryRecord] = None,
     uncertainty: MeasurementUncertainty | None = ..., solver_options: Mapping[str, float] | None = None,
@@ -7508,7 +7554,7 @@ def evaluate_observations(parameters: Parameters, coordinates: Sequence[Coordina
     No optimizer success is inferred from point evaluation. Raw prediction columns and standardized/whitened residual columns have distinct meanings.
     """
     ...
-def evaluate_minimax(parameters: Parameters, coordinates: Sequence[Coordinate], optimizer: Sequence[float],
+def evaluate_minimax(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, optimizer: Sequence[float],
     holds: Sequence[HydrationHold], observations: Sequence[Observation], checks: Sequence[CheckGroup],
     baseline: Parameters | None, minimax: MinimaxRequest, thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None,
     calibration_laws: Mapping[str, ReactionLogPolynomial] = ...) -> FitResult:

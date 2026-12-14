@@ -57,11 +57,23 @@ struct Coordinate final {
     AffineScale affine() const { return {origin, scale}; }
 };
 
+// Columns are the targetless, non-reaction coordinates in declaration order.
+// Physical EOS rows follow the sparse targets, before holds and reactions.
+struct DenseAffineBlock final {
+    std::vector<CoordinateTarget> targets;
+    std::vector<double> offset, matrix;  // a = offset + matrix * b, row major
+};
+
+EPC_API DenseAffineBlock chebyshev_reciprocal_map(const Parameters& parameters, std::vector<CoordinateTarget> targets,
+    double center, double half_width, double reference, const std::vector<std::size_t>& terms);
+
 struct CoordinateSet final {
     std::vector<Coordinate> coordinates;
 
-    // Physical rows: EOS slots in coordinate order, then reaction coordinates in order.
-    // active_parameters() contains only the EOS rows; tie() maps every row to optimizer order.
+    std::optional<DenseAffineBlock> dense{};
+    EPC_API std::size_t physical_count() const;
+    // Physical rows: sparse then dense EOS slots, then reaction coordinates in order.
+    // active_parameters() contains only the EOS rows; tie() is defined only for sparse charts.
     EPC_API std::vector<ActiveParameter> active_parameters() const;
     EPC_API std::vector<std::size_t> tie() const;
     // Optimizer values of the parameters' current physical values; tied slots must agree.
