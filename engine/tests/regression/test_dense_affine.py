@@ -255,3 +255,10 @@ def test_chebyshev_reciprocal_map_validates_law_metadata() -> None:
     swapped = [IDENTITIES[1], IDENTITIES[0], IDENTITIES[2], IDENTITIES[3], IDENTITIES[4]]
     with pytest.raises(ValueError, match="coefficient roles"):
         reg.chebyshev_reciprocal_map(p, swapped, center=CENTER, half_width=HALF, reference=300.0, terms=(0, 1))
+    # Cubic start recovery from a quadratic endpoint (stored a3 == 0) must accept QR roundoff.
+    doc["pairs"][0]["coefficients"][0]["temperature_law"]["reference_temperature"] = {"magnitude": REFERENCE, "unit": "kelvin"}
+    p_ref = Parameters.from_mapping(doc)
+    quad = law_chart(p_ref, (0, 1, 2))
+    cubic_chart = law_chart(p_ref, (0, 1, 2, 3))
+    q_pt = reg.evaluate_coordinates(p_ref, quad, [-0.16, -0.24, 0.032], [])
+    assert cubic_chart.start(q_pt.parameters) == pytest.approx([-0.16, -0.24, 0.032, 0.0], abs=1e-12, rel=0)

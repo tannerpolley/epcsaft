@@ -59,7 +59,7 @@ void dense_chart(const CoordinateSet& set, const Parameters* parameters = nullpt
         for (const auto& t : c.targets)
             for (auto index : t.indices) slots.emplace(t.family, index);
     Eigen::MatrixXd matrix(m, n);
-    Eigen::VectorXd rhs(m), stored(m);
+    Eigen::VectorXd rhs(m), stored(m), row_norms(m);
     for (std::size_t i = 0; i < m; ++i) {
         const auto& target = block.targets[i];
         require(target.coefficient == 1.0 && !target.indices.empty(), "dense target");
@@ -76,6 +76,7 @@ void dense_chart(const CoordinateSet& set, const Parameters* parameters = nullpt
         }
         if (detail::moment_family(target.family)) require(minimum > 0.0, "mapped polar moment lower bound must be positive");
         const double norm = matrix.row(i).cwiseAbs().maxCoeff();
+        row_norms[i] = norm;
         if (norm > 0) matrix.row(i) /= norm;
         if (parameters) {
             const auto* values = checked_family(*parameters, target);
@@ -99,6 +100,34 @@ void dense_chart(const CoordinateSet& set, const Parameters* parameters = nullpt
         (*start)[columns[j]] = c.affine().encode(base[j]);
         base[j] = physical_value(c, (*start)[columns[j]]);
     }
+    // Connected components of rows via shared nonzero columns in M so QR roundoff
+    // on coupled zero-target rows (e.g., cubic a3=0 from a quadratic start) is
+    // bounded by that component's equilibrated rhs without leaking unrelated blocks.
+    std::vector<int> row_comp(m, -1);
+    std::vector<double> comp_rhs_norm;
+    for (std::size_t seed = 0; seed < m; ++seed) {
+        if (row_comp[seed] >= 0) continue;
+        const int cid = static_cast<int>(comp_rhs_norm.size());
+        std::vector<std::size_t> queue{seed};
+        std::vector<bool> seen_col(n, false);
+        row_comp[seed] = cid;
+        double rhs_sq = 0.0;
+        for (std::size_t head = 0; head < queue.size(); ++head) {
+            const std::size_t r = queue[head];
+            rhs_sq += rhs[r] * rhs[r];
+            for (std::size_t j = 0; j < n; ++j) {
+                if (seen_col[j] || block.matrix[r * n + j] == 0.0) continue;
+                seen_col[j] = true;
+                for (std::size_t r2 = 0; r2 < m; ++r2) {
+                    if (row_comp[r2] < 0 && block.matrix[r2 * n + j] != 0.0) {
+                        row_comp[r2] = cid;
+                        queue.push_back(r2);
+                    }
+                }
+            }
+        }
+        comp_rhs_norm.push_back(std::sqrt(rhs_sq));
+    }
     for (std::size_t i = 0; i < m; ++i) {
         double value = block.offset[i], magnitude = std::abs(value) + std::abs(stored[i]);
         for (std::size_t j = 0; j < n; ++j) {
@@ -106,9 +135,8 @@ void dense_chart(const CoordinateSet& set, const Parameters* parameters = nullpt
             value += term;
             magnitude += std::abs(term);
         }
-        // Componentwise backward-error allowance using only participating terms in row i,
-        // invariant to column rescaling and excluding unrelated coordinates where M[i,j] == 0.
-        const double allowance = 1024 * m * std::numeric_limits<double>::epsilon() * magnitude;
+        const double allowance = 64 * m * std::numeric_limits<double>::epsilon()
+            * (magnitude + row_norms[i] * comp_rhs_norm[static_cast<std::size_t>(row_comp[i])]);
         require(std::isfinite(value) && std::isfinite(allowance) && std::abs(value - stored[i]) <= allowance,
             "dense start not representable within bounds");
     }
