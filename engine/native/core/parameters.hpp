@@ -3,6 +3,8 @@
 #include "core/declared.hpp"
 
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -115,7 +117,9 @@ enum class TemperatureLaw {
     AssociationVolume = 4,      // explicit site-pair edge
 };
 
-enum class ElectrostaticMixing { LegacyCations, None, Unsymmetrical };
+enum class ElectrostaticMixing { LegacyCations, None, Unsymmetrical, Local };
+enum class IonMixingKernel { Legacy, L, X };
+enum class IonMixingContact { Unity, Additive };
 
 struct IonMixing {
     std::array<int, 4> participants;  // first solvent, unordered like-sign ions, counter-ion
@@ -123,10 +127,18 @@ struct IonMixing {
     ElectrostaticMixing form = ElectrostaticMixing::LegacyCations;
     int reference_solvent = -1, slope_law = -1;
 
+    IonMixingKernel kernel = IonMixingKernel::Legacy;
+    IonMixingContact contact = IonMixingContact::Unity;
+    double reference_density_kg_per_m3 = 0, reference_packing_fraction = 0;
+    std::vector<int> counter_ions;
+
+    std::size_t triple_count() const { return kernel == IonMixingKernel::Legacy ? 1 : counter_ions.size(); }
+
     IonMixing(int s, int i, int j, int k) : participants{s, i, j, k} {}
 
     bool unsymmetrical(const std::vector<int>& charge) const {
-        return form == ElectrostaticMixing::Unsymmetrical && charge[participants[1]] != charge[participants[2]];
+        return (form == ElectrostaticMixing::Unsymmetrical || form == ElectrostaticMixing::Local)
+            && charge[participants[1]] != charge[participants[2]];
     }
     template<class Scalar>
     bool dry(const std::vector<Scalar>& x) const {
@@ -211,12 +223,27 @@ struct FixedParameters {
     std::vector<double> quadrupole_count;
     AssociationVolumeScale association_volume_scale = AssociationVolumeScale::SigmaCubed;
 
+    bool local_mixing() const {
+        for (const auto& record : cation_mixing) if (record.form == ElectrostaticMixing::Local) return true;
+        return false;
+    }
+
     std::vector<int> form_identity() const {
         const auto selector = [](const auto& form) { return form.declared() ? static_cast<int>(form.require("form")) : 0; };
         std::vector<int> result = {static_cast<int>(ideal_gas), selector(electrolyte_form),
             selector(ionic_dispersion), selector(permittivity_form)};
         for (const auto& record : cation_mixing) {
             result.insert(result.end(), record.participants.begin(), record.participants.end());
+            if (record.kernel != IonMixingKernel::Legacy) {
+                result.insert(result.end(), {-9, int(record.kernel), int(record.contact), int(record.counter_ions.size())});
+                result.insert(result.end(), record.counter_ions.begin(), record.counter_ions.end());
+                for (double scale : {record.reference_density_kg_per_m3, record.reference_packing_fraction}) {
+                    std::uint64_t bits;
+                    static_assert(sizeof(bits) == sizeof(scale));
+                    std::memcpy(&bits, &scale, sizeof(bits));
+                    for (int shift = 0; shift < 64; shift += 16) result.push_back(int((bits >> shift) & 0xffff));
+                }
+            }
             if (record.form != ElectrostaticMixing::LegacyCations) {
                 result.insert(result.end(), {-3, static_cast<int>(record.form), record.reference_solvent, record.slope_law,
                                              static_cast<int>(record.additional_solvents.size())});

@@ -568,7 +568,19 @@ def _ion_mixing(document: Mapping[str, Any], selected: Sequence[str]) -> list[di
             record = dict(_mapping(item, key))
             expected = {"solvent", "cations", "anion", "coefficients"} if legacy else {
                 "solvents", "ions", "counter_ion", "coefficients", "electrostatic_mixing"}
-            if not legacy:
+            sparse = not legacy and "kernel" in record
+            if sparse:
+                expected.remove("counter_ion")
+                expected.update(("kernel", "contact", "reference_density"))
+                if record["kernel"] not in ("L", "X") or record.get("contact") not in ("unity", "additive"):
+                    raise ParameterError("ion_mixing requires kernel L or X and contact unity or additive")
+                if record["contact"] == "additive":
+                    if record["kernel"] != "X":
+                        raise ParameterError("ion_mixing additive contact requires kernel X")
+                    expected.add("reference_packing_fraction")
+                if record.get("electrostatic_mixing") not in ("none", "local"):
+                    raise ParameterError("ion_mixing requires electrostatic_mixing none or local")
+            elif not legacy:
                 mode = record.get("electrostatic_mixing")
                 if mode not in ("none", "unsymmetrical"):
                     raise ParameterError("ion_mixing requires electrostatic_mixing none or unsymmetrical")
@@ -578,10 +590,21 @@ def _ion_mixing(document: Mapping[str, Any], selected: Sequence[str]) -> list[di
                 raise ParameterError(f"{key} keys {sorted(record)}; expected {sorted(expected)}")
             solvents = [record["solvent"]] if legacy else list(_array(record["solvents"], "solvents"))
             ions = list(_array(record["cations" if legacy else "ions"], "ions"))
-            counter = record["anion" if legacy else "counter_ion"]
-            names = [*solvents, *ions, counter]
-            if not solvents or len(ions) != 2 or len(_array(record["coefficients"], "coefficients")) != 2:
-                raise ParameterError(f"{key} needs solvents, two ions, one counter-ion and two coefficients")
+            coefficients = list(_records(record["coefficients"], "cation_mixing coefficient"))
+            if sparse:
+                counters = []
+                for coefficient in coefficients:
+                    if _field(coefficient, "cation_mixing") == "cation_triple_mixing":
+                        counters.append(_text(coefficient, "counter_ion", "ion_mixing triple"))
+                if len(coefficients) != len(counters) + 1:
+                    raise ParameterError("ion_mixing requires exactly one pair coefficient")
+            else:
+                counters = [record["anion" if legacy else "counter_ion"]]
+                if len(coefficients) != 2:
+                    raise ParameterError(f"{key} needs solvents, two ions, one counter-ion and two coefficients")
+            names = [*solvents, *ions, *counters]
+            if not solvents or len(ions) != 2:
+                raise ParameterError(f"{key} needs solvents and two ions")
             if any(not isinstance(n, str) or n not in available for n in names) or len(set(names)) != len(names):
                 raise ParameterError(f"{key} participants must be distinct known components: {names}")
             pair = tuple(sorted(ions))
@@ -590,9 +613,9 @@ def _ion_mixing(document: Mapping[str, Any], selected: Sequence[str]) -> list[di
             record["cations" if legacy else "ions"] = list(pair)
             if not legacy:
                 record["solvents"] = sorted(solvents)
-            pairs[pair] = dict(key=key, record=record, solvents=sorted(solvents), ions=list(pair), counter=counter)
+            pairs[pair] = dict(key=key, record=record, solvents=sorted(solvents), ions=list(pair), counters=sorted(counters))
     chosen = [pairs[pair] for pair in sorted(pairs) if set(pair) <= set(selected)]
-    if any(not {*r["solvents"], r["counter"]} <= set(selected) for r in chosen):
+    if any(not {*r["solvents"], *r["counters"]} <= set(selected) for r in chosen):
         raise ParameterError("ion_mixing selection omits its solvent or counter-ion")
     return chosen
 
@@ -670,7 +693,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         chosen = set(names)
         for mixing in _ion_mixing(document, all_selected):
             key, record = mixing["key"], mixing["record"]
-            if not {*mixing["solvents"], *mixing["ions"], mixing["counter"]} <= chosen:
+            if not {*mixing["solvents"], *mixing["ions"], *mixing["counters"]} <= chosen:
                 raise ParameterError(f"{key} must come from one complete source selection")
             existing = mixing_pairs.setdefault(tuple(mixing["ions"]), record)
             if existing != record:
@@ -1002,9 +1025,27 @@ class Parameters:
         for mixing in _ion_mixing(document, selected_ids):
             record = mixing["record"]
             first, *others = mixing["solvents"]
-            ion_indices = [positions[name] for name in (*mixing["ions"], mixing["counter"])]
+            sparse = "kernel" in record
+            ion_indices = [positions[name] for name in mixing["ions"]]
+            if not sparse:
+                ion_indices.append(positions[mixing["counters"][0]])
             mixing_indices = [positions[first], *ion_indices]
-            if mixing["key"] == "ion_mixing":
+            if sparse:
+                for field, value in (("ion_mixing_kernel", 1 if record["kernel"] == "L" else 2),
+                                     ("ion_mixing_contact", int(record["contact"] == "additive")),
+                                     ("ion_mixing_electrostatic", int(record["electrostatic_mixing"] == "local"))):
+                    entries.marker(field, field, mixing_indices, value)
+                for name, field in (("reference_density", "ion_mixing_reference_density"),
+                                    ("reference_packing_fraction", "ion_mixing_reference_packing")):
+                    if name in record:
+                        scale = _mapping(record[name], name)
+                        if set(scale) != {"magnitude", "unit"}:
+                            raise ParameterError(f"{name} needs exactly magnitude and unit")
+                        entries.add(field, field, mixing_indices, scale, name, scale)
+                for solvent in others:
+                    field = "ion_mixing_additional_solvent"
+                    entries.marker(field, field, [positions[solvent], *ion_indices], 1)
+            elif mixing["key"] == "ion_mixing":
                 asymmetric = record["electrostatic_mixing"] == "unsymmetrical"
                 entries.marker("ion_mixing", "ion_mixing", mixing_indices, int(asymmetric))
                 for solvent in others:
@@ -1016,12 +1057,17 @@ class Parameters:
                         raise ParameterError("a_phi reference_solvent must be a selected component")
                     _scalar(slope, "mixing_a_phi", [positions[solvent_name], *ion_indices], laws, entries)
             for item in _records(record["coefficients"], "cation_mixing coefficient"):
-                if set(item) != {"identity", "family", "value"}:
-                    raise ParameterError(f"cation_mixing coefficient keys {sorted(item)}; expected family, identity, value")
                 field = _field(item, "cation_mixing")
+                triple = sparse and field == "cation_triple_mixing"
+                expected = {"identity", "family", "value"} | ({"counter_ion"} if triple else set())
+                if set(item) != expected:
+                    raise ParameterError(f"cation_mixing coefficient keys {sorted(item)}; expected {sorted(expected)}")
                 if set(_mapping(item["value"], "cation_mixing value")) != {"magnitude", "unit"}:
                     raise ParameterError(f"cation_mixing coefficient {item['identity']} value needs exactly magnitude and unit")
-                entries.coefficient(item, field, mixing_indices, name="cation_mixing")
+                slots = [*mixing_indices, positions[item["counter_ion"]]] if triple else mixing_indices
+                if sparse:
+                    field = "ion_triple_mixing" if triple else "ion_pair_mixing"
+                entries.coefficient(item, field, slots, name="cation_mixing")
         for name, position in positions.items():
             prefix = f"component/{name}"
             record = component_records[name]

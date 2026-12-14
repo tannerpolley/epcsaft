@@ -509,6 +509,37 @@ S residual_cp(const S& t, const S& cv, const S& p_t, const S& v_p) {
 
 // ALG-ACTIONS supports up to the fifth energy derivative on the homogeneous tape.
 constexpr std::size_t maximum_energy_order = 5;
+
+// EqID: vapor_safe_ion_mixing
+// EqID: local_electrostatic_mixing
+// Test the same floating-point arguments as the tape. Only the exact joins are C4.
+std::size_t mixing_energy_order(const Parameters& p, const std::vector<double>& point) {
+    if (p.cation_mixing.empty()) return maximum_energy_order;
+    std::vector<double> x(point.begin() + 2, point.begin() + 2 + p.component_count());
+    const double total = composition_total(x, p), t = point[0], rho = total / point[1];
+    for (double& fraction : x) fraction /= total;
+    for (const auto& record : p.cation_mixing) {
+        if (record.kernel == IonMixingKernel::Legacy) continue;
+        const auto [s, i, j, k] = record.participants;
+        const bool local = record.unsymmetrical(p.charge_number);
+        if (record.kernel == IonMixingKernel::L || local) {
+            double mass = p.molar_mass_kg_per_mol[s] * x[s];
+            for (int solvent : record.additional_solvents) mass += p.molar_mass_kg_per_mol[solvent] * x[solvent];
+            if (rho * mass / record.reference_density_kg_per_m3 == 1) return 4;
+        }
+        if (!local) continue;
+        const double ionic = mixing_ionic_density(x, p.charge_number, rho);
+        if (ionic <= 0) continue;
+        const double length = bjerrum_length_angstrom(t, bulk_relative_permittivity(t, rho, x, p)) * ANGSTROM_M;
+        const double kappa = std::sqrt((8.0 * PI * AVOGADRO_PER_MOL) * length * ionic);
+        const double a = p.charge_number[i], b = p.charge_number[j];
+        for (double product : {a*a, a*b, b*b}) {
+            const double y = product * length * kappa;
+            if (y == policy::ION_MIXING_JOIN_LOW.value || y == policy::ION_MIXING_JOIN_HIGH.value) return 4;
+        }
+    }
+    return maximum_energy_order;
+}
 using Mask = std::size_t;
 std::size_t degree(Mask mask) { return std::bitset<sizeof(Mask) * CHAR_BIT>(mask).count(); }
 
@@ -589,6 +620,7 @@ struct TaylorProjection {
     PropertyActionDiagnostics& work;
     std::map<TaylorKey, TaylorPath> paths;
     std::map<TaylorKey, TaylorPath>& central;
+    std::size_t energy_limit;
     bool planning = false;
     std::vector<double>* volume_sites = nullptr;
 
@@ -651,7 +683,7 @@ struct TaylorProjection {
             }
             const auto order = degree(target) + t + v;
             // Continue planning every lower coefficient and every independent row.
-            if (order > maximum_energy_order) {
+            if (order > energy_limit) {
                 result.c[target] = NAN;
                 continue;
             }
@@ -877,7 +909,7 @@ CompositionMotion composition_motion(
 bool cation_mixing_insertion(const Parameters& p, const std::vector<double>& x, std::size_t component, bool ion_free = false) {
     for (const auto& record : p.cation_mixing) {
         const auto [s, i, j, k] = record.participants;
-        if (record.dry(x) && x[component] == 0.0
+        if (record.kernel == IonMixingKernel::Legacy && record.dry(x) && x[component] == 0.0
             && ((component == static_cast<std::size_t>(i) && (ion_free || x[j] > 0.0))
                 || (component == static_cast<std::size_t>(j) && (ion_free || x[i] > 0.0)))) return true;
     }
@@ -890,17 +922,37 @@ bool ionic_insertion_value(const Parameters& p, const std::vector<double>& x, st
 
 void validate_cation_mixing(const Parameters& p) {
     const auto size = p.cation_mixing.size();
-    require(p.cation_pair_mixing.size() == size && p.cation_triple_mixing.size() == size, "cation mixing record");
+    std::size_t triples = 0;
+    for (const auto& record : p.cation_mixing) triples += record.triple_count();
+    require(p.cation_pair_mixing.size() == size && p.cation_triple_mixing.size() == triples, "cation mixing record");
     std::set<std::pair<int,int>> pairs;
     require(all_finite(p.cation_pair_mixing) && all_finite(p.cation_triple_mixing), "cation mixing values");
     const auto valid = [&](int index) { return index >= 0 && static_cast<std::size_t>(index) < p.component_count(); };
     for (const auto& record : p.cation_mixing) {
         const auto [s, i, j, k] = record.participants;
         require(pairs.emplace(i,j).second, "duplicate cation mixing pair");
-        for (int index : record.participants) require(valid(index), "cation mixing index");
+        require(valid(s) && valid(i) && valid(j), "cation mixing index");
         const long long zi = p.charge_number[i];
-        require(i < j && zi * p.charge_number[j] > 0 && zi * p.charge_number[k] < 0 && p.electrolyte_form.declared(),
+        require(i < j && zi * p.charge_number[j] > 0 && p.electrolyte_form.declared(),
                 "cation mixing participants");
+        if (record.kernel == IonMixingKernel::Legacy) {
+            require(valid(k) && zi * p.charge_number[k] < 0 && record.counter_ions.empty()
+                && record.form != ElectrostaticMixing::Local && record.contact == IonMixingContact::Unity
+                && record.reference_density_kg_per_m3 == 0 && record.reference_packing_fraction == 0, "cation mixing participants");
+        } else {
+            require(k == -1 && (record.kernel == IonMixingKernel::L || record.kernel == IonMixingKernel::X)
+                && (record.form == ElectrostaticMixing::None || record.form == ElectrostaticMixing::Local), "ion_mixing kernel");
+            require(std::isfinite(record.reference_density_kg_per_m3) && record.reference_density_kg_per_m3 > 0,
+                "ion_mixing reference density");
+            require(record.contact == IonMixingContact::Unity ? record.reference_packing_fraction == 0
+                : record.contact == IonMixingContact::Additive && record.kernel == IonMixingKernel::X
+                    && record.reference_packing_fraction > 0 && record.reference_packing_fraction < policy::CLOSE_PACKING_FRACTION.value,
+                "ion_mixing contact or reference packing");
+            std::set<int> counters;
+            for (int counter : record.counter_ions)
+                require(valid(counter) && zi * p.charge_number[counter] < 0 && counters.insert(counter).second,
+                    "ion_mixing counter-ion");
+        }
         if (record.form == ElectrostaticMixing::LegacyCations)
             require(zi > 0 && record.additional_solvents.empty(), "cation mixing participants");
         std::set<int> solvents{s};
@@ -2053,6 +2105,10 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
             && !workspace.tape->unresolved(i)) out.status = Status::Available;
         if (out.status != Status::Available) return out;
     }
+    if (order == maximum_energy_order && order > mixing_energy_order(parameters_, point)) {
+        out.status = Status::EnergyOrderUnavailable;
+        return out;
+    }
     if (std::find(scales.begin(), scales.end(), 0.0) != scales.end()) {
         if (gradient) gradient->assign(coordinates->size(), 0.0);
         out.action = 0.0;
@@ -2386,6 +2442,12 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
                 ++work.recordings;
             }
         }
+        if (order == 4 && order + 1 > mixing_energy_order(parameters_, point)) {
+            out.status = PropertyActionStatus::EnergyOrderUnavailable;
+            for (auto i : tape->unresolved_insertions) if (nu[i] != 0) out.status = PropertyActionStatus::SupportChange;
+            out.diagnostics = work;
+            return out;
+        }
         tape->site_values = center.site_fractions;
         std::size_t prefix = 0;
         const auto evaluate = [&](std::size_t k, ReferenceReplay* replay = nullptr) {
@@ -2698,7 +2760,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const bool undefined_mixing = std::any_of(parameters_.cation_mixing.begin(), parameters_.cation_mixing.end(),
         [&](const auto& term) {
             const auto& term_indices = term.participants;
-            return term.dry(x) && std::any_of(motion.begin(), motion.end(), [&](const auto& d) {
+            return term.kernel == IonMixingKernel::Legacy && term.dry(x) && std::any_of(motion.begin(), motion.end(), [&](const auto& d) {
                 return (x[term_indices[1]] == 0.0 && d.composition[term_indices[1]] != 0.0)
                     || (x[term_indices[2]] == 0.0 && d.composition[term_indices[2]] != 0.0);
             });
@@ -2733,10 +2795,11 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         out.density_status = association_status;
         out.density_convergence = center.refusal;
     }
+    const auto energy_limit = tape_residual && count >= 3 ? mixing_energy_order(parameters_, point) : maximum_energy_order;
     if (tape_residual || !intervals.empty()) {
         const auto* factor = available ? center.factorization.get() : nullptr;
         TaylorProjection series{*workspace.tape, point, motion, rho, factor,
-            center.point.association ? &*center.point.association : nullptr, work, {}, center.paths};
+            center.point.association ? &*center.point.association : nullptr, work, {}, center.paths, energy_limit};
         std::vector<double> volume_sites;
         if (direct_pressure && factor && stationary) series.volume_sites = &volume_sites;
         const auto eos = [&](const auto& labels) {
@@ -2971,7 +3034,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
             row.status = Status::PressureSingular;
         else if (row.observable == O::SpeedOfSound && (!mass_available || !mass_direction)) row.status = Status::MissingMolarMass;
         else if (!jet) row.status = Status::CentralPropertyUnavailable;
-        else if (row.energy_order > maximum_energy_order) row.status = Status::EnergyOrderUnavailable;
+        else if (row.energy_order > (only_ideal ? maximum_energy_order : energy_limit)) row.status = Status::EnergyOrderUnavailable;
         if (jet && std::isfinite(jet->front())) row.value = jet->front();
         else if (jet) row.status = Status::Nonfinite;
         if (count && jet && row.status == Status::Available) {
@@ -2999,7 +3062,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         work.stable_root_count = root->stable_root_count;
         core::retain_first(work.first_numerical_failure, root->first_numerical_failure, true);
     }
-    workspace.counters.maximum_energy_order = std::max(workspace.counters.maximum_energy_order, out.maximum_energy_order);
+    workspace.counters.maximum_energy_order = std::max(workspace.counters.maximum_energy_order, std::min(energy_limit, out.maximum_energy_order));
     out.diagnostics = std::move(work);
     return association_result(std::move(out), observations);
 }
