@@ -618,6 +618,15 @@ def test_fast_tested_flags_the_missed_third_liquid_and_leaves_a_stable_split() -
     assert record is not None and not missed.success and not missed.amounts
     assert record.termination == "descent_after_split" and record.candidate.phase_count == 2
     assert any(t.resolved_descent and t.quantities["tpd_over_rt"] < -1e-2 for t in record.rounds[1].trials)
+
+    # An incomplete Full check must return incomplete even when a partial trial sees descent (ADR 0017).
+    partial = solve_equilibrium(ternary, Problem(T=300.0, P=1e7, feed=feed,
+        phases=equilibrium.Discover(mode="fast-tested", trial_budget=2)))
+    record = partial.discovery
+    assert record is not None and not partial.success and not partial.amounts
+    assert record.termination == "incomplete" and record.candidate.success and record.candidate.phase_count == 2
+    assert len(record.rounds) == 2 and not record.rounds[-1].completed
+    assert any(t.resolved_descent for t in record.rounds[-1].trials)
     feed = Amounts({"methane": 0.5, "ethane": 0.5})
     plain, tested = (solve_equilibrium(mixture(), Problem(T=190.0, P=1e6, feed=feed, phases=equilibrium.Discover(mode=mode)))
                      for mode in ("fast", "fast-tested"))
@@ -626,3 +635,91 @@ def test_fast_tested_flags_the_missed_third_liquid_and_leaves_a_stable_split() -
     assert len(tested.discovery.rounds) == 1 and tested.discovery.rounds[0].no_descent_in_trial_set
     assert "post-flash stability" in plain.discovery.unsearched and "post-flash stability" not in tested.discovery.unsearched  # type: ignore[union-attr]
     assert tested.mole_fractions == plain.mole_fractions and tested.amounts == plain.amounts
+
+    # A one-trial budget admits the split but leaves its Full check unfinished.
+    limited = solve_equilibrium(mixture(), Problem(T=190.0, P=1e6, feed=feed,
+        phases=equilibrium.Discover(mode="fast-tested", trial_budget=1)))
+    record = limited.discovery
+    assert not limited.success and not limited.amounts and record is not None
+    assert record.termination == "incomplete" and record.candidate.success and record.candidate.phase_count == 2
+    assert len(record.rounds) == 2 and not record.rounds[-1].completed
+    assert "post-flash stability" in record.unsearched
+
+
+@pytest.mark.parametrize(("water", "pressure"), [(0.6, 1e5), (0.9, 3325.0)])
+def test_flash_resolves_declared_water_isobutanol_descent(water: float, pressure: float) -> None:
+    # #647 case 1 loses its declared vapor at 1 bar. Also exercise a metastable
+    # L+V split with the same model below its fitted pressure (numerical test only).
+    model = Mixture(Parameters.from_json(
+        parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7), components=("water", "isobutanol")))
+    feed = Amounts({"water": water, "isobutanol": 1 - water})
+    phases = [Phase("L", kind="liquid")]
+    if pressure != 1e5:
+        phases.append(Phase("V", kind="vapor"))
+    declaration = Problem(T=293.15, P=pressure, feed=feed, phases=phases)
+
+    def declared() -> equilibrium.EquilibriumResult:
+        with _core.Capture() as capture:
+            result = (equilibrium.tp_flash(model, T=293.15, P=pressure, feed=feed) if len(phases) == 2
+                      else solve_equilibrium(model, declaration))
+        assert result.success and result.discovery is None
+        assert not any(span.name in ("tangent_plane_trial", "stability_test", "phase_discovery_declaration", "discovery_k_seed")
+                       for span in capture.spans)
+        return result
+
+    parent = declared()
+    with _core.Capture() as test_capture:
+        report = equilibrium.stability_test(equilibrium.compile_problem(model, declaration), parent)
+    assert report.descent == "resolved_descent"
+    assert sum(span.name == "tangent_plane_trial" for span in test_capture.spans) == int(report.work["trial_invocations"]) > 0
+    margin = sum(q["amount_mol"] * (q["association_energy_estimate_over_rt"] + q["euler_defect_over_rt"]
+                 + q["summation_estimate_over_rt"]) for q in report.present_phases)
+    with _core.Capture() as flash_capture:
+        result = equilibrium.flash(model, T=293.15, P=pressure, feed=feed)
+    assert result.success and result.objective < parent.objective - margin
+    record = result.discovery
+    assert record is not None and record.mode == _core.DiscoveryMode.Full
+    assert sum(span.name == "tangent_plane_trial" for span in flash_capture.spans) == int(record.work["trial_invocations"]) > 0
+    assert record.rounds[-1].completed and record.rounds[-1].descent == "no_witness"
+    assert declared().objective == parent.objective
+
+
+def test_fast_flash_checks_single_phase_even_at_rank_one() -> None:
+    model = Pure(Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane",)))
+    feed = Amounts({"methane": 1.0})
+    result = equilibrium.flash(model, T=300.0, P=1e5, feed=feed, mode="fast")
+    record = result.discovery
+    assert result.success and result.phase_count == 1 and record is not None
+    assert record.mode == _core.DiscoveryMode.FastTested and record.termination == "no_admitted_split"
+    first, endpoint = record.rounds
+    assert first.no_descent_in_trial_set and endpoint.completed and endpoint.no_descent_in_trial_set
+    assert [trial.seed for trial in endpoint.trials] == ["positive-neutral-base"] * 2
+    assert "post-flash stability" not in record.unsearched
+
+    exact_budget = int(first.work["trial_invocations"] + endpoint.work["trial_invocations"])
+    assert exact_budget == 4
+    exact = solve_equilibrium(model, Problem(T=300.0, P=1e5, feed=feed, phases=equilibrium.Discover(
+        mode="fast-tested", trial_budget=exact_budget)))
+    exact_record = exact.discovery
+    assert exact.success and exact_record is not None
+    assert exact_record.termination == "no_admitted_split" and exact.amounts == result.amounts
+    assert exact.objective == result.objective and exact_record.rounds[-1].completed
+    assert int(exact_record.work["trial_invocations"]) == exact_budget
+
+    limited = solve_equilibrium(model, Problem(T=300.0, P=1e5, feed=feed, phases=equilibrium.Discover(
+        mode="fast-tested", trial_budget=exact_budget - 1)))
+    record = limited.discovery
+    assert not limited.success and not limited.amounts and record is not None
+    assert record.termination == "incomplete" and record.candidate.success and record.candidate.amounts == result.amounts
+    assert not record.rounds[-1].completed and record.rounds[-1].work["trial_invocations"] == 1
+
+
+def test_flash_mode_and_native_discovery_refusals() -> None:
+    model = mixture()
+    feed = Amounts({"methane": 0.5, "ethane": 0.5})
+    with pytest.raises(ValueError, match="flash mode"):
+        equilibrium.flash(model, T=190.0, P=1e6, feed=feed, mode="fast-tested")
+    with pytest.raises(TypeError, match="phases"):
+        equilibrium.flash(model, T=190.0, P=1e6, feed=feed, phases=[])  # type: ignore[call-arg]
+    with pytest.raises(ParameterError, match="discovery requires .*fixed positive T/P"):
+        equilibrium.flash(model, T=Free(190.0), P=1e6, feed=feed, enthalpy_j=0.0)

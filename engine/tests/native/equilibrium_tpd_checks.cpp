@@ -405,6 +405,39 @@ void check_discovery_work() {
             && after_estimate.root_evaluations == before_estimate.root_evaluations
             && after_estimate.energy_evaluations == before_estimate.energy_evaluations);
     }
+
+    // One trial finds a split but leaves no budget for its mandatory Full check.
+    problem.discovery->mode = DiscoveryMode::FastTested;
+    problem.discovery->trial_budget = 1;
+    const auto split = discover_phases(model, problem);
+    CHECK(!split.success && split.amounts.empty() && split.discovery->termination == "incomplete");
+    CHECK(split.discovery->candidate.success && split.discovery->candidate.phase_count == 2);
+    CHECK(split.discovery->rounds.size() == 2 && !split.discovery->rounds.back().completed);
+
+    // #472 S3: even without a split, FastTested must finish the Full endpoint schedule.
+    problem.temperature = FreeValue::fixed(300.0);
+    problem.pressure = FreeValue::fixed(1e5);
+    problem.discovery->trial_budget.reset();
+    const auto tested = discover_phases(model, problem);
+    CHECK(tested.success && tested.phase_count == 1 && tested.discovery->termination == "no_admitted_split");
+    const auto& rounds = tested.discovery->rounds;
+    CHECK(rounds.size() == 2 && rounds.front().no_descent_in_trial_set);
+    CHECK(rounds.back().completed && rounds.back().no_descent_in_trial_set);
+    CHECK(rounds.back().trials.size() == 7 && rounds.back().trials.front().seed == "positive-neutral-base");
+
+    const auto exact_budget = static_cast<std::size_t>(
+        rounds.front().work.at("trial_invocations") + rounds.back().work.at("trial_invocations"));
+    problem.discovery->trial_budget = exact_budget;
+    const auto exact = discover_phases(model, problem);
+    CHECK(exact.success && exact.phase_count == 1 && exact.discovery->termination == "no_admitted_split");
+    CHECK(exact.amounts == tested.amounts && exact.discovery->rounds.back().completed);
+
+    problem.discovery->trial_budget = static_cast<std::size_t>(rounds.front().work.at("trial_invocations")) + 1;
+    const auto limited = discover_phases(model, problem);
+    CHECK(!limited.success && limited.amounts.empty() && limited.discovery->termination == "incomplete");
+    CHECK(limited.discovery->candidate.success && limited.discovery->candidate.amounts == tested.amounts);
+    CHECK(limited.discovery->rounds.size() == 2 && !limited.discovery->rounds.back().completed);
+    CHECK(limited.discovery->rounds.back().work.at("trial_invocations") == 1);
 }
 
 void check_numerical_estimate_endpoint() {
