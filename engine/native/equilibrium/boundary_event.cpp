@@ -666,7 +666,17 @@ SolidBoundarySide incident_sides(const Vector& h, const Matrix& m, const Matrix*
             family.vertices.push_back(j);
             append(delta);
         }
-        for (const auto& ray : rays) if (std::abs(d.dot(ray)) <= eps * norm(h) * norm(ray)) append(ray);
+        if (!rays.empty()) {
+            // Each coordinate a ray can increase must have zero dual slack
+            // on the same componentwise scale used to admit the vertex.
+            const Vector scale = h.cwiseAbs() + m.cwiseAbs() * base.cwiseAbs();
+            for (const auto& ray : rays) {
+                bool compatible = true;
+                for (Eigen::Index j = 0; j < n; ++j)
+                    if (ray[j] > 0 && std::abs(d[j]) > eps * scale[j]) compatible = false;
+                if (compatible) append(ray);
+            }
+        }
         if (directions.cols()) {
             const auto lu = directions.transpose().eval().fullPivLu();
             if (lu.dimensionOfKernel()) {
@@ -782,8 +792,13 @@ SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const 
             else {
                 const auto& charge = tp.model->parameters().charge_number;
                 const auto pivot = std::find_if(charge.begin(), charge.end(), [](auto z) { return z != 0; });
-                Matrix events(count, 2 + tp.n_feed.size());
-                for (std::size_t k = 0; k < 2 + tp.n_feed.size(); ++k) {
+                // Scalar K admits a fixed-T chart only. A requested thermal
+                // path or locator must still pass the row-series slope check.
+                const bool thermal = path.direction.temperature_k != 0 ||
+                    std::any_of(locators.begin(), locators.end(), [](const auto& q) { return q.temperature_k != 0; }) ||
+                    std::all_of(tp.solids.begin(), tp.solids.end(), [](const auto& s) { return s.log_k_slope.has_value(); });
+                Matrix events = Matrix::Zero(count, 2 + tp.n_feed.size());
+                for (std::size_t k = thermal ? 0 : 1; k < 2 + tp.n_feed.size(); ++k) {
                     Series q(width);
                     q[k] = k == 0 ? at.temperature : k == 1 ? at.pressure : tp.feed_total;
                     if (k >= 2 && pivot != charge.end())

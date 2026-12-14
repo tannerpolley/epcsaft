@@ -1682,7 +1682,7 @@ std::string classify_solids(CompiledSystem& c, CorrectorPoint& at, EquilibriumRe
                 if (!(affinity > margins[s])) return "unresolved solid affinity";
                 entrants.push_back(s);
                 costs.push_back(-affinity);
-            } else if (std::abs(affinity) <= std::max(tolerance, margins[s])) {
+            } else if (affinity >= -margins[s]) {
                 if (!present.empty()) {
                     Eigen::MatrixXd a(c.rank, present.size());
                     for (std::size_t j = 0; j < present.size(); ++j)

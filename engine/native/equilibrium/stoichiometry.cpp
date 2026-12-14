@@ -293,8 +293,16 @@ InventoryStatus polish_assemblage(const HighsBasis& basis, const Eigen::MatrixXd
             if (lu.rank() != rank) break;
             x.setZero();
             x(basic) = lu.solve(b);
-            if (!x.allFinite() || x.minCoeff() < 0 ||
-                !(core::compensated_defect(matrix, x, b).lpNorm<Eigen::Infinity>() <= policy::ADDITION_MATERIAL_BALANCE.value))
+            if (!x.allFinite()) break;
+            // A degenerate basic withdrawal can round just below zero. Bound
+            // the correction by both solve roundoff and LP primal feasibility,
+            // then recheck all original balance rows with the clamped vertex.
+            if (x.minCoeff() < 0) {
+                const double dust = (rank + 1) * std::numeric_limits<double>::epsilon() * std::max(1., x.maxCoeff());
+                if (x.minCoeff() < -std::min(dust, policy::EQUILIBRIUM_ROW_RESIDUAL.value)) break;
+                x = x.cwiseMax(0.);
+            }
+            if (!(core::compensated_defect(matrix, x, b).lpNorm<Eigen::Infinity>() <= policy::ADDITION_MATERIAL_BALANCE.value))
                 break;
             const Eigen::VectorXd dual = lu.transpose().solve(r(basic));
             if (!dual.allFinite()) break;
@@ -369,6 +377,10 @@ Assemblage frozen_assemblage(const std::vector<double>& balance,
         if (amounts[j] > 0) positive.push_back(j);
         amounts[j] *= unit;
     }
+    const Eigen::Map<const Eigen::VectorXd> x(amounts.data(), matrix.cols()), b(balance.data(), matrix.rows());
+    if (!x.allFinite() || !(core::compensated_defect(matrix, x, b).lpNorm<Eigen::Infinity>() <=
+                           policy::ADDITION_MATERIAL_BALANCE.value * std::max(1., unit)))
+        return {InventoryStatus::NumericalFailure, {}};
     if (numerical_rank(matrix(Eigen::all, positive)) < static_cast<Eigen::Index>(positive.size()))
         return {InventoryStatus::NumericalFailure, {}};
     return {status, std::move(amounts)};

@@ -353,15 +353,23 @@ def test_undersaturated_solubility_refused() -> None:
     assert {(f.status, "halite" in f.message) for f in result.failures} == {(reg.ObservationStatus.TopologyEvent, True)}
 
 
-def test_resolved_polymorph_cost_inside_row_tolerance() -> None:
+@pytest.mark.parametrize("absent", [0, 1])
+def test_resolved_polymorph_cost_inside_row_tolerance(absent: int) -> None:
     request = problem(7.5)
     first = request.solids[0]
-    request.solids = [first, dataclasses.replace(first, name="cheaper", correlation=law(LAW.a - 9e-11))]
+    cheaper = dataclasses.replace(first, name="cheaper", correlation=law(LAW.a - 9e-11))
+    request.solids = [first, cheaper] if absent == 0 else [cheaper, first]
     result = solve_equilibrium(model(), request)
     assert result.success, result.message
-    assert result.solid_amounts[0] == 0. and result.solid_amounts[1] > 1.
+    assert result.solid_amounts[absent] == 0. and result.solid_amounts[1-absent] > 1.
     assert result.tied_with == [[], []]
-    assert result.solid_classification_errors[0] < -math.log(10.) * result.solid_affinity_decades[0] < 1e-10
+    assert result.solid_classification_errors[absent] < -math.log(10.) * result.solid_affinity_decades[absent] < 1e-10
+    feed = SolvedStateActionDirection(0., 0., [0., 1., 1.], [])
+    reads = [SolvedStateObservable(Kind.SolidAmount, i) for i in (absent, 1-absent)]
+    batch, = solved_state_first_actions(compile_problem(model(), request), result, reads, [feed])
+    inactive, selected = batch.results
+    assert inactive.status == selected.status == Status.Available
+    assert inactive.action == 0. and selected.action is not None and abs(selected.action - 1.) <= 1e-10
 
 
 def test_unresolved_absence_outside_row_tolerance() -> None:
@@ -412,9 +420,12 @@ def test_persistent_halite_tie(crossing: str) -> None:
     assert batches[1].results[1].action == 0.
 
 
-def test_duplicate_incident_solid_family() -> None:
+@pytest.mark.parametrize("scalar_k", [False, True], ids=["correlated_K", "scalar_K"])
+def test_duplicate_incident_solid_family(scalar_k: bool) -> None:
     request = problem(liquid_molality(solve(6.5)), Pinned(0.))
     first = request.solids[0]
+    if scalar_k:
+        first = dataclasses.replace(first, correlation=None, equilibrium_constant=math.exp(LN_K))
     request = dataclasses.replace(request, solids=[first, dataclasses.replace(first, name="copy")])
     center = solve_equilibrium(model(), request)
     assert center.success, center.message

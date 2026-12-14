@@ -917,6 +917,9 @@ void solid_complementarity() {
     CHECK(grazing.complete && grazing.degenerate && !grazing.nonunique);
     const auto ray = solid_lcp({0,1}, {{0,0},{0,1}});
     CHECK(ray.nonunique && ray.families.size() == 1 && ray.families.front().null_space.size() == 1);
+    const auto blocked = solid_lcp({-1,1e-16}, {{1,0},{0,0}});
+    CHECK(blocked.complete && !blocked.nonunique && blocked.families.empty() && blocked.branches.size() == 1);
+    CHECK(blocked.branches.front().amount_slopes == std::vector<double>({1,0}));
     const auto impossible = solid_lcp({-1,1}, {{0,0},{0,1}});
     CHECK(impossible.branches.empty() && impossible.cause == "no_feasible_incident_branch");
     core::CalculationWork::Limit limit{1};
