@@ -294,7 +294,7 @@ struct PressureSeries {
     mutable std::optional<core::Convergence> domain_gap;
 
     PressureSeries(const HelmholtzModel &m, double t, const std::vector<double> &fractions)
-        : model(m), temperature(t), total(std::accumulate(fractions.begin(), fractions.end(), 0.0)), composition(fractions), x(fractions),
+        : model(m), temperature(t), total(composition_total(fractions, m.parameters())), composition(fractions), x(fractions),
           geometry(detail::admitted_segment_geometry(t, m.parameters())) {
         const auto &p = m.parameters();
         if (p.ideal_gas) return;
@@ -1714,7 +1714,7 @@ double properties::maximum_ion_pair_coupling(double ell, const Parameters& p) {
     for (std::size_t k = 0; k < p.contact_distance_angstrom.size(); ++k) {
         if (p.association_active[k] != ASSOCIATION_ION_PAIR_EDGE) continue;
         const auto i = p.site_component[k / p.site_count()], j = p.site_component[k % p.site_count()];
-        largest = std::max(largest, -double(p.charge_number[i]) * p.charge_number[j] * ell / p.contact_distance_angstrom[k]);
+        largest = std::max(largest, ion_pair_coupling(double(p.charge_number[i]) * p.charge_number[j], ell, p.contact_distance_angstrom[k]));
     }
     return largest;
 }
@@ -1761,8 +1761,12 @@ properties::IonPairDensityDomain local_field_pair_domain(double t, const std::ve
     const double limit = policy::EBELING_MAX_B.value;
     const auto mapped = [amount](double rho) { return amount / (1 / rho); };
     const auto epsilon = [&](double rho) { return local_field_response(t, rho, x, p).epsilon; };
+    // K/epsilon rounds differently from the association kernel at the inclusive limit.
+    const auto coupling = [&](double rho) {
+        return properties::maximum_ion_pair_coupling(bjerrum_length_angstrom(t, epsilon(rho)), p);
+    };
     const auto admitted = [&](double rho) {
-        const double b = k / std::min(epsilon(rho), epsilon(mapped(rho)));
+        const double b = std::max(coupling(rho), coupling(mapped(rho)));
         result.minimum_b = std::min(result.minimum_b, b);
         return b <= limit;
     };
@@ -1848,7 +1852,7 @@ properties::IonPairDensityDomain local_field_pair_domain(double t, const std::ve
                 admitted(hi);
                 bool excluded = false;
                 for (bool trip : {false, true}) {
-                    const auto inside = [&](double rho) { return k / epsilon(trip ? mapped(rho) : rho) <= limit; };
+                    const auto inside = [&](double rho) { return coupling(trip ? mapped(rho) : rho) <= limit; };
                     const bool a = inside(lo), b = inside(hi);
                     if (!a && !b) { excluded = true; break; }
                     if (a != b) {
@@ -1857,7 +1861,12 @@ properties::IonPairDensityDomain local_field_pair_domain(double t, const std::ve
                         (a ? hi : lo) = valid;
                     }
                 }
-                if (!excluded && admitted(lo) && admitted(hi)) retain(lo, hi);
+                if (excluded) continue;
+                // Intersecting the second rounded boundary can move the first
+                // predicate across its limit. Verify both representable ends.
+                while (lo < hi && !admitted(lo)) lo = std::nextafter(lo, hi);
+                while (hi > lo && !admitted(hi)) hi = std::nextafter(hi, lo);
+                if (admitted(lo) && admitted(hi)) retain(lo, hi);
             }
         } catch (const BulkPermittivityDomainError& error) {
             unresolved(error.what());

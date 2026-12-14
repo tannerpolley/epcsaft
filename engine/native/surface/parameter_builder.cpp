@@ -801,6 +801,13 @@ constexpr Axis domain_axes[] = {{"solute_molality", "mole / kilogram"},
 DomainBounds admit_domains(const Parameters &p, std::vector<DomainBound> bounds) {
     core::Scope scope("admit_domains");
     DomainBounds result{std::move(bounds)};
+    const auto &laws = p.local_field_orientation_law;
+    if (local_field_permittivity(p.permittivity_form) &&
+        std::find(laws.begin(), laws.end(), OrientationLaw::IapwsR897) != laws.end()) {
+        for (auto limit : {DomainLimit::Minimum, DomainLimit::Maximum})
+            result.values.push_back({"IAPWS", "R8-97 extrapolation", "", "kelvin", Q::Temperature, limit,
+                                     0, {}, limit == DomainLimit::Minimum ? 238. : 873.});
+    }
     for (auto &b : result.values) {
         result.pressure |= b.quantity == Q::Pressure;
         if (b.quantity == Q::Pressure && (b.unit == "bar" || b.unit == "megapascal")) {

@@ -10,11 +10,22 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
 
 namespace epcsaft {
+
+template<class S>
+S composition_total(const std::vector<S>& amounts, const Parameters& p) {
+    if (!local_field_permittivity(p.permittivity_form))
+        return std::accumulate(amounts.begin(), amounts.end(), S(0));
+    S total(0);
+    // Descending IDs preserve the water/sodium/chloride reference summation.
+    for (auto i = p.local_field_order.rbegin(); i != p.local_field_order.rend(); ++i) total += amounts[*i];
+    return total;
+}
 
 template <class ParameterSet>
 bool uses_solvent_ratio(const ParameterSet& parameters) {
@@ -535,13 +546,18 @@ Scalar ebeling_volume(const Scalar& b, const Scalar& a) {
     return Scalar(PI / 3.0) * a * a * a * square * square * sum;
 }
 
+template<class S>
+S ion_pair_coupling(const S& zz, const S& length, const S& distance) {
+    return -zz * length / distance;
+}
+
 template <class Scalar, class Fixed, class ParameterSet>
 Scalar ion_pair_strength(const ElectrolyteResult<Scalar>& electro, const Scalar& contact,
                          const std::vector<Fixed>& sigma, const ParameterSet& p, std::size_t slot) {
     const auto i = p.site_component[slot / p.site_count()], j = p.site_component[slot % p.site_count()];
     const Scalar a(p.contact_distance_angstrom[slot]);
     const Scalar zz = Scalar(p.charge_number[i]) * Scalar(p.charge_number[j]);
-    const Scalar b = -zz * electro.bjerrum_length / a;
+    const Scalar b = ion_pair_coupling(zz, electro.bjerrum_length, a);
     const Scalar volume = ebeling_volume(b, a);
     const auto& inverse = electro.inverse_length;
     if (!msa_screening(p.electrolyte_form)) {

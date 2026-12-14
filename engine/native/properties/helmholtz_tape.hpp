@@ -94,8 +94,8 @@ struct HelmholtzTape final {
         const bool contributions = include_residual && !reference_insertion;
         const bool thermal = !ideal_correlations.empty();
         const auto begin = point.begin() + 2, end = begin + components;
-        const double amount = std::accumulate(begin, end, 0.0);
         std::vector<double> reference(begin, end);
+        const double amount = composition_total(reference, p);
         for (auto& x : reference) x /= amount;
 
         std::vector<AD> input(point.begin(), point.end()), output;
@@ -104,7 +104,7 @@ struct HelmholtzTape final {
         CppAD::Independent(input);
         RecordingOwner recording;
         std::vector<AD> x(input.begin() + 2, input.begin() + 2 + components);
-        const AD total = std::accumulate(x.begin(), x.end(), AD(0));
+        const AD total = composition_total(x, p);
         const AD temperature = input[0], density = total / input[1];
         for (auto& value : x) value /= total;
         if (include_residual) {
@@ -155,7 +155,7 @@ struct HelmholtzTape final {
                 const auto& parameters = permittivity_domain_model->parameters();
                 const auto end = point.begin() + 2 + parameters.component_count();
                 std::vector<double> composition(point.begin() + 2, end);
-                const double total = std::accumulate(composition.begin(), composition.end(), 0.0);
+                const double total = composition_total(composition, parameters);
                 for (auto& x : composition) x /= total;
                 bool has_electrolyte_support = charged_support(composition, parameters);
                 for (std::size_t i = 0; i < composition.size() && !has_electrolyte_support; ++i)

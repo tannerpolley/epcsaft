@@ -321,6 +321,9 @@ def _model_families(document: Mapping[str, Any], entries: _Entries, positions: M
     local = choices["permittivity_choice"] in _LOCAL_FIELD
     neutral_selection = _neutral_local_selection(document, set(positions))
     if local:
+        for key in ("solvents", "normalization", "reference_temperature", "reference_pressure"):
+            if key in permittivity:
+                raise ParameterError(f"unconsumed legacy permittivity/{key} on local-field model")
         _selector(entries, "local_field_reduction", "model/permittivity/local_field_reduction", (),
                   permittivity.get("local_field_reduction"), ("partial-density", "common-reduced-density"))
         if any(name in electrolyte for name in ("c_shell", "c_dielectric")):
@@ -1145,7 +1148,7 @@ class Parameters:
                                 intensive_bounds.add(bound)
                             solvent = 0 if intensive or fraction else positions[domain["solvent"]]
                             bounds.append(_core.DomainBound(packet, domain_id, solute, unit, quantity, limit, solvent, bound_indices, magnitude))
-        if bounds:
+        if bounds or choices["permittivity_choice"] in _LOCAL_FIELD:
             result._bounds = _core.admit_domains(result._native, bounds)
         result._document = native_document
         result._source = (document, entries.values, entries.scalars)

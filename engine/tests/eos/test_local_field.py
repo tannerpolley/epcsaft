@@ -8,7 +8,7 @@ from typing import Any, cast
 import numpy as np
 import pytest
 
-from epcsaft import ActiveParameter, Mixture, ParameterFamily, Parameters, Pure
+from epcsaft import ActiveParameter, DomainWarning, Mixture, ParameterFamily, Parameters, Pure
 from epcsaft.eos import ParameterError, PressureActionDirection, PropertyObservable
 from epcsaft.parameters import document_mapping, parameter_document
 from tests.packets import PACKETS
@@ -101,6 +101,61 @@ def test_neutral_selection(names: tuple[str, ...], common: bool, d2: bool) -> No
         assert state.molar_density == pytest.approx(states[0].molar_density, rel=1e-10)
         assert state.bulk_relative_permittivity == pytest.approx(states[0].bulk_relative_permittivity, rel=1e-10)
         assert state.pressure_density_derivative == pytest.approx(states[0].pressure_density_derivative, rel=1e-10)
+
+
+def test_unanchored_ion_pair_boundary() -> None:
+    from tests.eos.test_parameter_document import ion_pair_document
+
+    model = Mixture(Parameters.from_mapping(ion_pair_document(4.1, field_document())))
+    x = X.tolist()
+    seed = model.state(T, rho=56347., x=x)
+    anchored = model.state(T, P=P, x=x, phase="liquid", anchor=seed)
+    assert anchored.molar_density == pytest.approx(56347.33937444, rel=1e-10)
+    for phase in ("liquid", "vapor"):
+        state = model.state(T, P=P, x=x, phase=phase)
+        assert state.pressure_density_derivative > 0
+        closure = state.density_convergence
+        assert closure is not None and closure.criterion is not None
+        assert closure.residual <= closure.criterion.value
+        assert state.molar_density == pytest.approx(anchored.molar_density, rel=1e-10)
+
+
+def test_permutation_with_order_dependent_fraction_sum() -> None:
+    doc = field_document(MIXED, common=True)
+    ids = (*MIXED, *IONS)
+    x = dict(zip(ids, [.05, .81, .07, .07], strict=True))
+    models = [Mixture(Parameters.from_mapping(doc, components=order)) for order in (ids, ids[::-1])]
+    forward, reverse = [m.state(T, rho=30000., x=x).bulk_relative_permittivity for m in models]
+    assert forward == reverse
+
+
+@pytest.mark.parametrize("d2", [False, True])
+@pytest.mark.parametrize("key", ["solvents", "normalization", "reference_temperature", "reference_pressure"])
+def test_reject_legacy_permittivity_fields(key: str, d2: bool) -> None:
+    doc = field_document(d2=d2)
+    family = next(f for f in doc["model_families"] if f["kind"] == "permittivity")
+    family[key] = {"solvents": ["water"], "normalization": "solvent-normalized",
+                   "reference_temperature": T, "reference_pressure": P}[key]
+    with pytest.raises(ParameterError, match=f"unconsumed legacy permittivity/{key}"):
+        Parameters.from_mapping(doc)
+
+
+def test_iapws_extrapolation() -> None:
+    import warnings
+
+    doc = field_document(ions=False)
+    # Isolate the correlation from the original packet's 298 K, 1 bar bounds.
+    doc.pop("materialization", None)
+    model = Pure(Parameters.from_mapping(doc))
+    for temperature, bound in [(230., 238.), (1000., 873.)]:
+        with pytest.warns(DomainWarning, match="IAPWS/R8-97 extrapolation"):
+            state = model.state(temperature, rho=55000.)
+        assert np.isfinite(state.bulk_relative_permittivity)
+        assert state.domain_violations is not None
+        assert [(v.value, v.bound) for v in state.domain_violations] == [(temperature, bound)]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", DomainWarning)
+        assert model.state(300., rho=55000.).domain_violations is None
 
 
 def test_ordered_pairs_and_optical_isolation() -> None:
@@ -228,16 +283,36 @@ def test_odd_override_orientation(tmp_path: Any) -> None:
         Parameters.from_packets(tmp_path, selected, local_field_cross_odd={MIXED: .3, MIXED[::-1]: -.3})
 
 
-@pytest.mark.parametrize("choice", ["ion-fraction-suppression", "density-temperature", "dipolar-perturbation"])
-def test_legacy_document_bitwise_replay(choice: str) -> None:
+# Clean origin/main e6af05d6091ca51377e9a944f12d3c48bd8c9926, in the property order below.
+@pytest.mark.parametrize(("choice", "density", "expected"), [
+    ("ion-fraction-suppression", 10.0, (
+        "0x1.e7e8f79a45941p+5", "0x1.7ba9aad999ca0p+14", "-0x1.6cbe00b898814p+2",
+        "-0x1.4f8e998e95012p-11", "-0x1.6b6e8cace2531p+2")),
+    ("ion-fraction-suppression", 55000.0, (
+        "0x1.e7e8f79a45941p+5", "-0x1.62ce10b7d5542p+26", "-0x1.e54cacc997b6cp+3",
+        "-0x1.ce93afa00191ap-6", "-0x1.6b6e8cace2531p+2")),
+    ("density-temperature", 10.0, (
+        "0x1.0370935b83843p+0", "0x1.36d0d490fabd8p+14", "-0x1.06d3ef7f38414p+1",
+        "-0x1.1f641b94ba85fp-2", "-0x1.c0baf9bd9afb0p+0")),
+    ("density-temperature", 55000.0, (
+        "0x1.2b9a77887631ep+6", "-0x1.6f1916d9134f1p+26", "-0x1.e57b376dbcfb4p+3",
+        "-0x1.61c9edc5939a2p-6", "-0x1.6c386bb7074a0p+2")),
+    ("dipolar-perturbation", 10.0, (
+        "0x1.00cf101cd7117p+0", "0x1.440beee460406p+14", "-0x1.02222cdaca6f8p+1",
+        "-0x1.23b715f48f226p-2", "-0x1.b642b5dcca306p+0")),
+    ("dipolar-perturbation", 55000.0, (
+        "0x1.2d7b7acb69723p+6", "-0x1.7129f07260474p+26", "-0x1.e57c87d21df9ep+3",
+        "-0x1.5ee6bd64bfc9ap-6", "-0x1.6c3defb02a1b2p+2")),
+])
+def test_legacy_document_bitwise_replay(choice: str, density: float, expected: tuple[str, ...]) -> None:
     from tests.eos.test_permittivity_forms import COMPONENTS, _document
 
     parameters = Parameters.from_mapping(_document(choice), components=COMPONENTS)
     rebuilt = Parameters.from_mapping(document_mapping(parameters), components=COMPONENTS)
-    for density in (10., 55000.):
-        before, after = [Mixture(p).state(T, rho=density, x=X.tolist()) for p in (parameters, rebuilt)]
-        for name in ("bulk_relative_permittivity", "pressure", "residual_helmholtz", "debye_huckel", "born"):
-            assert getattr(before, name).hex() == getattr(after, name).hex()
+    names = ("bulk_relative_permittivity", "pressure", "residual_helmholtz", "debye_huckel", "born")
+    for params in (parameters, rebuilt):
+        state = Mixture(params).state(T, rho=density, x=X.tolist())
+        assert tuple(getattr(state, name) for name in names) == tuple(map(float.fromhex, expected))
 
 
 def test_pure_endpoints_and_law_identity() -> None:

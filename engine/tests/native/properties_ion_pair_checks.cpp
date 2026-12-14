@@ -561,6 +561,14 @@ void field_limits() {
                 return born_contribution(T, r, x, p, response.epsilon, response.q);
             };
             const double expected = -vacuum/T * slope * (x[1]/p.born_diameter_angstrom[1]+x[2]/p.born_diameter_angstrom[2]);
+            // Hold the solvent response fixed and isolate each ion's weight,
+            // including insertion on the ion-free ray where epsilon rounds to one.
+            for (auto i : {1, 2}) {
+                Vector weights{x[0], 0., 0.};
+                weights[i] = 1.;
+                const double single = born_contribution(T, rho, weights, p, v.epsilon, v.q);
+                relative(-single * T * p.born_diameter_angstrom[i] / (vacuum * rho), slope);
+            }
             relative(at(rho)/rho, expected);
             auto series = at(density);
             CHECK(series.c[0] == 0);

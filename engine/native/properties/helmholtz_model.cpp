@@ -1495,7 +1495,7 @@ HelmholtzDerivatives HelmholtzModel::evaluate_point(detail::HelmholtzWorkspace& 
     core::CalculationWork::energy_evaluation();
     validate_point(t, v, amounts);
     const auto nc = amounts.size(), physical = nc + 2, width = physical + active_.size();
-    const double total = std::accumulate(amounts.begin(), amounts.end(), 0.0), rho = total / v;
+    const double total = composition_total(amounts, parameters_), rho = total / v;
     const bool defer = order == D::PhaseGradient || order == D::IsothermalPhaseGradient;
     const bool isothermal = order == D::IsothermalPhaseHessian || order == D::IsothermalPhaseGradient;
     const bool phase = defer || isothermal || order == D::PhaseHessian;
@@ -1771,7 +1771,7 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
     auto& workspace = lease.get();
     const auto& q = path.front();
     std::vector<double> x(q.begin() + 2, q.begin() + physical);
-    const double amount = std::accumulate(x.begin(), x.end(), 0.0), rho = amount / q[1];
+    const double amount = composition_total(x, parameters_), rho = amount / q[1];
     for (auto& fraction : x) fraction /= amount;
     const auto p = detail::make_tape_parameters<double>(parameters_, active_, {q.begin() + physical, q.end()});
     const auto delta = central_strength(p, q[0], rho, x);
@@ -2002,7 +2002,7 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
     const auto order = directions.size(), nc = amounts.size(), width = 2 + nc + active_.size();
     require(coordinates ? order == 2 : order >= 3 && order <= maximum_energy_order, "energy action order");
     const auto point = action_point(*this, t, v, amounts);
-    const double total = std::accumulate(amounts.begin(), amounts.end(), 0.0);
+    const double total = composition_total(amounts, parameters_);
     auto normalized = directions;
     std::vector<double> scales(order);
     for (std::size_t j = 0; j < order; ++j) {
@@ -2177,7 +2177,7 @@ static ReferenceTaylorError reference_error(const HelmholtzModel& model, const R
             else for (std::size_t i = 0; i < nc; ++i) q[i + 2].c[slot] = sign * insertion[i];
             const auto mapped = detail::make_tape_parameters<S>(p, model.active_parameters(), {q.begin() + 2 + nc, q.end()});
             std::vector<S> x(q.begin() + 2, q.begin() + 2 + nc);
-            const auto total = std::accumulate(x.begin(), x.end(), S(0));
+            const auto total = composition_total(x, p);
             for (auto& xi : x) xi /= total;
             const auto rho = total / q[1];
             auto [energy, terms, delta, products] = detail::HelmholtzTape::residual_outputs(
@@ -3609,7 +3609,7 @@ HelmholtzDerivatives HelmholtzModel::state_derivatives(detail::HelmholtzWorkspac
     if ((charged || solvent_mass != 0.0) && !(eps > 0.0 && std::isfinite(eps)))
         throw core::FluidDomainError("bulk relative permittivity is nonpositive");
     if (charged && born_charging(parameters_.electrolyte_form)) {
-        const double rho = std::accumulate(x.begin(), x.end(), 0.0) / v;
+        const double rho = composition_total(x, parameters_) / v;
         const double q = local_field_permittivity(parameters_.permittivity_form)
             ? local_field_response(t, rho, composition, parameters_).q : 0;
         (void)born_contribution(t, rho, composition, parameters_, eps, q);
@@ -3947,7 +3947,7 @@ LogFugacityTerms HelmholtzModel::log_fugacity_terms(double t, double rho, const 
     validate_electroneutrality(x);
     require_molar_density(rho);
     const bool implicit = !parameters_.site_pathway.empty() || !parameters_.site_correction.empty();
-    const double v = 1.0 / rho, total = std::accumulate(x.begin(), x.end(), 0.0);
+    const double v = 1.0 / rho, total = composition_total(x, parameters_);
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
     const auto center = evaluate_point(workspace, t, v, x, implicit ? DerivativeOrder::FixedParameterGradient : DerivativeOrder::Value);
@@ -4081,7 +4081,7 @@ double HelmholtzModel::molar_density_upper_bound(
     const auto geometry = detail::admitted_segment_geometry(temperature, parameters_);
     auto normalized = mole_fractions;
     if (local_field_permittivity(parameters_.permittivity_form)) {
-        const double total = std::accumulate(normalized.begin(), normalized.end(), 0.);
+        const double total = composition_total(normalized, parameters_);
         for (auto& fraction : normalized) fraction /= total;
     }
     const double coefficient = parameters_.ideal_gas ? 0.0
