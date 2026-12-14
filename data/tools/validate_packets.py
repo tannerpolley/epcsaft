@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import subprocess
 import sys
 import tomllib
@@ -608,7 +609,13 @@ def validate_repository(root: Path = ROOT) -> list[str]:
 
 def main() -> int:
     errors = validate_repository()
-    index = subprocess.run([sys.executable, ROOT / "tools" / "parameter_index.py"], capture_output=True, text=True)
+    index = subprocess.run(
+        [sys.executable, "-X", "utf8", ROOT / "tools" / "parameter_index.py"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env={**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+    )
     if index.returncode:
         errors.append(f"parameter index validation failed: {index.stderr.strip()}")
     elif index.stdout != (ROOT / "docs" / "parameter-index.md").read_text(encoding="utf-8"):

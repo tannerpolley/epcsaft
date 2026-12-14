@@ -76,6 +76,20 @@ def test_packet_fingerprint_uses_posix_order(stager: ModuleType) -> None:
     assert stager.validator.packet_fingerprint(packet) == stager.selection()[ref]["packet_fingerprint"]
 
 
+def test_validate_packets_handles_cp1252_environment() -> None:
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0", "LC_ALL": "C"}
+    result = subprocess.run(
+        [sys.executable, REPO / "data/tools/validate_packets.py"],
+        capture_output=True,
+        text=True,
+        encoding="cp1252",
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "packet_validation: clean" in result.stdout
+
+
 def test_dist_stamps_copied_and_generated_members(
     tmp_path: Path, stager: ModuleType, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
