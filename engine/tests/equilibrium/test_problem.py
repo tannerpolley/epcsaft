@@ -657,8 +657,18 @@ def test_fast_flash_checks_single_phase_even_at_rank_one() -> None:
     assert [trial.seed for trial in endpoint.trials] == ["positive-neutral-base"] * 2
     assert "post-flash stability" not in record.unsearched
 
+    exact_budget = int(first.work["trial_invocations"] + endpoint.work["trial_invocations"])
+    assert exact_budget == 4
+    exact = solve_equilibrium(model, Problem(T=300.0, P=1e5, feed=feed, phases=equilibrium.Discover(
+        mode="fast-tested", trial_budget=exact_budget)))
+    exact_record = exact.discovery
+    assert exact.success and exact_record is not None
+    assert exact_record.termination == "no_admitted_split" and exact.amounts == result.amounts
+    assert exact.objective == result.objective and exact_record.rounds[-1].completed
+    assert int(exact_record.work["trial_invocations"]) == exact_budget
+
     limited = solve_equilibrium(model, Problem(T=300.0, P=1e5, feed=feed, phases=equilibrium.Discover(
-        mode="fast-tested", trial_budget=int(first.work["trial_invocations"]) + 1)))
+        mode="fast-tested", trial_budget=exact_budget - 1)))
     record = limited.discovery
     assert not limited.success and not limited.amounts and record is not None
     assert record.termination == "incomplete" and record.candidate.success and record.candidate.amounts == result.amounts

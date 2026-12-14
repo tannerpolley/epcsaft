@@ -1606,6 +1606,19 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
         const auto seeds = trial_seeds(phase, parent, c, options, evaluator.standard_minus_plane(), removed, reservoir);
         for (const auto& seed : seeds) {
             if ((seed.name == "dominant-charge-pair-midpoint") != (visit >= supports.size())) continue;
+            if (outside.count(k)) {
+                auto& trial = report.trials.emplace_back();
+                trial.phase = phase;
+                trial.seed = seed.name;
+                trial.evidence = "not_applicable";
+                trial.message = "stability support outside fed/reaction union";
+                continue;
+            }
+            if (!options.evaluate_supplied_trials) {
+                if (!seen[k].insert(reconstruct_trial_composition(seed.x, phase.support,
+                        c.model->parameters().charge_number, phase.kind)).second)
+                    continue;
+            }
             if (trials_spent() || (limits && limits->expired())) {
                 exhausted();
                 break;
@@ -1613,18 +1626,6 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
             auto& trial = report.trials.emplace_back();
             trial.phase = phase;
             trial.seed = seed.name;
-            if (outside.count(k)) {
-                trial.evidence = "not_applicable";
-                trial.message = "stability support outside fed/reaction union";
-                continue;
-            }
-            if (!options.evaluate_supplied_trials) {
-                if (!seen[k].insert(reconstruct_trial_composition(seed.x, phase.support,
-                        c.model->parameters().charge_number, phase.kind)).second) {
-                    report.trials.pop_back();
-                    continue;
-                }
-            }
             const auto* cached = options.prepared_trials ? &options.prepared_trials->points->entries.at(k) : nullptr;
             evaluator.evaluate_trial(trial, seed.x, options.evaluate_supplied_trials ? TrialMode::Supplied : TrialMode::Optimize,
                 limits, options.evaluate_supplied_trials ? phase.packing_guess : std::nullopt, explicit_search, fitting, cached);

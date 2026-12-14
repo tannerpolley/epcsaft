@@ -425,6 +425,13 @@ void check_discovery_work() {
     CHECK(rounds.back().completed && rounds.back().no_descent_in_trial_set);
     CHECK(rounds.back().trials.size() == 7 && rounds.back().trials.front().seed == "positive-neutral-base");
 
+    const auto exact_budget = static_cast<std::size_t>(
+        rounds.front().work.at("trial_invocations") + rounds.back().work.at("trial_invocations"));
+    problem.discovery->trial_budget = exact_budget;
+    const auto exact = discover_phases(model, problem);
+    CHECK(exact.success && exact.phase_count == 1 && exact.discovery->termination == "no_admitted_split");
+    CHECK(exact.amounts == tested.amounts && exact.discovery->rounds.back().completed);
+
     problem.discovery->trial_budget = static_cast<std::size_t>(rounds.front().work.at("trial_invocations")) + 1;
     const auto limited = discover_phases(model, problem);
     CHECK(!limited.success && limited.amounts.empty() && limited.discovery->termination == "incomplete");
