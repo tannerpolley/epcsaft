@@ -1084,7 +1084,7 @@ establishes global equilibrium.
 ## 12. Domain and rejection rules
 
 The optional `ion_mixing` declaration is one record or an array of records.
-Each record names a nonempty list of neutral `solvents`, two distinct same-sign
+A record without a `kernel` names a nonempty list of neutral `solvents`, two distinct same-sign
 `ions`, one `counter_ion` of opposite sign, two constant `coefficients` and
 `electrostatic_mixing` set to `none` or `unsymmetrical`. Both signs use the
 existing `cation_pair_mixing` and `cation_triple_mixing` coefficient families
@@ -1094,9 +1094,27 @@ It corresponds to one solvent and `none`. The two declarations may coexist for
 different pairs. Each unordered pair occurs once across both declarations.
 Records add in lexicographic order of the sorted ion ids. Omitting either ion
 from a selection drops its record. Retaining both requires every named solvent
-and the counter-ion. An identical record shared across packets contributes once.
+and all declared counter-ions. An identical record shared across packets contributes once.
 
-EqID `cation_pair_triple_mixing_helmholtz` applies in every phase. Only the
+For `kernel` set to `L` or `X`, retain `solvents` and `ions`. Declare
+`reference_density` as a positive magnitude in `kilogram / meter ** 3`,
+`contact` as `unity` or (X only) `additive`, and `electrostatic_mixing` as
+`none` or `local`. Only additive contact takes a dimensionless
+`reference_packing_fraction` strictly between zero and close packing.
+Both scales use magnitude and unit records. The `coefficients` list contains
+one `cation_pair_mixing` coefficient and zero or more `cation_triple_mixing`
+coefficients, each triple carrying its own distinct opposite-sign `counter_ion`.
+Order triples by pair then counter-ion ID. The fitted pair key is $(i,j)$
+and the triple key is $(i,j,k)$. A unique triple also accepts $(i,j)$.
+
+EqIDs `vapor_safe_ion_mixing` and `local_electrostatic_mixing` admit zero
+solvent mass for these records. At fixed composition in vacuum the pair,
+triple and local increments vanish as $O(\rho^5)$, $O(\rho^6)$ and
+$O(\rho^6|\ln\rho|)$, respectively. Screening and ionic insertion
+restrictions still apply. Local unequal-charge mixing has the same
+logarithmic transverse curvature as the reference-slope term in liquid.
+
+For records without a kernel, EqID `cation_pair_triple_mixing_helmholtz` applies in every phase. Only the
 declared counter-ion has a triple term for a given pair. All ions enter the
 ionic strength for EqID `unsymmetrical_electrostatic_mixing`. The latter
 requires an explicit `a_phi` record with an `identity`, a `reference_solvent`
@@ -1121,7 +1139,7 @@ third derivative grows as $1/t$. Actions inside the neutral support are zero
 for this term. Equal charges cancel identically. The short-range terms retain
 their finite wet-face derivatives.
 
-At exactly zero declared solvent mass, either partner absent gives zero on that
+For records without a kernel at exactly zero declared solvent mass, either partner absent gives zero on that
 fixed support, including thermal, volume and coefficient derivatives. Dense
 transverse zeros are storage only. With one partner present the absent partner's
 chemical potential, fugacity and fugacity actions return `IonicInsertion`.

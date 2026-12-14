@@ -429,7 +429,23 @@ thermochemistry and component admission reasons retain their meanings.
 
 ### Same-sign ion mixing
 
-Use EqIDs `cation_pair_triple_mixing_helmholtz` and
+For EqID `vapor_safe_ion_mixing`, accumulate each pair once and its sparse
+triples in canonical order. In L evaluate the Horner polynomials at
+$\min(u,1)$ and reciprocal powers at $\max(u,1)$, then select with live
+$u$. Use $H_1=1$ on the plateau. In X take $D_2/D_3$ directly from
+composition moments to keep the reference contact defined at zero density.
+For EqID `local_electrostatic_mixing`, compute the Bjerrum length from the
+same bulk response as the screening law. Substitute unity in inactive
+permittivity and ionic-density arguments before division, square root and
+logarithm. Select zero for $I_V\le0$ and omit equal-charge terms.
+
+For the local integral use the overlap algorithm below with
+$W_9(t)=t^5(126-420t+540t^2-315t^3+70t^4)$. At $u=1$ for L or the local
+gate and at $y_{ab}=1/2,2$ for the local integral, retain derivatives
+through four. Requests consuming a fifth energy derivative there return
+`EnergyOrderUnavailable`. Lower actions and central values remain available.
+
+For legacy records use EqIDs `cation_pair_triple_mixing_helmholtz` and
 `unsymmetrical_electrostatic_mixing` on the common Helmholtz tape.
 Evaluate the latter only for unequal charges at positive ionic strength.
 Differentiate the scalar expression including the declared temperature law,
@@ -3708,7 +3724,7 @@ $\pi\ell_B^2 S D-\pi\ell_B C^2/2$ for MSA. The first follows by expanding
 $\Gamma_0^2=\pi\ell_B S$ makes the cubic energy stationary in $\Gamma$, so
 the first correction to $\Gamma$ cancels at quadratic order.
 Singular actions report `ionic_insertion` and preserve the central value. Ionic
-insertions that would activate same-sign mixing without its solvent mass are also
+insertions that would activate legacy same-sign mixing without its solvent mass are also
 refused.
 
 Ideal and Total entropy report `support_change` when all requested directions
