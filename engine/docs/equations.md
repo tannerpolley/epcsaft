@@ -422,11 +422,47 @@ $$
 - Section: Born solvation relations
 - Status: Source equation
 - Source: Born charging work; [Figiel2026Correction], corrected Eq.~(7)
-- Description: Dimensionless residual Helmholtz contribution from the sole Born charging equation.
+- Description: Dimensionless residual Helmholtz contribution from the legacy radial Born charging equation.
 - Change note: Shared by fixed and active-coordinate evaluation paths. On an ion-free support the empty sum is identically zero before permittivity or solvation operations; this restriction does not supply ionic insertion derivatives.
 
 $$
 a^{Born}=-\frac{e^2}{4\pi\epsilon_0k_BT}\,W_{Born}.
+$$
+
+## `gas_safe_born_charging_work`
+
+- Section: Born solvation relations
+- Status: Exact derivation
+- Source: Born charging from vacuum, [#598 §1.4](https://github.com/tannerpolley/epcsaft/issues/598#issuecomment-7709129999)
+- Description: Direct work per ion in J and reduced molar residual for either local-field work form. Convert positive Born diameters from Å to m. Charge is in C and temperature in K.
+- Change note: Use the independently evaluated dimensionless response q ≥ 0 even when bulk permittivity rounds to one. At fixed composition the work vanishes linearly or faster in vacuum.
+
+$$
+\begin{aligned}
+R_i&=d_{B,i}/2,\qquad T>0,\qquad
+G_i^D=-\frac{(z_i e)^2}{8\pi\epsilon_0R_i}\frac{q}{1+q},\\
+a^{Born}&=\frac{A^{Born}}{N_{\rm mol}RT}
+=\sum_{i\in\mathcal I}x_i\frac{G_i}{k_BT},\qquad
+G_i\in\{G_i^D,G_i^{C1}\}.
+\end{aligned}
+$$
+
+## `born_competing_shell_charging_work`
+
+- Section: Born solvation relations
+- Status: Bounded empirical relation
+- Source: [02b §5.5.4, Eq. 5.30](https://github.com/tannerpolley/epcsaft-validation/blob/main/research/2026-12-frontier-eos-program/02b-ion-multipoles-solvation-and-ranked-candidates.md)
+- Description: Competing solvent occupancy sets the outer radius S in m and the shell dielectric follows the bulk response. Use finite nonnegative loading volumes K in m³ per molecule with number densities in m⁻³, nonnegative dimensionless thicknesses h and positive radii. Work is in J per ion.
+- Change note: Either zero expansion or unit dielectric fraction recovers direct charging. The first possible difference in regular Helmholtz energy per volume is cubic in density.
+
+$$
+\begin{aligned}
+H_i&=\frac{\sum_s h_{is}K^h_{is}n_s}{1+\sum_s K^h_{is}n_s},
+& S_i&=R_i(1+H_i),\\
+\epsilon_h&=1+\lambda_h q,& 0&\le\lambda_h\le1,\\
+G_i^{C1}&=-\frac{(z_ie)^2}{8\pi\epsilon_0R_i}
+\frac{q/(1+q)+H_i\lambda_h q/(1+\lambda_h q)}{1+H_i}.
+\end{aligned}
 $$
 
 ## `candidate_phase_criteria`
@@ -463,6 +499,104 @@ $$
 
 $$
 \eta_{\mathrm{cp}}=\frac{\pi}{3\sqrt{2}}.
+$$
+
+## `local_field_dielectric_response`
+
+- Section: Electrolyte dielectric and Debye--Huckel relations
+- Status: Exact derivation
+- Source: [IAPWS R8-97, Eqs. 2–7](https://iapws.org/public/documents/NPjmT/dielec.pdf), mixture extension and stable positive root [#598 §1.1](https://github.com/tannerpolley/epcsaft/issues/598#issuecomment-7709129999)
+- Description: For finite positive T in K and molar density in mol/m³, use nonnegative number densities in m⁻³, molecular polarizabilities in C² m²/J and neutral dipoles in C m. A, B, g, F and the relative response are dimensionless. Require finite A ≥ 0, 0 ≤ B < 1 and positive finite g.
+- Change note: Test susceptibility from input loadings before products underflow. Require finite q > 0 on susceptible states and q = 0 at vacuum or on a response-free face. Preserve q through derivatives and charging even for 0 < q < 2⁻⁵³. Switch equivalent expressions with safe inactive operands.
+
+$$
+\begin{aligned}
+n_j&=N_A\rho_m x_j,\quad B=\sum_j\frac{n_j\alpha_j}{3\epsilon_0},
+\quad A=\sum_{s\in\mathcal O}\frac{n_s\mu_s^2g_s F_s}{\epsilon_0 k_BT},\\
+U&=1+A+5B,\qquad
+\epsilon_b=\frac{U+\sqrt{U^2+8(1-B)(1+2B)}}{4(1-B)}
+\ge\frac{1+2B}{1-B},\\
+C&=A+9B,\qquad D=\sqrt{(3-C)^2+8(1-B)C},\\
+q&=\epsilon_b-1=
+\begin{cases}
+2C/(3-C+D),& C\le3,\\
+(C-3+D)/[4(1-B)],& C>3,
+\end{cases}\\
+q&=3B+A/3+O(\rho_m^2),\qquad 1\le 1+q<\infty .
+\end{aligned}
+$$
+
+## `iapws_r8_97_orientation_factor`
+
+- Section: Electrolyte dielectric and Debye--Huckel relations
+- Status: Source equation
+- Source: [IAPWS R8-97, Eqs. 2–7 and Tables 1–2](https://iapws.org/public/documents/NPjmT/dielec.pdf), historical normalization [#598 §1.2](https://github.com/tannerpolley/epcsaft/issues/598#issuecomment-7709129999)
+- Description: Dimensionless pure orientation factor at the selected nonnegative molar density c in mol/m³. Require T > 228 K and finite positive g. Report continuation outside the release range for ordinary water separately.
+- Change note: L denotes release constants and E denotes Engine constants, all in SI. Normalize replay inputs once to preserve both response coefficients. Keep the molar density ratio unchanged.
+
+$$
+\begin{aligned}
+c&=n/N_{A,E},\quad \delta=c/(322/0.018015268),\quad \tau=647.096/T,\\
+g^0&=1+\sum_{h=1}^{11}N_h\delta^{i_h}\tau^{j_h}
++N_{12}\delta(T/228-1)^{-1.2},\\
+(i_h)_{1:11}&=(1,1,1,2,3,3,4,5,6,7,10),\\
+(j_h)_{1:11}&=(0.25,1,2.5,1.5,1.5,2.5,2,2,5,0.5,10),\\
+(N_h)_{1:12}&=\big(0.978224486826,-0.957771379375,0.237511794148,\\
+&\quad 0.714692244396,-0.298217036956,-0.108863472196,\\
+&\quad 0.0949327488264,-0.00980469816509,0.0000165167634970,\\
+&\quad 0.0000937359795772,-0.000000000123179218720,0.00196096504426\big),\\
+\mu_L&=6.138\,10^{-30},\quad \alpha_L=1.636\,10^{-40},\\
+N_{A,L}&=6.0221367\,10^{23},\quad k_L=1.380658\,10^{-23},
+\quad\epsilon_{0,L}=[4\pi\,10^{-7}(299792458)^2]^{-1},\\
+N_{A,E}&=6.02214076\,10^{23},\quad k_E=1.380649\,10^{-23},
+\quad\epsilon_{0,E}=8.8541878128\,10^{-12},\\
+r&=\frac{N_{A,L}}{N_{A,E}}\frac{\epsilon_{0,E}}{\epsilon_{0,L}},
+\qquad \alpha_E=r\alpha_L,\qquad \mu_E=\mu_L\sqrt{r k_E/k_L}.
+\end{aligned}
+$$
+
+## `reduced_density_orientation_factor`
+
+- Section: Electrolyte dielectric and Debye--Huckel relations
+- Status: Bounded empirical relation
+- Source: [#598 §1.2, generic solvent law](https://github.com/tannerpolley/epcsaft/issues/598#issuecomment-7709129999)
+- Description: Positive finite pure orientation factor at nonnegative argument density n in m⁻³. Require positive reducing volume in m³ per molecule, positive T and reference temperature in K and finite dimensionless coefficients.
+- Change note: Explicit zero coefficients are valid. No inversion by a dipole moment is required.
+
+$$
+u_s^0=nv_s^*,\qquad
+\ln g_s^0(T,n)=b_su_s^0+d_s(u_s^0)^2+e_su_s^0(T_*/T-1).
+$$
+
+## `common_reduced_density_mixing`
+
+- Section: Electrolyte dielectric and Debye--Huckel relations
+- Status: Bounded empirical relation
+- Source: [02 §4.7, D1m](https://github.com/tannerpolley/epcsaft-validation/blob/main/research/2026-12-frontier-eos-program/02-dielectric-born-multipoles-solvation.md)
+- Description: Dimensionless reduction over declared neutral solvents with positive molecular volumes in m³ and actual number densities in m⁻³. Sum each supported pair once. Require finite dimensionless coefficients and positive finite resulting factors.
+- Change note: Only the pure-law argument changes density. Reversing the pair negates the odd coefficient and preserves the even coefficient. The pair correction vanishes at pure endpoints.
+
+$$
+\begin{aligned}
+u_s&=n_sv_s^*,\quad u=\sum_{s\in\mathcal S}u_s,\quad n_s^*=1/v_s^*,\\
+\Psi_{wa}&=\frac{16u_wu_a}{(1+u)^2},\qquad d_{wa}=\frac{u_a-u_w}{1+u},\\
+g_s&=g_s^0(T,un_s^*)\exp\left[\sum_{(w,a)\in\mathcal P}
+\Psi_{wa}(b_{0,wa}+b_{1,wa}d_{wa})\right],\\
+b_{0,aw}&=b_{0,wa},\quad b_{1,aw}=-b_{1,wa}.
+\end{aligned}
+$$
+
+## `local_field_ion_suppression`
+
+- Section: Electrolyte dielectric and Debye--Huckel relations
+- Status: Bounded empirical relation
+- Source: [02b Eq. 5.29](https://github.com/tannerpolley/epcsaft-validation/blob/main/research/2026-12-frontier-eos-program/02b-ion-multipoles-solvation-and-ranked-candidates.md), [#598 §1.3](https://github.com/tannerpolley/epcsaft/issues/598#issuecomment-7709129999)
+- Description: D2 attenuates only neutral orientational response. Use nonnegative finite volumes in m³ per ion and number densities in m⁻³. The dimensionless loading must be finite and nonnegative.
+- Change note: Bound-solvent fraction is zero. Only neutral salt combinations are identifiable. An empty ion sum recovers D1.
+
+$$
+Q_s=\sum_{i\in\mathcal I}b^D_{si}n_i,\qquad
+F_s=\begin{cases}1,&\mathrm{D1,\ D1m},\\(1+Q_s)^{-1},&\mathrm{D2}.\end{cases}
 $$
 
 ## `component_mixed_bulk_permittivity`

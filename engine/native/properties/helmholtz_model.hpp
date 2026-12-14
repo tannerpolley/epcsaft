@@ -1301,6 +1301,7 @@ void finite_boundary(double& inside, double& outside, Predicate admitted) {
 }
 
 struct IonPairDensityDomain {
+    std::optional<core::Convergence> unresolved;
     std::vector<std::array<double, 2>> intervals;
     double minimum_b = std::numeric_limits<double>::infinity();
 };

@@ -245,6 +245,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                    {"solvent-density-temperature-ion-specific-suppression", V::DensityTemperatureIonSuppression},
                    {"solvent-density-temperature-ion-specific-susceptibility-suppression",
                     V::DensityTemperatureSusceptibilitySuppression},
+                   {"local-field-density", V::LocalFieldDensity},
+                   {"local-field-density-ion-suppression", V::LocalFieldDensityIonSuppression},
                    {"dipolar-perturbation", V::DipolarPerturbation}});
     using Polar = PolarFamily;
     p.polar_family = choice<Polar>(d.polar_choice, "polar",
@@ -291,8 +293,11 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
     const Use suppressionUse = bulk || quotient || perm == "ion-specific-suppression"
                                    ? Use{bulk ? 0 : charged, quotient ? charged : all}
                                    : forbidden;
-    const Use dielectric = density || dipolar ? forbidden : optional, perturbation = dipolar ? required : forbidden;
-    const Use born_input = born ? required : forbidden;
+    const bool local = local_field_permittivity(p.permittivity_form);
+    const Use dielectric = density || dipolar || local ? forbidden : optional, perturbation = dipolar ? required : forbidden;
+    const Use born_input = born && !local ? required : forbidden;
+    const Use optical = local ? optional : forbidden, orientation = local ? Use{0, neutral} : forbidden;
+    const Use shell = local && born ? Use{0, all, Nonnegative} : forbidden;
     const bool declared_msa_diameter = msa_screening(p.electrolyte_form) &&
         std::any_of(d.entries.begin(), d.entries.end(), [](const Entry &e) { return e.field == "msa_diameter"; });
     const Use msa_diameter = declared_msa_diameter ? Use{charged, charged, Positive} : forbidden;
@@ -308,10 +313,11 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"packing_diameter", component, length, F::PackingDiameter, packing},
         {"debye_huckel_diameter", component, length, F::DebyeHuckelDiameter,
          msa_screening(p.electrolyte_form) ? optional : ion},
-        {"born_diameter", component, length, F::BornDiameter, born ? ion : forbidden},
+        {"born_diameter", component, length, F::BornDiameter,
+         local && born ? Use{charged, charged, Positive} : born ? ion : forbidden},
         {"msa_diameter", component, length, F::MsaDiameter, msa_diameter},
         {"solvation_factor", component, one, &P::solvation_factor, born_input},
-        {"born_solvent", component, one, &P::born_solvation_membership, born ? boolean : forbidden},
+        {"born_solvent", component, one, &P::born_solvation_membership, born && !local ? boolean : forbidden},
         {"ion_suppression_coefficient", component, one, F::IonSuppressionCoefficient, suppressionUse},
         {"ion_solvent_suppression_coefficient", pair, one,
          mixed_suppression ? &P::ion_solvent_suppression_coefficient : nullptr, mixed_suppression ? optional : forbidden},
@@ -333,6 +339,24 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"quadrupole_count", component, one, quad ? &P::quadrupole_count : nullptr, quad ? polar : forbidden},
         {"quadrupole_moment", component, "debye * angstrom", quad ? Storage(F::QuadrupoleMoment) : Storage{},
          quad ? polar : forbidden},
+        {"local_field_reduction", global, one, {}, local ? required : forbidden},
+        {"local_field_orientation_law", component, one, {}, local ? required : forbidden},
+        {"local_field_dipole", component, "coulomb * meter", &P::local_field_dipole, orientation},
+        {"local_field_polarizability", component, "coulomb ** 2 * meter ** 2 / joule",
+         &P::local_field_polarizability, local ? Use{all, all, Nonnegative} : forbidden},
+        {"local_field_reducing_volume", component, "liter / mole", &P::local_field_reducing_volume, orientation},
+        {"local_field_b", component, one, &P::local_field_b, orientation},
+        {"local_field_d", component, one, &P::local_field_d, orientation},
+        {"local_field_e", component, one, &P::local_field_e, orientation},
+        {"local_field_reference_temperature", component, K, &P::local_field_reference_temperature, orientation},
+        {"local_field_cross_even", pair, one, &P::local_field_cross_even, optical},
+        {"local_field_cross_odd", pair, one, &P::local_field_cross_odd, optical},
+        {"local_field_suppression_volume", pair, "liter / mole", &P::local_field_suppression_volume,
+         local_field_ion_suppression(p.permittivity_form) ? Use{0, all, Nonnegative} : forbidden},
+        {"born_work_form", global, one, {}, local && born ? required : forbidden},
+        {"born_shell_loading_volume", pair, "liter / mole", &P::born_shell_loading_volume, shell},
+        {"born_shell_thickness", pair, one, &P::born_shell_thickness, shell},
+        {"born_shell_dielectric_fraction", global, one, &P::born_shell_dielectric_fraction, shell},
         {"born_c_shell", global, one, &P::born_c_shell, born_input},
         {"born_c_dielectric", global, one, F::BornCDielectric, born_input},
         {"ionic_region_relative_permittivity", global, one, F::IonicRegionRelativePermittivity, born_input},
@@ -376,6 +400,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (p.ideal_gas && t.integers != &P::charge_number && t.values != &P::molar_mass_kg_per_mol) continue;
         schema[f.name] = &f;
         if (f.law >= 0) schema[f.name + suffix] = &f;
+        if (!local && (std::string_view(f.name).find("local_field_") == 0 ||
+                       std::string_view(f.name).find("born_shell_") == 0)) continue;
         if (t.values && t.family != F::KijQQ && t.family != F::KijMuQ &&
             &f.layout != &weight && t.family != F::MsaDiameter && t.family != F::ContactDistance && f.law < volume_correction_target)
             (p.*t.values).resize(f.layout.size);
@@ -420,7 +446,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             reject(std::string(shape == &term ? "invalid temperature law term " : "invalid index for ") + id(e));
         if ((shape == &pair || shape == &loading) && ix[0] == ix[1]) reject("invalid component pair for " + id(e));
         if (shape == &cation && ix[1] > ix[2]) std::swap(ix[1], ix[2]);
-        if (shape->width && ix[0] > ix[1]) std::swap(ix[0], ix[1]);
+        const bool swapped = shape->width && ix[0] > ix[1];
+        if (swapped) std::swap(ix[0], ix[1]);
         const auto w = shape->width;
         const auto first = ix.empty() ? 0 : ix.front();
         auto slot = w ? first * w + ix[1] : first, reverse = w ? ix[1] * w + first : first;
@@ -537,6 +564,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (e.field == "association_site_role" && v != -1.0 && v != 0.0 && v != 1.0)
             reject("invalid " + id(e));
         if (t.integers == &P::molecular_ion && v != 1) reject("charged_molecule_ion is not 1: " + id(e));
+        if (local && (e.field.find("local_field_") == 0 || e.field.find("born_shell_") == 0) && !std::isfinite(v))
+            reject("invalid " + id(e));
         if ((coefficient && !std::isfinite(v)) || (range == Positive && !(std::isfinite(v) && v > 0)) ||
             (range == Nonnegative && !(std::isfinite(v) && v >= 0)) || (range == One && v != 1) ||
             (range == Flag && v != 0 && v != 1))
@@ -550,7 +579,10 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                 values.resize(pair.size);
             }
             values.resize(std::max({values.size(), slot + 1, shape == &weight ? weight.size : 0}));
-            values[slot] = values[reverse] = v;
+            if (t.values == &P::local_field_cross_odd) {
+                values[slot] = v == 0 ? 0 : swapped ? -v : v;
+                values[reverse] = v == 0 ? 0 : -values[slot];
+            } else values[slot] = values[reverse] = v;
         }
         if (t.scalar) p.*t.scalar = v;
         if (t.integers) {
@@ -593,6 +625,54 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         for (const auto &f : fields)
             if (&f.layout == &global && f.use.required && rows[f.name].empty())
                 reject("missing " + std::string(f.name));
+        if (local) {
+            const bool ionic = std::any_of(p.charge_number.begin(), p.charge_number.end(), [](int z) { return z != 0; });
+            if (ionic != p.electrolyte_form.declared()) reject("missing or unconsumed electrolyte on local-field model");
+            const auto marker = [&](const char *field, Index index, int first, int last) {
+                const auto it = rows[field].find(index);
+                if (it == rows[field].end()) reject("missing " + std::string(field));
+                const auto value = it->second->magnitude;
+                if (!(value >= first && value <= last && std::trunc(value) == value)) reject("invalid " + id(*it->second));
+                return int(value);
+            };
+            p.local_field_reduction = LocalFieldReduction(marker("local_field_reduction", {}, 0, 1));
+            if (born) p.born_work_form = BornWorkForm(marker("born_work_form", {}, 1, 2));
+            const bool c1 = p.born_work_form == BornWorkForm::C1Shell;
+            if (rows["born_shell_dielectric_fraction"].empty() == c1 || p.born_shell_dielectric_fraction > 1)
+                reject("missing or invalid born_shell_dielectric_fraction");
+            p.local_field_order.resize(n);
+            std::iota(p.local_field_order.begin(), p.local_field_order.end(), 0);
+            std::sort(p.local_field_order.begin(), p.local_field_order.end(),
+                      [&](auto i, auto j) { return names[i] < names[j]; });
+            const bool common = p.local_field_reduction == LocalFieldReduction::CommonReducedDensity;
+            const auto coverage = [&](const char *field, Index index, bool needed) {
+                if (bool(rows[field].count(index)) != needed)
+                    reject(std::string(needed ? "missing " : "unconsumed ") + field + "/" + names[index.front()]);
+            };
+            for (std::size_t i = 0; i < n; ++i) {
+                const auto law = OrientationLaw(marker("local_field_orientation_law", {i}, 0, 2));
+                p.local_field_orientation_law.push_back(law);
+                const bool orient = law != OrientationLaw::None, generic = law == OrientationLaw::LogReducedDensity;
+                if (orient && p.charge_number[i]) reject("local_field_orientation_law requires a neutral component");
+                coverage("local_field_dipole", {i}, orient);
+                if (orient && !(p.local_field_dipole[i] > 0)) reject("invalid local_field_dipole");
+                coverage("local_field_reducing_volume", {i}, generic || (common && !p.charge_number[i]));
+                if (rows["local_field_reducing_volume"].count({i}) && !(p.local_field_reducing_volume[i] > 0))
+                    reject("invalid local_field_reducing_volume");
+                for (auto field : {"local_field_b", "local_field_d", "local_field_e", "local_field_reference_temperature"})
+                    coverage(field, {i}, generic);
+                if (generic && !(p.local_field_reference_temperature[i] > 0)) reject("invalid local_field_reference_temperature");
+            }
+            for (std::size_t i = 0; i < n; ++i) for (auto j = i + 1; j < n; ++j) {
+                const bool salt = bool(p.charge_number[i]) != bool(p.charge_number[j]);
+                const bool orient = p.local_field_orientation_law[p.charge_number[i] ? j : i] != OrientationLaw::None;
+                const bool cross = rows["local_field_cross_even"].count({i, j});
+                if (cross && (!common || p.charge_number[i] || p.charge_number[j])) reject("invalid local_field_cross_even pair");
+                coverage("local_field_cross_odd", {i, j}, cross);
+                coverage("local_field_suppression_volume", {i, j}, salt && orient && local_field_ion_suppression(p.permittivity_form));
+                for (auto field : {"born_shell_loading_volume", "born_shell_thickness"}) coverage(field, {i, j}, c1 && salt);
+            }
+        }
         for (std::size_t i = 0; i < n; ++i) {
             const bool ion = p.charge_number[i] != 0;
             const auto path = "component/" + names[i] + "/";
@@ -657,7 +737,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         resolve_association(p, names, rules, owners, rows);
         if (std::none_of(p.charge_number.begin(), p.charge_number.end(), [](int z) { return z != 0; })) {
             p.electrolyte_form = {};
-            p.permittivity_form = {};
+            if (!local) p.permittivity_form = {};
             p.ionic_dispersion = {};
             p.permittivity_solvent.clear();
             p.ion_solvent_suppression_coefficient.clear();
@@ -721,6 +801,13 @@ constexpr Axis domain_axes[] = {{"solute_molality", "mole / kilogram"},
 DomainBounds admit_domains(const Parameters &p, std::vector<DomainBound> bounds) {
     core::Scope scope("admit_domains");
     DomainBounds result{std::move(bounds)};
+    const auto &laws = p.local_field_orientation_law;
+    if (local_field_permittivity(p.permittivity_form) &&
+        std::find(laws.begin(), laws.end(), OrientationLaw::IapwsR897) != laws.end()) {
+        for (auto limit : {DomainLimit::Minimum, DomainLimit::Maximum})
+            result.values.push_back({"IAPWS", "R8-97 extrapolation", "", "kelvin", Q::Temperature, limit,
+                                     0, {}, limit == DomainLimit::Minimum ? 238. : 873.});
+    }
     for (auto &b : result.values) {
         result.pressure |= b.quantity == Q::Pressure;
         if (b.quantity == Q::Pressure && (b.unit == "bar" || b.unit == "megapascal")) {

@@ -28,7 +28,19 @@ enum class PermittivityForm {
     DensityTemperatureArithmetic,
     FullSpeciesMoleWeighting,
     SolventVolumeWeightingIonSuppression,
+    LocalFieldDensity,
+    LocalFieldDensityIonSuppression,
 };
+enum class LocalFieldReduction { PartialDensity, CommonReducedDensity };
+enum class OrientationLaw { None, IapwsR897, LogReducedDensity };
+enum class BornWorkForm { Legacy, DirectGasSafe, C1Shell };
+
+inline bool local_field_ion_suppression(core::Declared<PermittivityForm> form) {
+    return form.is(PermittivityForm::LocalFieldDensityIonSuppression);
+}
+inline bool local_field_permittivity(core::Declared<PermittivityForm> form) {
+    return form.is(PermittivityForm::LocalFieldDensity) || local_field_ion_suppression(form);
+}
 
 inline bool volume_weighted_permittivity(core::Declared<PermittivityForm> form) {
     return form.is(PermittivityForm::SolventVolumeWeighting) || form.is(PermittivityForm::SolventVolumeWeightingIonSuppression);
@@ -48,7 +60,7 @@ inline bool density_temperature_permittivity(core::Declared<PermittivityForm> fo
 }
 inline bool condensed_only_permittivity(core::Declared<PermittivityForm> form) {
     return (form.is(PermittivityForm::DensityTemperatureIonSuppression) || !density_temperature_permittivity(form))
-        && !form.is(PermittivityForm::DipolarPerturbation);
+        && !form.is(PermittivityForm::DipolarPerturbation) && !local_field_permittivity(form);
 }
 
 enum class ElectrolyteForm {
@@ -165,6 +177,16 @@ struct FixedParameters {
     core::Declared<ElectrolyteForm> electrolyte_form;
     core::Declared<IonicDispersion> ionic_dispersion;
 
+    BornWorkForm born_work_form = BornWorkForm::Legacy;
+    double born_shell_dielectric_fraction = 0;
+    std::vector<double> born_shell_loading_volume, born_shell_thickness; // m³/mol, dimensionless
+    LocalFieldReduction local_field_reduction = LocalFieldReduction::PartialDensity;
+    std::vector<OrientationLaw> local_field_orientation_law;
+    std::vector<std::size_t> local_field_order; // stable component ID order
+    std::vector<double> local_field_dipole, local_field_polarizability, local_field_reducing_volume; // SI
+    std::vector<double> local_field_b, local_field_d, local_field_e, local_field_reference_temperature;
+    std::vector<double> local_field_cross_even, local_field_cross_odd, local_field_suppression_volume;
+
     // Permittivity
     core::Declared<PermittivityForm> permittivity_form;
     std::vector<int> permittivity_solvent;
@@ -199,6 +221,10 @@ struct FixedParameters {
                                              static_cast<int>(record.additional_solvents.size())});
                 result.insert(result.end(), record.additional_solvents.begin(), record.additional_solvents.end());
             }
+        }
+        if (local_field_permittivity(permittivity_form)) {
+            result.insert(result.end(), {-8, int(local_field_reduction), int(born_work_form)});
+            for (auto law : local_field_orientation_law) result.push_back(int(law));
         }
         if (solvent_weighted_permittivity(permittivity_form)) {
             result.push_back(permittivity_solvent_normalized);

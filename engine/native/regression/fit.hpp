@@ -121,7 +121,7 @@ struct FitRequest final {
     bool singular_vectors = false;
     std::optional<MinimaxRequest> minimax{};
     std::optional<MeasurementUncertainty> uncertainty{};
-    // Engine-internal start: shifted coordinates and optional measured-input columns (see fit_from_start).
+    // Engine-internal start: dense columns, shifts and optional measured-input columns (see fit_from_start).
     std::optional<std::vector<double>> start{};
     std::vector<std::size_t> groups{};  // declared labels, one per observation
     std::vector<GaussianPrior> priors{};
@@ -183,6 +183,10 @@ struct FitCovariance final {
     std::vector<std::size_t> objective_rows;  // left-vector row labels: observations, inputs, then priors
     std::vector<std::size_t> active_bounds;  // optimizer coordinates at a bound
     std::vector<double> optimizer;  // U x U, symmetric
+    std::vector<double> base;  // covariance before the sparse or dense physical target map
+    // Reuse the published joint Jacobian for on-demand conditional information.
+    std::vector<std::size_t> data_rows;
+    std::vector<double> column_scales, prior_jacobian;
     std::vector<double> physical;   // R x R, symmetric
     std::optional<double> variance_factor;  // sum(w r^2) / (n_w - rank) over the n_w rows with w > 0
     std::vector<double> sandwich_optimizer, sandwich_physical;
@@ -282,6 +286,38 @@ struct FitResult final {
     std::optional<MinimaxResult> minimax;
     std::optional<InputReconciliation> reconciliation;
 };
+
+enum class InformationStatus { EmptyData, NoFreeInterest, RankDeficient, FullRank };
+struct ProjectedInformation final {
+    InformationStatus outcome = InformationStatus::EmptyData;
+    const char* status() const {
+        switch (outcome) {
+            case InformationStatus::EmptyData: return "empty_data";
+            case InformationStatus::NoFreeInterest: return "no_free_interest";
+            case InformationStatus::RankDeficient: return "rank_deficient";
+            case InformationStatus::FullRank: return "full_rank";
+        }
+        return "unknown";
+    }
+    std::vector<std::size_t> interest, nuisance;
+    std::vector<double> scales, singular_values, right_vectors, information; // row major, V columns
+    std::size_t nuisance_rank = 0, rank = 0;
+    double rank_floor = 0;
+};
+
+struct ConditionalInformation final {
+    ProjectedInformation data, tangent;
+    std::optional<ProjectedInformation> augmented, augmented_tangent;
+};
+
+// Whitened optimizer columns, with optional separate prior rows. Interest scales
+// are in base units. The FitResult overload includes reconciled inputs as nuisance.
+EPC_API ConditionalInformation project_information(const std::vector<double>& jacobian,
+    const std::vector<double>& column_scales, const std::vector<std::size_t>& interest,
+    const std::vector<std::size_t>& nuisance, const std::vector<double>& scales,
+    const std::vector<std::size_t>& active_bounds, const std::vector<double>& prior_jacobian);
+EPC_API ConditionalInformation conditional_information(const FitResult& result,
+    const std::vector<std::size_t>& interest, std::vector<std::size_t> nuisance, const std::vector<double>& scales);
 
 struct ObservationEvaluation final {
     policy::SolverOptions solver_options;

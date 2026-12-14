@@ -1633,3 +1633,99 @@ def test_asl_record_canonical_hexfloat() -> None:
         )
         wire = property_asl_record(Mixture(fitted))
         assert f"29:pair/sodium-cation/water/k_ij,4:k_ij,1:2,1:1,1:0,{expected}" in wire
+
+
+@pytest.mark.parametrize("work", ["direct-gas-safe", "c1-shell"])
+def test_local_field_weight_curvature(work: str, evidence: Any) -> None:
+    from tests.eos.test_local_field import P, T, V, X, field_document
+
+    family = ParameterFamily.BornDiameter
+    form = IdealPolynomial([30., 0.], 300., 1000., 50.)
+    model = Mixture(Parameters.from_mapping(field_document(work=work)), thermochemistry=record(form, form, form),
+                    active_parameters=[ActiveParameter(family, (1,))])
+    text = property_asl_record(model)
+    u = np.array([1., 0., 0.])
+    zero = [0.]*3
+    axes = [PressureActionDirection(10., 0., zero), PressureActionDirection(0., 1e7, zero),
+            PressureActionDirection(0., 0., V.tolist()), PressureActionDirection(0., 0., (u-X).tolist()),
+            PressureActionDirection(0., 0., zero, [ParameterActionDirection(family, [1], 1.)])]
+    observables = [PropertyObservable.TotalEnthalpy, PropertyObservable.LogFugacityCoefficient]
+    state = model.state(T, P=P, x=X.tolist(), phase="liquid")
+
+    def action(*indices: int) -> Any:
+        batch = model.pressure_actions(T, P, x=X.tolist(), phase="liquid", directions=[axes[i] for i in indices],
+                                       observables=observables, anchor=state)
+        density = batch.density_action[0] if len(indices) == 1 else batch.density_mixed_action
+        return np.array([density, *(r.action for r in batch.results)], dtype=float)
+
+    first = [action(i) for i in range(5)]
+    assert first[4][0] != 0 and np.any(np.abs(first[2]) > 1e-10)
+    second = {(i, j): action(i, j) for i in range(5) for j in range(i, 5)}
+    expected = model.pressure_actions(T, P, x=X.tolist(), phase="liquid", directions=[], observables=observables)
+    values = [expected.molar_density, *(r.value for r in expected.results)]
+    errors = []
+    for scale in (1., 2.):
+        directions = np.array([[10., 0., *zero, 0.], [0., 1e7, *zero, 0.], [0., 0., *V, 0.],
+                               [0., 0., *u, 0.], [0., 0., *zero, 1.]])
+        for row, reference in enumerate(values):
+            f, g, h = property_fgh(text, [T, P, *(scale*X), *model.active_parameter_values], row, 2)
+            assert f == pytest.approx(reference, rel=1e-10, abs=1e-10)
+            for i, d in enumerate(directions):
+                expected_g = first[i][row] / (scale if i in (2, 3) else 1.)
+                assert g @ d == pytest.approx(expected_g, rel=1e-10, abs=1e-10)
+                for j in range(i, 5):
+                    curvature = first[2][row] if (i, j) == (2, 3) else 2*first[3][row] if i == j == 3 else 0.
+                    exact = (second[i, j][row] - curvature) / scale**(int(i in (2, 3)) + int(j in (2, 3)))
+                    measured = d @ h @ directions[j]
+                    errors.append([abs(measured-exact), abs(measured-exact)/max(1., abs(exact))])
+                    assert measured == pytest.approx(exact, rel=1e-10, abs=1e-10)
+    evidence.observe(f"local-field-ASL-{work}", max_absolute_and_scaled=np.max(errors, axis=0).tolist(),
+                     omitted_mixed_curvature=first[2].tolist(), density_per_angstrom=first[4][0])
+
+
+def test_local_field_ordered_pair_asl() -> None:
+    from tests.eos.test_local_field import IONS, MIXED, P, T, field_document
+
+    form = IdealPolynomial([30., 0.], 300., 1000., 50.)
+    parent = field_document(MIXED, common=True)
+    pair = next(p for p in parent["pairs"] if p["coefficients"][0]["family"] == "local_field_cross_even")
+    for names in (MIXED, MIXED[::-1], (*MIXED, *IONS), (*MIXED, *IONS)[::-1]):
+        x = [{"water": .69, "ethanol": .27}.get(name, .02) if len(names) == 4 else
+             {"water": .73, "ethanol": .27}[name] for name in names]
+        model = Mixture(Parameters.from_mapping(parent, components=names), thermochemistry=record(*([form]*len(names))))
+        native = model.pressure_actions(T, P, x=x, phase="liquid", directions=[PressureActionDirection(1., 0., [0.]*len(names))],
+            observables=[PropertyObservable.TotalEnthalpy, PropertyObservable.LogFugacityCoefficient])
+        text = property_asl_record(model)
+        for row, (value0, derivative) in enumerate([(native.molar_density, native.density_action[0]),
+                                                    *((r.value, r.action) for r in native.results)]):
+            value1, gradient, _ = property_fgh(text, [T, P, *x], row, 1)
+            assert value1 == pytest.approx(value0, rel=1e-10, abs=1e-10)
+            assert gradient[0] == pytest.approx(derivative, rel=1e-10, abs=1e-10)
+        pair["component_id_a"], pair["component_id_b"] = pair["component_id_b"], pair["component_id_a"]
+        pair["coefficients"][1]["value"]["magnitude"] *= -1
+
+
+@pytest.mark.parametrize("names", [("water",), ("water", "ethanol")])
+@pytest.mark.parametrize("common", [False, True])
+@pytest.mark.parametrize("d2", [False, True])
+def test_local_field_neutral_pressure_callback(names: tuple[str, ...], common: bool, d2: bool) -> None:
+    from tests.eos.test_local_field import P, T, field_document
+
+    form = IdealPolynomial([30., 0.], 300., 1000., 50.)
+    explicit = field_document(names, ions=False, common=common, d2=d2)
+    parent = field_document(names, common=common, d2=d2, work="c1-shell")
+    neutral = Pure if len(names) == 1 else Mixture
+    thermo = record(*([form]*len(names)))
+    selected = neutral(Parameters.from_mapping(parent, components=names), thermochemistry=thermo)
+    declared = neutral(Parameters.from_mapping(explicit), thermochemistry=thermo)
+    ionic = Mixture(Parameters.from_mapping(parent), thermochemistry=record(*([form]*(len(names)+2))))
+    x = [1.] if len(names) == 1 else [.73, .27]
+    reference = ionic.pressure_actions(T, P, x=[*x,0.,0.], phase="liquid", observables=[PropertyObservable.TotalEnthalpy],
+                                       directions=[PressureActionDirection(10., 0., [0.]*(len(names)+2))])
+    for model in (selected, declared):
+        text = property_asl_record(model)
+        for row, expected in enumerate([(reference.molar_density, reference.density_action[0]),
+                                        (reference.results[0].value, reference.results[0].action)]):
+            value0, gradient, _ = property_fgh(text, [T, P, *x], row, 1)
+            assert value0 == pytest.approx(expected[0], rel=1e-10, abs=1e-10)
+            assert 10*gradient[0] == pytest.approx(expected[1], rel=1e-10, abs=1e-10)
