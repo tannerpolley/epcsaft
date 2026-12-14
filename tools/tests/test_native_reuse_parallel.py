@@ -19,6 +19,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 
+@pytest.fixture(autouse=True)
+def disable_disk_cache(monkeypatch):
+    monkeypatch.setenv("EPCSAFT_NATIVE_REUSE_CACHE", "off")
+
+
 def test_parallel_scan_keeps_compile_database_order(tmp_path, monkeypatch):
     native = tmp_path / "engine/native"
     native.mkdir(parents=True)

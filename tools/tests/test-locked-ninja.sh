@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
-unset EPCSAFT_GLOBAL_NINJA_LOCK AGENT_NINJA_HOST_LOCKED
+unset EPCSAFT_GLOBAL_NINJA_LOCK AGENT_NINJA_HOST_LOCKED EPCSAFT_LOCKED_BUILD_JOBS MESONPY_EDITABLE_SKIP
+unset CCACHE_BASEDIR CCACHE_NOHASHDIR CCACHE_COMPILERCHECK
 repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)"
 root="$(mktemp -d)"
 trap 'rm -rf -- "$root"' EXIT
@@ -86,6 +87,48 @@ ln -s "$other/tools/locked-ninja" "$other/.venv/bin/ninja"
 PATH="$root/.venv/bin:$other/.venv/bin:$root/symlinks:$PATH" check_args stderr ninja "-j$expected" target :: -j99 target
 PATH="$root/.venv/bin:$other/.venv/bin:$root/symlinks:$PATH" check_args stdout ninja --version :: --version
 echo 'Ninja argument, output, and shim checks passed'
+
+# The host-lock holder replaces the EPCSAFT_BUILD_JOBS maximum; CPUs and memory still bound it.
+# A 1 MiB allowance leaves AGENT_HEAVY_CORES as the only hardware bound.
+check_jobs() {
+    local want=$1
+    shift
+    [[ "$(env AGENT_HEAVY_CORES=64 EPCSAFT_BUILD_JOBS=4 "$@" "$root/tools/build-jobs" 1)" == "$want" ]]
+}
+check_jobs 4
+check_jobs 4 EPCSAFT_LOCKED_BUILD_JOBS=24
+check_jobs 16 AGENT_NINJA_HOST_LOCKED=1
+check_jobs 24 AGENT_NINJA_HOST_LOCKED=1 EPCSAFT_LOCKED_BUILD_JOBS=24
+check_jobs 64 AGENT_NINJA_HOST_LOCKED=1 EPCSAFT_LOCKED_BUILD_JOBS=100
+check_jobs 2 AGENT_NINJA_HOST_LOCKED=1 AGENT_HEAVY_CORES=2
+[[ "$(AGENT_NINJA_HOST_LOCKED=1 "$root/tools/build-jobs" 1000000000)" == 1 ]]
+set +e
+EPCSAFT_LOCKED_BUILD_JOBS=0 "$root/tools/build-jobs" 2>"$root/jobs-error"
+status=$?
+set -e
+[[ $status == 2 ]]
+diff -u <(printf '%s\n' 'EPCSAFT_LOCKED_BUILD_JOBS must be a positive integer') "$root/jobs-error"
+echo 'Locked and unlocked job-count checks passed'
+
+# ccache settings for cross-worktree hits; a caller's base directory wins.
+cat > "$root/bin/ninja" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "${CCACHE_BASEDIR-}" "${CCACHE_NOHASHDIR-}" "${CCACHE_COMPILERCHECK-}"
+STUB
+PATH="$root/bin:$original_path" check_args stderr "$ninja" "$root" 1 content :: target
+PATH="$root/bin:$original_path" CCACHE_BASEDIR=/caller/tree check_args stderr "$ninja" /caller/tree 1 content :: target
+echo 'Ninja ccache environment checks passed'
+
+# An import-time rebuild with nothing to do takes no lock and prints nothing; one with work builds.
+cat > "$root/bin/ninja" <<'STUB'
+#!/usr/bin/env bash
+if [[ "$1" == -n ]]; then echo "${DRY_RUN:-ninja: no work to do.}"; else printf '%s\n' "$@"; fi
+STUB
+out="$(flock "$lock" env PATH="$root/bin:$original_path" MESONPY_EDITABLE_SKIP=/build timeout 5 "$ninja" 2>&1)"
+[[ -z "$out" ]]
+PATH="$root/bin:$original_path" MESONPY_EDITABLE_SKIP=/build DRY_RUN='[1/1] c++' \
+    check_args stderr "$ninja" -j "$expected" target :: target
+echo 'Ninja no-op import rebuild checks passed'
 
 # Keep the lock and same-checkout re-entrancy checks against real Ninja.
 export PATH="$original_path"

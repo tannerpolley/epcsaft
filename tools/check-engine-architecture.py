@@ -703,7 +703,7 @@ def main() -> int:
     reuse = parser.add_mutually_exclusive_group()
     reuse.add_argument("--reuse-inventory", metavar="REVISION", help="generate a Markdown inventory of a production revision")
     reuse.add_argument("--reuse-self-test", action="store_true", help="run the retained-operand mutation controls")
-    reuse.add_argument("--reuse-ledger", action="store_true", help="refresh current keys and counts in the classification TSV")
+    reuse.add_argument("--reuse-ledger", action="store_true", help="refresh current keys and counts in the per-layer classification TSVs")
     reuse.add_argument("--skip-reuse", action="store_true", help="skip the Clang inventory and reuse ledger checks")
     arguments = parser.parse_args()
     if arguments.jobs is not None and arguments.jobs < 1:
@@ -723,7 +723,7 @@ def main() -> int:
                 for result in self_test(ROOT, arguments.build_dir, jobs=arguments.jobs):
                     print("ok  ", result)
                 return 0
-            ledger = ROOT / "tools/native-reuse-classifications.tsv"
+            ledger = ROOT / "tools/native-reuse-classifications"
             exports = NativeExports(arguments.build_dir / "libepcsaft_native.so", ledger) if linked_images else None
             units, retained = inspect(ROOT, arguments.build_dir, arguments.reuse_inventory, exports, jobs=arguments.jobs)
             if exports is not None:

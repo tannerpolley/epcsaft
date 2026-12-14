@@ -35,7 +35,10 @@ chmod +x "$shim"
 mv -Tf -- "$shim" .venv/bin/ninja
 trap - EXIT
 export PATH="$PWD/.venv/bin:$PATH" NINJA="$PWD/tools/locked-ninja"
+export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$PWD}" CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
+export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-content}"
 
+# For HiGHS, Ceres and Ipopt. Engine compiles pass no -j: tools/locked-ninja sizes them under the lock.
 build_jobs="$(tools/build-jobs)"
 
 # HiGHS compiles once per toolchain into a shared static build (#319). engine/meson.build
@@ -65,8 +68,8 @@ if [[ ! -f "$highs_prefix/pkgconfig/epcsaft-highs.pc" || ! -f "$highs_library" ]
     meson subprojects download --sourcedir engine highs >&2
     mkdir -p "$highs_prefix/pkgconfig"
     cp -r "engine/build/subprojects/$highs_source" "$highs_prefix/src"
-    meson setup "${highs_options[@]}" "$highs_prefix/build" "$highs_prefix/src" >&2
-    meson compile -C "$highs_prefix/build" -j "$build_jobs" >&2
+    tools/quiet "highs setup" meson setup "${highs_options[@]}" "$highs_prefix/build" "$highs_prefix/src"
+    tools/quiet "highs compile" meson compile -C "$highs_prefix/build" -j "$build_jobs"
     s="$highs_prefix/src"
     printf '%s\n' 'Name: epcsaft-highs' 'Description: HiGHS for the Engine build' \
         "Version: ${highs_source#HiGHS-}" "Libs: $highs_library" \
@@ -88,10 +91,9 @@ mkdir -p "$records"
 printf '%s\n' "$build_dir" >"$records/meson-build-dir"
 pkg_dirs="$highs_prefix/pkgconfig${pkg_path:+,${pkg_path//:/,}}"
 if [[ -f "$build_dir/build.ninja" ]] && ! grep -Fxq "pkg_config_path = $pkg_dirs" "$build_dir/meson-private/cmd_line.txt"; then
-    meson setup --reconfigure --clearcache "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine >&2
+    tools/quiet "meson reconfigure" meson setup --reconfigure --clearcache "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine
 fi
-config=(-C "setup-args=-Dcmake_prefix_path=$ceres" -C "build-dir=$build_dir" -C "setup-args=-Dpkg_config_path=$pkg_dirs"
-    -C "compile-args=-j$build_jobs")
+config=(-C "setup-args=-Dcmake_prefix_path=$ceres" -C "build-dir=$build_dir" -C "setup-args=-Dpkg_config_path=$pkg_dirs")
 
 build_wheel() {
     # Commit-time member timestamps: the same commit and bytes give the same wheel SHA-256,
@@ -126,17 +128,18 @@ from importlib.metadata import distribution
 url = json.loads(distribution("epcsaft").read_text("direct_url.json") or "{}")
 sys.exit(not (url.get("dir_info", {}).get("editable") and url.get("url") == "file://" + sys.argv[1]))
 PY
-        meson compile -C "$build_dir" -j "$build_jobs"
+        tools/quiet "meson compile" meson compile -C "$build_dir"
     else
-        uv pip install --python "$python" --no-deps --no-build-isolation --reinstall-package epcsaft \
-            "${config[@]}" -C editable-verbose=true -e engine
+        tools/quiet "editable install" uv pip install --python "$python" --no-deps --no-build-isolation \
+            --reinstall-package epcsaft "${config[@]}" -e engine
     fi
     # Serena's C++ server reads the root compile database; the link is the only file at that path.
     [[ ! -e compile_commands.json || -L compile_commands.json ]] && ln -sfn "$build_dir/compile_commands.json" compile_commands.json
     ;;
 --native)
     [[ -f "$build_dir/build.ninja" ]] ||
-        meson setup "-Dcmake_prefix_path=$ceres" -Db_ndebug=if-release "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine >&2
+        tools/quiet "meson setup" meson setup "-Dcmake_prefix_path=$ceres" -Db_ndebug=if-release \
+            "-Dpkg_config_path=$pkg_dirs" "$build_dir" engine
     ;;
 --wheel)
     if (($# != 2)) || [[ -d "$2" && -n "$(ls -A "$2")" ]]; then
@@ -151,7 +154,7 @@ PY
 --install-wheel)
     rm -f "$records"/*.whl "$records/wheel.sha256" "$records/preparation.json"
     wheel="$(build_wheel "$records")"
-    uv pip install --python "$python" --no-deps --reinstall-package epcsaft "$wheel"
+    tools/quiet "wheel install" uv pip install --python "$python" --no-deps --reinstall-package epcsaft "$wheel"
     "$python" tools/verify-installed-wheel.py --wheel "$wheel"
     sha256sum "$wheel" | cut -d ' ' -f 1 >"$records/wheel.sha256"
     printf '{"build_dir": "%s", "wheel": "%s", "wheel_sha256": "%s"}\n' \

@@ -2,7 +2,9 @@
 # Compile-job count, the one owner (#58): the smaller of the CPU allowance (AGENT_HEAVY_CORES when set, else
 # nproc) and available memory over the per-job allowance in MiB (argument; default 1536, the sanitizer gate
 # passes 2560). Memory is free RAM or, if tighter, the headroom under the nearest cgroup limit (agent sessions
-# run under one). EPCSAFT_BUILD_JOBS requests a lower maximum. Never below one.
+# run under one). EPCSAFT_BUILD_JOBS requests a lower maximum. A Ninja build holding the host lock
+# (AGENT_NINJA_HOST_LOCKED=1, set by tools/locked-ninja) is alone, so EPCSAFT_LOCKED_BUILD_JOBS (default 16)
+# replaces that maximum (#592). Never below one.
 set -euo pipefail
 cpus="${AGENT_HEAVY_CORES:-$(env -u OMP_NUM_THREADS nproc)}"
 memory_kib=$(awk '/^MemAvailable:/ {print $2}' /proc/meminfo)
@@ -19,6 +21,13 @@ while [[ $group == /sys/fs/cgroup/* ]]; do
 done
 jobs=$(( memory_kib / (${1:-1536} * 1024) ))
 ((jobs < cpus)) || jobs=$cpus
-[[ "${EPCSAFT_BUILD_JOBS:-1}" =~ ^[1-9][0-9]*$ ]] || { echo "EPCSAFT_BUILD_JOBS must be a positive integer" >&2; exit 2; }
-((jobs <= ${EPCSAFT_BUILD_JOBS:-jobs})) || jobs=$EPCSAFT_BUILD_JOBS
+for name in EPCSAFT_BUILD_JOBS EPCSAFT_LOCKED_BUILD_JOBS; do
+    [[ "${!name:-1}" =~ ^[1-9][0-9]*$ ]] || { echo "$name must be a positive integer" >&2; exit 2; }
+done
+if [[ "${AGENT_NINJA_HOST_LOCKED:-}" == 1 ]]; then
+    cap=${EPCSAFT_LOCKED_BUILD_JOBS:-16}
+else
+    cap=${EPCSAFT_BUILD_JOBS:-$jobs}
+fi
+((jobs <= cap)) || jobs=$cap
 echo $(( jobs < 1 ? 1 : jobs ))
