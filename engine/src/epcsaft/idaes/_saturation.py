@@ -68,8 +68,19 @@ def project_model(model: Mixture, subset: tuple[str, ...]) -> tuple[Mixture, tup
                 continue
         projected[k] = regression.active_parameter(selected, family, target)
     options = {r["name"]: r["value"] for r in model._model.solver_options if r["value"] != r["default"]}
+    thermo = model._model.thermochemistry
+    if thermo is not None:
+        indices = [model.component_ids.index(name) for name in subset]
+        intervals = [thermo.component_intervals[i] for i in indices]
+        references = [thermo.formation_references[i] for i in indices] if thermo.formation_references else []
+        thermo = _core.ThermochemistryRecord(thermo.standard_pressure, intervals, references)
     constructor = Pure if len(subset) == 1 else Mixture
-    return constructor(selected, active_parameters=list(projected.values()), solver_options=options), tuple(projected)
+    return constructor(
+        selected,
+        thermochemistry=thermo,
+        active_parameters=list(projected.values()),
+        solver_options=options,
+    ), tuple(projected)
 
 
 class PureSaturation:

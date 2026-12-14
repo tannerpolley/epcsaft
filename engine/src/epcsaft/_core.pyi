@@ -2137,6 +2137,8 @@ class HelmholtzModel:
     """Effective named numerical settings with values and provenance."""
     active_parameter_values: list[float]
     """Active parameter values in active order, each in its family's native unit."""
+    thermochemistry: Optional[ThermochemistryRecord]
+    """Read-only copy of the model's declared ideal-gas thermochemistry record, if present."""
     def __init__(self, parameters: Parameters, active_parameters: Sequence[ActiveParameter] = (),
                  thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None, domains: DomainBounds | None = None) -> None:
         """Initialize HelmholtzModel from the declared inputs.

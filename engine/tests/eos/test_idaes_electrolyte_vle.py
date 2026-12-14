@@ -159,3 +159,50 @@ def test_invalid_support(phases: tuple[str, ...], volatile: tuple[str, ...] | No
     with pytest.raises(ValueError, match="vapor_components"):
         property_configuration(charged("NaCl"), phases=phases, vapor_components=volatile,
                                temperature_ref=298.15, pressure_ref=1.e5, state_bounds={})
+
+
+def test_brine_vle_both_phase_calorics(evidence: Any, tmp_path: Path) -> None:
+    solver = get_solver()
+    if not solver.available(exception_flag=False):
+        pytest.skip("IDAES Ipopt executable unavailable")
+    model = charged("NaCl")
+    t, p = 298.15, 3000.
+    feed = {"water": .96, "sodium-cation": .02, "chloride-anion": .02}
+    m = package(model, t, p, ("water",))
+    m.fs.flash = flash = Flash(property_package=m.fs.props, has_pressure_change=False, has_heat_transfer=True)
+    inlet, outlet = flash.control_volume.properties_in[0], flash.control_volume.properties_out[0]
+    inlet.flow_mol.fix(1.)
+    inlet.temperature.fix(t)
+    inlet.pressure.fix(p)
+    outlet.temperature.fix(t)
+    for j, x in feed.items():
+        inlet.mole_frac_comp[j].fix(x)
+    for state in (inlet, outlet):
+        state.eps_1_vapor_liquid.set_value(1.e-6)
+        state.temperature_bubble[PAIR].set_value(298.)
+        state.mole_frac_phase_comp["vapor", "water"].set_value(1.)
+        for j, x in feed.items():
+            state.mole_frac_comp[j].set_value(x)
+            state.mole_frac_phase_comp["liquid", j].set_value(x)
+            state._mole_frac_tbub[PAIR, j].set_value(float(j == "water"))
+    assert degrees_of_freedom(m) == 0
+    assert_units_consistent(m)
+    solver.options["tol"] = 1.e-12
+    solve_with_diagnostics(solver, m, logfile=tmp_path / "brine-caloric-flash.log", endpoints=((outlet, "liquid"), (outlet, "vapor")))
+    x_liq = [value(outlet.mole_frac_phase_comp["liquid", j]) for j in model.component_ids]
+    native_liquid = model.state(t, P=p, x=x_liq, phase="liquid", derived_properties=True)
+    native_vapor = model.state(t, P=p, x=[1., 0., 0.], phase="vapor", derived_properties=True)
+    for phase, native_state in (("liquid", native_liquid), ("vapor", native_vapor)):
+        for idaes_prop, native_attr in (
+            ("enth_mol_phase", "total_enthalpy"),
+            ("entr_mol_phase", "total_entropy"),
+            ("cp_mol_phase", "total_isobaric_heat_capacity"),
+            ("cv_mol_phase", "total_isochoric_heat_capacity"),
+            ("gibbs_mol_phase", "total_gibbs"),
+        ):
+            got = value(getattr(outlet, idaes_prop)[phase])
+            want = getattr(native_state, native_attr)
+            assert want is not None
+            same(evidence, f"brine-{phase}-{idaes_prop}", got, want, 0., 1.e-10)
+    # Energy balance closure: Q = H_out - H_in (with identical inlet/outlet T, P and feed, duty is zero).
+    same(evidence, "brine-isothermal-flash-duty", value(flash.heat_duty[0]), 0., 1.e-8, 0.)

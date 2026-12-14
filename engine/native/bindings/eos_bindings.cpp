@@ -413,6 +413,7 @@ void register_eos(nb::module_& module) {
              "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none(), "domains"_a = nb::none())
         .def_prop_ro("solver_options", [](const HelmholtzModel& v) { return bindings::solver_options_view(v.solver_options(), PROPERTY_SCOPE); })
         .def_prop_ro("active_parameter_values", &HelmholtzModel::active_parameter_values)
+        .def_prop_ro("thermochemistry", &HelmholtzModel::thermochemistry)
         .def("virial_coefficients", [](const HelmholtzModel& model, double t, const std::vector<double>& x,
             bool fourth, bool parameter_columns) {
             return domain_point(model.virial_coefficients(t, x, fourth, parameter_columns), model, x, t);
