@@ -36,6 +36,7 @@ jobs:
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Install native configure prerequisites
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends build-essential cmake gfortran libceres-dev libeigen3-dev libblas-dev liblapack-dev ninja-build pkg-config
           ipopt_pkg_path=$(bash tools/build-ipopt.sh 2)

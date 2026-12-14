@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import ModuleType
 
 import pytest
@@ -61,6 +61,19 @@ def stager(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         patch.setattr(sys, "path", sys.path.copy())
         spec.loader.exec_module(stager)
     return stager
+
+
+def test_packet_fingerprint_uses_posix_order(stager: ModuleType) -> None:
+    class WindowsOrderPath(type(REPO)):
+        def __lt__(self, other):
+            return PureWindowsPath(self) < PureWindowsPath(other)
+
+        def rglob(self, pattern):
+            return iter(sorted(super().rglob(pattern)))
+
+    ref = "feos-gross-sadowski-2002-binary/1"
+    packet = WindowsOrderPath(stager.DATA / "packets" / ref)
+    assert stager.validator.packet_fingerprint(packet) == stager.selection()[ref]["packet_fingerprint"]
 
 
 def test_dist_stamps_copied_and_generated_members(

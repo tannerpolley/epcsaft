@@ -112,6 +112,7 @@ jobs:
         run: python3 data/tools/qualification_inputs.py restore source
       - name: Install cyipopt for the import-order test
         run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends coinor-libipopt-dev
           uv pip install --python source/.venv/bin/python --no-deps cyipopt==1.7.0

@@ -36,7 +36,8 @@ def sha256(path: Path) -> str:
 
 def packet_fingerprint(packet_root: Path) -> str:
     digest = hashlib.sha256()
-    for path in sorted(item for item in packet_root.rglob("*") if item.is_file()):
+    files = (item for item in packet_root.rglob("*") if item.is_file())
+    for path in sorted(files, key=lambda item: item.relative_to(packet_root).parts):
         relative = path.relative_to(packet_root).as_posix().encode("utf-8")
         digest.update(len(relative).to_bytes(8, "big"))
         digest.update(relative)
@@ -413,7 +414,7 @@ def validate_packet(manifest: Path) -> list[str]:
     component_ids = None
     parameter_path = packet_root / "parameters" / "parameters.json"
     if parameter_path.is_file():
-        payload = json.loads(parameter_path.read_text())
+        payload = json.loads(parameter_path.read_text(encoding="utf-8"))
         if payload.get("schema") == "epcsaft.parameters":
             component_ids = {c["component_id"] for c in payload["components"]}
     domain_ids: set[str] = set()
@@ -610,7 +611,7 @@ def main() -> int:
     index = subprocess.run([sys.executable, ROOT / "tools" / "parameter_index.py"], capture_output=True, text=True)
     if index.returncode:
         errors.append(f"parameter index validation failed: {index.stderr.strip()}")
-    elif index.stdout != (ROOT / "docs" / "parameter-index.md").read_text():
+    elif index.stdout != (ROOT / "docs" / "parameter-index.md").read_text(encoding="utf-8"):
         errors.append("data/docs/parameter-index.md is stale: rerun data/tools/parameter_index.py with the checkout's .venv")
     if errors:
         for error in errors:

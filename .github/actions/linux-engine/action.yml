@@ -48,6 +48,7 @@ runs:
         read -r -a packages <<< "$NATIVE_PACKAGES"
         install=(nice -n 10 sudo apt-get install -y --no-install-recommends)
         if ! compgen -G "$cache_dir/*.deb" >/dev/null || ! "${install[@]}" --no-download "${packages[@]}"; then
+          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           nice -n 10 sudo apt-get update -qq
           "${install[@]}" "${packages[@]}"
         fi
