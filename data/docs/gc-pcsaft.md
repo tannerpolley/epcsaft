@@ -1,4 +1,4 @@
-# Homogeneous GC-PC-SAFT estimates
+# GC-PC-SAFT estimates
 
 From the repository root, use an environment with the Engine installed.
 Public source archives omit the FeOs group packets. Run
@@ -32,6 +32,8 @@ identifiers and positive integer counts. Omit absent groups.
 | --- | --- | --- |
 | feos-sauer2014-homo | sauer2014 | None |
 | feos-rehner2023-homo | rehner2023 | phi equal to 1 for every molecule |
+| feos-sauer2014-hetero | sauer2014 | Explicit unordered `bonds` as `[group_a, group_b, count]` triples |
+| feos-rehner2023-hetero | rehner2023 | `phi` equal to 1 and explicit unordered `bonds` as `[group_a, group_b, count]` triples |
 | tihic2008 | tihic2008 | molar_mass_kg_per_mol, one pure component only |
 | nguyen-thi2005 | nguyen-thi2005 | molar_mass_kg_per_mol, two CH3 ends and optionally CH2 groups |
 
@@ -80,10 +82,17 @@ beyond the source terms.
   model and positional inputs. Earlier SAFT-0 and SAFT-VR tables cannot
   supply PC-SAFT estimates.
 
-The two FeOs heterosegmented tables are packet-only. They require bond
-information beyond group counts. No structure inference, charge,
-quadrupole, temperature-dependent group size or pathway input is accepted.
-See [ADR 0016](../../docs/scientific/decisions/0016-segment-indexed-chain-kernel.md)
-and the [source audit](https://github.com/tannerpolley/epcsaft/issues/468#issuecomment-7568699232)
-for applicability and the separate heterogeneous conventions. Parameter
-agreement alone establishes no phase-equilibrium accuracy.
+- For the heterosegmented tables (`feos-sauer2014-hetero` and
+  `feos-rehner2023-hetero`), supply explicit `bonds` as unordered
+  `[group_a, group_b, count]` triples in each component's `group_counts`
+  declaration order, counting each physical bond once. The materializer emits
+  one weighted group row per declared group (`m_alpha = n_alpha * m_group`),
+  the segment-averaged molecular dipole projection, site-to-row ownership, and
+  explicit cross-component group-pair records (including sourced zeros for
+  unlisted pairs; same-component pairs are zero by construction and refused at
+  admission). No structure inference, charge (pending the charged-group ADR 0016
+  amendment), quadrupole, temperature-dependent group size, or pathway input is
+  accepted. See [ADR 0016](../../docs/scientific/decisions/0016-segment-indexed-chain-kernel.md)
+  and the [source audit](https://github.com/tannerpolley/epcsaft/issues/468#issuecomment-7568699232)
+  for applicability and the separate heterogeneous conventions. Parameter
+  agreement alone establishes no phase-equilibrium accuracy.

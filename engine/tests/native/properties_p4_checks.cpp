@@ -2,6 +2,7 @@
 #include "fixtures/association_stress.hpp"
 #include "equilibrium_support.hpp"
 #include "properties_checks_shared.hpp"
+#include "properties/helmholtz_kernels.hpp"
 
 #include <iostream>
 
@@ -261,6 +262,8 @@ void action_ladder(const std::string& name, const Values& exact, double step, Sa
                 recording_support::field("operand_floor", check.roundoff)}));
     }
 }
+
+#include "segment_groups.hpp"
 
 void homogeneous_responses() {
     constexpr double T = 300, P = 487070.6864253928;  // 200 mol/m³ in the matched Clapeyron case
@@ -528,6 +531,12 @@ void caloric_partials() {
 }  // namespace
 
 void properties_p4() {
+    grouped::equivalent_rows();
+    grouped::pressure_sentinels();
+    grouped::liquid_derivatives();
+    grouped::pair_rules();
+    grouped::mixed_cap();
+    grouped::admission();
     homogeneous_responses();
     phase_amount_actions();
     caloric_partials();

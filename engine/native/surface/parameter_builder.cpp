@@ -3,6 +3,7 @@
 #include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
 #include "properties/parameter_families.hpp"
+#include "properties/helmholtz_model.hpp"
 
 #include <algorithm>
 #include <charconv>
@@ -197,10 +198,61 @@ void resolve_association(P &p, const std::vector<std::string> &names, const std:
                    names[ix[0]] + "/" + names[ix[1]]);
 }
 
+// Fixed group entries use row indices, independent of the active-family registry.
+std::shared_ptr<const SegmentGroups> group_entries(const ParameterDocument& d) {
+    Entries fields;
+    for (const auto& e : d.entries) {
+        if (e.field.find("group_") != 0) continue;
+        if (!fields[e.field].emplace(e.index, &e).second) reject("duplicate group entry " + id(e));
+    }
+    if (fields.empty()) return {};
+    SegmentGroups g;
+    const auto take = [&](const char* name, const Index& index, const char* unit = "dimensionless") {
+        auto entry = fields[name].extract(index);
+        if (entry.empty()) reject(std::string("missing ") + name);
+        const auto& e = *entry.mapped();
+        return e.magnitude * factor(e, unit);
+    };
+    const auto rows = fields["group_m"].size();
+    for (const auto& [ix, entry] : fields["group_m"]) {
+        if (ix.size() != 2 || ix[0] != g.rows.size()) reject("invalid group row index");
+        const auto occurrences = take("group_occurrences", ix);
+        if (!(occurrences > 0 && occurrences <= INT_MAX && std::floor(occurrences) == occurrences))
+            reject("invalid group occurrences");
+        g.rows.push_back({ix[1], entry->magnitude * factor(*entry, "dimensionless"), take("group_sigma", ix, "angstrom"),
+            take("group_epsilon", ix, "kelvin"), take("group_dipole", ix, "debye"), std::size_t(occurrences)});
+    }
+    fields.erase("group_m");
+    for (const auto& [ix, entry] : fields["group_bond"]) {
+        if (ix.size() != 2) reject("invalid group bond index");
+        g.bonds.push_back({ix[0], ix[1], entry->magnitude * factor(*entry, "dimensionless")});
+    }
+    fields.erase("group_bond");
+    if (take("group_bond_count", {}) != g.bonds.size()) reject("incomplete group bonds");
+    for (const auto& [ix, entry] : fields["group_k"]) {
+        if (ix.size() != 2) reject("invalid group pair index");
+        g.pairs[{ix[0], ix[1]}] = {entry->magnitude * factor(*entry, "dimensionless"), take("group_l", ix)};
+    }
+    fields.erase("group_k");
+    if (!fields["group_phi"].empty())
+        for (std::size_t i = 0; i < d.component_ids.size(); ++i) g.phi.push_back(take("group_phi", {i}));
+    g.site_rows.assign(d.site_component.size(), rows);
+    for (const auto& [ix, entry] : fields["group_site"]) {
+        if (ix.size() != 2 || ix[0] >= g.site_rows.size() || ix[1] >= rows || g.site_rows[ix[0]] != rows
+            || entry->magnitude * factor(*entry, "dimensionless") != 1) reject("invalid group site index");
+        g.site_rows[ix[0]] = ix[1];
+    }
+    fields.erase("group_site");
+    for (const auto& [name, entries] : fields)
+        if (!entries.empty()) reject("unconsumed group field " + name);
+    return std::make_shared<const SegmentGroups>(std::move(g));
+}
+
 P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument *output = nullptr) {
     const auto &names = d.component_ids;
     const auto n = names.size(), s = d.site_component.size(), count = d.entries.size();
     P p;
+    p.groups = group_entries(d);
     p.ideal_gas = d.base_choice == "ideal-gas";
     if (!p.ideal_gas && d.base_choice != "pc-saft") reject("unknown base choice " + d.base_choice);
     if (d.site_multiplicity.size() != s || (!d.site_ids.empty() && d.site_ids.size() != s))
@@ -303,14 +355,16 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         std::any_of(d.entries.begin(), d.entries.end(), [](const Entry &e) { return e.field == "msa_diameter"; });
     const Use msa_diameter = declared_msa_diameter ? Use{charged, charged, Positive} : forbidden;
     if (declared_msa_diameter) p.msa_diameter_angstrom.resize(n);
+    const Use molecular_geometry = p.groups ? forbidden : required;
+    const Use molecular_pair = p.groups ? forbidden : optional;
     const Field fields[] = {
         {"charge_number", component, p.ideal_gas ? one : "elementary-charge", &P::charge_number,
          p.ideal_gas ? optional : required},
         {"molar_mass", component, "molar mass", &P::molar_mass_kg_per_mol, p.ideal_gas ? optional : neutralMass},
         {"charged_molecule_ion", component, one, &P::molecular_ion, {0, charged, One}},
-        {"segment_count", component, one, F::SegmentCount, required},
-        {"sigma_constant", component, length, F::SigmaConstant, required},
-        {"dispersion_energy_over_k", component, K, F::DispersionEnergyOverK, required},
+        {"segment_count", component, one, F::SegmentCount, molecular_geometry},
+        {"sigma_constant", component, length, F::SigmaConstant, molecular_geometry},
+        {"dispersion_energy_over_k", component, K, F::DispersionEnergyOverK, molecular_geometry},
         {"packing_diameter", component, length, F::PackingDiameter, packing},
         {"debye_huckel_diameter", component, length, F::DebyeHuckelDiameter,
          msa_screening(p.electrolyte_form) ? optional : ion},
@@ -335,8 +389,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"dipole_scaling", component, "debye ** 2", &P::dipole_scaling_debye2, perturbation},
         {"polarizability_scaling", component, "angstrom ** 3", &P::polarizability_scaling_angstrom3, perturbation},
         {"correlation_integral_parameter", component, one, &P::correlation_integral_parameter, perturbation},
-        {"dipole_count", component, one, dipole ? &P::dipole_count : nullptr, dipole ? polar : forbidden},
-        {"dipole_moment", component, "debye", dipole ? Storage(F::DipoleMoment) : Storage{}, dipole ? polar : forbidden},
+        {"dipole_count", component, one, dipole ? &P::dipole_count : nullptr, dipole && !p.groups ? polar : forbidden},
+        {"dipole_moment", component, "debye", dipole ? Storage(F::DipoleMoment) : Storage{}, dipole && !p.groups ? polar : forbidden},
         {"quadrupole_count", component, one, quad ? &P::quadrupole_count : nullptr, quad ? polar : forbidden},
         {"quadrupole_moment", component, "debye * angstrom", quad ? Storage(F::QuadrupoleMoment) : Storage{},
          quad ? polar : forbidden},
@@ -361,13 +415,13 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"born_c_shell", global, one, &P::born_c_shell, born_input},
         {"born_c_dielectric", global, one, F::BornCDielectric, born_input},
         {"ionic_region_relative_permittivity", global, one, F::IonicRegionRelativePermittivity, born_input},
-        {"k_ij", pair, one, F::Kij, optional, int(Law::Kij)},
+        {"k_ij", pair, one, F::Kij, molecular_pair, int(Law::Kij)},
         {"k_ij_qq", pair, one, F::KijQQ, quad ? optional : forbidden},
         {"k_ij_mu_q", pair, one, F::KijMuQ, combined ? optional : forbidden},
-        {"l_ij", pair, one, F::Lij, optional, int(Law::Lij)},
+        {"l_ij", pair, one, F::Lij, molecular_pair, int(Law::Lij)},
         {"k_ij_complement", pair, nullptr, {}, optional, int(Law::KijComplement)},
-        {"k_ij_reciprocal_temperature_slope", pair, K, F::KijReciprocalTemperatureSlope},
-        {"k_ij_reference_temperature", pair, K, &P::k_ij_reference_temperature_k},
+        {"k_ij_reciprocal_temperature_slope", pair, K, F::KijReciprocalTemperatureSlope, molecular_pair},
+        {"k_ij_reference_temperature", pair, K, &P::k_ij_reference_temperature_k, molecular_pair},
         {"no_cross_association", pair, one},
         {"association_energy_over_k", edge, K, F::AssociationEnergyOverK, optional, int(Law::AssociationEnergyOverK)},
         {"contact_distance", edge, length, F::ContactDistance, {0, all, Positive}},
@@ -411,6 +465,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (f.law >= 0) schema[f.name + suffix] = &f;
         if (!local && (std::string_view(f.name).find("local_field_") == 0 ||
                        std::string_view(f.name).find("born_shell_") == 0)) continue;
+        if (p.groups && (&f.layout == &component) && (t.family == F::SegmentCount || t.family == F::SigmaConstant
+            || t.family == F::DispersionEnergyOverK || t.family == F::DipoleMoment || t.values == &P::dipole_count)) continue;
         if (t.values && t.family != F::KijQQ && t.family != F::KijMuQ &&
             &f.layout != &weight && t.family != F::MsaDiameter && t.family != F::ContactDistance && f.law < volume_correction_target)
             (p.*t.values).resize(f.layout.size);
@@ -440,6 +496,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         output->entries[&e - d.entries.data()].magnitude = target[slot] / scale;
     };
     const auto visit = [&](const Entry &e, bool declaring) {
+        if (e.field.find("group_") == 0) return;
         const auto it = schema.find(e.field);
         if (it == schema.end())
             reject((p.ideal_gas ? "ideal-gas unconsumed " : "unknown parameter field " + e.field + " for ") + id(e));
@@ -775,7 +832,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                 const bool excluded = p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) &&
                                       (static_cast<long long>(p.charge_number[i]) * p.charge_number[j] > 0) &&
                                       !(p.molecular_ion[i] && p.molecular_ion[j]);
-                if (!excluded && !rows["k_ij"].count({i, j}))
+                if (!p.groups && !excluded && !rows["k_ij"].count({i, j}))
                     reject("missing " + path + "/k_ij");
                 if (excluded)
                     for (auto name : {"k_ij", "k_ij_reference_temperature", "k_ij_reciprocal_temperature_slope"})
@@ -799,6 +856,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             p.permittivity_solvent_normalized = false;
         }
     }
+    if (p.groups) detail::admit_groups(p);
     if (fitted && !output)
         for (const auto &f : fields) {
             const auto family = f.target.family;

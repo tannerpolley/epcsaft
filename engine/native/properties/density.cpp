@@ -535,7 +535,7 @@ struct Isotherm {
         rho.c[1] = (hi - lo) / 2;
         const auto r = rho * NUMBER_DENSITY_PER_ANGSTROM3;
         const auto terms = multipole_helmholtz(series.temperature, r, packing_fraction_from_geometry(rho, series.moments.packing[3]),
-                                               series.x, p, series.geometry.sigma);
+                                               series.x, p, p.groups ? p.sigma_constant : series.geometry.sigma);
         const auto check = [&](const char *family, const PolarTerm<Taylor<4>> &term) {
             if (term.a2.c[0] == 0 && term.a3.c[0] == 0) return; // absent support
             const auto h = ((term.a2 - term.a3) / r).c;
@@ -2503,7 +2503,7 @@ std::optional<std::array<double, 2>> superancillary_densities(const HelmholtzMod
     const auto zero = [](const auto &v) {
         return std::all_of(v.begin(), v.end(), [](auto x) { return x == 0; });
     };
-    if (p.component_count() != 1 || !zero(p.charge_number) || !zero(p.molecular_ion) || !p.site_component.empty() ||
+    if (p.groups || p.component_count() != 1 || !zero(p.charge_number) || !zero(p.molecular_ion) || !p.site_component.empty() ||
         !zero(p.dipole_moment_debye) || !zero(p.quadrupole_moment_debye_angstrom) || !p.sigma_term_component.empty())
         return std::nullopt;
     const double m = p.segment_count[0], reduced = temperature / p.dispersion_energy_over_k[0];

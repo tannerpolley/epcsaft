@@ -42,15 +42,27 @@ def require_feos_packet(table: str) -> None:
 
 
 @pytest.mark.parametrize("rule", ["sauer2014", "rehner2023"])
-def test_heterosegmented_packet_only(estimate: Any, rule: str) -> None:
+def test_heterosegmented_topology(estimate: Any, rule: str) -> None:
     table = f"feos-{rule}-hetero"
-    with pytest.raises(ValueError, match="packet-only"):
-        estimate(table, rule, {"x": {"group_counts": {"CH3": 2}}})
     require_feos_packet(table)
+    with pytest.raises(ValueError, match="explicit bonds"):
+        estimate(table, rule, {"x": {"group_counts": {"CH3": 2}}})
+    spec: dict[str, Any] = {"group_counts": {"CH3": 2, "CH2": 1}, "bonds": [["CH3", "CH2", 2]]}
+    if rule == "rehner2023":
+        spec["phi"] = 1
+    for functional in ("OH", ">C=O"):
+        with pytest.raises(ValueError, match="at most one"):
+            estimate(table, rule, {"x": {**spec, "group_counts": {functional: 2}, "bonds": []}})
+    doc = estimate(table, rule, {"propane": spec})
+    assert document_mapping(Parameters.from_mapping(doc)) == doc
+    groups = doc["groups"]
+    assert [r["occurrences"] for r in groups["rows"]] == [2, 1]
+    assert groups["bonds"] == [{"row_a": "row-0", "row_b": "row-1", "count": 2}]
+    assert doc["materialization"][0]["inputs"] == {"propane": spec}
     ref = f"{table}/1"
     stager = import_module("engine.tools.stage_bundled_packets")
     fingerprint = stager.validator.packet_fingerprint(PACKETS / ref)
-    stager.selected_locks(PACKETS.parent, {ref: {"packet_fingerprint": fingerprint}})
+    assert doc["materialization"][0]["packet_fingerprint"] == fingerprint
 
 
 @pytest.mark.parametrize(("table", "rule"), [(SAUER, "sauer2014"), (REHNER, "rehner2023")])

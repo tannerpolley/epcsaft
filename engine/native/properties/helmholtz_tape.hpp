@@ -103,6 +103,10 @@ struct HelmholtzTape final {
         const double amount = composition_total(reference, p);
         for (auto& x : reference) x /= amount;
 
+        if (include_residual && p.groups) {
+            const auto geometry = admitted_segment_geometry(point[0], p);
+            (void)packing_fraction_from_geometry(amount / point[1], reference, p, geometry.diameter);
+        }
         std::vector<AD> input(point.begin(), point.end()), output;
         if (include_residual) input.insert(input.end(), site_fractions.begin(), site_fractions.end());
         PolarChecks<AD> polar;

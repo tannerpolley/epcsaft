@@ -38,6 +38,8 @@ namespace epcsaft {
 struct AssociationJacobian;
 struct AssociationWorkspace;
 namespace detail {
+// Shared by document admission and direct native construction.
+void admit_groups(Parameters& p);
 struct HelmholtzWorkspace;
 class HelmholtzWorkspaceLease;
 struct HelmholtzWorkspaceChecks;
