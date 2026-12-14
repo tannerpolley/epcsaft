@@ -286,6 +286,30 @@ int main(int argc, char** argv) {
             for (const auto form : {epcsaft::ElectrolyteForm::DebyeHuckelBorn, epcsaft::ElectrolyteForm::MsaBorn})
                 check_zero_salt_masks(form);
         }},
+        {{"native.regression.asl-saturation", "ASLSaturation"}, [] {
+            auto& records = prepared_records.saturation.contexts;
+            const char* strings[]{"saturation-test", "0"};
+            auto& context = records[strings[0]] = std::make_unique<SaturationContext>();
+            context->model = std::make_shared<HelmholtzModel>(properties_support::ethane());
+            int map[]{0, -1, -2};
+            double t = 200, gradient, hessian;
+            arglist args{};
+            args.nr = 1; args.n = 3; args.at = map; args.ra = &t; args.sa = strings;
+            args.derivs = &gradient; args.hes = &hessian;
+            CHECK(std::isfinite(saturation_value<EquilibriumOrder::Exact>(&args)) && !args.Errmsg);
+            const auto slope = gradient, curvature = hessian;
+            const auto before = context->model->counters();
+            strings[1] = "1";
+            args.hes = nullptr;
+            CHECK(bitwise_equal(saturation_value<EquilibriumOrder::First>(&args), slope));
+            CHECK(bitwise_equal(gradient, curvature) && !args.Errmsg);
+            CHECK(context->states.size() == 1 && context->model->counters().forward == before.forward);
+            args.hes = &hessian;
+            CHECK(std::isnan(saturation_value<EquilibriumOrder::Exact>(&args)) && args.Errmsg);
+            CHECK(std::string_view(args.Errmsg).find("unavailable_derivative") != std::string_view::npos);
+            CHECK(std::isnan(saturation_value<EquilibriumOrder::First>(&args)) && args.Errmsg);
+            records.erase(strings[0]);
+        }},
         {{"native.regression.asl-pressure-center-counts", "ASLPressureCenterCounts"}, [] {
             HelmholtzModel model(properties_support::associating_binary());
             std::vector<std::size_t> factorizations;
