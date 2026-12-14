@@ -6,7 +6,7 @@
 **Agent role:** Work as chemical engineer specializing in electrolyte equations of state, phase and reaction equilibrium, and numerical thermodynamics.
 **Repository role:** tool.
 
-Maintain the Engine’s source-backed thermodynamic equations, shared native calculations, exact derivatives, equilibrium and fitting interfaces, and numerical qualification. Application chemistry, parameter adoption, transport and process models stay with Amine-Thermodynamics, MEA-Absorption-Column and Lithium_Extraction.
+Maintain the Engine’s source-backed thermodynamic equations, shared native calculations, exact derivatives, equilibrium and fitting interfaces, and numerical qualification. Application chemistry, parameter adoption, process-specific transport and process models stay with Amine-Thermodynamics, MEA-Absorption-Column and Lithium_Extraction.
 
 Use the source/data adoption recorded in `docs/scientific/CONTEXT.md`.
 
@@ -27,14 +27,12 @@ the task needs before selecting the evidence-justified route.
 - pse:build — implement an agreed model, method, data transformation, or correction
 - pse:analyze — run an accepted study and interpret its numbers
 - pse:review — independently check a plan, a delivered result, or a change
-- pse:write — turn accepted evidence into manuscript or report prose
-- pse:prose — inspect scientific writing without editing it
-- pse:zotero, pse:data, pse:digitize — sources, datasets, figure values, and PDF transcription
-- pse:plot, pse:tikz, pse:flowsheet, pse:latex, pse:quarto, pse:beamer — figures, flowsheets, diagrams, and documents. For PowerPoint .pptx/.potx decks, read the PSE reference `references/visualize/slide-decks.md`.
-- pse:touying — Typst presentations and conference posters (Touying)
+- pse:data — query, validate, or trace the lineage of retained scientific datasets
 - pse:audit — inspect software ceremony, duplicated values, misplaced records, or untraced numerical limits read-only
 
-For a writing retrospective, invoke the skill for the work under review (`pse:write`, `pse:prose`, or `pse:review`) and read the installed `references/workflow/retrospective.md`. For other retrospectives, invoke `pse:audit` and use the same reference.
+Companion plugins (`pse-visualize` and `pse-sources`) route their own skills when installed.
+
+For retrospectives, invoke `pse:audit` and read the installed `references/workflow/retrospective.md`.
 
 Report the engineering result or capability, supporting evidence, meaning,
 and limits before software provenance. Do not invent physical results.
@@ -61,8 +59,10 @@ equations, decisions and evidence it points to; change only the demonstrated
 gap. For domain terms read `GLOSSARY.md`, and for decisions
 `docs/scientific/decisions/`.
 The leaf issue, not `engine/docs/`, says what the installed Engine
-implements. Activate Serena at the exact checkout root. `engine/README.md` "Checks"
-owns the per-checkout `.venv` with its editable Engine install.
+implements. Use Serena only for multi-file C++ symbol navigation or refactoring
+(never for Python, docs, config, tests, or localized edits); activate it at the
+exact checkout root when used. `docs/agents/checks.md` owns the per-checkout
+`.venv` with its editable Engine install.
 
 ## Native calculation rule
 
@@ -79,7 +79,6 @@ are exempt. [ALG-FIT](engine/docs/science/algorithms.md#alg-fit) owns fitting me
 - **Leading a slice** (readiness, review tiers, merging main, acceptance): `docs/agents/workflow.md`.
 - **Roadmap work:** `.agents/skills/manage-github-roadmap/SKILL.md`.
 - **Review standards:** `CODING_STANDARDS.md`.
-- **Gates and the no-slowdown gate:** `docs/agents/workflow.md` "Gates"; commands and environment: `engine/README.md` "Checks".
-- **Code budgets:** `docs/scientific/code-budgets.md`.
+- **Gates and the no-slowdown gate:** `docs/agents/workflow.md` "Gates"; commands and environment: `docs/agents/checks.md`.
 - **Application work:** `downstream/README.md`.
 - **Skill configuration and GitHub issues:** [Leading a slice](docs/agents/workflow.md#repository-navigation).

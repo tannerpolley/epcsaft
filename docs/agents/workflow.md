@@ -8,9 +8,11 @@ Use [GLOSSARY.md](../../GLOSSARY.md) for domain terms and the [scientific map](.
 and [decisions](../scientific/decisions/README.md) for accepted boundaries.
 Issues live at [tannerpolley/epcsaft](https://github.com/tannerpolley/epcsaft/issues).
 Use the [roadmap skill](../../.agents/skills/manage-github-roadmap/SKILL.md) for issue
-readiness, scope and closeout. Read the issue with comments and use its body as the
-current plan. GitHub shares issue and PR numbers, so confirm the record type when
-a reference is ambiguous.
+readiness, scope and closeout. The issue body is the current plan. A delegated
+worker trusts the orchestrator's slice brief and fetches the full issue and
+comments only when the brief asks for it or is ambiguous; the lead reads the
+issue with comments. GitHub shares issue and PR numbers, so confirm the record
+type when a reference is ambiguous.
 
 ## Before the build
 
@@ -23,11 +25,14 @@ and use `Part of #N` on their PRs. Give independently executable work a leaf
 issue and close it once its acceptance is met. Use the issue body for scope and
 readiness and the active task thread for ownership.
 
-**Merge current main at the start of every build round.**
+**Merge current main once before opening a PR, or when an actual conflict
+arises, not at the start of every build round.**
 
 ## Builders
 
-A builder is the sole writer in its worktree and starts no subagents. It may
+A builder is the sole writer in its worktree and starts no subagents, except
+that a main `gpt-6.3-astra` builder may use bounded read-only cheap helpers
+(`depth=1`, `fork_turns="none"`) as global policy allows. It may
 implement and qualify a clear local defect fix of about 20 lines or fewer with an
 obvious numerical falsifier. It stops and reports to the lead before an
 unresolved scientific choice, a new solver, derivative or method design, or a
@@ -35,8 +40,11 @@ scope change. Prefer clean in-place rewrites and consolidation, and avoid
 layering band-aid fixes over existing code. Follow the
 [coding standards](../../CODING_STANDARDS.md#budgets).
 It never loosens a tolerance or adds
-per-case epsilons, application selectors or outer retries; never pushes, opens
-pull requests, merges or edits issue bodies or labels (comments are fine); and
+per-case epsilons, application selectors or outer retries. When the
+orchestrator's brief explicitly authorizes it, a task-branch builder or tester
+may push CI-fix commits to its own PR branch. Otherwise it never pushes; it
+never opens pull requests, merges or edits issue bodies or labels unless the
+brief authorizes that action (comments are fine). It
 keeps scratch output and logs under `build/`. A promoted study's producer,
 unique inputs and run command live in its validation case.
 The [native calculation rule](../../AGENTS.md#native-calculation-rule) applies
@@ -52,10 +60,14 @@ key-solve comparison is listed under `numerical_evidence` in the main checkout's
 
 - **Small change** (about 20 runtime lines or fewer, no new equation, criterion
   or physical claim): one independent review after the build.
-- **Substantive change** (new mathematics, solver or derivative behavior):
-  readiness review before the build and delivered review after it.
+- **Substantive change** (new equations, solvers or derivative behavior):
+  readiness review before the build and delivered review after it. More than
+  about 20 lines alone does not require readiness review; delivered review stays.
 - **Reporting-only fixes** (wording, counts, labels; no numerical change): the
   lead verifies them against the finding without another review round.
+- **Localized CI, lint or merge-conflict fixes** after a full review: a delta
+  review of the fix only; the prior full review stands
+  ([agentic-pse#124](https://github.com/agentic-pse/agentic-pse/issues/124)).
 
 Reviewers apply `CODING_STANDARDS.md`.
 
