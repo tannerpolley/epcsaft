@@ -9,10 +9,12 @@ import pytest
 
 from epcsaft import (
     DensityActionDirection, EosError, Mixture, ParameterError, Parameters, PressureActionDirection,
-    PropertyActionStatus, PropertyObservable, Stop, regression,
+    PropertyActionStatus, PropertyObservable, Pure, Stop, regression,
 )
+from epcsaft.equilibrium import Amounts, Phase, Problem, compile_problem
 from epcsaft.parameters import document_mapping, parameter_document
 from tests.eos.test_charged_molecule_ion import H, HCO3, MDEA, MDEAH, W, composition, document
+from tests.packets import PACKETS
 
 T = 313.15
 X = composition(.5)
@@ -97,6 +99,35 @@ def test_ion_free_support() -> None:
     with pytest.raises(EosError, match="insertion"):
         m.reference(T, 1e5, solvent_fractions=FACE, ions=(MDEAH, HCO3), stoichiometry=(1, 1))
     assert m.state(T, rho=20., x=X).hard_chain > ref.state(T, rho=20., x=X).hard_chain
+
+
+def test_ion_free_equilibrium() -> None:
+    tolerance = 1e-10
+    problem = Problem(row_tolerance=tolerance, phases=[Phase("L", kind="liquid")], T=T, P=1e5,
+                      feed=Amounts({W: FACE[0], MDEA: FACE[1]}))
+    control = model(graph_doc())
+    bonded = model(graph_doc(energy="charged-hard-chain"))
+    ref, phase = (compile_problem(m, problem) for m in (control, bonded))
+    expected, result = ref.solve(), phase.solve()
+    for state in (expected, result):
+        assert state.success and state.requested_tolerance_met, state.message
+        assert max(map(abs, state.classified_residuals)) <= tolerance
+        assert state.molar_densities == pytest.approx([43856.81], abs=.005)
+    point = expected.coordinates
+    assert result.molar_densities == expected.molar_densities
+    assert phase.evaluate(point).values == ref.evaluate(point).values
+    assert phase.jacobian(point) == ref.jacobian(point)
+    assert phase.objective_gradient(point) == ref.objective_gradient(point)
+
+
+def test_superancillary_refuses_explicit_charge_graph() -> None:
+    doc = parameter_document(PACKETS, [("feos-gross-sadowski-2002/1", [W])])
+    graph = graph_doc(component=W)["charge_graph"]
+    del graph["chains"][0]["links"][0]["charged_bond"]
+    doc["charge_graph"] = graph
+    water = Pure(Parameters.from_mapping(doc))
+    with pytest.raises(ValueError, match="charge graph"):
+        water.build_superancillary(550., 575.)
 
 
 def test_solvent_basis_and_availability() -> None:

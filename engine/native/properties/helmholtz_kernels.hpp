@@ -46,8 +46,12 @@ bool charged_bond_derivative_admissible(const Parameters& p, const std::vector<d
     return true;
 }
 
-inline void require_charge_derivatives(const Parameters& p, const std::vector<double>& x, std::size_t order) {
-    if (!charged_bond_derivative_admissible(p, x, order, [](std::size_t) { return true; }))
+inline void require_charge_derivatives(const Parameters& p, const std::vector<double>& x, std::size_t order,
+                                       const std::vector<std::size_t>* support = nullptr) {
+    const auto touches = [support](std::size_t i) {
+        return !support || std::find(support->begin(), support->end(), i) != support->end();
+    };
+    if (!charged_bond_derivative_admissible(p, x, order, touches))
         throw core::FluidDomainError("charged bond ionic insertion is singular at zero ionic strength");
 }
 

@@ -754,7 +754,8 @@ public:
         double temperature,
         double volume,
         const std::vector<double>& amounts,
-        DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false
+        DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false,
+        const std::vector<std::size_t>* support = nullptr
     ) const;
     // Errors of E's ordinary Taylor coefficients on a requested path, including the site recurrence.
     // When requested, accumulate work and the adjoint residual of the final coefficient consumed on each path.
@@ -878,7 +879,7 @@ public:
     HelmholtzDerivativeValues<Base> isothermal(Base temperature, Base volume,
         const std::vector<Base>& amounts, const std::vector<double>* sites = nullptr,
         const AssociationJacobian* prepared = nullptr, Eigen::MatrixXd* site_sensitivity = nullptr,
-        const AssociationAction* association = nullptr) const;
+        const AssociationAction* association = nullptr, const std::vector<std::size_t>* support = nullptr) const;
     EPC_API CharacteristicLevel characteristic_level(CharacteristicCurve, double temperature, double molar_density,
         const std::vector<double>& composition, double temperature_scale, double density_scale) const;
     EPC_API VirialCoefficients virial_coefficients(double temperature, const std::vector<double>& composition,

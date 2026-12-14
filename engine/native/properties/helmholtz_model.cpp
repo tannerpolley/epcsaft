@@ -1607,7 +1607,8 @@ HelmholtzDerivatives HelmholtzModel::evaluate(
     double temperature,
     double volume,
     const std::vector<double>& amounts,
-    DerivativeOrder order, bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only
+    DerivativeOrder order, bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only,
+    const std::vector<std::size_t>* support
 ) const {
     require(order != DerivativeOrder::PressureSlope, "tape pressure slope is unavailable");
     const detail::HelmholtzWorkspaceLease lease(*this);
@@ -1616,7 +1617,8 @@ HelmholtzDerivatives HelmholtzModel::evaluate(
     using D = DerivativeOrder;
     if (order == D::Gradient || order == D::FixedParameterGradient || order == D::Hessian || order == D::FixedParameterHessian
         || order == D::StateHessian || order == D::FixedParameterStateHessian) {
-        detail::require_charge_derivatives(parameters_, amounts, order == D::Gradient || order == D::FixedParameterGradient ? 1 : 2);
+        detail::require_charge_derivatives(parameters_, amounts,
+            order == D::Gradient || order == D::FixedParameterGradient ? 1 : 2, support);
         // Both dense Hessian forms expose all mixed amount/parameter columns.
         if ((order == D::Hessian || order == D::StateHessian) && !parameters_.dipole_count.empty()
             && std::find(amounts.begin(), amounts.end(), 0.) != amounts.end()) {

@@ -402,6 +402,8 @@ Superancillary build_superancillary(const HelmholtzModel& model, double T_min,
     core::Scope scope("build_superancillary");
     const auto begin = Clock::now();
     const auto& params = model.parameters();
+    if (params.charge_graph)
+        throw std::invalid_argument("superancillary does not support an explicit charge graph");
     if (params.component_count() != 1 || params.charge_number[0] != 0 || params.ideal_gas)
         throw std::invalid_argument("superancillary requires one neutral nonideal component");
     const double error = tolerance.value_or(policy::SUPERANCILLARY_RELATIVE_ERROR.value);

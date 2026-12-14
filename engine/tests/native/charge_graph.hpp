@@ -210,6 +210,9 @@ void face() {
     };
     refused([&] { m.isothermal(300., v, x); });
     refused([&] { m.evaluate(300, v, x, Order::FixedParameterHessian); });
+    const std::vector<std::size_t> ionic{0, 1};
+    refused([&] { m.isothermal(300., v, x, nullptr, nullptr, nullptr, nullptr, &ionic); });
+    refused([&] { m.evaluate(300, v, x, Order::FixedParameterHessian, false, false, false, &ionic); });
     refused([&] { detail::HelmholtzTape::record(m, {300, v, 1, 0, 0}, {1, 1}, {}); });
     CHECK(m.reference_taylor(300, v, x, {0, 1, 0}, {}, 0, true).status == Status::IonicInsertion);
     const auto salt = m.density_actions(300, 1 / v, x, {O::Pressure}, {{0, 0, {-2, 1, 1}, {}}});

@@ -2293,12 +2293,12 @@ template <typename Base>
 HelmholtzDerivativeValues<Base>
 HelmholtzModel::isothermal(Base t, Base v, const std::vector<Base> &n, const std::vector<double> *sites,
                            const AssociationJacobian *prepared, Eigen::MatrixXd *sensitivity,
-                           const AssociationAction *association) const {
+                           const AssociationAction *association, const std::vector<std::size_t> *support) const {
     [[maybe_unused]] const std::conditional_t<std::is_same_v<Base, WiderScalar>,
                                                core::ScopedX87Precision, std::monostate> precision;
     const auto amounts = central(n);
     validate_point(double(t), double(v), amounts);
-    detail::require_charge_derivatives(parameters_, amounts, 2);
+    detail::require_charge_derivatives(parameters_, amounts, 2, support);
     using S = Taylor<2, Base>;
     const auto p = detail::make_tape_parameters<Base>(parameters_, {}, {});
     const auto geometry = detail::admitted_segment_geometry(t, p);
@@ -2353,10 +2353,10 @@ HelmholtzModel::isothermal(Base t, Base v, const std::vector<Base> &n, const std
 template HelmholtzDerivativeValues<double> HelmholtzModel::isothermal(double, double, const std::vector<double> &,
                                                                       const std::vector<double> *,
                                                                       const AssociationJacobian *, Eigen::MatrixXd *,
-                                                                      const AssociationAction *) const;
+                                                                      const AssociationAction *, const std::vector<std::size_t> *) const;
 template HelmholtzDerivativeValues<WiderScalar>
 HelmholtzModel::isothermal(WiderScalar, WiderScalar, const std::vector<WiderScalar> &, const std::vector<double> *,
-                           const AssociationJacobian *, Eigen::MatrixXd *, const AssociationAction *) const;
+                           const AssociationJacobian *, Eigen::MatrixXd *, const AssociationAction *, const std::vector<std::size_t> *) const;
 
 template <typename Base> PureIsothermalValues<Base> HelmholtzModel::pure_isothermal(Base t, Base v, Base n) const {
     validate_point(double(t), double(v), {double(n)});
