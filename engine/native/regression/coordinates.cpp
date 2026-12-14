@@ -219,7 +219,7 @@ DenseAffineBlock chebyshev_reciprocal_map(const Parameters& parameters, std::vec
             "temperature law coefficient roles must be a0, a1, a2, a3, reciprocal slope");
     }
     const double law_reference = parameters.temperature_law_reference_k[static_cast<std::size_t>(law)];
-    require(std::abs(law_reference - reference) <= 1e-12 * std::max(1.0, std::abs(reference)),
+    require(std::abs(law_reference - reference) <= policy::COMPOSITION_SUM_TOLERANCE.value * std::max(1.0, std::abs(reference)),
         "temperature law reference temperature mismatch");
     DenseAffineBlock block{std::move(targets), std::vector<double>(5), std::vector<double>(5 * terms.size())};
     const long double t = center, delta = half_width, d = reference - t;
