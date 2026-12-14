@@ -488,6 +488,10 @@ def rule_surface_defaults() -> list[str]:
             for name, default in defaults:
                 if isinstance(default, ast.Constant) and default.value is None:
                     continue
+                # The record version only selects the legacy ASL declaration contract.
+                if (path == surface / "equilibrium/problem.py" and id(node) in top_level and node.name == "asl_record"
+                        and name == "candidate_solids" and isinstance(default, ast.Constant) and default.value is False):
+                    continue
                 if flash and name in ("reactions", "solids") and isinstance(default, ast.Tuple) and not default.elts:
                     continue
                 if flash and name == "mode" and isinstance(default, ast.Constant) and default.value == "full":

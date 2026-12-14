@@ -880,3 +880,102 @@ def test_pynumero_equilibrium_derivative_orders() -> None:
     default.set_primals(x1)
     default.set_duals(np.array([1.0]))
     equal(deferred.evaluate_hessian_lag().data, default.evaluate_hessian_lag().data)
+
+
+def test_candidate_record_grammar_and_inactive_anchor() -> None:
+    model, legacy = halite()
+
+    def emit(target: eq.Problem, *, warm: bool = False) -> str:
+        return eq.asl_record(model, target, OPTIONS, [0.] * 3, H_MATRIX, list(H_Q0[2:4]), 0, 0.,
+                             candidate_solids=True, warm_start=warm)
+
+    text = emit(halite_problem(H_Q0))
+    assert text.startswith("27:epcsaft.asl.equilibrium.v10,")
+    assert text.split(",", 1)[1] == legacy.split(",", 1)[1]
+    with pytest.raises(ValueError, match="candidate solids"):
+        emit(halite_problem(H_Q0), warm=True)
+    with pytest.raises(ValueError, match="solid amount free"):
+        emit(halite_problem(H_Q0, eq.Pinned(0.)))
+    p = halite_problem(H_Q0)
+    with pytest.raises(ValueError, match="distinct nonempty"):
+        emit(dataclasses.replace(p, solids=[p.solids[0]] * 2))
+    with pytest.raises(ValueError, match="candidate solids"):
+        record(water_isobutanol(), candidate_solids=True)
+    empty = record(water_isobutanol()).replace("26:epcsaft.asl.equilibrium.v9,", "27:epcsaft.asl.equilibrium.v10,", 1)
+    with pytest.raises(RuntimeError, match="candidate solids"):
+        fgh(empty, [*TP0, *G0, *THETA0], 0, 0)
+    with pytest.raises(ValueError, match="1 to 64"):
+        emit(dataclasses.replace(p, solids=[dataclasses.replace(p.solids[0], name=f"s{i}") for i in range(65)]))
+    low = (*H_Q0[:3], 6., *H_Q0[4:])
+    inactive = eq.asl_record(model, halite_problem(low), OPTIONS, [0.] * 3, H_MATRIX, list(low[2:4]), 0, 0.,
+                             candidate_solids=True)
+    assert all(x == 0. for x in callback_row(inactive, low, 3, 3, 1))
+    assert fgh(inactive, H_Q0, 3, 1, 3, 1)[0] > 0.
+    with pytest.raises(RuntimeError, match="outside_interval"):
+        fgh(inactive, (308.16, *low[1:]), 3, 0, 3, 1)
+    assert fgh(inactive, low, 3, 0, 3, 1)[0] == 0.
+
+
+def test_candidate_vapor_liquid() -> None:
+    # A manufactured highly soluble salt leaves the reference VL split intact.
+    model, target = reference_mea()
+    p = target(R_Q0)
+    salt = eq.Solid("test-salt", formula={MEA[3]: 1., MEA[5]: 1.}, molar_volume_m3_per_mol=3e-5,
+                    reference=eq.ReactionReference(eq.ReferenceSourceBasis.CommonMolalityInfiniteDilution, 101325.),
+                    correlation=eq.ReactionLogPolynomial(30., 0., 0., 0., 353.15, 340., 360., "molality-infinite-dilution"))
+    p.solids = [salt]
+    text = eq.asl_record(model, p, OPTIONS, [0.] * C, np.eye(C, 3).tolist(), list(R_Q0[2:]), 1,
+                         R_MEA_IDENTITY_GAP, candidate_solids=True)
+    assert all(x == 0. for x in callback_row(text, R_Q0, 2*C, C, 2))
+    expected = eq.solve_equilibrium(model, target(R_Q0))
+    assert expected.success
+    for phase in range(2):
+        actual = fgh(text, R_Q0, phase*C + 1, 0, C, 2)[0]
+        assert abs(actual - expected.amounts[phase]*expected.mole_fractions[phase*C + 1]) <= 1e-10
+
+
+def test_candidate_salt_traversal() -> None:
+    from tests.equilibrium.test_halite_sylvite import (
+        INVARIANT_FEED, TERNARY, liquid_molalities, mixture, problem,
+    )
+    from tests.native_inputs import HALITE_P, HALITE_T, WATER_MOLAR_MASS
+
+    model = mixture(TERNARY)
+    water = 1./WATER_MOLAR_MASS
+    matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 1., 1.]]
+
+    def target(a: float, b: float) -> eq.Problem:
+        p = problem(HALITE_T, a, b)
+        p.phases = [eq.Phase("L", kind="liquid", support=TERNARY)]
+        p.feed = eq.Amounts(dict(zip(TERNARY, (water, a, b, a+b), strict=True)))
+        return p
+
+    reference = eq.solve_equilibrium(model, target(*INVARIANT_FEED))
+    assert reference.success, reference.message
+    _, na, k, _ = liquid_molalities(reference)
+    text = eq.asl_record(model, target(*INVARIANT_FEED), OPTIONS, [0.] * 4, matrix, [water, *INVARIANT_FEED], 0, 0.,
+                         candidate_solids=True)
+    regular = [(na+x, k+y) for x, y in ((-.5, -.5), (-.2, -.2), (-.2, 1.), (-.1, 1.), (.1, 1.), (.2, 1.),
+                                         (1., .2), (1., .1), (1., -.1), (1., -.2), (.5, .5), (1., 1.))]
+    expected = [native(model, [water, a, b], target(a, b), matrix=matrix) for a, b in regular]
+    for order in (range(12), reversed(range(12)), (1, 9, 3, 8, 7, 4, 6, 11, 0, 10, 5, 2)):
+        for index in order:
+            q = (HALITE_T, HALITE_P, water, *regular[index])
+            for row in (1, 2, 4, 5):
+                got = callback_row(text, q, row, 4, 1)
+                want = expected[index][row]
+                if row >= 4 and want[0] == 0:
+                    assert all(x == 0. for x in got)
+                # One mol and one unit of each caller coordinate set the absolute scales.
+                for x, y in zip(got, want, strict=True):
+                    scale = max(1., abs(y))
+                    assert np.isfinite(x) and np.isfinite(y) and abs(x-y) <= max(1e-12*scale, 1e-10*scale)
+            if index == 6:
+                with pytest.raises(RuntimeError, match="outside_interval"):
+                    fgh(text, (308.16, *q[1:]), 4, 0, 4, 1)
+    for a, b, missing in ((na, k+1., 0), (na+1., k, 1), (na, k, 0)):
+        args = [HALITE_T, HALITE_P, water, a, b, text, str(missing)]
+        assert raw(SOLID + "_value", args, 0)[0] == 0.
+        for suffix, degree in (("", 0), ("_first_order", 0), ("_first_order", 1), ("", 2)):
+            with pytest.raises(RuntimeError, match="phase_boundary_not_differentiable"):
+                raw(SOLID + suffix, args, degree)

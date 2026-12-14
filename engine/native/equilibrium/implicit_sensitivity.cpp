@@ -682,7 +682,8 @@ Status Context::admission(const std::vector<Direction>& directions, std::size_t 
             if (topology == TopologyEvent::PhaseDisappeared) center.gate = Status::PhaseBoundaryNotDifferentiable;
             if (topology == TopologyEvent::PhasesCoalesced) center.gate = Status::NonuniqueCoalescedPhases;
             for (std::size_t s = 0; s < c.solids.size(); ++s)
-                if (c.solids[s].column && !c.solids[s].present &&
+                if (s < result.solid_weak.size() ? result.solid_weak[s] :
+                    c.solids[s].column && !c.solids[s].present &&
                     std::abs(c.solid_affinity(center.at, s)) <= p.solver_options.value(policy::row))
                     center.gate = Status::PhaseBoundaryNotDifferentiable;
         }
@@ -751,6 +752,16 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
         if (!physical.allFinite()) throw Unavailable(Status::NonfiniteJacobian);
         ++info.linear_solves;
         state[k] = coefficients(physical);
+        // The inactive row is exactly n_s = 0. Check the unmodified
+        // coefficient against its row budget before imposing that identity.
+        for (std::size_t r = 0; !c.solids.empty() && r < c.rows.size(); ++r) {
+            const auto& row = c.rows[r];
+            if (row.kind != RowKind::SolidAffinity || c.solids[row.index].present) continue;
+            auto& amount = state[k][*c.solids[row.index].column];
+            if (factor.error(Vector::Constant(1, factor.row[r] * amount), x, rhs)
+                > policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value) throw Unavailable(Status::LinearSolveResidual);
+            amount = 0;
+        }
         coefficients_[k] = {state[k], 0, norm(rhs), norm(x)};
     }
     auto path = rows();
@@ -767,6 +778,14 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
     }
     for (std::size_t k = 1; k <= order; ++k) {
         auto& a = coefficients_[k];
+        // A tie is directional, never a property of the cached factor.
+        // The classified representative closes its own affinity row. The
+        // omitted row must close to the same order, including direct shifts.
+        for (std::size_t s = 0; s < result.tied_with.size(); ++s)
+            if (!result.tied_with[s].empty() &&
+                !(core::backward_error(std::abs(path.solid_affinity[s][k]), matrix_norm(factor.scaled),
+                    a.solution_norm, a.rhs_norm) <= policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value))
+                throw Unavailable(Status::PhaseBoundaryNotDifferentiable, "solid tie breaks: " + c.problem.solids[s].name);
         a.residual = core::backward_error(norm(factor.row.cwiseProduct(vector(path.rows[k]))),
             matrix_norm(factor.scaled), a.solution_norm, a.rhs_norm);
         info.maximum_linear_residual = std::max(info.maximum_linear_residual.value_or(0.0), a.residual);

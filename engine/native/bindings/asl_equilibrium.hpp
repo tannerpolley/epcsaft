@@ -66,6 +66,7 @@ std::optional<EquilibriumFailure> central_failure(const EquilibriumContext& cont
         || result.solid_amounts.size() != context.anchor.solids.size()
         || (result.phase_count == 2 && !(result.mole_fractions[identity] - result.mole_fractions[count + identity] > context.map.minimum_gap)))
         return failure(ActionStatus::PhaseBoundaryNotDifferentiable);
+    if (context.map.candidate_solids) return std::nullopt;  // classified by S6, including strict absence
     for (std::size_t s = 0; s < result.solid_amounts.size(); ++s)  // native classification sets an absent amount to 0
         if (!(result.solid_amounts[s] > 0.0))
             return EquilibriumFailure(ActionStatus::PhaseBoundaryNotDifferentiable, observable,
@@ -176,7 +177,7 @@ EquilibriumContext::State solve_state(EquilibriumContext& context, const std::ve
     auto& central = state.central;
     auto& direct_compiled = state.compiled;
     const bool shifted = state.model != context.model;
-    if (!moved && !shifted) central = context.anchor_result;
+    if (!moved && !shifted && !context.map.candidate_solids) central = context.anchor_result;
     else if (!context.map.warm_start || !solve_from_previous(context, state, target, observable)) {
         std::optional<EquilibriumFailure> refused;
         std::string direct;  // the direct solve's refusal; empty when it succeeds
@@ -313,6 +314,11 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
         if (i < controls && (i < 2 ? q[i] <= 0.0 : q[i] < 0.0)) throw EquilibriumFailure(ActionStatus::OutsideInterval, observable);
     }
     auto& state = select_state(context, q, observable);
+    if (context.map.candidate_solids && order != EquilibriumOrder::Value)
+        for (std::size_t s = 0; s < state.central.solid_weak.size(); ++s)
+            if (state.central.solid_weak[s])
+                throw EquilibriumFailure(ActionStatus::PhaseBoundaryNotDifferentiable, observable,
+                                         "weakly active solid " + context.anchor.solids[s].name);
     const std::size_t family = kind >= 5 ? kind - 3 : kind == 1;
     auto& rows = state.rows[family];
     const auto row = kind == 2 ? phases * count + p : kind == 0 ? p * count + c : p;

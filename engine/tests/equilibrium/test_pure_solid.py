@@ -351,3 +351,59 @@ def test_undersaturated_solubility_refused() -> None:
     result = solubility_fit(6.35, 1)
     assert not result.usable
     assert {(f.status, "halite" in f.message) for f in result.failures} == {(reg.ObservationStatus.TopologyEvent, True)}
+
+
+@pytest.mark.parametrize("crossing", ["identical", "entropy", "volume"])
+def test_persistent_halite_tie(crossing: str) -> None:
+    request = problem(7.5)
+    first = request.solids[0]
+    # Change d ln K/dT while fixing its value at T, or change V at P = P0.
+    shifted = ReactionLogPolynomial(LAW.a - 1., LAW.b + T, LAW.c, LAW.d, T, 288.15, 308.15,
+                                    "molality-infinite-dilution")
+    copy = dataclasses.replace(first, name="copy", correlation=shifted if crossing == "entropy" else LAW,
+                               molar_volume_m3_per_mol=V_SOLID * (2 if crossing == "volume" else 1))
+    request = dataclasses.replace(request, solids=[first, copy])
+    center = solve_equilibrium(model(), request)
+    assert center.success, center.message
+    assert center.tied_with == [[], ["halite"]] and center.solid_weak == [False, False]
+    assert center.solid_amounts[1] == center.solid_affinity_decades[1] == 0.0
+    assert len(center.solid_classification_errors) == 2 and all(math.isfinite(x) and x > 0. for x in center.solid_classification_errors)
+    assert abs(center.solid_amounts[0] - solve(7.5).solid_amounts[0]) <= 1e-10 * 7.5
+    reads = [SolvedStateObservable(Kind.SolidAmount, i) for i in range(2)]
+    feed = SolvedStateActionDirection(0., 0., [0., 1., 1.], [])
+    change = SolvedStateActionDirection(0., 0., [0.] * 3, [])
+    change.solid_log_k = [0., 1e-12]  # Classification is invariant to direction scaling.
+    warm = SolvedStateActionDirection(1., 0., [0.] * 3, [])
+    compress = SolvedStateActionDirection(0., 1., [0.] * 3, [])
+    batches = solved_state_first_actions(compile_problem(model(), request), center, reads, [change, feed, warm, compress])
+    for batch, breaks in zip(batches, (True, False, crossing == "entropy", crossing == "volume"), strict=True):
+        for item in batch.results:
+            assert item.status == (Status.PhaseBoundaryNotDifferentiable if breaks else Status.Available)
+            if breaks:
+                assert item.action is None
+    slope = batches[1].results[0].action
+    assert slope is not None and abs(slope - 1.) <= 1e-10
+    assert batches[1].results[1].action == 0.
+
+
+def test_duplicate_incident_solid_family() -> None:
+    request = problem(liquid_molality(solve(6.5)), Pinned(0.))
+    first = request.solids[0]
+    request = dataclasses.replace(request, solids=[first, dataclasses.replace(first, name="copy")])
+    center = solve_equilibrium(model(), request)
+    assert center.success, center.message
+    salt = eq.BoundaryPath(SolvedStateActionDirection(0., 0., [0., 1., 1.], []))
+    locator = eq.BoundaryControls(0., 0., [0., 1., 1.])
+    event = eq.solid_boundary_actions(model(), center, ["halite", "copy"], salt,
+                                      [("SolidAmount", i) for i in range(2)], locators=[locator])
+    assert event.status == eq.BoundaryStatus.SimultaneousEvents, event.cause
+    assert event.before.complete and not event.before.nonunique
+    assert event.after.complete and event.after.nonunique and event.after.degenerate
+    family, = event.after.families
+    assert len(family.vertices) == 2 and len(family.null_space) == 1
+    assert family.invariants == [[1., 1.]]
+    assert abs(event.feed_scale * family.totals[0] - 1.) <= 1e-10
+    for branch in event.after.branches:
+        assert branch.actions is not None
+        slopes = [item.action for item in branch.actions.results if item.action is not None]
+        assert len(slopes) == 2 and abs(sum(slopes) - 1.) <= 1e-10 and slopes[1-branch.entering[0]] == 0.

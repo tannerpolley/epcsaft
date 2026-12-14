@@ -272,3 +272,117 @@ def test_sylvite_temperature_action(evidence: Any, amount: Free | Pinned, kind: 
     direction = SolvedStateActionDirection(1.0, 0.0, [0.0] * len(BINARY), [])
     exact, = actions(model, request, center, [observable], direction)
     same(evidence, f"{label}/action", exact, central, rtol=ACTION_RTOL, step_k=h)
+
+
+def test_dependent_double_salt(invariant: tuple[Problem, EquilibriumResult]) -> None:
+    request, reference = invariant
+    halite, sylvite = request.solids
+    # At the source pressure the manufactured double salt is the sum
+    # of the two crystal Gibbs energies. Its balance column is their sum.
+    def ln_k(law: ReactionLogPolynomial) -> float:
+        t = HALITE_T
+        return float(law.a + law.b/t + law.c*math.log(t/law.reference_temperature) + law.d*t + law.e/t**2 + law.f*t**2)
+
+    law = ReactionLogPolynomial(ln_k(HALITE_LAW) + ln_k(SYLVITE_LAW), 0., 0., 0., HALITE_T,
+                                288.15, 308.15, "molality-infinite-dilution")
+    double = replace(halite, name="double", formula={SODIUM: 1., POTASSIUM: 1., CHLORIDE: 2.}, correlation=law,
+                     molar_volume_m3_per_mol=halite.molar_volume_m3_per_mol + sylvite.molar_volume_m3_per_mol)
+    result = solve_equilibrium(mixture(TERNARY), replace(request, solids=[halite, sylvite, double]))
+    assert result.success, result.message
+    assert result.solid_amounts[2] == 0 and result.tied_with[2] == ["halite", "sylvite"]
+    for actual, expected in zip(result.solid_amounts[:2], reference.solid_amounts, strict=True):
+        assert math.isfinite(actual) and math.isfinite(expected) and abs(actual - expected) <= 1e-10 * max(1., abs(expected))
+
+
+def corner_event(request: Problem, rate: tuple[float, float], weak: list[int]) -> Any:
+    from epcsaft import equilibrium as eq
+
+    pinned = replace(request, solids=[replace(s, amount=Pinned(0.)) if i in weak else s
+                                      for i, s in enumerate(request.solids)])
+    model = mixture(TERNARY)
+    center = solve_equilibrium(model, pinned)
+    assert center.success, center.message
+    path = eq.BoundaryPath(SolvedStateActionDirection(0., 0., [0., *rate, sum(rate)], []))
+    locators = [eq.BoundaryControls(0., 0., [0., float(i == 0), float(i == 1), 1.]) for i in weak]
+    event = eq.solid_boundary_actions(model, center, [pinned.solids[i].name for i in weak], path,
+                                      [("SolidAmount", i) for i in range(2)], locators=locators)
+    assert event.status == eq.BoundaryStatus.Transverse, event.cause
+    assert event.center_radii is not None
+    assert event.weak_solid_names == [pinned.solids[i].name for i in weak]
+    assert event.before.complete and event.after.complete
+    assert len(event.before.branches) == len(event.after.branches) == 1
+    return event
+
+
+@pytest.mark.parametrize("rate,entering", [((1., 1.), [0, 1]), ((1., -1.), [0]), ((-1., 1.), [1]), ((-1., -1.), [])])
+def test_incident_corner_sectors(invariant: tuple[Problem, EquilibriumResult], rate: tuple[float, float], entering: list[int]) -> None:
+    _, na, k, _ = liquid_molalities(invariant[1])
+    event = corner_event(problem(HALITE_T, na, k), rate, [0, 1])
+    assert event.after.branches[0].entering == entering
+    for side, sign in ((event.before, -1), (event.after, 1)):
+        branch, = side.branches
+        assert branch.actions is not None and not side.nonunique and not side.degenerate
+        slopes = [item.action for item in branch.actions.results]
+        for i in range(2):
+            assert abs(slopes[i] - event.feed_scale * branch.amount_slopes[i]) <= 1e-10
+            dual = event.forcing_h[i] + sum(x*y for x, y in zip(event.reduced_matrix_m[i], branch.amount_slopes, strict=True))
+            assert abs(dual - branch.dual_slopes[i]) <= 1e-10
+            assert sign * (branch.amount_slopes[i] if i in branch.entering else dual) > branch.slope_errors[i]
+        # Each one-sided chord is a new, fully free cold solve. Linear
+        # extrapolation cancels the first-order curvature of the chord.
+        chords = []
+        for step in (1e-3, 5e-4, 2.5e-4):
+            h = sign * step
+            fresh = solve_equilibrium(mixture(TERNARY), problem(HALITE_T, na + h*rate[0], k + h*rate[1]))
+            assert fresh.success, fresh.message
+            assert [i for i, x in enumerate(fresh.solid_amounts) if x > 0] == branch.entering
+            chords.append([x/h for x in fresh.solid_amounts])
+        for i in range(2):
+            fine = 2*chords[2][i] - chords[1][i]
+            coarse = 2*chords[1][i] - chords[0][i]
+            assert abs(fine - slopes[i]) <= abs(fine - coarse) + ROW_LIMIT / 2.5e-4
+
+
+@pytest.mark.parametrize("weak", [0, 1])
+def test_incident_edge_slopes(invariant: tuple[Problem, EquilibriumResult], weak: int) -> None:
+    _, na, k, _ = liquid_molalities(invariant[1])
+    feed = [na, k]
+    feed[1-weak] += 1.
+    rate = (float(weak == 0), float(weak == 1))
+    event = corner_event(problem(HALITE_T, feed[0], feed[1]), rate, [weak])
+    for side, sign in ((event.before, -1), (event.after, 1)):
+        branch, = side.branches
+        assert branch.actions is not None
+        assert abs(branch.actions.results[weak].action - float(sign > 0)) <= 1e-10
+        for step in (1e-3, 5e-4, 2.5e-4):
+            moved = feed.copy()
+            moved[weak] += sign * step
+            fresh = solve_equilibrium(mixture(TERNARY), problem(HALITE_T, moved[0], moved[1]))
+            assert fresh.success, fresh.message
+            assert abs(fresh.solid_amounts[weak] - sign * step * branch.actions.results[weak].action) <= ROW_LIMIT
+
+
+@pytest.mark.parametrize("feed", [(1., 0.), (0., 1.)])
+def test_invariant_composition_and_lever_rule(invariant: tuple[Problem, EquilibriumResult], feed: tuple[float, float]) -> None:
+    request, center = invariant
+    liquid = [SolvedStateObservable(Kind.PhaseMoleFraction, 0, i) for i in range(len(TERNARY))]
+    solids = [SolvedStateObservable(Kind.SolidAmount, i) for i in range(2)]
+    path = SolvedStateActionDirection(0., 0., [0., *feed, 1.], [])
+    slopes = actions(mixture(TERNARY), request, center, liquid + solids, path)
+    for actual, expected in zip(slopes, [0.] * len(TERNARY) + list(feed), strict=True):
+        assert math.isfinite(actual) and abs(actual - expected) <= 1e-10
+
+
+def test_dependent_corner_locators(invariant: tuple[Problem, EquilibriumResult]) -> None:
+    from epcsaft import equilibrium as eq
+
+    _, na, k, _ = liquid_molalities(invariant[1])
+    request = problem(HALITE_T, na, k)
+    request = replace(request, solids=[replace(s, amount=Pinned(0.)) for s in request.solids])
+    model = mixture(TERNARY)
+    center = solve_equilibrium(model, request)
+    assert center.success
+    path = eq.BoundaryPath(SolvedStateActionDirection(0., 0., [0., 1., 0., 1.], []))
+    locator = eq.BoundaryControls(0., 0., [0., 1., 0., 1.])
+    event = eq.solid_boundary_actions(model, center, ["halite", "sylvite"], path, locators=[locator, locator])
+    assert event.status == eq.BoundaryStatus.SingularJacobian and event.cause == "singular_locator"

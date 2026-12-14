@@ -1020,6 +1020,12 @@ struct EquilibriumResult final {
     std::optional<BubbleBranchEnd> branch_end;
     std::optional<CriticalRecord> critical;
     std::optional<SpinodalRecord> spinodal;
+    // S6 support survives refusal. Ties name the positive representatives in declaration order.
+    std::vector<bool> solid_present, solid_weak;
+    std::vector<double> solid_diagnostic_coordinates;
+    // Present amount error (mol), absent affinity error (natural log). Empty when no projection was needed.
+    std::vector<double> solid_classification_errors;
+    std::vector<std::vector<std::string>> tied_with;
     std::vector<double> solid_amounts, solid_affinity_decades;  // per declared solid: mol, and SI_s in decades
     // A numerical failure after the driver began, with its work record; solve_compiled rethrows it, refuse clears it.
     std::exception_ptr failure;

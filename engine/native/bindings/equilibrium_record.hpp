@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <type_traits>
 
 namespace epcsaft::equilibrium {
@@ -20,7 +21,7 @@ struct AslFeedMap {
     std::vector<std::vector<double>> matrix;
     std::size_t identity_component = 0;
     double minimum_gap = 0.0;
-    bool warm_start = false;
+    bool warm_start = false, candidate_solids = false;
     std::vector<double> amounts(const std::vector<double>& q, bool direction = false) const {
         auto result = direction ? std::vector<double>(offset.size(), 0.0) : offset;
         for (std::size_t i = 0; i < result.size(); ++i)
@@ -41,6 +42,14 @@ struct AslFeedMap {
         require(pair ? identity_component < n && std::isfinite(minimum_gap) && minimum_gap > 0.0
                      : problem.phases.size() == 1 && !problem.solids.empty() && !identity_component && minimum_gap == 0.0,
                 "two phases with an identity component and a positive gap, or one phase beside solids with neither");
+        if (candidate_solids) {
+            require(!problem.solids.empty() && problem.solids.size() <= asl_record_vector_limit, "1 to 64 candidate solids");
+            require(!warm_start, "candidate solids require a cold solve");
+            require(!pair || problem.phases[0].kind != problem.phases[1].kind, "candidate pair requires liquid and vapor");
+            std::set<std::string> names;
+            for (const auto& s : problem.solids)
+                require(!s.name.empty() && names.insert(s.name).second, "distinct nonempty candidate names");
+        }
         if (warm_start)
             require(pair && problem.phases[0].kind == PhaseKind::Liquid && problem.phases[1].kind == PhaseKind::Liquid
                     && !problem.reactions.empty() && problem.solids.empty(), "warm start requires reactive liquid-liquid equilibrium without solids");
@@ -346,7 +355,8 @@ struct AslModelRecord {
 };
 
 template <class A> void visit(A& a, AslModelRecord& model, EquilibriumProblem& p, ContinuationOptions& options, AslFeedMap& map) {
-    a.tag("epcsaft.asl.equilibrium.v9");
+    map.candidate_solids = a.present("epcsaft.asl.equilibrium.v10", map.candidate_solids);
+    if (!map.candidate_solids) a.tag("epcsaft.asl.equilibrium.v9");
     document(a, model.document);
     field(a, "temperature", p.temperature.value);
     field(a, "pressure", p.pressure.value);

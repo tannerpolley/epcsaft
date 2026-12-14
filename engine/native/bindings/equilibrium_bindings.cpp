@@ -402,6 +402,7 @@ void register_equilibrium(nb::module_& module) {
             generic_nullity, requested_tolerance_met, topology_event, topology_phase, topology_pair, critical, spinodal,
             // Per declared solid: amount in mol and saturation index SI_s in decades.
             solid_amounts, solid_affinity_decades)
+        EPCSAFT_READONLY(EquilibriumResult, solid_present, solid_weak, tied_with, solid_diagnostic_coordinates, solid_classification_errors)
         EPCSAFT_REPR(EquilibriumResult, "success", "temperature", "pressure", "amounts", "mole_fractions")
         .def("phase_mole_fractions", [](const EquilibriumResult& r, std::ptrdiff_t phase) {  // Python sequence indexing
             const auto count = static_cast<std::ptrdiff_t>(r.phase_count);
@@ -633,6 +634,23 @@ void register_equilibrium(nb::module_& module) {
             if (actions.event.boundary.belongs_to(*system.model)) phase_domains(rows, *system.model, actions.event.boundary);
         });
     }, "compiled"_a, "event"_a, "observables"_a, "location"_a = nb::none());
+    EPCSAFT_RESULT(module, SolidBoundaryBranch, entering, entering_names, amount_slopes, dual_slopes, slope_errors,
+        rank, backward_error, degenerate, path_rate, actions, cause);
+    EPCSAFT_RESULT(module, SolidSolutionFamily, vertices, null_space, invariants, totals);
+    EPCSAFT_RESULT(module, SolidBoundarySide, branches, families, complete, degenerate, nonunique, cause);
+    EPCSAFT_DOMAIN_CLASS(module, SolidBoundaryActions)
+        EPCSAFT_READONLY(SolidBoundaryActions, boundary, weak_solid_names, forcing_h, reduced_matrix_m, feed_scale,
+            slope_basis, center_radii, before, after, status, cause);
+    module.def("solid_lcp", &solid_lcp, "forcing_h"_a, "reduced_matrix_m"_a);
+    module.def("solid_boundary_actions", [](const CompiledSystem& system, const EquilibriumResult& boundary,
+            const std::vector<std::string>& weak, const BoundaryPath& path, const std::vector<SolvedStateObservable>& reads,
+            const std::vector<BoundaryControls>& locators, const std::optional<BoundaryControls>& radii) {
+        auto result = native_solve([&] { return solid_boundary_actions(system, boundary, weak, path, reads, locators, radii); });
+        return bindings::domain_result(std::move(result), system.model, [&](auto& rows, const SolidBoundaryActions& actions) {
+            if (actions.boundary.belongs_to(*system.model)) phase_domains(rows, *system.model, actions.boundary);
+        });
+    }, "compiled"_a, "boundary"_a, "weak_solid_names"_a, "path"_a, "observables"_a,
+       "locators"_a, "locator_radii"_a = nb::none());
     module.def("solved_state_difference", &solved_state_difference, "compiled"_a, "central"_a,
         "observables"_a, "direction"_a, "step"_a, "tau"_a, "kappa"_a);
     module.def("solved_state_actions", [](const CompiledSystem& system, const EquilibriumResult& central,
@@ -656,14 +674,14 @@ void register_equilibrium(nb::module_& module) {
         "fraction"_a, "floor"_a);
     module.def("equilibrium_asl_record", [](const ParameterDocument& document, const HelmholtzModel& model, const EquilibriumProblem& problem,
             const ContinuationOptions& continuation, std::vector<double> offset, std::vector<std::vector<double>> matrix,
-            std::vector<double> anchor, std::size_t identity_component, double minimum_gap, bool warm_start) {
-        AslFeedMap map{std::move(offset), std::move(anchor), std::move(matrix), identity_component, minimum_gap, warm_start};
+            std::vector<double> anchor, std::size_t identity_component, double minimum_gap, bool warm_start, bool candidate_solids) {
+        AslFeedMap map{std::move(offset), std::move(anchor), std::move(matrix), identity_component, minimum_gap, warm_start, candidate_solids};
         map.validate(problem, model.parameters());
         compile_problem(model, problem);
         return asl_record(document, model.active_parameters(), model.thermochemistry(), problem, continuation, map, model.solver_options());
     }, "document"_a, "model"_a, "problem"_a, "continuation"_a, "feed_offset"_a,
        "feed_matrix"_a, "anchor_controls"_a, "identity_component"_a, "minimum_gap"_a,
-       nb::kw_only(), "warm_start"_a = false);
+       nb::kw_only(), "warm_start"_a = false, "candidate_solids"_a = false);
     module.def("linear_solver", [] { return linear_solver(); });  // the process-level record
     module.def("feed_inventory", &feed_inventory, "model"_a, "feed"_a);
     module.def("feed_composition", [](const HelmholtzModel& model, const FeedSpec& feed) {

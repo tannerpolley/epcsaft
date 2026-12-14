@@ -57,6 +57,11 @@ struct Assemblage {
 Assemblage frozen_assemblage(const std::vector<double>& balance,
     const std::vector<std::vector<double>>& columns, const std::vector<double>& entering_cost);
 
+InventoryStatus reduce_solid_face(CompiledSystem&, std::vector<double>& point,
+    const std::vector<std::size_t>& indices, EquilibriumResult&);
+Assemblage solid_donor_transfer(const CompiledSystem&, const PhasePoint&,
+    const std::vector<std::size_t>& entrants, const std::vector<double>& costs);
+
 struct DonorTransfer {
     InventoryStatus status;
     double capacity;

@@ -374,6 +374,98 @@ Assemblage frozen_assemblage(const std::vector<double>& balance,
     return {status, std::move(amounts)};
 }
 
+// Minimize on the solid face with all fluid inventories held fixed. Pass
+// *every* column as a variable-cost column: the incoming basis may be singular.
+// Subtract an inventory plane first so proportional Gibbs costs within the
+// classification tolerance have exactly the same reduced cost.
+InventoryStatus reduce_solid_face(CompiledSystem& c, std::vector<double>& point,
+    const std::vector<std::size_t>& indices, EquilibriumResult& result) {
+    if (indices.size() < 2) return InventoryStatus::Optimal;
+    Eigen::MatrixXd a(c.rank, indices.size());
+    std::vector<std::vector<double>> columns;
+    for (std::size_t j = 0; j < indices.size(); ++j) {
+        columns.push_back(c.solids[indices[j]].balance);
+        a.col(j) = Eigen::Map<const Eigen::VectorXd>(columns.back().data(), c.rank);
+    }
+    const auto lu = a.fullPivLu();
+    if (lu.rank() == a.cols()) return InventoryStatus::Optimal;
+    core::retain_rank(result.rank_records, lu, "solid_inventory");
+    const auto at = c.prepare(point);
+    Eigen::VectorXd g(indices.size()), amounts(indices.size());
+    for (std::size_t j = 0; j < indices.size(); ++j) {
+        g[j] = c.solid_gibbs(at, indices[j]);
+        amounts[j] = point[*c.solids[indices[j]].column];
+    }
+    const Eigen::VectorXd balance = a * amounts;
+    const Eigen::VectorXd reduced = g - a.transpose() * a.transpose().fullPivLu().solve(g);
+    std::vector<double> costs(reduced.data(), reduced.data() + reduced.size());
+    for (auto& v : costs) if (std::abs(v) <= c.problem.solver_options.value(policy::row)) v = 0;
+    const auto face = frozen_assemblage({balance.data(), balance.data() + balance.size()}, columns, costs);
+    if (face.status != InventoryStatus::Optimal) return face.status;
+    for (std::size_t j = 0; j < indices.size(); ++j) {
+        auto& s = c.solids[indices[j]];
+        point[*s.column] = face.amounts[j];
+        s.present = face.amounts[j] > 0;
+    }
+    return InventoryStatus::Optimal;
+}
+
+// One withdrawal variable per donor cell, shared by all entrants. A present
+// crystal may supply up to its current amount. Variables are feed-relative.
+Assemblage solid_donor_transfer(const CompiledSystem& c, const PhasePoint& at,
+    const std::vector<std::size_t>& entrants, const std::vector<double>& costs) {
+    const auto& z = c.model->parameters().charge_number;
+    std::vector<std::pair<std::size_t, std::size_t>> cells;
+    for (std::size_t p = 0; p < at.amount.size(); ++p) if (at.amount[p] > 0)
+        for (auto i : c.problem.phases[p].support) cells.emplace_back(p, i);
+    std::vector<std::size_t> donors;
+    for (std::size_t s = 0; s < c.solids.size(); ++s) if (c.solids[s].present) donors.push_back(s);
+    // Express each upper bound as withdrawal + remainder = inventory.
+    // The first variables are retained phase totals, retained solids, then
+    // new solids. Thus the shared assemblage pivot rule resolves ties in
+    // physical declaration order before selecting individual donor cells.
+    const auto phases = at.amount.size();
+    const auto entering = phases + donors.size();
+    const auto withdraw = entering + entrants.size();
+    const auto keep = withdraw + cells.size();
+    const auto leaving = keep + cells.size();
+    const auto total = c.rank + phases;
+    const auto capacity = total + phases;
+    std::vector<double> rhs(capacity + cells.size() + donors.size());
+    std::vector<std::vector<double>> columns(leaving + donors.size(), std::vector<double>(rhs.size()));
+    std::vector<double> objective(columns.size());
+    for (std::size_t p = 0; p < phases; ++p) {
+        columns[p][total+p] = 1;
+        rhs[total+p] = at.amount[p] / c.feed_total;
+    }
+    for (std::size_t j = 0; j < cells.size(); ++j) {
+        const auto [p, i] = cells[j];
+        auto& t = columns[withdraw+j];
+        rhs[capacity+j] = at.amount[p] * at.composition[p][i] / c.feed_total;
+        t[capacity+j] = columns[keep+j][capacity+j] = 1;
+        t[total+p] = 1;
+        for (std::size_t k = 0; k < c.rank; ++k) t[k] = c.B[k][i];
+        if (!z.empty()) t[c.rank+p] = z[i];
+    }
+    for (std::size_t j = 0; j < donors.size(); ++j) {
+        const auto& s = c.solids[donors[j]];
+        const auto row = capacity + cells.size() + j;
+        rhs[row] = at.point[*s.column] / c.feed_total;
+        columns[phases+j][row] = columns[leaving+j][row] = 1;
+        for (std::size_t k = 0; k < c.rank; ++k) columns[leaving+j][k] = s.balance[k];
+    }
+    for (std::size_t j = 0; j < entrants.size(); ++j) {
+        for (std::size_t k = 0; k < c.rank; ++k) columns[entering+j][k] = -c.solids[entrants[j]].balance[k];
+        objective[entering+j] = costs[j];
+    }
+    const auto vertex = frozen_assemblage(rhs, columns, objective);
+    if (vertex.status != InventoryStatus::Optimal) return vertex;
+    std::vector<double> amounts(c.solids.size());
+    for (std::size_t j = 0; j < donors.size(); ++j) amounts[donors[j]] = vertex.amounts[phases+j] * c.feed_total;
+    for (std::size_t j = 0; j < entrants.size(); ++j) amounts[entrants[j]] = vertex.amounts[entering+j] * c.feed_total;
+    return {vertex.status, std::move(amounts)};
+}
+
 DonorTransfer donor_transfer(const CompiledSystem& c, const PhasePoint& at, const std::vector<double>& trial) {
     const auto& z = c.model->parameters().charge_number;
     const auto target = matvec(c.B, trial);

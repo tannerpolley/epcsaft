@@ -1015,8 +1015,8 @@ def compile_problem(model: _EquilibriumModel, problem: Problem | _core.Equilibri
 
 def asl_record(model: Mixture, problem: Problem, continuation: _core.ContinuationOptions, feed_offset: Sequence[float],
                feed_matrix: Sequence[Sequence[float]], anchor_controls: Sequence[float],
-               identity_component: int, minimum_gap: float, *, warm_start: bool | None = None) -> str:
-    """Serialize the admitted two-liquid equilibrium and affine feed map for ASL.
+               identity_component: int, minimum_gap: float, *, warm_start: bool | None = None, candidate_solids: bool = False) -> str:
+    """Serialize the admitted equilibrium and affine feed map for ASL.
 
     Parameters
     ----------
@@ -1040,6 +1040,11 @@ def asl_record(model: Mixture, problem: Problem, continuation: _core.Continuatio
         Reuse a nearby solved feed for reactive liquid–liquid equilibrium without solids. Defaults to false.
         A warm start can reach a different stationary split than cold, so qualify it per use.
 
+    candidate_solids : bool, optional
+        Emit v10 for free candidate solids beside one liquid or a liquid and vapor.
+        Strict absence has zero amount actions. Smooth calls refuse onset and exhaustion.
+        The default v9 record requires every declared solid to remain present.
+
     Returns
     -------
     str
@@ -1056,7 +1061,8 @@ def asl_record(model: Mixture, problem: Problem, continuation: _core.Continuatio
     """
     document = _record_document(model.parameters)
     return _core.equilibrium_asl_record(document, model._model, problem._native(model), continuation, feed_offset, feed_matrix,
-                                        anchor_controls, identity_component, minimum_gap, warm_start=bool(warm_start))
+                                        anchor_controls, identity_component, minimum_gap, warm_start=bool(warm_start),
+                                        candidate_solids=candidate_solids)
 
 
 class ReactionReference(_core.ReactionReference):

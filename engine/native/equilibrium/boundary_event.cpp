@@ -549,4 +549,386 @@ BoundaryActions boundary_actions(const CompiledSystem& pinned, BoundaryEvent eve
     return output;
 }
 
+namespace {
+using namespace action_detail;
+
+// Enumerate supported vertices of the reduced Gibbs complementarity problem.
+// A dependent column cannot extend an independent support. Its circuit can
+// still give an unbounded nonnegative ray, including the zero-matrix case.
+SolidBoundarySide incident_sides(const Vector& h, const Matrix& m, const Matrix& inventory) {
+    SolidBoundarySide out;
+    const auto n = h.size();
+    const double eps = policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value;
+    std::vector<std::size_t> active;
+    std::vector<Vector> rays;
+    const auto visit = [&](auto&& self, Eigen::Index next) -> void {
+        if (core::CalculationWork::stop_at("solid incident support")) {
+            out.complete = false;
+            out.cause = "solid_support_budget_exhausted";
+            return;
+        }
+        core::CalculationWork::equilibrium_entry();
+        Vector u = Vector::Zero(n);
+        double backward = 0;
+        bool regular = true;
+        if (!active.empty()) {
+            const Matrix block = m(active, active);
+            const EquilibratedFactor factor(block);
+            const Matrix columns = inventory(Eigen::all, active);
+            const auto basis = columns.fullPivLu();
+            const bool dependent = basis.rank() < columns.cols();
+            regular = !dependent && factor.status() == Status::Available;
+            if (!regular) {
+                const Matrix full = m(Eigen::all, active);
+                const auto lu = full.fullPivLu();
+                if (lu.dimensionOfKernel() == 1) {
+                    Vector ray = Vector::Zero(n);
+                    ray(active) = lu.kernel().col(0);
+                    if (ray.maxCoeff() <= 0) ray *= -1;
+                    if (ray.minCoeff() >= 0 && norm(m * ray) <= eps * matrix_norm(m) * norm(ray)) rays.push_back(ray);
+                }
+                if (dependent || lu.rank() < full.cols()) return;
+            } else {
+                const Vector rhs = -h(active);
+                const Vector x = factor.solve_scaled(factor.row.cwiseProduct(rhs));
+                const Vector scaled_rhs = factor.row.cwiseProduct(rhs);
+                backward = factor.error(core::compensated_defect(factor.scaled, x, scaled_rhs), x, scaled_rhs);
+                u(active) = factor.column.cwiseProduct(x);
+                if (!u.allFinite() || !(backward <= eps)) {
+                    out.complete = false;
+                    out.cause = "unresolved_reduced_solve";
+                    return;
+                }
+                // A zero basic entry belongs to the smaller support.
+                regular = u(active).minCoeff() > 0;
+            }
+        }
+        if (regular) {
+            const Vector d = h + m * u;
+            const Vector scale = h.cwiseAbs() + m.cwiseAbs() * u.cwiseAbs();
+            bool feasible = d.allFinite(), grazing = false;
+            for (Eigen::Index i = 0; i < n; ++i) {
+                const double band = eps * scale[i];
+                if (u[i] > 0) feasible &= std::abs(d[i]) <= band;
+                else {
+                    feasible &= d[i] >= -band;
+                    grazing |= std::abs(d[i]) <= band;
+                }
+            }
+            if (feasible) {
+                SolidBoundaryBranch branch;
+                branch.entering = active;
+                branch.rank = active.size();
+                branch.amount_slopes = coefficients(u);
+                branch.dual_slopes = coefficients(d);
+                branch.backward_error = backward;
+                branch.degenerate = grazing;
+                out.degenerate |= grazing;
+                out.branches.push_back(std::move(branch));
+            }
+        }
+        for (Eigen::Index i = next; i < n; ++i) {
+            active.push_back(i);
+            self(self, i + 1);
+            active.pop_back();
+            if (core::CalculationWork::stopped()) return;
+        }
+    };
+    visit(visit, 0);
+    // Equal duals define one convex face. Differences of feasible vertices
+    // and compatible recession rays span its affine hull. The orthogonal
+    // complement gives precisely the identifiable linear totals.
+    std::vector<bool> grouped(out.branches.size());
+    for (std::size_t i = 0; i < out.branches.size(); ++i) if (!grouped[i]) {
+        const auto base = vector(out.branches[i].amount_slopes);
+        const auto d = vector(out.branches[i].dual_slopes);
+        SolidSolutionFamily family;
+        family.vertices.push_back(i);
+        Matrix directions(n, 0);
+        const auto append = [&](const Vector& v) {
+            const auto width = directions.cols();
+            directions.conservativeResize(n, width + 1);
+            directions.col(width) = v;
+            if (directions.fullPivLu().rank() <= width) directions.conservativeResize(n, width);
+            else family.null_space.push_back(coefficients(v));
+        };
+        for (std::size_t j = i + 1; j < out.branches.size(); ++j) {
+            const Vector delta = vector(out.branches[j].amount_slopes) - base;
+            if (norm(m * delta) > eps * matrix_norm(m) * norm(delta)) continue;
+            grouped[j] = true;
+            family.vertices.push_back(j);
+            append(delta);
+        }
+        for (const auto& ray : rays) if (std::abs(d.dot(ray)) <= eps * norm(h) * norm(ray)) append(ray);
+        if (directions.cols()) {
+            const auto lu = directions.transpose().eval().fullPivLu();
+            if (lu.dimensionOfKernel()) {
+                const Matrix invariants = lu.kernel();
+                for (Eigen::Index j = 0; j < invariants.cols(); ++j) {
+                    family.invariants.push_back(coefficients(invariants.col(j)));
+                    family.totals.push_back(invariants.col(j).dot(base));
+                }
+            }
+            out.families.push_back(std::move(family));
+        }
+    }
+    out.nonunique = out.branches.size() > 1 || !out.families.empty();
+    out.degenerate |= !out.families.empty();
+    if (out.branches.empty() && out.cause.empty()) out.cause = "no_feasible_incident_branch";
+    return out;
+}
+}  // namespace
+
+SolidBoundarySide solid_lcp(const std::vector<double>& h, const std::vector<std::vector<double>>& m) {
+    core::Scope scope("solid_lcp");
+    if (h.empty() || m.size() != h.size() || !all_numeric(h)) throw std::invalid_argument("invalid solid LCP forcing");
+    Eigen::MatrixXd a(h.size(), h.size());
+    for (std::size_t i = 0; i < h.size(); ++i) {
+        if (m[i].size() != h.size() || !all_numeric(m[i])) throw std::invalid_argument("invalid solid LCP matrix");
+        a.row(i) = action_detail::vector(m[i]).transpose();
+    }
+    return incident_sides(action_detail::vector(h), a, a);
+}
+
+SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const EquilibriumResult& b,
+    const std::vector<std::string>& weak, const BoundaryPath& path, std::vector<SolvedStateObservable> reads,
+    const std::vector<BoundaryControls>& locators, const std::optional<BoundaryControls>& radii) {
+    using namespace action_detail;
+    core::Scope scope("solid_boundary_actions");
+    SolidBoundaryActions out;
+    out.boundary = b;
+    out.weak_solid_names = weak;
+    out.feed_scale = pinned.feed_total;
+    const auto refuse = [&](std::string cause, Event status = Event::Unavailable) {
+        out.status = status;
+        out.cause = std::move(cause);
+        return std::move(out);
+    };
+    if (!pinned.model || !b.has_state() || !same_result_origin(pinned, b) ||
+        b.coordinates.size() != pinned.unknown_count() || !all_numeric(b.coordinates))
+        return refuse("central_solve_unavailable");
+    auto p = pinned.problem;
+    if (pinned.free_intensive_count || pinned.pinned_count || pinned.has_caloric_condition() || p.volume_m3 ||
+        p.critical || p.spinodal || p.azeotrope || p.envelope || p.loading || p.prescribed_liquid_composition ||
+        p.discovery || !b.held_species.empty() || !pinned.conserved_traces.empty())
+        return refuse("unsupported_boundary_chart");
+    if (check_topology(pinned, b.coordinates).event != TopologyEvent::None)
+        return refuse("simultaneous_fluid_event", Event::SimultaneousEvents);
+    validate_selectors(pinned, reads);
+    validate_direction(pinned, path.direction, 1);
+    validate_observable_chart(pinned, reads, 1);
+    const double tolerance = std::min(p.solver_options.value(policy::row), policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    const auto c = classify_result(pinned, b);
+    const auto at = c.prepare(b.coordinates);
+    if (at.amount != b.amounts || at.temperature != *b.temperature || at.pressure != *b.pressure ||
+        b.solid_amounts.size() != c.solids.size() || !(maximum_abs(c.evaluate_at(at).values) <= tolerance))
+        return refuse("boundary_state");
+    const auto count = weak.size();
+    if (!count || (radii && !locators.empty())) return refuse("invalid_solid_locator");
+    std::vector<std::size_t> ids, independent;
+    Matrix inventory(c.rank, count);
+    for (std::size_t s = 0; s < c.solids.size(); ++s) {
+        const auto& solid = c.solids[s];
+        const auto affinity = c.solid_affinity(at, s);
+        if (ids.size() < count && p.solids[s].name == weak[ids.size()]) {
+            if (solid.column || b.solid_amounts[s] != 0 || !(std::abs(affinity) <= tolerance))
+                return refuse("solid_not_at_exhaustion", Event::InconsistentEventSide);
+            p.solids[s].amount = AmountSpec::free();
+            inventory.col(ids.size()) = vector(solid.balance);
+            ids.push_back(s);
+            if (inventory.leftCols(ids.size()).fullPivLu().rank() > Eigen::Index(independent.size()))
+                independent.push_back(ids.size()-1);
+        } else if (!solid.present && !(affinity < -tolerance))
+            return refuse("unlisted_weak_solid", Event::SimultaneousEvents);
+    }
+    if (ids.size() != count) return refuse("boundary_identity");
+    const auto borders = radii ? 0 : independent.size();
+    if (locators.size() != borders) return refuse("missing_independent_solid_locators");
+    auto tp = compile_problem(*pinned.model, p);
+    if (tp.B != c.B || tp.charge_row != c.charge_row || tp.n_feed != c.n_feed)
+        return refuse("incompatible_boundary_chart");
+    for (std::size_t s = 0; s < tp.solids.size(); ++s) tp.solids[s].present = c.solids[s].present;
+    Series point = b.coordinates;
+    for (auto s : ids) point.insert(point.begin() + *tp.solids[s].column, 0);
+    const auto n = point.size(), width = tp.extended_control_width();
+    const auto size = n + borders;
+    Series external(width), zero(n), fixed(width), du(width);
+    std::vector<bool> sites;
+    bool plane = false;
+    for (const auto& o : reads) {
+        if (o.kind == Kind::AssociationSiteFraction) sites.resize(tp.shape.size()), sites[o.phase] = true;
+        plane |= o.kind == Kind::SpeciesStandardMinusPlane;
+    }
+    const Switch first{true, ids.front(), *tp.solids[ids.front()].column};
+    BoundaryBranch scratch;
+    Limit off(tp, first, false, point, Vector::Zero(n), external, scratch, sites);
+    auto& center = off.center;
+    center.plane = plane;
+    if (center.gate != Status::Available) return refuse("defining_equations_not_satisfied");
+    if (center.factor->status() != Status::Available) return refuse("singular_jacobian", Event::SingularJacobian);
+    if (path.uncertainty) {
+        validate_direction(tp, *path.uncertainty, 1);
+        du = Direction(tp, center.at, *path.uncertainty).control;
+        if (vector(du).minCoeff() < 0) return refuse("negative_path_uncertainty");
+    }
+    try {
+        // The inactive chart has one extra identity row per weak amount.
+        // Border it with an independent affinity equation per locator.
+        Matrix j = Matrix::Zero(size, size);
+        j.topLeftCorner(n,n) = center.jacobian;
+        Vector residual(size), scales(size);
+        residual.head(n) = vector(tp.evaluate_at(center.at).values);
+        scales.head(n) = physical_scale(tp, center.at);
+        auto uncertainty = tp.row_uncertainty(center.at);
+        if (!uncertainty.cause.empty()) return refuse(uncertainty.cause);
+        Matrix controls = Matrix::Zero(width, borders);
+        const auto control = [&](const BoundaryControls& q) {
+            Series a(width);
+            if (!q.feed_amounts_mol.empty() && q.feed_amounts_mol.size() != tp.n_feed.size())
+                throw std::invalid_argument("locator feed width");
+            a[0] = q.temperature_k;
+            a[1] = q.pressure_pa;
+            std::copy(q.feed_amounts_mol.begin(), q.feed_amounts_mol.end(), a.begin()+2);
+            if (!all_numeric(a)) throw std::invalid_argument("nonfinite solid locator");
+            return a;
+        };
+        for (std::size_t i = 0; i < borders; ++i) {
+            auto a = control(locators[i]);
+            const auto& z = tp.model->parameters().charge_number;
+            if ((!z.empty() && !exact_zero_dot(Series(z.begin(), z.end()), Series(a.begin()+2, a.begin()+2+tp.n_feed.size()))) ||
+                tp.feed_support_status(a) != PropertyActionStatus::Available) return refuse("invalid_solid_locator");
+            const double rate = std::max({std::abs(a[0])/at.temperature, std::abs(a[1])/at.pressure,
+                                          norm(vector(a).segment(2,tp.n_feed.size()))/tp.feed_total});
+            if (!(rate > 0 && std::isfinite(1/rate))) return refuse("invalid_solid_locator");
+            scales[n+i] = 1/rate;
+            controls.col(i) = vector(a);
+            const auto col = center.series(tp, {point, zero}, a);
+            if (col.energy != PropertyActionStatus::Available) return refuse("locator_action_unavailable");
+            j.col(n+i).head(n) = vector(col.rows[1]);
+            for (std::size_t k = 0; k < borders; ++k)
+                j(n+k,n+i) = col.solid_affinity[ids[independent[k]]][1];
+        }
+        Vector arithmetic(size);
+        for (std::size_t i = 0; i < std::max<std::size_t>(1, borders); ++i) {
+            RowSeriesErrors budget;
+            if (borders) budget.projected_solid = ids[independent[i]];
+            const auto origin = center.series(tp, {point}, fixed, false, {}, &budget);
+            if (!budget.reference_cause.empty()) return refuse(budget.reference_cause);
+            if (origin.energy != PropertyActionStatus::Available) return refuse("center_error_unavailable");
+            for (std::size_t r = 0; r < n; ++r) arithmetic[r] = budget.rows[r].radius();
+            if (borders) {
+                const auto s = *budget.projected_solid;
+                j.row(n+i).segment(tp.primal_size,tp.rank) = vector(tp.solids[s].balance).transpose();
+                residual[n+i] = tp.solid_affinity(center.at,s);
+                const auto& error = budget.solid_affinity[s];
+                uncertainty.terms.push_back(error.magnitude);
+                uncertainty.inner.push_back(error.inner);
+                arithmetic[n+i] = error.radius();
+            }
+        }
+        Vector floor = row_floor(j, scales, uncertainty).cwiseMax(arithmetic);
+        if (radii) {
+            external = control(*radii);
+            if (vector(external).minCoeff() < 0) return refuse("negative_locator_radius");
+            for (std::size_t i = 0; i < width; ++i) if (external[i]) {
+                Series unit(width);
+                unit[i] = 1;
+                const auto col = center.series(tp, {point, zero}, unit);
+                if (col.energy != PropertyActionStatus::Available) return refuse("locator_action_unavailable");
+                floor += vector(col.rows[1]).cwiseAbs() * external[i];
+            }
+        }
+        const EquilibratedFactor bordered(j);
+        if (bordered.status() != Status::Available) return refuse("singular_locator", Event::SingularJacobian);
+        const auto error = core::linear_error(j, residual, Matrix::Identity(size,size), floor,
+                                               bordered.row, bordered.column, &bordered.lu);
+        if (!error.cause.empty()) return refuse(error.cause);
+        if (borders) external = coefficients(controls.cwiseAbs() * error.radius.tail(borders));
+        out.center_radii = BoundaryControls{external[0], external[1], Series(external.begin()+2, external.begin()+2+tp.n_feed.size())};
+        const auto action = limit_action(tp, center, {{}, {path.direction}});
+        if (action.status != Status::Available) return refuse(solved_state_status_name(action.status));
+        const auto drive = Direction(tp, center.at, path.direction).control;
+        const auto response = center.series(tp, {point, action.tangent}, drive);
+        if (response.energy != PropertyActionStatus::Available) return refuse("forcing_unavailable");
+        Matrix m(count,count), tangents(n,count);
+        for (std::size_t i = 0; i < count; ++i) {
+            out.forcing_h.push_back(-response.solid_affinity[ids[i]][1]);
+            Vector rhs = Vector::Zero(n);
+            for (std::size_t r = 0; r < n; ++r)
+                if (tp.rows[r].kind == RowKind::SolidAffinity && tp.rows[r].index == ids[i]) rhs[r] = tp.feed_total;
+            tangents.col(i) = center.factor->solve(rhs);
+            const auto col = center.series(tp, {point, coefficients(tangents.col(i))}, fixed);
+            if (col.energy != PropertyActionStatus::Available) return refuse("reduced_matrix_unavailable");
+            for (std::size_t k = 0; k < count; ++k) m(k,i) = -col.solid_affinity[ids[k]][1];
+        }
+        if (!m.allFinite() || !all_numeric(out.forcing_h)) return refuse("nonfinite_reduced_system");
+        for (std::size_t i = 0; i < count; ++i) out.reduced_matrix_m.push_back(coefficients(m.row(i).transpose()));
+        const auto side = [&](double sign, BoundarySide which) {
+            auto answer = incident_sides(sign * vector(out.forcing_h), m, inventory);
+            for (auto& family : answer.families) for (auto& t : family.totals) t *= sign;
+            for (auto& branch : answer.branches) {
+                for (auto& u : branch.amount_slopes) u *= sign;
+                for (auto& d : branch.dual_slopes) d *= sign;
+                auto chart = tp;
+                for (auto i : branch.entering) {
+                    branch.entering_names.push_back(weak[i]);
+                    chart.solids[ids[i]].present = true;
+                }
+                BoundaryBranch work;
+                Limit limit(chart, first, chart.solids[first.ordinal].present, point, error.radius.head(n), external, work, sites);
+                limit.center.plane = plane;
+                const auto result = limit_action(chart, limit.center, {reads, {path.direction}});
+                if (result.status != Status::Available) branch.cause = solved_state_status_name(result.status);
+                else {
+                    const Vector expected = vector(action.tangent) + tangents * vector(branch.amount_slopes);
+                    const double scale = norm(vector(action.tangent)) + norm(tangents.cwiseAbs() * vector(branch.amount_slopes).cwiseAbs());
+                    if (!(norm(vector(result.tangent)-expected) <= policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value * scale))
+                        branch.cause = "inconsistent_reconstructed_tangent";
+                    for (std::size_t i = 0; i < count && branch.cause.empty(); ++i) {
+                        const auto s = ids[i];
+                        limit.change = {true, s, *chart.solids[s].column};
+                        limit.present = chart.solids[s].present;
+                        limit.quantity = limit.present ? BoundaryQuantity::SolidAmountFraction : BoundaryQuantity::NegativeSaturationIndex;
+                        branch.cause = limit.source_bound(Motion(path), which, reads);
+                        if (!branch.cause.empty()) break;
+                        BoundaryIndicator indicator;
+                        const auto status = limit.estimate(path, result.tangent, du, indicator, true);
+                        if (status != Status::Available) {
+                            branch.cause = solved_state_status_name(status);
+                            break;
+                        }
+                        branch.path_rate = work.path_rate;
+                        const double unit = (limit.present ? 1 : std::log(10.)) / *work.path_rate;
+                        const double slope = *indicator.slope * unit;
+                        const double predicted = limit.present ? branch.amount_slopes[i] : branch.dual_slopes[i];
+                        const double radius = *indicator.error * unit;
+                        branch.slope_errors.push_back(radius);
+                        if (std::abs(slope - predicted) > radius + policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value * std::abs(predicted))
+                            branch.cause = "inconsistent_incident_slope";
+                        if (!(sign * slope > radius)) branch.degenerate = answer.degenerate = true;
+                    }
+                    if (branch.cause.empty() && !reads.empty()) branch.actions = result.batch;
+                }
+                if (!branch.cause.empty()) {
+                    answer.complete = false;
+                    answer.cause = branch.cause;
+                }
+            }
+            return answer;
+        };
+        out.before = side(-1, BoundarySide::Before);
+        out.after = side(1, BoundarySide::After);
+        for (const auto* answer : {&out.before, &out.after})
+            if (!answer->cause.empty()) return refuse(answer->cause);
+        if (out.before.nonunique || out.after.nonunique) return refuse("nonunique_incident_derivatives", Event::SimultaneousEvents);
+        if (out.before.degenerate || out.after.degenerate) return refuse("grazing_event", Event::GrazingEvent);
+        out.status = Event::Transverse;
+        return out;
+    } catch (const ReferenceUnavailable& failure) {
+        return refuse(failure.what());
+    } catch (const AssociationJacobianFailure& failure) {
+        return refuse(failure.what());
+    }
+}
+
 }  // namespace epcsaft::equilibrium

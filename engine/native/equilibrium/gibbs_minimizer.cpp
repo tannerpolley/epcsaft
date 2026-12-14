@@ -1,5 +1,7 @@
 #include "equilibrium/gibbs_minimizer_nlp.hpp"
 #include "equilibrium/ipopt.hpp"
+#include "equilibrium/action_detail.hpp"
+#include "equilibrium/phase_addition.hpp"
 #include "equilibrium/stoichiometry.hpp"
 #include "contributions/helmholtz.hpp"
 
@@ -26,6 +28,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 
 // Instantiated once in equilibrium/singular_value_decompositions.cpp.
@@ -1112,8 +1115,10 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
     }
     bool present_solid = false;
     for (std::size_t s = 0; s < c.solids.size(); ++s) {
-        if (solid_violates(c, at, s))
-            return reject("solid classification violated after one flip round: " + problem.solids[s].name, "solid_classification");
+        if (solid_violates(c, at, s)) {
+            result.solid_diagnostic_coordinates = full;
+            return reject("solid classification violated after selection: " + problem.solids[s].name, "solid_classification");
+        }
         present_solid |= c.solids[s].present;
     }
     if (present_solid || c.ideal || problem.prescribed_liquid_composition || c.flash_pair) {
@@ -1121,6 +1126,7 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
         result.last_rank = core::NumericalRank{"canonical", full.size(), info.rank, info.threshold};
         if (c.ideal) result.jacobian_rank = info.rank;
         if (!info.nonsingular) {
+            if (!c.solids.empty()) result.solid_diagnostic_coordinates = full;
             std::string message = "rank-deficient classified equations";
             if (c.flash_pair)
                 for (const auto& row : c.rows)
@@ -1260,7 +1266,8 @@ static EquilibriumResult admit_and_publish(const CompiledSystem& c, const PhaseP
     result.coordinates = full;
     for (std::size_t s = 0; s < c.solids.size(); ++s) {
         result.solid_amounts.push_back(c.solids[s].column ? full[*c.solids[s].column] : 0.0);
-        result.solid_affinity_decades.push_back(c.solid_affinity(at, s) / std::log(10.0));
+        const bool tied = s < result.tied_with.size() && !result.tied_with[s].empty();
+        result.solid_affinity_decades.push_back(tied ? 0 : c.solid_affinity(at, s) / std::log(10.0));
     }
     if (x.size() == 2 && problem.phases[0].kind == PhaseKind::Liquid && problem.phases[1].kind == PhaseKind::Liquid
         && c.charge_row_count == 1) {
@@ -1562,6 +1569,174 @@ Correction<Base> polish(const CompiledSystem& c, std::vector<Base> point, Equili
     return best ? std::move(*best) : std::move(current);
 }
 
+std::vector<std::size_t> positive_solids(const CompiledSystem& c) {
+    std::vector<std::size_t> indices;
+    for (std::size_t s = 0; s < c.solids.size(); ++s) if (c.solids[s].present) indices.push_back(s);
+    return indices;
+}
+
+// Project the defining-row residual and arithmetic floor onto small amounts
+// and candidate costs only when the provisional support needs a decision.
+std::string solid_margins(const CompiledSystem& c, const CorrectorPoint& point,
+    std::vector<double>& margins, EquilibriumResult& result) {
+    using namespace action_detail;
+    const auto& at = point.phase;
+    const auto n = at.point.size();
+    const auto j = matrix(c.jacobian_at(at), n, n);
+    const EquilibratedFactor factor(j);
+    if (factor.status() != Status::Available) return "singular solid classification";
+    core::retain_rank(result.rank_records, factor.lu, "solid_classification");
+    const auto uncertainty = c.row_uncertainty(at);
+    if (!uncertainty.cause.empty()) return uncertainty.cause;
+    const Vector floor = row_floor(j, physical_scale(c, at), uncertainty);
+    Matrix gradients = Matrix::Zero(c.solids.size(), n);
+    RowSeriesWorkspace geometry(at);
+    for (std::size_t s = 0; s < c.solids.size(); ++s) {
+        const auto& solid = c.solids[s];
+        if (!solid.column) continue;
+        if (solid.present) gradients(s, *solid.column) = 1;
+        else {
+            gradients.row(s).segment(c.primal_size, c.rank) = vector(solid.balance).transpose();
+            RowSeriesErrors budget;
+            budget.projected_solid = s;
+            const auto rows = c.row_series(geometry, {at.point}, Series(c.extended_control_width()), 0, false, false, {}, true, &budget);
+            if (!budget.reference_cause.empty()) return budget.reference_cause;
+            if (rows.energy != PropertyActionStatus::Available) return "solid cost uncertainty unavailable";
+            margins[s] = budget.solid_affinity[s].radius();
+        }
+    }
+    const auto error = core::linear_error(j, vector(point.rows.values), gradients, floor, factor.row, factor.column, &factor.lu);
+    if (!error.cause.empty()) return error.cause;
+    for (std::size_t s = 0; s < margins.size(); ++s) margins[s] += error.radius[s];
+    return all_numeric(margins) ? "" : "nonfinite solid classification uncertainty";
+}
+
+template<class Correct>
+std::string classify_solids(CompiledSystem& c, CorrectorPoint& at, EquilibriumResult& result, Correct correct) {
+    const auto count = c.solids.size();
+    const double tolerance = c.problem.solver_options.value(policy::row);
+    std::set<std::vector<bool>> visited;
+    std::optional<PhasePoint> baseline;
+    std::vector<double> cost_errors;
+    for (std::size_t round = 0; round <= count; ++round) {
+        result.solid_classification_errors.clear();
+        result.solid_weak.assign(count, false);
+        result.tied_with.assign(count, {});
+        auto point = at.phase.point;
+        bool project = false, removed = false;
+        std::vector<bool> support;
+        for (std::size_t s = 0; s < count; ++s) {
+            const auto& solid = c.solids[s];
+            support.push_back(solid.present);
+            if (!solid.column) continue;
+            project |= solid.present ? point[*solid.column] <= tolerance * c.feed_total
+                                     : c.solid_affinity(at.phase, s) >= -tolerance;
+        }
+        if (!visited.insert(support).second) return "repeated solid support";
+        std::vector<double> margins(count);
+        const bool nonpositive = std::any_of(c.solids.begin(), c.solids.end(), [&](const auto& solid) {
+            return solid.present && point[*solid.column] <= 0;
+        });
+        if (project && !nonpositive) {
+            const auto cause = solid_margins(c, at, margins, result);
+            result.solid_classification_errors = margins;
+            if (!cause.empty()) return cause;
+        }
+        for (std::size_t s = 0; s < count; ++s) {
+            auto& solid = c.solids[s];
+            if (solid.present && point[*solid.column] <= margins[s]) {
+                point[*solid.column] = 0;
+                solid.present = false;
+                removed = true;
+            }
+        }
+        if (removed) {
+            at = correct(point);
+            continue;
+        }
+        const bool feasible = maximum_abs(c.classified_residuals(at.phase, at.rows.values)) <= tolerance;
+        if (baseline && feasible) {
+            try {
+                const auto [delta, error] = solid_gibbs_change(c, *baseline, at.phase, cost_errors);
+                if (!(std::isfinite(delta) && std::isfinite(error) && delta < -error))
+                    return "unresolved solid Gibbs decrease: change " + core::optional_number(delta)
+                        + ", error " + core::optional_number(error);
+            } catch (const std::domain_error& failure) {
+                return failure.what();
+            }
+            baseline.reset();
+        }
+        const auto present = positive_solids(c);
+        std::vector<std::size_t> entrants, earlier_copies;
+        std::vector<double> costs;
+        for (std::size_t s = 0; s < count; ++s) {
+            const auto& solid = c.solids[s];
+            if (!solid.column || solid.present) continue;
+            const double affinity = c.solid_affinity(at.phase, s);
+            if (!std::isfinite(affinity)) return "nonfinite solid affinity";
+            if (affinity > tolerance) {
+                if (!(affinity > margins[s])) return "unresolved solid affinity";
+                entrants.push_back(s);
+                costs.push_back(-affinity);
+            } else if (std::abs(affinity) <= std::max(tolerance, margins[s])) {
+                if (!present.empty()) {
+                    Eigen::MatrixXd a(c.rank, present.size());
+                    for (std::size_t j = 0; j < present.size(); ++j)
+                        a.col(j) = action_detail::vector(c.solids[present[j]].balance);
+                    const auto b = action_detail::vector(solid.balance);
+                    const Eigen::VectorXd weights = a.fullPivLu().solve(b);
+                    if ((a * weights - b).lpNorm<Eigen::Infinity>() <= policy::ADDITION_MATERIAL_BALANCE.value) {
+                        for (std::size_t j = 0; j < present.size(); ++j)
+                            if (weights[j] != 0) result.tied_with[s].push_back(c.problem.solids[present[j]].name);
+                        // Ipopt may have put the entire tied inventory on a later copy.
+                        if (result.tied_with[s].size() == 1)
+                            for (std::size_t j = 0; j < present.size(); ++j)
+                                if (weights[j] > 0 && s < present[j]) earlier_copies.push_back(s);
+                    }
+                }
+                result.solid_weak[s] = result.tied_with[s].empty();
+            }
+        }
+        if (!earlier_copies.empty()) {
+            earlier_copies.insert(earlier_copies.end(), present.begin(), present.end());
+            std::sort(earlier_copies.begin(), earlier_copies.end());
+            const auto status = reduce_solid_face(c, point, earlier_copies, result);
+            if (status != InventoryStatus::Optimal) return inventory_cause(status);
+            at = correct(point);
+            continue;
+        }
+        if (entrants.empty()) return {};
+        const auto transfer = solid_donor_transfer(c, at.phase, entrants, costs);
+        if (transfer.status != InventoryStatus::Optimal) return inventory_cause(transfer.status);
+        double gain = 0, addition_error = 0;
+        for (std::size_t j = 0; j < entrants.size(); ++j) {
+            const auto s = entrants[j];
+            gain -= costs[j] * transfer.amounts[s];
+            addition_error += margins[s] * transfer.amounts[s];
+        }
+        if (!(gain > addition_error)) return "no resolved conserving solid addition";
+        if (feasible) {
+            baseline = at.phase;
+            cost_errors = margins;
+            for (auto s : present) cost_errors[s] = std::abs(c.solid_affinity(at.phase, s));
+        }
+        // The LP vertex selects a support. Do not force the liquid to its
+        // depleted vertex: Newton starts from the current fluid composition.
+        std::vector<std::size_t> selected;
+        for (const auto& group : {present, entrants}) for (auto s : group) {
+            auto& solid = c.solids[s];
+            solid.present = transfer.amounts[s] > 0;
+            if (solid.present) selected.push_back(s);
+            point[*solid.column] = transfer.amounts[s];
+        }
+        const auto status = reduce_solid_face(c, point, selected, result);
+        if (status != InventoryStatus::Optimal) return inventory_cause(status);
+        for (auto s : selected) if (c.solids[s].present && !support[s]) point[*c.solids[s].column] = 0;
+        at = correct(point);
+    }
+    return "solid selection round limit";
+}
+
 bool classify_held(CompiledSystem& c, CorrectorPoint& point, EquilibriumResult& result,
     const std::vector<double>& optimizer, core::Scope& scope, const DriverLimits* limits, bool trial,
     std::optional<CorrectorPoint>& unheld) {
@@ -1749,18 +1924,15 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
         const bool disappeared = correct && c.has_reaction && c.shape.size() > 1 && !c.free_intensive_count
             && check_topology(c, full).event == TopologyEvent::PhaseDisappeared;
         const bool polish_endpoint = correct && !disappeared;
-        auto at = polish_endpoint ? correct_from(full) : evaluate_point(c, full, result, limits, true);
-        if (polish_endpoint && !c.solids.empty()) {
-            auto flipped = at.phase.point;
-            bool changed = false;
-            for (std::size_t s = 0; s < c.solids.size(); ++s) if (solid_violates(c, at.phase, s)) {
-                auto& solid = c.solids[s];
-                solid.present = !solid.present;
-                if (!solid.present) flipped[*solid.column] = 0.0;
-                changed = true;
-            }
-            if (changed) at = correct_from(flipped);
+        std::string solid_failure;
+        if (polish_endpoint && c.solids.size() > 1) {
+            const auto status = reduce_solid_face(c, full, positive_solids(c), result);
+            if (status != InventoryStatus::Optimal) solid_failure = inventory_cause(status);
         }
+        auto at = polish_endpoint && solid_failure.empty() ? correct_from(full) : evaluate_point(c, full, result, limits, true);
+        if (polish_endpoint && !c.solids.empty() && solid_failure.empty())
+            solid_failure = classify_solids(c, at, result, correct_from);
+        for (const auto& solid : c.solids) result.solid_present.push_back(solid.present);
         if (trial && status == Ipopt::SUCCESS && !newton) {
             const auto before = check_topology(c, full), after = endpoint_topology(c, at.phase.point, &at.phase);
             if (std::max(largest_difference(before.log_packing, after.log_packing),
@@ -1773,7 +1945,16 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
         const bool held_ok = !gibbs || newton || status != Ipopt::SUCCESS || optimizer.empty()
             || !result.diagnostic_options_file.empty() || classify_held(c, at, result, optimizer, scope, limits, trial, unheld);
         // Materializing the returned state uses the complete geometry; the corrector already counted this point.
-        if (polish_endpoint) at = evaluate_point(c, at.phase.point, result, limits, true, false);
+        if (polish_endpoint) {
+            // Verify inactive rows before canonicalizing the published coordinates.
+            for (std::size_t r = 0; !c.solids.empty() && r < c.rows.size(); ++r) {
+                const auto& row = c.rows[r];
+                if (row.kind == RowKind::SolidAffinity && !c.solids[row.index].present &&
+                    std::abs(at.rows.values[r]) <= tolerance)
+                    at.phase.point[*c.solids[row.index].column] = 0;
+            }
+            at = evaluate_point(c, at.phase.point, result, limits, true, false);
+        }
         if (attempt && !fatal && (newton || !optimizer.empty())) *attempt = unheld ? unheld->phase.point : at.phase.point;
         retain_endpoint_rows(c, at.phase, std::move(at.rows), result, record);
         record.stop = correct ? core::classify(record.residual, *record.criterion, record.floor, {}, budget)
@@ -1783,7 +1964,12 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
         result.requested_tolerance_met = record.residual <= tolerance;
         result.message = core::describe(record);
         const auto* packing_refusal = unheld ? phase_packing_order_refusal(declared, unheld->phase) : nullptr;
-        if (packing_refusal) result.message = packing_refusal;
+        if (!solid_failure.empty()) {
+            held_refusal(result, core::Stop::stalled, "solid_classification", "solid classification: " + solid_failure);
+            const auto info = inspect_sensitivity(c, at.phase.point);
+            result.last_rank = core::NumericalRank{"canonical", at.phase.point.size(), info.rank, info.threshold};
+            result.solid_diagnostic_coordinates = at.phase.point;
+        } else if (packing_refusal) result.message = packing_refusal;
         else if (!held_ok) held_refusal(result, core::Stop::stalled, "held_complementarity", "held classification did not settle");
         else if (correct && (record.stop == core::Stop::converged
             || (!newton && status == Ipopt::SUCCESS && record.stop == core::Stop::converged_to_floor))) {

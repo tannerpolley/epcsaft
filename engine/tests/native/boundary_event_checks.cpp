@@ -1,4 +1,5 @@
 #include "equilibrium/boundary_event.hpp"
+#include "equilibrium/stoichiometry.hpp"
 #include "equilibrium_support.hpp"
 #include "caloric_specification_inputs.hpp"
 
@@ -888,6 +889,68 @@ void solid_bounds() {
     }
 }
 
+void solid_complementarity() {
+    const std::vector<std::vector<double>> m{{2,1},{1,2}};
+    const auto both = solid_lcp({-1,-1}, m);
+    CHECK(both.complete && !both.nonunique && !both.degenerate && both.branches.size() == 1);
+    const auto& pair = both.branches.front();
+    CHECK(pair.rank == 2 && pair.backward_error <= policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value);
+    for (std::size_t i = 0; i < 2; ++i) {
+        CHECK(std::isfinite(pair.amount_slopes[i]) && std::abs(pair.amount_slopes[i]-1./3) <= 1e-10);
+        CHECK(std::isfinite(pair.dual_slopes[i]) && std::abs(pair.dual_slopes[i]) <= 1e-10);
+    }
+    const auto one = solid_lcp({-1,-.25}, m);
+    CHECK(one.complete && !one.nonunique && !one.degenerate && one.branches.size() == 1);
+    CHECK(one.branches.front().amount_slopes == std::vector<double>({.5,0}));
+    CHECK(one.branches.front().dual_slopes == std::vector<double>({0,.25}));
+    const auto face = solid_lcp({-1,-1}, {{1,1},{1,1}});
+    CHECK(face.complete && face.nonunique && face.degenerate && face.branches.size() == 2);
+    CHECK(face.families.size() == 1 && face.families[0].vertices.size() == 2);
+    CHECK(face.families[0].invariants == std::vector<std::vector<double>>({{1,1}}));
+    CHECK(face.families[0].totals == std::vector<double>{1});
+    const auto grazing = solid_lcp({0,1}, m);
+    CHECK(grazing.complete && grazing.degenerate && !grazing.nonunique);
+    const auto ray = solid_lcp({0,1}, {{0,0},{0,1}});
+    CHECK(ray.nonunique && ray.families.size() == 1 && ray.families.front().null_space.size() == 1);
+    const auto impossible = solid_lcp({-1,1}, {{0,0},{0,1}});
+    CHECK(impossible.branches.empty() && impossible.cause == "no_feasible_incident_branch");
+    core::CalculationWork::Limit limit{1};
+    core::CalculationWork work(true, &limit);
+    const auto partial = solid_lcp({1,1}, m);
+    CHECK(!partial.complete && partial.cause == "solid_support_budget_exhausted" && partial.branches.size() == 1);
+}
+
+void solid_inventory() {
+    auto model = brine();
+    auto p = salt(6);
+    auto copy = p.solids.front();
+    copy.name = "copy";
+    p.solids.push_back(copy);
+    auto c = compile_problem(model,p);
+    auto at = c.prepare(c.generic_point());
+    at.amount[0] = c.feed_total;
+    for (std::size_t i = 0; i < 3; ++i) at.composition[0][i] = p.feed.values[i] / c.feed_total;
+    // Two individually possible withdrawals compete for the same 6 mol
+    // chloride. The more favorable one must take it all.
+    const auto x = solid_donor_transfer(c, at, {0,1}, {-1,-2});
+    CHECK(x.status == InventoryStatus::Optimal && x.amounts[0] == 0 && std::abs(x.amounts[1]-6) <= 6e-10);
+    const auto tie = solid_donor_transfer(c, at, {0,1}, {-1,-1});
+    CHECK(tie.status == InventoryStatus::Optimal && std::abs(tie.amounts[0]-6) <= 6e-10 && tie.amounts[1] == 0);
+    c.solids[0].present = true;
+    at.point[*c.solids[0].column] = 1;
+    const auto exchange = solid_donor_transfer(c, at, {1}, {-1});
+    CHECK(exchange.status == InventoryStatus::Optimal && exchange.amounts[0] == 0);
+    CHECK(std::abs(exchange.amounts[1]-7) <= 7e-10);
+    c.solids[1].present = true;
+    at.point[*c.solids[1].column] = 2;
+    EquilibriumResult diagnostic;
+    CHECK(reduce_solid_face(c, at.point, {0,1}, diagnostic) == InventoryStatus::Optimal);
+    CHECK(at.point[*c.solids[0].column] == 3 && at.point[*c.solids[1].column] == 0);
+    c.solids[1].log_k -= .01;
+    CHECK(reduce_solid_face(c, at.point, {0,1}, diagnostic) == InventoryStatus::Optimal);
+    CHECK(at.point[*c.solids[0].column] == 0 && at.point[*c.solids[1].column] == 3);
+}
+
 void pure_saturation() {
     const HelmholtzModel model(properties_support::ethane());
     auto p = equilibrium_support::bubble_at(250);
@@ -936,6 +999,8 @@ void coalescence() {
 
 int main(int argc, char** argv) {
     return recording_support::run(argc, argv, {
+        {{"native.boundary-event.solid-lcp", "solid-lcp"}, solid_complementarity},
+        {{"native.boundary-event.solid-inventory", "solid-inventory"}, solid_inventory},
         {{"native.boundary-event.bubble", "bubble"}, bubble},
         {{"native.boundary-event.halite", "halite"}, halite},
         {{"native.boundary-event.solid-bounds", "solid-bounds"}, solid_bounds},

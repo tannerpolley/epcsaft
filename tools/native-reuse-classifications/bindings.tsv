@@ -1,7 +1,7 @@
 kind	owner	operand	count	disposition	reason
 callback	epcsaft::equilibrium::equilibrium_domains [nanobind::object (epcsaft::equilibrium::EquilibriumResult &&, const epcsaft::HelmholtzModel *)]	return value	1	confined	The binding invokes this closure during the current call to construct its result and diagnostics.
 callback	epcsaft::equilibrium::numbers [auto (type-parameter-0-0 &)]	return value	1	confined	The returned field visitor borrows the current record reader or writer during synchronous traversal.
-callback	epcsaft::equilibrium::register_equilibrium [void (nanobind::module_ &)]	return value	13	confined	The binding invokes this closure during the current call to construct its result and diagnostics.
+callback	epcsaft::equilibrium::register_equilibrium [void (nanobind::module_ &)]	return value	14	confined	The binding invokes this closure during the current call to construct its result and diagnostics.
 callback	epcsaft::equilibrium::traced [auto (const char *, type-parameter-0-0 (*)(type-parameter-0-1...))]	return value	1	false positive	The binding wrapper captures only its trace name and function or method and receives fresh arguments on every call.
 callback	epcsaft::equilibrium::traced [auto (const char *, type-parameter-0-1 (type-parameter-0-0::*)(type-parameter-0-2...) const)]	return value	1	false positive	The binding wrapper captures only its trace name and function or method and receives fresh arguments on every call.
 callback	epcsaft::equilibrium::wholes [auto (type-parameter-0-0 &, unsigned long)]	return value	1	confined	The returned field visitor borrows the current record reader or writer during synchronous traversal.
@@ -76,6 +76,7 @@ member	(bindings/asl_adapter.cpp)::SaturationContext::State	center: epcsaft::equ
 member	(bindings/asl_adapter.cpp)::SaturationContext::State	model: std::shared_ptr<const epcsaft::HelmholtzModel>	1	contract	The callback lock protects the record-specific cache. Each bitwise input and query direction selects a center with its producing model.
 member	(bindings/asl_adapter.cpp)::SaturationContext::State	q: std::vector<double>	1	contract	The callback lock protects the record-specific cache. Each bitwise input and query direction selects a center with its producing model.
 member	epcsaft::equilibrium::AslFeedMap	anchor: std::vector<double>	1	false positive	Declares the coordinate-to-feed map for the serialized ASL model.
+member	epcsaft::equilibrium::AslFeedMap	candidate_solids: bool	1	false positive	The record version declares candidate admission for the ordered solid list and carries no evaluated state.
 member	epcsaft::equilibrium::AslFeedMap	identity_component: unsigned long	1	false positive	Declares the coordinate-to-feed map for the serialized ASL model.
 member	epcsaft::equilibrium::AslFeedMap	matrix: std::vector<std::vector<double>>	1	false positive	Declares the coordinate-to-feed map for the serialized ASL model.
 member	epcsaft::equilibrium::AslFeedMap	minimum_gap: double	1	false positive	Declares the coordinate-to-feed map for the serialized ASL model.
