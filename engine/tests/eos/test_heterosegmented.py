@@ -87,7 +87,25 @@ def test_bulk(estimate: Any, reference: dict[str, str], control: dict[str, str],
         assert close(float(control["matched_" + key]), target[key], 1e-9)
     assert misses == expected
     if misses:
-        pytest.xfail(f"FeOs longer universal coefficients at fixed liquid density, raw 1e-6 misses {misses}")
+        pytest.xfail(
+            "Diagnosed source-constant precision difference (#468 A6 disposition: FeOs extended "
+            f"universal coefficients + Debye factor; raw 1e-6 misses {misses}, controlled match < 1e-9)"
+        )
+
+
+def test_gc_reference_scripts_retained_and_verified() -> None:
+    repo = Path(__file__).parents[3]
+    for path_key, hash_key, container in (
+        ("generator_script", "generator_sha256", SOURCE),
+        ("control_script", "control_script_sha256", SOURCE["coefficient_control"]),
+        ("probe_source", "probe_source_sha256", SOURCE["coefficient_control"]),
+    ):
+        script = repo / container[path_key]
+        assert script.is_file(), f"missing retained qualification script {script}"
+        import hashlib
+
+        assert hashlib.sha256(script.read_bytes()).hexdigest() == container[hash_key]
+    assert "Lead scientific disposition" in SOURCE["coefficient_control"]["disposition"]
 
 
 @pytest.mark.parametrize("row", read("bubbles.csv"))
