@@ -48,8 +48,18 @@ quantities retain the supplied thermal record's anchors and standard pressure.
 Enthalpy flows are not comparable with another IDAES package's
 `enth_mol_phase`; mixing or translating between packages is unqualified.
 
-For neutral VLE, IDAES can initialize bubble and dew temperatures using
-each component's native critical temperature and pure saturation pressure
+For an electrolyte flash, pass `phases=("liquid", "vapor")` and explicitly
+list the volatile neutral species in `vapor_components`. For example, use
+`vapor_components=("water",)` with liquid water, sodium and chloride ions.
+Supply an electroneutral feed in true species mole fractions. The vapor
+contains only water, so only water has a fugacity equality. The ions have
+no vapor composition variables or pure saturation calls. A neutral mixture
+defaults to all components volatile and accepts the same subset option.
+Use material balances only with a reduced vapor model. It does not inherit
+the parent mixture's thermochemistry.
+
+IDAES can initialize bubble and dew temperatures using
+each volatile component's native critical temperature and pure saturation pressure
 and slope. The initializer requires distinct liquid and vapor roots for
 every pure query. If a trial exceeds a component's critical point, supply
 boundary starts as in the example. The final mixture equations still
@@ -74,9 +84,9 @@ first derivatives only. Its Hessian would require third derivatives.
 
 Use the phase's `equation_of_state_options` from `property_configuration`
 and look up the selector in `options["rows"]`. The ASL arguments are
-temperature (K), pressure (Pa), $C$ nonnegative weights in Engine component
-order, active parameters in model order and native units, then the record,
-row and phase strings (`"0"` liquid, `"1"` vapor). Weights must have a
+temperature (K), pressure (Pa), $C$ nonnegative weights in the phase model's
+component order, active parameters from `options["active_columns"]` in native
+units, then the record, row and phase strings (`"0"` liquid, `"1"` vapor). Weights must have a
 positive sum and satisfy charge balance. The callback differentiates through
 charge projection and normalization. Active inputs always start at $2+C$.
 
@@ -172,8 +182,8 @@ endpoint diagnostics and warns if a sole root has no classified phase side.
 
 ### Phase identity and limits
 
-The initial VLE domain is neutral, inactive-parameter, positive-composition,
-steady molar-flow liquid/vapor equilibrium with classified local density roots.
+The steady molar-flow flash requires positive mole fractions for the
+components present in each phase and classified local density roots.
 Each phase's own mixture density root must classify as its requested liquid or
 vapor side on its own (T, P, x) isotherm, or the strict equilibrium call is
 refused. This is mixture-root classification, not a pure-component critical
@@ -184,12 +194,14 @@ Single-phase packages admit a sole unclassified root with an explicit endpoint
 warning. No arbitrary density cutoff selects a phase.
 
 SmoothVLE evaluates fugacity equalities at a smoothed temperature between the
-mixture bubble and dew temperatures. Incipient-phase flow remains small rather
+mixture bubble and dew temperatures. With liquid-only components it uses
+only the bubble temperature as a lower limit. Incipient-phase flow remains small rather
 than exactly zero at phase disappearance. The qualification uses the finest
 smoothing pair (1e-6 K, 5e-8 K) for its absent-fraction criterion; defaults
 (0.01 K, 0.0005 K) and the intermediate pair expose smoothing bias. A small
-phase flow is not evidence of exact coexistence. Critical passage, structural
-zero-component supports, ionic/reacting VLE and global stability are unqualified.
+phase flow is not evidence of exact coexistence. The brine comparison covers
+a nonreactive material flash with water-only vapor. Critical passage,
+reacting VLE and global stability remain unqualified.
 
 Inactive-phase calorics at actual stream T can be unavailable even when its
 incipient fugacity calculation exists at the smoothed temperature. Material-only

@@ -24,12 +24,16 @@ def pure_saturation_temperature(model: Mixture, P: float, derivative_order: int 
 
 
 def saturation_parameters(model: Mixture, component: str) -> tuple[Mixture, tuple[int, ...]]:
-    """Project the declared component and its active coordinates, preserving mixture column order."""
+    return project_model(model, (component,))
+
+
+def project_model(model: Mixture, subset: tuple[str, ...]) -> tuple[Mixture, tuple[int, ...]]:
+    """Select phase species and remap active targets in the original parameter order."""
     active = _core.model_active_parameters(model._model)
-    if len(model.component_ids) == 1:
+    if subset == model.component_ids:
         return model, tuple(range(len(active)))
     source = model.parameters
-    pure = Parameters.from_mapping(document_mapping(source), components=[component])
+    selected = Parameters.from_mapping(document_mapping(source), components=list(subset))
     families = {v: k for k, v in regression._FAMILIES.items()}
     terms = {
         "temperature_law_coefficient": "temperature_law_coefficient_identities",
@@ -41,23 +45,31 @@ def saturation_parameters(model: Mixture, component: str) -> tuple[Mixture, tupl
         family, slot = families[parameter.family], parameter.indices[0]
         target: object
         if family in regression._PAIRS:
-            continue
-        if family in regression._SITE_PAIRS:
+            i, j = divmod(slot, len(source.component_ids))
+            target = source.component_ids[i], source.component_ids[j]
+            if not set(target).issubset(subset):
+                continue
+        elif family in regression._SITE_PAIRS:
             i, j = divmod(slot, len(source.site_ids))
-            if source.site_ids[i][0] != component or source.site_ids[j][0] != component:
+            if source.site_ids[i][0] not in subset or source.site_ids[j][0] not in subset:
                 continue
             target = source.site_ids[i], source.site_ids[j]
         elif family in terms:
             target = getattr(source._native, terms[family])[slot]
-            if target not in getattr(pure._native, terms[family]):
+            if target not in getattr(selected._native, terms[family]):
                 continue
+        elif family.startswith("cation_") or family in ("born_c_dielectric", "ionic_region_relative_permittivity"):
+            continue  # Ionic terms have no targets in a neutral phase.
+        elif family == "pathway_weight":
+            target = slot
         else:
-            if source.component_ids[slot] != component:
+            target = source.component_ids[slot]
+            if target not in subset:
                 continue
-            target = component
-        projected[k] = regression.active_parameter(pure, family, target)
+        projected[k] = regression.active_parameter(selected, family, target)
     options = {r["name"]: r["value"] for r in model._model.solver_options if r["value"] != r["default"]}
-    return Pure(pure, active_parameters=list(projected.values()), solver_options=options), tuple(projected)
+    constructor = Pure if len(subset) == 1 else Mixture
+    return constructor(selected, active_parameters=list(projected.values()), solver_options=options), tuple(projected)
 
 
 class PureSaturation:

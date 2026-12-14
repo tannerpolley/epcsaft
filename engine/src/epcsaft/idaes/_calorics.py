@@ -9,7 +9,7 @@ _ROWS = _core.caloric_asl_rows()
 
 def _caloric(b: Any, p: str, name: str) -> Any:
     phase = b.params.get_phase(p)
-    function = b._gibbs_property if name == "molar_gibbs" else b._caloric_property
+    function = b.component(f"_gibbs_property_{p}" if name == "molar_gibbs" else f"_caloric_property_{p}")
     return phase.config.equation_of_state._bulk_row(b, p, _ROWS[name], function)
 
 

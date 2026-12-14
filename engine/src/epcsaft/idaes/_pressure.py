@@ -20,7 +20,7 @@ def _phase_options(block: Any, phase: str) -> Any:
 
 
 def _phase_composition(block: Any, phase: str) -> dict[Any, Any]:
-    return {j: block.mole_frac_phase_comp[phase, j] for j in block.component_list}
+    return {j: block.mole_frac_phase_comp[phase, j] for j in _phase_options(block, phase)["model"].component_ids}
 
 
 class PropertyExternalFunction(AMPLExternalFunction):  # type: ignore[misc]
@@ -76,15 +76,15 @@ class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
         """
         b = phase.parent_block()
         if b.component("epcsaft_active_parameter") is None:
-            values = phase.config.equation_of_state_options["model"]._model.active_parameter_values
+            values = phase.config.equation_of_state_options["parent_model"].active_parameter_values
             b.epcsaft_active_parameter = Var(range(len(values)), initialize=values, units=u.dimensionless)
             b.epcsaft_active_parameter.fix()
 
     @staticmethod
     def common(b: Any, phase: Any) -> None:
         options = phase.config.equation_of_state_options
-        if b.component("_pressure_property") is None:
-            reals = len(b.component_list) + len(b.params.epcsaft_active_parameter)  # weights, then parameters
+        if b.component(f"_pressure_property_{phase.local_name}") is None:
+            reals = len(options["model"].component_ids) + len(options["active_columns"])  # weights, then parameters
             for name, callback, unit in (
                 ("_pressure_property", "epcsaft_pressure_property", u.dimensionless),
                 ("_density_property", "epcsaft_pressure_property", u.mol / u.m**3),
@@ -93,7 +93,7 @@ class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
                 ("_gibbs_property", "epcsaft_pressure_caloric", u.J / u.mol),
             ):
                 b.add_component(
-                    name,
+                    f"{name}_{phase.local_name}",
                     PropertyExternalFunction(
                         library=options["library"],
                         function=callback,
@@ -112,15 +112,13 @@ class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
         options = phase.config.equation_of_state_options
         if function is None:
             rows = options["rows"]
-            function = (
-                b._density_property if row == rows["density"] else
-                b._enthalpy_property if row == rows["molar_enthalpy"] else b._pressure_property
-            )
+            name = "density" if row == rows["density"] else "enthalpy" if row == rows["molar_enthalpy"] else "pressure"
+            function = b.component(f"_{name}_property_{p}")
         return function(
             T,
             P,
             *[x[j] for j in options["model"].component_ids],
-            *b.params.epcsaft_active_parameter.values(),
+            *(b.params.epcsaft_active_parameter[k] for k in options["active_columns"]),
             options["equilibrium_record" if strict else "record"],
             str(row),
             "0" if phase.is_liquid_phase() else "1",
@@ -154,7 +152,7 @@ class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
         bubble = kind.endswith("bub")
         saturated = phase.is_liquid_phase() if bubble else phase.is_vapor_phase()
         composition = b.mole_frac_comp if saturated else b.component("_mole_frac_" + kind)
-        x = {k: composition[k] if saturated else composition[pp, k] for k in b.component_list}
+        x = {k: composition[k] if saturated else composition[pp, k] for k in _phase_options(b, p)["model"].component_ids}
         suffix = "bubble" if bubble else "dew"
         T = b.component(f"temperature_{suffix}")[pp] if kind.startswith("t") else b.temperature
         P = b.component(f"pressure_{suffix}")[pp] if kind.startswith("p") else b.pressure
@@ -198,10 +196,11 @@ def solid_saturation(state: Any, phase: str, s: int) -> Any:
 def check_state(state: Any, phase: str) -> Any:
     """Read native endpoint diagnostics; warn when the single root has no classified side."""
     pobj = state.params.get_phase(phase)
-    model = pobj.config.equation_of_state_options["model"]
+    options = pobj.config.equation_of_state_options
+    model = options["model"]
     T, P = value(state.temperature), value(state.pressure)
     x = [value(state.mole_frac_phase_comp[phase, j]) for j in model.component_ids]
-    theta = [value(v) for v in state.params.epcsaft_active_parameter.values()]
+    theta = [value(state.params.epcsaft_active_parameter[k]) for k in options["active_columns"]]
     return check_endpoint(model, phase, T, P, x, theta, _phase=pobj)
 
 
