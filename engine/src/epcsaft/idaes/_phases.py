@@ -13,7 +13,7 @@ from pyomo.environ import units as u  # type: ignore[import-untyped]
 from .. import _core
 from ..eos import property_asl_record
 from ._pressure import PressureProperties, asl_library
-from ._saturation import PureSaturation, project_model, saturation_parameters
+from ._saturation import NonvolatileSaturation, PureSaturation, project_model, saturation_parameters
 
 
 def property_configuration(
@@ -49,6 +49,8 @@ def property_configuration(
         raise ValueError("a charged record admits only liquid or liquid and vapor with explicit vapor_components")
     if solvent is not None and "liquid" not in phases:
         raise ValueError("an ASL solvent requires a liquid phase")
+    if (solids or neutral_reference is not None) and "liquid" not in phases:
+        raise ValueError("ASL solid declarations require a liquid phase")
     volatile = model.component_ids if "vapor" in phases else ()
     if vapor_components is not None:
         volatile = tuple(vapor_components)
@@ -63,6 +65,8 @@ def property_configuration(
         if charge[j]:
             # IDAES ions enforce aqueous-only membership and reject valid_phase_types.
             components[j] = {"type": Cation if charge[j] > 0 else Anion, "charge": int(charge[j])}
+            if "vapor" in phases:
+                components[j]["pressure_sat_comp"] = NonvolatileSaturation
             continue
         valid = [PhaseType.aqueousPhase if charged else PhaseType.liquidPhase] if "liquid" in phases else []
         components[j] = {"type": Solvent if charged else Component, "valid_phase_types": valid}
@@ -72,6 +76,8 @@ def property_configuration(
                                  parameter_data={"epcsaft_saturation": saturation_parameters(model, j)})
             if len(phases) == 2:
                 components[j]["phase_equilibrium_form"] = {pair: log_fugacity}
+        elif "vapor" in phases:
+            components[j]["pressure_sat_comp"] = NonvolatileSaturation
 
     phase_config = {}
     for p in phases:

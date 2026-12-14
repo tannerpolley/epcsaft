@@ -206,3 +206,63 @@ def test_brine_vle_both_phase_calorics(evidence: Any, tmp_path: Path) -> None:
             same(evidence, f"brine-{phase}-{idaes_prop}", got, want, 0., 1.e-10)
     # Energy balance closure: Q = H_out - H_in (with identical inlet/outlet T, P and feed, duty is zero).
     same(evidence, "brine-isothermal-flash-duty", value(flash.heat_duty[0]), 0., 1.e-8, 0.)
+
+
+def test_thermochemistry_getter_returns_independent_copy() -> None:
+    from epcsaft import IdealCorrelation, IdealInterval, IdealPolynomial
+    from epcsaft.eos import property_asl_record
+
+    model = methane_ethane()
+    before_record = property_asl_record(model)
+    before_enthalpy = model.state(250., P=1.e5, x=[0.3, 0.7], phase="vapor").total_enthalpy
+    assert before_enthalpy is not None
+    copied = model._model.thermochemistry
+    assert copied is not None
+    shifted = IdealInterval(150., 350., True, True, IdealCorrelation(IdealPolynomial([30., 0.], 300., 6000., 50.), 1.e5))
+    copied.component_intervals = [[shifted], [shifted]]
+    copied.standard_pressure = 2.e5
+    assert property_asl_record(model) == before_record
+    assert model.state(250., P=1.e5, x=[0.3, 0.7], phase="vapor").total_enthalpy == before_enthalpy
+
+
+def test_reduced_vapor_pressure_sat_comp_and_pbub_init(evidence: Any) -> None:
+    from idaes.models.properties.modular_properties.base.generic_property import _init_Pbub
+    from epcsaft.idaes import pure_saturation_pressure
+    from epcsaft.idaes._saturation import project_model
+
+    for label, model, t, p, feed, volatile in (
+        ("brine", brine(), 298.15, 3000., {"water": .96, "sodium-cation": .02, "chloride-anion": .02}, ("water",)),
+        ("methane-only", methane_ethane(), 150., 1.e5, {"methane": .5, "ethane": .5}, ("methane",)),
+    ):
+        m = package(model, t, p, volatile)
+        m.fs.sb = m.fs.props.build_state_block([0], defined_state=True)
+        sb = m.fs.sb[0]
+        sb.flow_mol.fix(1.)
+        sb.temperature.fix(t)
+        sb.pressure.fix(p)
+        for j, x in feed.items():
+            sb.mole_frac_comp[j].fix(x)
+        comp = volatile[0]
+        pure_model, _ = project_model(model, volatile)
+        expected_psat = pure_saturation_pressure(pure_model, t).pressure_pa
+        assert expected_psat is not None
+        got_psat = value(sb.pressure_sat_comp[comp])
+        same(evidence, f"reduced-psat-{label}", got_psat, expected_psat, 0., 1.e-10)
+        for j in model.component_ids:
+            assert (j in sb.pressure_sat_comp) == (j in volatile)
+        _ = sb.pressure_bubble[PAIR]
+        _init_Pbub(sb)
+        same(evidence, f"reduced-pbub-init-{label}", value(sb.pressure_bubble[PAIR]), feed[comp] * expected_psat, 0., 1.e-10)
+
+
+def test_vapor_only_rejects_solids_and_reference() -> None:
+    from tests.eos.test_asl_property_record import halite
+
+    _, _, solid, reference = halite()
+    model = methane_ethane()
+    with pytest.raises(ValueError, match="liquid phase"):
+        property_configuration(model, phases=("vapor",), solids=(solid,), neutral_reference=reference,
+                               temperature_ref=250., pressure_ref=1.e5, state_bounds={})
+    with pytest.raises(ValueError, match="liquid phase"):
+        property_configuration(model, phases=("vapor",), neutral_reference=reference,
+                               temperature_ref=250., pressure_ref=1.e5, state_bounds={})

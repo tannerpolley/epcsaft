@@ -55,8 +55,8 @@ Supply an electroneutral feed in true species mole fractions. The vapor
 contains only water, so only water has a fugacity equality. The ions have
 no vapor composition variables or pure saturation calls. A neutral mixture
 defaults to all components volatile and accepts the same subset option.
-Use material balances only with a reduced vapor model. It does not inherit
-the parent mixture's thermochemistry.
+When the parent model declares thermochemistry, a reduced vapor model inherits
+the matching species intervals and formation references.
 
 IDAES can initialize bubble and dew temperatures using
 each volatile component's native critical temperature and pure saturation pressure

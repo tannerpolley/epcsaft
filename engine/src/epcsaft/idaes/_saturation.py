@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from pyomo.environ import Param, units as u  # type: ignore[import-untyped]
+from pyomo.environ import Expression, Param, units as u  # type: ignore[import-untyped]
 
 from .. import _core, regression
 from .._units import si
@@ -114,3 +114,20 @@ class PureSaturation:
         @staticmethod
         def dT_expression(b: Any, cobj: Any, T: Any) -> Any:
             return PureSaturation.pressure_sat_comp.return_expression(b, cobj, T, dT=True)
+
+
+class NonvolatileSaturation:
+    """Explicit skip for liquid-only species so IDAES pressure_sat_comp indexes volatile components cleanly."""
+
+    class pressure_sat_comp:
+        @staticmethod
+        def build_parameters(cobj: Any) -> None:
+            pass
+
+        @staticmethod
+        def return_expression(b: Any, cobj: Any, T: Any, dT: bool | None = None) -> Any:
+            return Expression.Skip
+
+        @staticmethod
+        def dT_expression(b: Any, cobj: Any, T: Any) -> Any:
+            return Expression.Skip
