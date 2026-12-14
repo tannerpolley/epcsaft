@@ -48,12 +48,27 @@ quantities retain the supplied thermal record's anchors and standard pressure.
 Enthalpy flows are not comparable with another IDAES package's
 `enth_mol_phase`; mixing or translating between packages is unqualified.
 
-The generic initializer requires additional pure saturation correlations and
-is unavailable here. Supply state starts, as in the example; native Engine
-bubble/dew solves may supply boundary guesses without a Python root loop.
-The example uses distinct phase starts rather than starting from the final
-native TP solution. Native calculations remain the Engine's responsibility;
-IDAES owns the process balances, fugacity equalities and outer solver.
+For neutral VLE, IDAES can initialize bubble and dew temperatures using
+each component's native critical temperature and pure saturation pressure
+and slope. The initializer requires distinct liquid and vapor roots for
+every pure query. If a trial exceeds a component's critical point, supply
+boundary starts as in the example. The final mixture equations still
+equate component fugacities. IDAES owns those equations, the process
+balances and the outer solve.
+
+For a pure model, `epcsaft.idaes.pure_saturation_pressure(model, T)` takes
+K and returns a result with `pressure_pa`. The reciprocal
+`pure_saturation_temperature(model, P)` takes Pa and returns
+`temperature_k`. Check `available` and `message` before using a result.
+Request `derivative_order=1` or `2` for implicit derivatives with respect
+to the fixed intensive followed by the active pure parameters. The Hessian
+stores its upper triangle by column.
+
+The ASL function `epcsaft_pure_saturation` takes the fixed intensive,
+active pure parameters in record order, a pure property v5 record and
+a string selector. Select `"0"` for pressure (Pa), `"1"` for its temperature
+derivative (Pa/K) and `"2"` for boiling temperature (K). The slope supports
+first derivatives only. Its Hessian would require third derivatives.
 
 ### Pressure-property selectors
 

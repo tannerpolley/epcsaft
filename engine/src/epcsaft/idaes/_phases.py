@@ -12,6 +12,7 @@ from pyomo.environ import units as u  # type: ignore[import-untyped]
 from .. import _core
 from ..eos import property_asl_record
 from ._pressure import PressureProperties, asl_library
+from ._saturation import PureSaturation, saturation_parameters
 
 
 def property_configuration(
@@ -34,8 +35,8 @@ def property_configuration(
     classify as its requested liquid or vapor side on its own (T, P, x) isotherm,
     or the call is refused. A component above its own critical temperature is
     admitted when both mixture roots classify; no pure-component critical test
-    is applied. Generic initialization requiring pure saturation correlations
-    is unavailable; supply state starts.
+    is applied to the mixture equations. IDAES bubble/dew initial estimates
+    require qualified subcritical pure saturation states for each volatile component.
     """
     if not phases or len(set(phases)) != len(phases) or set(phases) - {"liquid", "vapor"}:
         raise ValueError("phases must select liquid, vapor, or both once")
@@ -81,6 +82,12 @@ def property_configuration(
         temperature_ref=temperature_ref,
         pressure_ref=pressure_ref,
     )
+    if "vapor" in phases:
+        for j in model.component_ids:
+            config["components"][j].update(
+                pressure_sat_comp=PureSaturation,
+                parameter_data={"epcsaft_saturation": saturation_parameters(model, j)},
+            )
     if len(phases) == 2:
         config.update(
             phases_in_equilibrium=[pair], phase_equilibrium_state={pair: SmoothVLE}, bubble_dew_method=LogBubbleDew

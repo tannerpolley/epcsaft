@@ -14,8 +14,12 @@ from ._pressure import (
     solid_saturation,
     solve_with_diagnostics,
 )
+from ._saturation import PureSaturation, pure_saturation_pressure, pure_saturation_temperature
 
 __all__ = [
+    "PureSaturation",
+    "pure_saturation_pressure",
+    "pure_saturation_temperature",
     "PressureProperties",
     "PropertyExternalFunction",
     "asl_library",

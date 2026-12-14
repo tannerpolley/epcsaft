@@ -1,5 +1,6 @@
 #include "equilibrium_record.hpp"
 #include "asl_calorics.hpp"
+#include "equilibrium/one_component_two_density.hpp"
 
 #include <charconv>
 #include <algorithm>
@@ -32,17 +33,20 @@ namespace {
 #include "asl_equilibrium.hpp"
 
 struct PropertyContext;
+struct SaturationContext;
 struct IonicReferenceContext;
 
 // Keep one registry with a separate lock for each callback family.
 struct PreparedRecords {
     Prepared<EquilibriumContext> equilibrium;
     Prepared<PropertyContext> property;
+    Prepared<SaturationContext> saturation;
     Prepared<IonicReferenceContext> ionic_reference;
 } prepared_records;
 auto& equilibrium_contexts = prepared_records.equilibrium;
 
 #include "asl_pressure.hpp"
+#include "asl_saturation.hpp"
 
 constexpr int property_kind = 3, caloric_kind = 4;
 
@@ -105,6 +109,8 @@ extern "C" void funcadd_ASL(AmplExports* exports) {
         {"epcsaft_pressure_property_first_order", callback<property_kind, Order::First>, -7},
         {"epcsaft_pressure_caloric", callback<caloric_kind, Order::Exact>, -7},
         {"epcsaft_pressure_caloric_first_order", callback<caloric_kind, Order::First>, -7},
+        {"epcsaft_pure_saturation", saturation_value<Order::Exact>, -3},
+        {"epcsaft_pure_saturation_first_order", saturation_value<Order::First>, -3},
         {"epcsaft_ionic_reference", ionic_reference_value, 4}};
     for (const auto& [name, function, count] : functions)
         exports->Addfunc(name, function, FUNCADD_REAL_VALUED | FUNCADD_STRING_ARGS, count, nullptr, exports);
