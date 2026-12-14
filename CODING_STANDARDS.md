@@ -6,6 +6,24 @@ checks for layers, trace payloads and policy entries. Runtime line-ceiling
 enforcement is paused (see [code budgets](docs/scientific/code-budgets.md)).
 `AGENTS.md` owns the [native calculation rule](AGENTS.md#native-calculation-rule).
 
+## Review rules
+
+Reviewers apply these to every readiness and delivered review:
+
+- **Falsifier tolerance.** A falsifier's tolerance is at least as tight as the
+  claim it protects (a 1e-12 state-preservation claim needs a 1e-12 check, not
+  an existing 1e-6 composition test).
+- **Evaluation point.** Evidence is evaluated at the point the claim concerns:
+  a solved-endpoint claim uses the Jacobian at the solved coordinates, not a
+  generic-point rank; a returned-state claim compares returned states.
+- **Causal claims.** "Caused by" needs an isolating comparison (one variable
+  changed, the other inputs and the wheel identified). Otherwise report the
+  difference and its conditions.
+- **Numbers in prose** come from retained data or are computed inline from it.
+- **Speed.** The owner's no-slowdown rule for ionic LLE and the MEA flash is
+  judged on work counts (iterations, evaluations, Hessians); paired wall time is
+  supporting evidence with its spread.
+
 ## Numerical verification
 
 Use Numerical Verification-Driven Development:

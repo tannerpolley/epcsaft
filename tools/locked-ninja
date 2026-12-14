@@ -89,6 +89,13 @@ else
     exec {_stdin_fd}<&-
 fi
 
+# meson-python runs Ninja on every import of the editable install and sets MESONPY_EDITABLE_SKIP.
+# With nothing to build, take no lock and print nothing.
+if [[ "$query" == false && "$has_tool" == false && -n "${MESONPY_EDITABLE_SKIP:-}" ]] &&
+    [[ "$("$ninja" -n "${args[@]}" 2>&1)" == *'ninja: no work to do.'* ]]; then
+    exit 0
+fi
+
 # Build output goes to stderr, so an import-time rebuild cannot write into a script's stdout.
 if [[ "$query" == false ]]; then
     exec >&2
@@ -128,8 +135,10 @@ if [[ "$query" == false ]]; then
     fi
 fi
 
-# ccache hashes paths under the checkout relative to the build directory.
-export CCACHE_BASEDIR="$root"
+# ccache hashes paths under the checkout relative to the build directory and compiler binaries by
+# content, so worktrees share hits (#592). tools/native-isolated passes its own tree as the base.
+export CCACHE_BASEDIR="${CCACHE_BASEDIR:-$root}" CCACHE_NOHASHDIR="${CCACHE_NOHASHDIR:-1}"
+export CCACHE_COMPILERCHECK="${CCACHE_COMPILERCHECK:-content}"
 # Meson's regenerate step can call Ninja again while its parent holds the lock.
 [[ "${EPCSAFT_NINJA_LOCKED:-}" == "$root" ]] && exec "$ninja" "${args[@]}"
 export EPCSAFT_NINJA_LOCKED="$root"

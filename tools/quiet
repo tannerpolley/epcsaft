@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Run a build or check step with its output captured (#592): success prints at most one line (the
+# step's last line, under the label), failure prints the whole output and keeps the exit status.
+# An empty label is silent on success. EPCSAFT_VERBOSE=1 streams instead.
+# Run as: tools/quiet <label> <command>...
+set -eu
+label=$1
+shift
+[[ "${EPCSAFT_VERBOSE:-}" != 1 ]] || exec "$@"
+log="$(mktemp)"
+passed=false
+# The trap also prints the log when a timeout or Ctrl-C ends the step.
+trap '[[ "$passed" == true ]] || cat -- "$log" >&2; rm -f -- "$log"' EXIT
+"$@" >"$log" 2>&1
+passed=true
+if [[ -n "$label" ]]; then
+    last="$(awk 'NF { line = $0 } END { print line }' "$log")"
+    echo "$label: ${last:0:150}" >&2
+fi

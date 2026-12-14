@@ -3,6 +3,8 @@
 #   check-affected.sh [base]   paths changed since base (default: the merge base with origin/main) plus uncommitted
 #   check-affected.sh --all    no Git history and no path selection (source archives, the container check)
 #   check-affected.sh --python [base|--all]   editable extension, Python suite, linked-image rules (#58)
+# Passing steps print one line (tools/quiet); EPCSAFT_VERBOSE=1 streams all output. Changed native files get a
+# Clang 18 syntax check first (EPCSAFT_SKIP_CLANG_SYNTAX=1 skips it).
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -51,7 +53,7 @@ paths="$(printf '%s\n' "${changed[@]}")"
 tools_changed=false
 grep -q '^tools/' <<<"$paths" && tools_changed=true
 reuse=false
-reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_(reuse|exports)\.py|native-reuse-classifications\.tsv)$'
+reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_(reuse|exports)\.py|native-reuse-classifications(\.tsv|/.*\.tsv))$'
 if [[ "${EPCSAFT_SKIP_NATIVE_REUSE:-}" != 1 ]] && { [[ "${1:-}" == --all ]] || grep -Eq "$reuse_inputs" <<<"$paths"; }; then
     reuse=true
 fi
@@ -62,8 +64,8 @@ timed versions python3 tools/check-release-versions.py
 # Only --python builds the extension.
 setup_args=(--native)
 [[ "$python_batch" == false ]] || setup_args=()
-timed setup bash tools/setup.sh "${setup_args[@]}"
-timed readiness bash -e -c '
+timed setup tools/quiet "" bash tools/setup.sh "${setup_args[@]}"
+timed readiness tools/quiet "" bash -e -c '
 [[ "${EPCSAFT_REGISTRY_CHECKED:-}" == 1 ]] || python3 engine/tools/sync_equation_registry.py --check
 # Owner paused the code-budget gate in #464. Run python3 tools/diffstat.py --budgets manually.
 python3 tools/project-map.py
@@ -75,11 +77,12 @@ check_tools() {
     if grep -q '^tools/project-map\.py' <<<"$paths"; then python3 tools/project-map.py --self-test; fi
     [[ "$tools_changed" == true ]] || return 0
     if [[ "$reuse" == true ]]; then
-        timed reuse-self-test .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
+        timed reuse-self-test tools/quiet "" .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
     fi
-    timed tool-pytest .venv/bin/python -m pytest -q tools/tests/
+    timed tool-pytest tools/quiet tool-pytest .venv/bin/python -m pytest -q tools/tests/
     for test in tools/tests/test-*.py tools/tests/*.sh; do
-        if [[ "$test" == *.sh ]]; then timed "$test" bash "$test"; else timed "$test" .venv/bin/python "$test"; fi
+        if [[ "$test" == *.sh ]]; then timed "$test" tools/quiet "" bash "$test"
+        else timed "$test" tools/quiet "" .venv/bin/python "$test"; fi
     done
 }
 
@@ -123,7 +126,7 @@ if [[ "$python_batch" == true ]]; then
         pytest_env=(OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1)
         pytest_args=(-n "$pytest_jobs" --dist loadscope)
     fi
-    timed pytest env -C engine "${pytest_env[@]}" ../.venv/bin/python -m pytest "${pytest_args[@]}" \
+    timed pytest tools/quiet pytest env -C engine "${pytest_env[@]}" ../.venv/bin/python -m pytest "${pytest_args[@]}" \
         -q -m 'not release and not application' --junitxml="../$xml.tmp" || failed=1
     mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     # Solid equilibrium and actions depend on the Engine, their declarations, and the two parameter packets.
@@ -133,7 +136,8 @@ if [[ "$python_batch" == true ]]; then
         -e '^data/packets/(held-2014-strategy2/2|nist-janaf-1998-halite/1)/' \
         -e '^tools/check-affected\.sh$' <<<"$paths"; then
         xml=build/test-results/pytest-halite-sylvite.xml
-        timed pytest-halite-sylvite env -C engine ../.venv/bin/python -m pytest -q -m release \
+        timed pytest-halite-sylvite tools/quiet pytest-halite-sylvite \
+            env -C engine "${pytest_env[@]}" ../.venv/bin/python -m pytest "${pytest_args[@]}" -q -m release \
             tests/equilibrium/test_halite_sylvite.py --junitxml="../$xml.tmp" || failed=1
         mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     fi
@@ -151,14 +155,19 @@ if [[ "$python_batch" == true ]]; then
         -e '^data/packets/(held-cameretti-sadowski-2008/4|held-2014-strategy2/2|mea-co2-h2o-nine-species-estimation/5|nist-janaf-1998-halite/1)/' \
         -e '^tools/check-affected\.sh$' <<<"$paths"; then
         xml=build/test-results/pytest-mirabilite-calcite.xml
-        timed pytest-mirabilite-calcite env -C engine ../.venv/bin/python -m pytest -q -m release \
+        timed pytest-mirabilite-calcite tools/quiet pytest-mirabilite-calcite \
+            env -C engine "${pytest_env[@]}" ../.venv/bin/python -m pytest "${pytest_args[@]}" -q -m release \
             tests/equilibrium/test_mirabilite_thenardite.py tests/equilibrium/test_calcite.py tests/equilibrium/test_calcite_phreeqc.py \
             --junitxml="../$xml.tmp" || failed=1
         mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     fi
 fi
 architecture_build="$(<build/environment-wheel/meson-build-dir)"
-tools/locked-ninja -C "$architecture_build" pcsaft_superancillary_table.hpp
+tools/quiet "" tools/locked-ninja -C "$architecture_build" pcsaft_superancillary_table.hpp
+# After the Ninja step above, which regenerates compile_commands.json and the header the units include.
+if grep -Eq '^engine/(native|tests/native)/.*\.(cpp|hpp|h)$' <<<"$paths"; then
+    timed clang-syntax python3 tools/check-clang-syntax.py "$architecture_build" --base "$base_ref" "${changed[@]}" || failed=1
+fi
 architecture_args=(--build-dir "$architecture_build")
 if [[ "$python_batch" == true ]]; then
     # Finish all editable imports before native tests acquire the shared Ninja lock.

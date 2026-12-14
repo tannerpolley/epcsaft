@@ -2,6 +2,7 @@
 
 import csv
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -141,10 +142,13 @@ class NativeExports:
 def export_self_test():
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        native = root / "engine/native"
-        native.mkdir(parents=True)
-        source = native / "overloads.cpp"
-        source.write_text("""
+        previous_cache = os.environ.get("EPCSAFT_NATIVE_REUSE_CACHE")
+        os.environ["EPCSAFT_NATIVE_REUSE_CACHE"] = str(root / "cache")
+        try:
+            native = root / "engine/native"
+            native.mkdir(parents=True)
+            source = native / "overloads.cpp"
+            source.write_text("""
 namespace epcsaft {
 struct State { double value; };
 void read(const State&) {}
@@ -159,25 +163,36 @@ void point_reader(PhasePointValues<double>*) {}
 }
 }
 """)
-        image = root / "overloads.so"
-        subprocess.run(
-            ["clang++-18", "-shared", "-fPIC", str(source), "-o", str(image)],
-            check=True,
-        )
-        commands = [(native, source, ("-std=c++20",))]
-        sites = scan(root, commands)
-        ledger = root / "ledger.tsv"
-        with ledger.open("w", newline="") as out:
-            writer = csv.writer(out, delimiter="\t")
-            writer.writerow(LEDGER_COLUMNS)
-            for site in sites:
-                disposition = (
-                    "contract" if "::point_reader [" in site.owner else "confined"
-                )
-                writer.writerow((*site.key, 1, disposition, "test operand"))
-        exports = NativeExports(image, ledger)
-        scan(root, commands, exports=exports)
-        errors = exports.findings()
+            image = root / "overloads.so"
+            subprocess.run(
+                ["clang++-18", "-shared", "-fPIC", str(source), "-o", str(image)],
+                check=True,
+            )
+            commands = [(native, source, ("-std=c++20",))]
+            sites = scan(root, commands)
+            ledger = root / "ledger.tsv"
+            with ledger.open("w", newline="") as out:
+                writer = csv.writer(out, delimiter="\t")
+                writer.writerow(LEDGER_COLUMNS)
+                for site in sites:
+                    disposition = (
+                        "contract" if "::point_reader [" in site.owner else "confined"
+                    )
+                    writer.writerow((*site.key, 1, disposition, "test operand"))
+            exports = NativeExports(image, ledger)
+            scan(root, commands, exports=exports)
+            errors = exports.findings()
+            ledger_dir = root / "ledger-dir"
+            ledger_dir.mkdir()
+            (ledger_dir / "bindings.tsv").write_text(ledger.read_text())
+            dir_exports = NativeExports(image, ledger_dir)
+            scan(root, commands, exports=dir_exports)
+            assert dir_exports.findings() == errors
+        finally:
+            if previous_cache is None:
+                os.environ.pop("EPCSAFT_NATIVE_REUSE_CACHE", None)
+            else:
+                os.environ["EPCSAFT_NATIVE_REUSE_CACHE"] = previous_cache
         leaked = [
             error for error in errors if error.startswith("exported confined reader:")
         ]

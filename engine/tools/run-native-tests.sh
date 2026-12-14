@@ -8,10 +8,10 @@ workspace_root="$(dirname "$engine_root")"
 cd "$workspace_root"
 # Meson regeneration finds python3 on PATH; it needs the .venv one with nanobind.
 export PATH="$PWD/.venv/bin:$PATH" NINJA="$PWD/tools/locked-ninja"
-[[ -f build/environment-wheel/meson-build-dir ]] || bash tools/setup.sh --native
+[[ -f build/environment-wheel/meson-build-dir ]] || tools/quiet "" bash tools/setup.sh --native
 build_dir="$(<build/environment-wheel/meson-build-dir)"
 # Refresh the test list before looking up newly registered programs.
-"$NINJA" -C "$build_dir" build.ninja
+tools/quiet "" "$NINJA" -C "$build_dir" build.ninja
 default_tests=(contributions 'properties/*' diagnostics specification surface_example regression
     equilibrium/Automatic_fast/mdea-bubble-source-iterate)
 excluded=()
@@ -41,11 +41,11 @@ print(*(name for name in names if name in selected), sep="\n")
 ' "${#tests[@]}" "${tests[@]}" "${excluded[@]}")" || exit 2
 read -r -a programs <<<"$selection"
 mapfile -t tests <<<"${selection#*$'\n'}"
-.venv/bin/meson compile -C "$build_dir" -j "$(tools/build-jobs)" "${programs[@]}"
+tools/quiet "native compile" .venv/bin/meson compile -C "$build_dir" "${programs[@]}"
 set +e
 logbase="testlog-${BASHPID}-$(date +%s%N)"
 .venv/bin/meson test -C "$build_dir" "${tests[@]}" --num-processes "$(tools/build-jobs 512)" \
-    --timeout-multiplier 4 --print-errorlogs --no-rebuild --logbase "$logbase"
+    --timeout-multiplier 4 --quiet --print-errorlogs --no-rebuild --logbase "$logbase"
 meson_status=$?
 set -e
 mkdir -p build/test-results

@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import ctypes as C
 import ctypes.util
+import hashlib
 import json
 import os
 import pickle
@@ -14,12 +15,17 @@ import subprocess
 import tempfile
 import time
 from collections import Counter, defaultdict
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from functools import cache, partial
 from multiprocessing import get_context
 from multiprocessing.connection import wait as wait_connections
 from pathlib import Path
+
+try:
+    from diffstat import architecture
+except ModuleNotFoundError:
+    from tools.diffstat import architecture
 
 
 @dataclass(frozen=True, order=True)
@@ -735,7 +741,8 @@ def extract_unit(root, resource, overlays, exported_readers, track_inclusions, c
                 @InclusionVisit
                 def record_inclusion(file, stack, depth, data):
                     name = clang.string(clang.getFileName(file))
-                    inventory.facts.inclusions.add((directory / name).resolve())
+                    if name:
+                        inventory.facts.inclusions.add((directory / name).resolve())
 
                 clang.getInclusions(unit, record_inclusion, None)
             return inventory.facts
@@ -907,19 +914,262 @@ def extract_units(root, commands, overlays, jobs, *, exported_readers=(), track_
         yield unit
 
 
+CACHE_SCHEMA_VERSION = 1
+_CACHE_DISABLED = {"0", "off", "false", "no", "none"}
+_PREFIX_PATH_FLAGS = (
+    "-isystem",
+    "-iquote",
+    "-idirafter",
+    "-iprefix",
+    "-iwithprefixbefore",
+    "-iwithprefix",
+    "-isysroot=",
+    "--sysroot=",
+    "-working-directory=",
+    "-I",
+)
+_SEPARATE_PATH_FLAGS = {
+    "-I",
+    "-isystem",
+    "-iquote",
+    "-idirafter",
+    "-include",
+    "-imacros",
+    "-iprefix",
+    "-iwithprefix",
+    "-iwithprefixbefore",
+    "-isysroot",
+    "--sysroot",
+}
+
+
+def _cache_dir() -> Path | None:
+    raw = os.environ.get("EPCSAFT_NATIVE_REUSE_CACHE", "").strip()
+    if raw.lower() in _CACHE_DISABLED:
+        return None
+    if raw:
+        return Path(raw).expanduser()
+    xdg = os.environ.get("XDG_CACHE_HOME", "").strip()
+    base = Path(xdg).expanduser() if xdg else Path.home() / ".cache"
+    return base / "epcsaft" / "native-reuse"
+
+
+@cache
+def _script_sha256() -> str:
+    with Path(__file__).resolve().open("rb") as handle:
+        return hashlib.file_digest(handle, "sha256").hexdigest()
+
+
+@cache
+def _clang_environment() -> tuple[str, str]:
+    version = subprocess.check_output(["clang++-18", "--version"], text=True).strip()
+    resource = subprocess.check_output(["clang++-18", "-print-resource-dir"], text=True).strip()
+    return version, resource
+
+
+def _file_sha256(path: Path, memo: dict[Path, str | None]) -> str | None:
+    if path not in memo:
+        try:
+            with path.open("rb") as handle:
+                memo[path] = hashlib.file_digest(handle, "sha256").hexdigest()
+        except OSError:
+            memo[path] = None
+    return memo[path]
+
+
+def _classify_path(path: Path, root: Path, build: Path) -> tuple[str, str]:
+    in_source_tree = build == root or build.is_relative_to(root / "engine")
+    checks = (("root", root), ("build", build)) if in_source_tree else (("build", build), ("root", root))
+    for origin, base in checks:
+        if path.is_relative_to(base):
+            return origin, path.relative_to(base).as_posix()
+    return "abs", path.as_posix()
+
+
+def _resolve_path(origin: str, recorded: str, root: Path, build: Path) -> Path:
+    if origin == "root":
+        return (root / recorded).resolve()
+    if origin == "build":
+        return (build / recorded).resolve()
+    if origin == "abs":
+        return Path(recorded)
+    raise ValueError(f"unknown path origin {origin!r}")
+
+
+def _normalize_path_arg(raw: str, directory: Path, root: Path, build: Path) -> str:
+    origin, rel = _classify_path((directory / raw).resolve(), root, build)
+    return f"<{origin}>:{rel}"
+
+
+def _normalize_args(args: tuple[str, ...], directory: Path, root: Path, build: Path) -> tuple[str, ...]:
+    out: list[str] = []
+    in_source_tree = build == root or build.is_relative_to(root / "engine")
+    replacements = (("root", root), ("build", build)) if in_source_tree else (("build", build), ("root", root))
+    it = iter(args)
+    for arg in it:
+        if arg in _SEPARATE_PATH_FLAGS:
+            out.append(arg)
+            nxt = next(it, None)
+            if nxt is not None:
+                out.append(_normalize_path_arg(nxt, directory, root, build))
+            continue
+        matched = next((p for p in _PREFIX_PATH_FLAGS if arg.startswith(p) and len(arg) > len(p)), None)
+        if matched is not None:
+            out.append(matched + _normalize_path_arg(arg[len(matched):], directory, root, build))
+            continue
+        normalized = arg
+        for origin, base in replacements:
+            normalized = re.sub(rf"{re.escape(base.as_posix())}(?=/|$|[\"'])", f"<{origin}>", normalized)
+        out.append(normalized)
+    return tuple(out)
+
+
+def _unit_cache_key(
+    root_resolved: Path,
+    command: tuple[Path, Path, tuple[str, ...]],
+    readers_key: tuple[str, ...],
+    clang_env: tuple[str, str],
+) -> tuple[str, tuple]:
+    directory, source, args = command
+    build_resolved = directory.resolve()
+    source_id = _classify_path(source.resolve(), root_resolved, build_resolved)
+    norm_args = _normalize_args(args, build_resolved, root_resolved, build_resolved)
+    clang_version, resource_dir = clang_env
+    descriptor = (
+        CACHE_SCHEMA_VERSION,
+        _script_sha256(),
+        clang_version,
+        resource_dir,
+        source_id,
+        norm_args,
+        readers_key,
+    )
+    return hashlib.sha256(repr(descriptor).encode("utf-8")).hexdigest(), descriptor
+
+
+def _cache_load(
+    cache_file: Path,
+    descriptor: tuple,
+    root: Path,
+    command: tuple[Path, Path, tuple[str, ...]],
+    sha_memo: dict[Path, str | None],
+) -> UnitFacts | None:
+    if not cache_file.is_file():
+        return None
+    try:
+        with cache_file.open("rb") as handle:
+            saved_descriptor, files, inclusion_entries, cached_unit = pickle.load(handle)
+        if saved_descriptor != descriptor or not isinstance(cached_unit, UnitFacts) or not files:
+            return None
+        root_resolved = root.resolve()
+        build_resolved = command[0].resolve()
+        for origin, recorded, expected_sha in files:
+            resolved = _resolve_path(origin, recorded, root_resolved, build_resolved)
+            if _file_sha256(resolved, sha_memo) != expected_sha:
+                return None
+        cached_unit.export_templates = {
+            (name, Path(root_resolved / "engine/native", rel), offset): owner
+            for (name, rel, offset), owner in cached_unit.export_templates.items()
+        }
+        cached_unit.inclusions = {
+            _resolve_path(origin, recorded, root_resolved, build_resolved)
+            for origin, recorded in inclusion_entries
+        }
+        return cached_unit
+    except (OSError, EOFError, ImportError, pickle.UnpicklingError, ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
+def _cache_store_unit(
+    cache_file: Path,
+    descriptor: tuple,
+    root: Path,
+    command: tuple[Path, Path, tuple[str, ...]],
+    unit: UnitFacts,
+    sha_memo: dict[Path, str | None],
+) -> None:
+    root_resolved = root.resolve()
+    build_resolved = command[0].resolve()
+    native_resolved = (root / "engine/native").resolve()
+    source_resolved = command[1].resolve()
+    inc_resolved = {p.resolve() for p in unit.inclusions}
+    files = []
+    for path in {source_resolved} | inc_resolved:
+        digest = _file_sha256(path, sha_memo)
+        if digest is None:
+            return
+        origin, recorded = _classify_path(path, root_resolved, build_resolved)
+        files.append((origin, recorded, digest))
+    files.sort()
+    inclusion_entries = sorted(_classify_path(path, root_resolved, build_resolved) for path in inc_resolved)
+    try:
+        stored_templates = {
+            (name, Path(path).resolve().relative_to(native_resolved).as_posix(), offset): owner
+            for (name, path, offset), owner in unit.export_templates.items()
+        }
+    except ValueError:
+        return
+    stored = UnitFacts()
+    stored.record_operands = unit.record_operands
+    stored.storage = unit.storage
+    stored.parameters = unit.parameters
+    stored.uses = unit.uses
+    stored.expressions = unit.expressions
+    stored.export_owners = unit.export_owners
+    stored.export_templates = stored_templates
+    try:
+        cache_file.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_file.name}.", suffix=".tmp", dir=cache_file.parent)
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                pickle.dump((descriptor, files, inclusion_entries, stored), handle, protocol=pickle.HIGHEST_PROTOCOL)
+            os.replace(tmp_name, cache_file)
+        except BaseException:
+            with suppress(OSError):
+                os.unlink(tmp_name)
+            raise
+    except OSError:
+        pass
+
+
 def scan(root, commands, overlays=None, exports=None, *, jobs=None, baseline=None):
     overlays = overlays or {}
-    unchanged = {
-        command: unit
-        for command, unit in (baseline or {}).items()
-        if command[1] not in overlays and unit.inclusions.isdisjoint(overlays)
-    }
-    pending = [command for command in commands if command not in unchanged]
     readers = exports.readers if exports is not None else ()
+    cache_dir = None if overlays or baseline is not None else _cache_dir()
+    if cache_dir is not None:
+        root_resolved = root.resolve()
+        readers_key = tuple(sorted(readers))
+        clang_env = _clang_environment()
+        sha_memo: dict[Path, str | None] = {}
+        cache_keys = {}
+        unchanged = {}
+        for command in dict.fromkeys(commands):
+            digest, descriptor = _unit_cache_key(root_resolved, command, readers_key, clang_env)
+            cache_file = cache_dir / f"{digest}.pkl"
+            cache_keys[command] = (cache_file, descriptor)
+            loaded = _cache_load(cache_file, descriptor, root, command, sha_memo)
+            if loaded is not None:
+                unchanged[command] = loaded
+    else:
+        unchanged = {
+            command: unit
+            for command, unit in (baseline or {}).items()
+            if command[1] not in overlays and unit.inclusions.isdisjoint(overlays)
+        }
+    pending = list(dict.fromkeys(command for command in commands if command not in unchanged))
     facts = UnitFacts()
-    with closing(extract_units(root, pending, overlays, jobs, exported_readers=readers)) as updated:
+    with closing(
+        extract_units(root, pending, overlays, jobs, exported_readers=readers, track_inclusions=cache_dir is not None)
+    ) as updated:
         for command in commands:
-            unit = unchanged[command] if command in unchanged else next(updated)
+            if command in unchanged:
+                unit = unchanged[command]
+            else:
+                unit = next(updated)
+                unchanged[command] = unit
+                if cache_dir is not None:
+                    cache_file, descriptor = cache_keys[command]
+                    _cache_store_unit(cache_file, descriptor, root, command, unit, sha_memo)
             facts.merge(unit)
             if exports is not None:
                 exports.merge(command, unit)
@@ -978,42 +1228,90 @@ def table(revision: str, units: int, sites: list[Site]) -> str:
 
 LEDGER_COLUMNS = ("kind", "owner", "operand", "count", "disposition", "reason")
 DISPOSITIONS = {"contract", "confined", "removed", "false positive"}
+LAYERS = tuple(architecture("layers"))
+LAYER_RANK = {layer: index for index, layer in enumerate(LAYERS)}
+
+
+def _site_layer(file: str) -> str:
+    layer = file.split("/", 1)[0]
+    if layer not in LAYER_RANK:
+        raise ValueError(f"unknown native layer {layer!r} for {file}")
+    return layer
+
+
+def _read_ledger(path) -> tuple[dict, dict]:
+    path = Path(path)
+    rows, origins = {}, {}
+    if path.exists():
+        files = sorted(path.glob("*.tsv")) if path.is_dir() else [path]
+        for file in files:
+            with file.open(newline="") as source:
+                reader = csv.reader(source, delimiter="\t")
+                if next(reader, None) != list(LEDGER_COLUMNS):
+                    raise ValueError(f"{file}: invalid ledger header")
+                for row in reader:
+                    if len(row) != len(LEDGER_COLUMNS) or tuple(row[:3]) in rows:
+                        raise ValueError(f"{file}:{reader.line_num}: malformed or duplicate classification")
+                    key = tuple(row[:3])
+                    rows[key] = tuple(row[3:])
+                    origins[key] = file.stem
+    return rows, origins
 
 
 def ledger_rows(path):
-    rows = {}
-    if path.exists():
-        with path.open(newline="") as source:
-            reader = csv.reader(source, delimiter="\t")
-            if next(reader, None) != list(LEDGER_COLUMNS):
-                raise ValueError(f"{path}: invalid ledger header")
-            for row in reader:
-                if len(row) != len(LEDGER_COLUMNS) or tuple(row[:3]) in rows:
-                    raise ValueError(f"{path}:{reader.line_num}: malformed or duplicate classification")
-                rows[tuple(row[:3])] = tuple(row[3:])
-    return rows
+    return _read_ledger(path)[0]
 
 
 def classify(path, sites, update=False):
+    path = Path(path)
+    is_dir = path.is_dir() or path.suffix != ".tsv"
     actual = defaultdict(list)
+    key_layers = defaultdict(set)
     for site in sites:
         actual[site.key].append(f"{site.file}:{site.line}")
-    rows = ledger_rows(path)
+        if is_dir:
+            key_layers[site.key].add(_site_layer(site.file))
+    # If a key spans multiple layers, assign it deterministically to the lowest layer in ARCHITECTURE.yaml.
+    expected_layer = {key: min(layers, key=LAYER_RANK.__getitem__) for key, layers in key_layers.items()}
+    rows, origins = _read_ledger(path)
     if update:
-        with path.open("w", newline="") as target:
-            writer = csv.writer(target, delimiter="\t", lineterminator="\n")
-            writer.writerow(LEDGER_COLUMNS)
+        if is_dir:
+            path.mkdir(parents=True, exist_ok=True)
+            by_layer = defaultdict(list)
             for key in sorted(actual):
-                _, disposition, reason = rows.get(key, ("", "", ""))
-                writer.writerow((*key, len(actual[key]), disposition, reason))
+                by_layer[expected_layer[key]].append(key)
+            for existing in sorted(path.glob("*.tsv")):
+                if existing.stem not in by_layer:
+                    existing.unlink()
+            for layer in LAYERS:
+                if layer not in by_layer:
+                    continue
+                with (path / f"{layer}.tsv").open("w", newline="") as target:
+                    writer = csv.writer(target, delimiter="\t", lineterminator="\n")
+                    writer.writerow(LEDGER_COLUMNS)
+                    for key in by_layer[layer]:
+                        _, disposition, reason = rows.get(key, ("", "", ""))
+                        writer.writerow((*key, len(actual[key]), disposition, reason))
+        else:
+            with path.open("w", newline="") as target:
+                writer = csv.writer(target, delimiter="\t", lineterminator="\n")
+                writer.writerow(LEDGER_COLUMNS)
+                for key in sorted(actual):
+                    _, disposition, reason = rows.get(key, ("", "", ""))
+                    writer.writerow((*key, len(actual[key]), disposition, reason))
+        rows, origins = _read_ledger(path)
     failures = []
     for key in sorted(actual.keys() | rows.keys()):
         count, disposition, reason = rows.get(key, ("0", "", ""))
         locations = actual.get(key, [])
+        detail = ""
         if key not in rows:
             problem = "unclassified key"
         elif not locations:
             problem = "stale row"
+        elif is_dir and origins.get(key) != expected_layer[key]:
+            problem = "wrong layer file"
+            detail = f" ({origins.get(key)}.tsv != {expected_layer[key]}.tsv)"
         elif str(len(locations)) != count:
             problem = "count mismatch"
         elif disposition not in DISPOSITIONS:
@@ -1023,7 +1321,7 @@ def classify(path, sites, update=False):
         else:
             continue
         failures.append(
-            f"{problem}: {' | '.join(key)}; recorded={count} actual={len(locations)}; {', '.join(locations)}"
+            f"{problem}: {' | '.join(key)}{detail}; recorded={count} actual={len(locations)}; {', '.join(locations)}"
         )
     return failures
 
