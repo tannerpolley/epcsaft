@@ -1993,6 +1993,69 @@ void check_reactive_withdrawal() {
     CHECK(added.success && added.objective < parent.objective && added.discovery->rounds.back().no_descent_in_trial_set);
 }
 
+// A common standard-state shift cancels for a split between pure, disjoint donors.
+static void check_trace_transfer() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    auto parameters = properties_support::neutral_binary();
+    parameters.k_ij[1] = parameters.k_ij[2] = 0.89;
+    const HelmholtzModel model(parameters);
+    auto problem = equilibrium_support::flash(2);
+    problem.temperature = FreeValue::fixed(97);
+    problem.pressure = FreeValue::fixed(1e6);
+    problem.phases.front().support = {0};
+    problem.phases.emplace_back(equilibrium_support::phase("ethane", PhaseKind::Liquid)).support = {1};
+    for (auto& phase : problem.phases) phase.composition_guess = {1};
+    std::size_t count = 0;
+    for (double shift : {10000., -10000.}) {
+        problem.standard_gibbs_j_per_mol = {shift, shift};
+        const auto c = compile_problem(model, problem);
+        const auto parent = solve_compiled(c);
+        CHECK(parent.success);
+        auto report = stability_test(c, parent);
+        const auto witnesses = report.witnesses();
+        std::printf("trace transfer,shift=%g,witnesses=%zu,no_descent=%d\n", shift, witnesses.size(), report.no_descent_in_trial_set);
+        CHECK(report.completed && !witnesses.empty() && !report.no_descent_in_trial_set);
+        if (count) CHECK(witnesses.size() == count);
+        count = witnesses.size();
+        const auto& t = witnesses.front();
+        const auto& q = t.quantities;
+        const double methane = q.at("donor_0_withdrawal_mol");
+        const double expected = q.at("donor_capacity_mol") * t.composition[0];
+        CHECK(t.composition[0] > 0 && t.composition[0] < 1e-9);
+        CHECK(std::abs(methane - expected) <= 1e-12 * expected);
+        const double defect = t.split_checks.back().at("component_error_mol");
+        CHECK(defect <= 1e-15);
+        CHECK(q.at("split_delta_g_over_rt") < -q.at("split_error_estimate_over_rt"));
+        std::printf("trace transfer,x=%.17g,withdrawn=%.17g,TPD=%.17g,slope=%.17g,delta=%.17g,error=%.17g,defect=%.17g\n",
+            t.composition[0], methane, q.at("tpd_over_rt"), q.at("donor_slope_over_rt"),
+            q.at("split_delta_g_over_rt"), q.at("split_error_estimate_over_rt"), defect);
+
+        // Manufacture a neutral omission on this real witness. The reduced entrant
+        // duplicates pure ethane and fails the cost test. The full seed must still close.
+        auto& trial = report.trials.front();
+        CHECK(trial.resolved_descent);
+        trial.optimizer.bound_species = {0};
+        trial.reduced_split_coordinates = {0, 0.5, trial.split_coordinates[2], 0, 0.25, trial.split_coordinates[5],
+            0, 0.25, trial.split_coordinates.back()};
+        const auto attempts = phase_addition_attempts(report, {0, 1});
+        CHECK(attempts.size() >= 3 && attempts[0].first == 0 && attempts[1].first == 0 && attempts[2].first == 1);
+        const auto& reduced = attempts[0].second;
+        const auto& full = attempts[1].second;
+        auto phase = trial.phase;
+        phase.support = reduced.support;
+        auto next = c.problem;
+        CHECK(recording_support::refusal([&] {
+            replacement_seed(c, report, trial, next, phase, 0);
+        }) == "replacement cost does not clear entry criterion");
+        CHECK(full.support == trial.phase.support && full.seed == &trial.split_coordinates && full.omitted_species.empty());
+        phase.support = full.support;
+        next = c.problem;
+        const auto seed = replacement_seed(c, report, trial, next, phase, 0);
+        CHECK(!seed.empty() && trial.quantities.at("component_error_mol") <= 1e-15);
+    }
+}
+
 // #472 S2: at 372 K the Gross water/pentanol liquid pair is metastable to vapor.
 void check_rank_replacement() {
     using namespace epcsaft;
@@ -2051,8 +2114,25 @@ void check_rank_replacement() {
     CHECK(coincident.status == InventoryStatus::DependentPresent && coincident.amounts.empty());
     const auto tied = frozen_assemblage({1, 1}, {{1, 0}, {0, 1}, {1, 1}, {1, 1}}, {-1, -1});
     CHECK(tied.status == InventoryStatus::Optimal && tied.amounts == std::vector<double>({0, 0, 1, 0}));
-    const auto marginal = frozen_assemblage({1}, {{1}, {1}}, {-policy::EQUILIBRIUM_ROW_RESIDUAL.value});
-    CHECK(marginal.status == InventoryStatus::Optimal && marginal.amounts == std::vector<double>({1, 0}));
+    const double trace = 5e-10;
+    const auto tiny = frozen_assemblage({0.5, 0.5}, {{1, 0}, {0, 1}, {1 - trace, trace}}, {-1});
+    CHECK(tiny.status == InventoryStatus::Optimal);
+    const auto& n = tiny.amounts;
+    const double defect = std::max(std::abs(n[0] + (1 - trace) * n[2] - 0.5), std::abs(n[1] + trace * n[2] - 0.5));
+    std::printf("trace inventory,amounts=%.17g,%.17g,%.17g,defect=%.17g\n", n[0], n[1], n[2], defect);
+    CHECK(defect <= 1e-15 && n[0] == 0);
+    CHECK(std::abs(n[1] - (0.5 - 0.5 * trace / (1 - trace))) <= 1e-15 && std::abs(n[2] - 0.5 / (1 - trace)) <= 1e-15);
+    for (double cost : {-2e-10, -2e-11}) {
+        const auto unique = frozen_assemblage({1, 1}, {{1, 0}, {0, 1}, {1, 0}, {0, 1}}, {-10, cost});
+        CHECK(unique.status == InventoryStatus::Optimal && unique.amounts == std::vector<double>({0, 0, 1, 1}));
+    }
+    auto marginal = *it;
+    marginal.quantities["tpd_over_rt"] = -policy::EQUILIBRIUM_ROW_RESIDUAL.value;
+    auto next = compiled.problem;
+    CHECK(recording_support::refusal([&] {
+        replacement_seed(compiled, record.rounds.front(), marginal, next, marginal.phase, 0);
+    }) == "replacement cost does not clear entry criterion");
+    check_trace_transfer();
     CHECK(frozen_assemblage({1}, {{1}, {-1}}, {-1}).status == InventoryStatus::Unbounded);
     CHECK(frozen_assemblage({-1}, {{1}, {1}}, {-1}).status == InventoryStatus::Infeasible);
 }
@@ -2644,6 +2724,12 @@ void check_phase_addition_omitted_species() {
     // A different omission changes the chemical rows checked after the solve.
     CHECK(remember_phase_addition(attempted, {PhaseKind::Liquid, {0, 2}, &same_seed, {3}}));
     CHECK(!remember_phase_addition(attempted, {PhaseKind::Liquid, {0, 2}, &same_seed, {1}}));
+
+    // A shared neutral can come from either donor. Keep the actual split on it.
+    std::vector<std::vector<double>> takes{{0.125, 0.25, 0}, {0.375, 0, 0.25}};
+    retain_transfers(takes, {1}, 0.75);
+    CHECK(0.75 * takes[0][0] == 0.125 && 0.75 * takes[1][0] == 0.375);
+    CHECK(takes[0][1] == 0 && takes[1][1] == 0 && 0.75 * takes[1][2] == 0.25);
 }
 
 void check_mea_discovery_omitted_species() {

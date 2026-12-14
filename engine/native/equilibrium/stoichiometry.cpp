@@ -192,20 +192,79 @@ InventoryStatus amount_program(Highs& lp, const Eigen::MatrixXd& matrix, const s
     lp.setOptionValue("output_flag", false);
     lp.setOptionValue("threads", 1);
     lp.setOptionValue("solver", "simplex");
-    lp.setOptionValue("primal_feasibility_tolerance", policy::EQUILIBRIUM_ROW_RESIDUAL.value);
-    lp.setOptionValue("dual_feasibility_tolerance", policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    const double tolerance = policy::EQUILIBRIUM_ROW_RESIDUAL.value;
+    // Keep the original equality basis. HiGHS drops entries at or below its matrix floor.
+    if (lp.setOptionValue("presolve", "off") != HighsStatus::kOk ||
+        lp.setOptionValue("small_matrix_value", 1e-12) != HighsStatus::kOk ||
+        lp.setOptionValue("primal_feasibility_tolerance", tolerance) != HighsStatus::kOk ||
+        lp.setOptionValue("dual_feasibility_tolerance", tolerance) != HighsStatus::kOk)
+        return InventoryStatus::NumericalFailure;
     const std::vector<double> lower(cost.size(), 0);
     const auto width = static_cast<HighsInt>(cost.size());
-    if (lp.addVars(width, lower.data(), upper.data()) == HighsStatus::kError ||
-        lp.changeColsCost(0, width - 1, cost.data()) == HighsStatus::kError) return InventoryStatus::NumericalFailure;
-    std::vector<HighsInt> indices(width);
-    std::iota(indices.begin(), indices.end(), 0);
+    auto objective = cost;
+    double scale = 1;
+    for (double r : cost) if (r != 0) scale = std::max(scale, 2 * tolerance / std::abs(r));
+    for (auto& value : objective) value *= scale;
+    if (lp.addVars(width, lower.data(), upper.data()) != HighsStatus::kOk ||
+        lp.changeColsCost(0, width - 1, objective.data()) != HighsStatus::kOk) return InventoryStatus::NumericalFailure;
     for (Eigen::Index k = 0; k < matrix.rows(); ++k) {
-        const Eigen::VectorXd row = matrix.row(k);
-        if (lp.addRow(rhs[k], rhs[k], width, indices.data(), row.data()) == HighsStatus::kError)
+        std::vector<HighsInt> indices;
+        std::vector<double> row;
+        double factor = 1;
+        for (HighsInt j = 0; j < width; ++j) if (matrix(k, j) != 0) {
+            indices.push_back(j);
+            row.push_back(matrix(k, j));
+            factor = std::max(factor, 2 * tolerance / std::abs(row.back()));
+        }
+        for (auto& value : row) value *= factor;
+        if (lp.addRow(factor * rhs[k], factor * rhs[k], static_cast<HighsInt>(indices.size()),
+                indices.data(), row.data()) != HighsStatus::kOk)
             return InventoryStatus::NumericalFailure;
     }
     return optimize(lp);
+}
+
+// Reconstruct the vertex in the original units. A basic row slack removes that
+// row from the square system, but never from the final inventory check.
+bool amount_vertex(const Highs& lp, const Eigen::MatrixXd& matrix, const std::vector<double>& rhs,
+    std::vector<double>& amounts, const std::vector<double>& cost = {}, std::vector<HighsInt>* face = nullptr) {
+    const auto& basis = lp.getBasis();
+    if (!basis.valid) return false;
+    const auto& bounds = lp.getLp();
+    std::vector<HighsInt> rows, basic;
+    for (HighsInt k = 0; k < matrix.rows(); ++k)
+        if (basis.row_status[k] != HighsBasisStatus::kBasic) rows.push_back(k);
+    amounts.assign(matrix.cols(), 0);
+    Eigen::Map<Eigen::VectorXd> x(amounts.data(), matrix.cols());
+    for (HighsInt j = 0; j < matrix.cols(); ++j) {
+        if (basis.col_status[j] == HighsBasisStatus::kBasic) basic.push_back(j);
+        else x[j] = basis.col_status[j] == HighsBasisStatus::kUpper ? bounds.col_upper_[j] : bounds.col_lower_[j];
+    }
+    if (basic.size() != rows.size()) return false;
+    const Eigen::Map<const Eigen::VectorXd> b(rhs.data(), matrix.rows());
+    Eigen::VectorXd dual = Eigen::VectorXd::Zero(matrix.rows());
+    if (!basic.empty()) {
+        const Eigen::MatrixXd block = matrix(rows, basic);
+        const auto lu = block.fullPivLu();
+        if (!lu.isInvertible()) return false;
+        const auto remainder = core::compensated_defect(matrix, x, b);
+        x(basic) = lu.solve(remainder(rows));
+        if (face) {
+            const Eigen::Map<const Eigen::VectorXd> r(cost.data(), matrix.cols());
+            dual(rows) = lu.transpose().solve(r(basic));
+        }
+    }
+    if (!x.allFinite() || !dual.allFinite()) return false;
+    for (HighsInt j = 0; j < matrix.cols(); ++j) {
+        if (x[j] < bounds.col_lower_[j] || x[j] > bounds.col_upper_[j]) return false;
+        if (!face) continue;
+        const double reduced = cost[j] - matrix.col(j).dot(dual);
+        const double roundoff = (matrix.rows() + 1) * std::numeric_limits<double>::epsilon()
+            * (std::abs(cost[j]) + matrix.col(j).cwiseAbs().dot(dual.cwiseAbs()));
+        if (reduced < -roundoff || (x[j] > 0 && reduced > roundoff)) return false;
+        if (reduced <= roundoff) face->push_back(j);
+    }
+    return core::compensated_defect(matrix, x, b).lpNorm<Eigen::Infinity>() <= policy::ADDITION_MATERIAL_BALANCE.value;
 }
 }  // namespace
 
@@ -229,14 +288,7 @@ Assemblage frozen_assemblage(const std::vector<double>& balance,
     if (numerical_rank(matrix.leftCols(present)) < static_cast<Eigen::Index>(present))
         return {InventoryStatus::DependentPresent, {}};
     std::vector<double> upper(columns.size(), kHighsInf), cost(columns.size());
-    for (std::size_t j = present; j < columns.size(); ++j) {
-        const double r = entering_cost[j - present];
-        if (r < -policy::EQUILIBRIUM_ROW_RESIDUAL.value) cost[j] = r;
-        else upper[j] = 0;
-    }
-    // An admitted molar cost may be smaller than the solver's default dual tolerance.
-    const double scale = -*std::min_element(cost.begin(), cost.end());
-    if (scale > 0) for (auto& r : cost) r /= scale;
+    std::copy(entering_cost.begin(), entering_cost.end(), cost.begin() + present);
     Highs lp;
     auto rhs = balance;
     double unit = 0;
@@ -246,34 +298,27 @@ Assemblage frozen_assemblage(const std::vector<double>& balance,
     auto status = amount_program(lp, matrix, rhs, upper, cost);
     if (status != InventoryStatus::Optimal) return {status, {}};
     std::vector<HighsInt> tied;
-    const auto& solution = lp.getSolution();
-    for (HighsInt j = 0; j < matrix.cols(); ++j)
-        if (upper[j] > 0 && (solution.col_value[j] > 0 || std::abs(solution.col_dual[j]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value))
-            tied.push_back(j);
+    std::vector<double> amounts;
+    if (!amount_vertex(lp, matrix, rhs, amounts, cost, &tied)) return {InventoryStatus::NumericalFailure, {}};
     if (numerical_rank(matrix(Eigen::all, tied)) < static_cast<Eigen::Index>(tied.size())) {
-        // Pin the primary objective before changing costs. Never trade energy for declaration order.
-        std::vector<HighsInt> indices(columns.size());
-        std::iota(indices.begin(), indices.end(), 0);
-        const auto width = static_cast<HighsInt>(columns.size());
-        const double optimum = lp.getObjectiveValue();
-        std::vector<double> zero(columns.size());
-        if (lp.addRow(optimum, optimum, width, indices.data(), cost.data()) == HighsStatus::kError ||
-            lp.changeColsCost(0, width - 1, zero.data()) == HighsStatus::kError)
-            return {InventoryStatus::NumericalFailure, {}};
+        // The zero reduced-cost columns span the optimal face. Keep all others at zero.
+        for (HighsInt j = 0; j < matrix.cols(); ++j) {
+            if (!std::binary_search(tied.begin(), tied.end(), j) && lp.changeColBounds(j, 0, 0) != HighsStatus::kOk)
+                return {InventoryStatus::NumericalFailure, {}};
+            if (lp.changeColCost(j, 0) != HighsStatus::kOk) return {InventoryStatus::NumericalFailure, {}};
+        }
         for (auto j : tied) {
-            if (lp.changeColCost(j, -1.0) == HighsStatus::kError) return {InventoryStatus::NumericalFailure, {}};
+            if (lp.changeColCost(j, -1.0) != HighsStatus::kOk) return {InventoryStatus::NumericalFailure, {}};
             status = optimize(lp);
             if (status != InventoryStatus::Optimal) return {status, {}};
-            const double amount = lp.getSolution().col_value[j];
+            if (!amount_vertex(lp, matrix, rhs, amounts)) return {InventoryStatus::NumericalFailure, {}};
             if (j == tied.back()) break;
-            if (lp.changeColBounds(j, amount, amount) == HighsStatus::kError)
+            if (lp.changeColBounds(j, amounts[j], amounts[j]) != HighsStatus::kOk)
                 return {InventoryStatus::NumericalFailure, {}};
         }
     }
-    auto amounts = lp.getSolution().col_value;
     std::vector<HighsInt> positive;
     for (HighsInt j = 0; j < matrix.cols(); ++j) {
-        if (!(amounts[j] >= 0)) return {InventoryStatus::NumericalFailure, {}};
         if (amounts[j] > 0) positive.push_back(j);
         amounts[j] *= unit;
     }
@@ -300,14 +345,15 @@ DonorTransfer donor_transfer(const CompiledSystem& c, const PhasePoint& at, cons
     upper.back() = kHighsInf;
     cost.back() = -1;
     Highs lp;
-    const auto status = amount_program(lp, matrix, std::vector<double>(matrix.rows()), upper, cost);
+    const std::vector<double> rhs(matrix.rows());
+    const auto status = amount_program(lp, matrix, rhs, upper, cost);
     if (status != InventoryStatus::Optimal) return {status, 0, {}};
-    const auto& amounts = lp.getSolution().col_value;
+    std::vector<double> amounts;
+    if (!amount_vertex(lp, matrix, rhs, amounts)) return {InventoryStatus::NumericalFailure, 0, {}};
     DonorTransfer result{status, amounts.back() * c.feed_total, std::vector<std::vector<double>>(at.amount.size())};
     if (!(result.capacity > 0)) return result;
     for (std::size_t j = 0; j < cells.size(); ++j) {
         const auto [p, i] = cells[j];
-        if (!(amounts[j] >= 0 && amounts[j] <= upper[j])) return {InventoryStatus::NumericalFailure, 0, {}};
         if (amounts[j] == 0) continue;
         if (result.per_mole[p].empty()) result.per_mole[p].resize(trial.size());
         result.per_mole[p][i] = amounts[j] / amounts.back();

@@ -53,7 +53,7 @@ struct Assemblage {
     InventoryStatus status;
     std::vector<double> amounts;
 };
-// Moiety columns in declaration order, present first. Costs are supplied for entrants only.
+// Moiety columns in declaration order, present first. Costs are supplied for already admitted entrants only.
 Assemblage frozen_assemblage(const std::vector<double>& balance,
     const std::vector<std::vector<double>>& columns, const std::vector<double>& entering_cost);
 
