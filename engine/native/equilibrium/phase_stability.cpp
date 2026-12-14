@@ -1057,8 +1057,48 @@ void dominant_charge_pair_midpoint(std::vector<double>& x, const std::vector<std
     x[negative] += 0.5 * z[positive] / difference;
 }
 
+// Check what the driver will read, including rounding through the log-fraction chart.
+void check_seed_inventory(const CompiledSystem& c, const std::vector<PhaseSpec>& phases,
+    const std::vector<double>& seed, Quantities& checks, const PhasePoint* before = nullptr) {
+    const auto& z = c.model->parameters().charge_number;
+    std::vector<double> inventory(z.size());
+    double total = 0, charge = 0, largest = 0;
+    std::size_t offset = 0;
+    for (const auto& phase : phases) {
+        const double amount = seed[offset + phase.support.size()];
+        std::vector<double> x(z.size());
+        for (auto i : phase.support) {
+            x[i] = std::exp(seed[offset++]);
+            inventory[i] += amount * x[i];
+        }
+        offset += 2;
+        const auto rows = composition_rows(x, z);
+        if (!(amount >= 0 && rows.closed())) throw std::domain_error("invalid phase inventory in seed");
+        largest = std::max(largest, std::abs(rows.charge));
+        charge += rows.charge * amount;
+        total += amount;
+    }
+    checks["max_phase_charge_residual"] = largest;
+    checks["total_charge_mol"] = charge;
+    // For explicit tests, fixed solids retain their original share of the inventory.
+    if (before && !c.solids.empty()) {
+        for (std::size_t p = 0; p < before->amount.size(); ++p)
+            for (std::size_t i = 0; i < inventory.size(); ++i)
+                inventory[i] -= before->amount[p] * before->composition[p][i];
+    } else {
+        for (std::size_t i = 0; i < inventory.size(); ++i) inventory[i] -= c.n_feed[i];
+    }
+    const double moiety = maximum_abs(matvec(c.B, inventory));
+    checks["moiety_error_mol"] = moiety;
+    if (!c.has_reaction) checks["component_error_mol"] = maximum_abs(inventory);
+    if (!(std::abs(charge) <= policy::COMPOSITION_SUM_TOLERANCE.value * total
+        && moiety <= material_tolerance(c.feed_total)
+        && (c.has_reaction || maximum_abs(inventory) <= material_tolerance(c.feed_total))))
+        throw std::domain_error("seed loses conserved inventory");
+}
+
 void conserved_split_check(const CompiledSystem& c, const ParentPlane& parent, StabilityTrial& trial, StabilityReport& report,
-    const StabilityOptions& options, const DriverLimits* limits, const Reservoir* reservoir, bool relaxed = false) {
+    const StabilityOptions& options, const DriverLimits* limits, const Reservoir* reservoir, bool relaxed = false, bool fitting = false) {
     auto& q = trial.quantities;
     const auto& at = parent.at;
     const auto& w = trial.composition;
@@ -1077,33 +1117,86 @@ void conserved_split_check(const CompiledSystem& c, const ParentPlane& parent, S
             trial.donor = p;
         }
     }
-    if (!trial.donor) {
+    // The reservoir has its own signed transfer. Supplied points never start a search.
+    const bool collective = !trial.donor && !reservoir && !options.evaluate_supplied_trials && !fitting;
+    std::vector<std::vector<double>> takes(at.amount.size());
+    if (trial.donor) takes[*trial.donor] = withdraw;
+    else if (collective) {
+        auto transfer = donor_transfer(c, at, w);
+        if (transfer.status != InventoryStatus::Optimal) {
+            trial.evidence = "indeterminate";
+            trial.message = inventory_cause(transfer.status);
+            return;
+        }
+        capacity = transfer.capacity;
+        takes = std::move(transfer.per_mole);
+    }
+    if (!(capacity > 0)) {
         trial.evidence = options.evaluate_supplied_trials ? "evaluated_without_positive_donor" : "negative_plane_without_positive_donor";
-        trial.message = "no_positive_full_support_donor";
+        trial.message = collective ? "no positive conserved withdrawal" : "no_positive_full_support_donor";
         return;
     }
-    const auto p = *trial.donor;
-    const auto& old = report.present_phases[p];
     const auto& system = reservoir ? reservoir->system : c;
     const double inventory_limit = material_tolerance(c.feed_total);
-    const double chemical = std::inner_product(withdraw.begin(), withdraw.end(), parent.chemical[p].begin(), 0.0);
-    const double pressure = transferred * old.at("pressure_row");
-    const double slope = q.at("g_over_rt") - chemical + pressure;
-    const double gamma = (w.size() + 3) * std::numeric_limits<double>::epsilon();
-    double arithmetic = gamma * (std::abs(q.at("g_over_rt")) + std::abs(pressure));
-    double standard = 0;
-    double norm = 0;
-    for (std::size_t i = 0; i < w.size(); ++i) {
-        norm += std::abs(withdraw[i]);
-        arithmetic += gamma * std::abs(withdraw[i] * parent.chemical[p][i]);
-        if (!options.standard_uncertainty_over_rt.empty())
-            standard += (std::abs(withdraw[i]) + w[i]) * options.standard_uncertainty_over_rt[i];
+    const auto& z = c.model->parameters().charge_number;
+    const auto transfer_work = [&](const std::vector<double>& y, double amount) {
+        auto defect = y;
+        for (std::size_t p = 0; p < takes.size(); ++p) {
+            const auto& take = takes[p];
+            if (take.empty()) continue;
+            const auto rows = composition_rows(take, z);
+            if (!(std::abs(rows.charge) <= policy::COMPOSITION_SUM_TOLERANCE.value * rows.sum))
+                throw std::domain_error("charged donor withdrawal");
+            for (std::size_t i = 0; i < y.size(); ++i) {
+                const double available = at.amount[p] * at.composition[p][i];
+                if (!(take[i] >= 0 && amount * take[i] <= available + inventory_limit))
+                    throw std::domain_error("donor withdrawal outside inventory");
+                defect[i] -= take[i];
+            }
+        }
+        if (!(amount * maximum_abs(matvec(c.B, defect)) <= inventory_limit))
+            throw std::domain_error("donor withdrawal loses conserved inventory");
+        if (!c.has_reaction) for (std::size_t i = 0; i < y.size(); ++i)
+            if (!(std::abs(defect[i]) <= policy::ADDITION_MATERIAL_BALANCE.value * y[i]))
+                throw std::domain_error("donor withdrawal loses component inventory");
+        return std::abs(std::inner_product(defect.begin(), defect.end(), report.plane_over_rt.begin(), 0.0));
+    };
+    double exchange = 0;
+    if (collective) {
+        trial.evidence = "indeterminate";
+        exchange = transfer_work(w, capacity);
+        trial.evidence = "no_resolved_descent";
     }
-    const double exchange = reservoir ? std::abs(q.at("g_over_rt") - q.at("tpd_over_rt") - chemical) : 0.0;
+    const double feasibility = collective ? parent.feasibility_error : 0;
+    double chemical = 0, pressure = 0, association = 0, standard = 0;
+    const double gamma = (w.size() + 3) * std::numeric_limits<double>::epsilon();
+    double arithmetic = 0;
+    for (std::size_t p = 0; p < takes.size(); ++p) {
+        const auto& take = takes[p];
+        if (take.empty()) continue;
+        const auto& old = report.present_phases[p];
+        chemical += std::inner_product(take.begin(), take.end(), parent.chemical[p].begin(), 0.0);
+        const double correction = sum(take) * old.at("pressure_row");
+        pressure += correction;
+        arithmetic += gamma * (std::abs(q.at("g_over_rt")) + std::abs(correction));
+        double norm = 0;
+        for (std::size_t i = 0; i < w.size(); ++i) {
+            norm += std::abs(take[i]);
+            arithmetic += gamma * std::abs(take[i] * parent.chemical[p][i]);
+            if (!options.standard_uncertainty_over_rt.empty())
+                standard += (std::abs(take[i]) + (collective ? 0 : w[i])) * options.standard_uncertainty_over_rt[i];
+        }
+        association += norm * old.at("association_energy_estimate_over_rt");
+        if (collective) q["donor_" + std::to_string(p) + "_withdrawal_mol"] = capacity * sum(take);
+    }
+    if (collective && !options.standard_uncertainty_over_rt.empty())
+        standard += magnitude_dot(w, options.standard_uncertainty_over_rt);
+    const double slope = q.at("g_over_rt") - chemical + pressure;
+    if (reservoir) exchange = std::abs(q.at("g_over_rt") - q.at("tpd_over_rt") - chemical);
     if (reservoir && (largest_difference(matvec(system.B, w), matvec(system.B, withdraw)) > inventory_limit
         || exchange > system.problem.solver_options.value(policy::row)))
         throw std::domain_error("vapor transfer does not close inventory or plane");
-    const double uncertainty = energy_estimate(q) + norm * old.at("association_energy_estimate_over_rt") + arithmetic + standard + exchange;
+    const double uncertainty = energy_estimate(q) + association + arithmetic + standard + exchange + feasibility / capacity;
     q["donor_capacity_mol"] = capacity;
     q["donor_chemical_contraction_over_rt"] = chemical;
     q["donor_correction_over_rt"] = slope - q.at("tpd_over_rt");
@@ -1119,57 +1212,91 @@ void conserved_split_check(const CompiledSystem& c, const ParentPlane& parent, S
     q["tpd_arithmetic_error_estimate_over_rt"] = arithmetic_tpd;
     const bool witness = descent_resolved(q.at("tpd_over_rt"), slope, uncertainty);
     if (witness || (relaxed && q.at("tpd_over_rt") < -arithmetic_tpd)) trial.evidence = "indeterminate";
-    if (relaxed || !witness) return;
-    const auto& z = c.model->parameters().charge_number;
-    const auto& phase = c.problem.phases[p];
+    if ((relaxed && !collective) || !witness) return;
     const auto write_seed = [&](double beta, const PhaseSpec& added, const std::vector<double>& y,
-        const std::vector<double>& take, double v, Quantities& check) {
-        const double remaining = at.amount[p] - beta * std::accumulate(take.begin(), take.end(), 0.0);
-        std::vector<double> x(w.size()), defect(w.size());
-        for (auto i : phase.support) {
-            x[i] = (at.amount[p] * at.composition[p][i] - beta * take[i]) / remaining;
-            if (!(x[i] > 0 && remaining > 0)) throw std::domain_error("split destroys donor support");
-        }
-        for (std::size_t i = 0; i < w.size(); ++i)
-            defect[i] = remaining * x[i] + beta * y[i] - at.amount[p] * at.composition[p][i];
-        const auto rows = composition_rows(x, z);
-        const double component = maximum_abs(defect), moiety = maximum_abs(matvec(system.B, defect));
-        check["normalization_residual"] = rows.sum - 1;
-        check["charge_residual"] = rows.charge;
-        if (!reservoir) check["component_error_mol"] = component;
-        check["moiety_error_mol"] = moiety;
-        if (!rows.closed() || (!reservoir && component > inventory_limit) || moiety > inventory_limit)
-            throw std::domain_error("finite split arithmetic conservation failed");
-        std::vector<double> local;
-        append_phase(local, *c.model, at.temperature, phase, x, remaining, v);
+        const std::vector<std::vector<double>>& withdrawals, Quantities& check, bool evaluate, double& volume) {
         auto point = report.candidate_coordinates;
-        std::copy(local.begin(), local.end(), point.begin() + phase_offset(c, p));
+        std::vector<double> defect(w.size());
+        for (std::size_t i = 0; i < w.size(); ++i) defect[i] = beta * y[i];
+        const auto check_transfer = [&] {
+            const double component = maximum_abs(defect), moiety = maximum_abs(matvec(system.B, defect));
+            const bool conserve_species = !reservoir && !(collective && c.has_reaction);
+            if (conserve_species) check["component_error_mol"] = component;
+            check["moiety_error_mol"] = moiety;
+            if ((conserve_species && component > inventory_limit) || moiety > inventory_limit)
+                throw std::domain_error("finite split arithmetic conservation failed");
+        };
+        long double rest = 0, original = 0, magnitude = 0, plane_work = 0;
+        if (collective) for (std::size_t i = 0; i < y.size(); ++i)
+            plane_work += static_cast<long double>(beta) * y[i] * report.plane_over_rt[i];
+        double rest_error = 0, initial_error = 0;
+        for (std::size_t p = 0; p < withdrawals.size(); ++p) {
+            const auto& take = withdrawals[p];
+            if (take.empty()) continue;
+            const auto& phase = c.problem.phases[p];
+            const double remaining = at.amount[p] - beta * sum(take);
+            std::vector<double> x(w.size());
+            for (auto i : phase.support) {
+                x[i] = (at.amount[p] * at.composition[p][i] - beta * take[i]) / remaining;
+                if (!(x[i] > 0 && remaining > 0)) throw std::domain_error("split destroys donor support");
+                defect[i] = remaining * x[i] + defect[i] - at.amount[p] * at.composition[p][i];
+                if (collective) plane_work += (static_cast<long double>(remaining) * x[i]
+                    - static_cast<long double>(at.amount[p]) * at.composition[p][i]) * report.plane_over_rt[i];
+            }
+            const auto rows = composition_rows(x, z);
+            check["normalization_residual"] = rows.sum - 1;
+            check["charge_residual"] = rows.charge;
+            // Retain balance evidence even if the donor density branch is refused.
+            if (!collective) check_transfer();
+            if (!rows.closed()) throw std::domain_error("finite split arithmetic conservation failed");
+            if (collective) volume = at.volume[p];
+            if (evaluate) {
+                ++report.work["finite_split_evaluations"];
+                if (!collective) {
+                    if (reservoir && limits) spend_credit(*limits, report.work);
+                    volume = 1 / declared_root(*c.model, at.temperature, at.pressure, x, phase.kind).molar_density;
+                }
+                if (reservoir && limits) spend_credit(*limits, report.work);
+                const auto changed = phase_energy(*c.model, at.temperature, at.pressure, volume, x, report.standard_over_rt);
+                const auto& old = report.present_phases[p];
+                const auto after = static_cast<long double>(remaining) * changed.at("g_over_rt");
+                const auto before = static_cast<long double>(at.amount[p]) * old.at("g_over_rt");
+                rest += after;
+                original += before;
+                magnitude += std::abs(after) + std::abs(before);
+                rest_error += remaining * energy_estimate(changed);
+                initial_error += at.amount[p] * energy_estimate(old);
+            }
+            std::vector<double> local;
+            append_phase(local, *c.model, at.temperature, phase, x, remaining, volume);
+            std::copy(local.begin(), local.end(), point.begin() + phase_offset(c, p));
+        }
+        if (collective) check_transfer();
         append_phase(point, *c.model, at.temperature, added, y, beta, q.at("volume_m3_per_mol"));
-        return std::make_tuple(remaining, std::move(x), std::move(point));
+        if (collective) {
+            auto phases = c.problem.phases;
+            phases.push_back(added);
+            check_seed_inventory(c, phases, point, check, &at);
+        }
+        if (evaluate) {
+            const long double moved = static_cast<long double>(beta) * q.at("g_over_rt");
+            if (collective) check["inventory_plane_over_rt_mol"] = plane_work;
+            check["delta_g_over_rt"] = rest + moved - original;
+            check["error_estimate_over_rt"] = rest_error + beta * energy_estimate(q)
+                + initial_error + parent.repair_error + feasibility + std::abs(plane_work) + beta * (standard + exchange)
+                + gamma * (collective ? magnitude + std::abs(moved) : std::abs(rest) + std::abs(moved) + std::abs(original));
+        }
+        return point;
     };
     double beta = capacity / 2;
     for (int i = 0; i <= 8; ++i, beta /= 2) {
         auto& check = trial.split_checks.emplace_back(Quantities{{"beta_mol", beta}, {"admitted", 0}});
         if (limits) limits->check();
         try {
-            auto [remaining, x, seed] = write_seed(beta, trial.phase, w, withdraw, at.volume[p], check);
-            ++report.work["finite_split_evaluations"];
-            if (reservoir && limits) spend_credit(*limits, report.work);
-            const double v = 1 / declared_root(*c.model, at.temperature, at.pressure, x, phase.kind).molar_density;
-            const auto offset = phase_offset(c, p);
-            seed[offset + phase.support.size() + 1] = std::log(c.model->packing_fraction_coefficient(at.temperature, x) / v);
-            if (reservoir && limits) spend_credit(*limits, report.work);
-            const auto changed = phase_energy(*c.model, at.temperature, at.pressure, v, x, report.standard_over_rt);
-            const long double rest = static_cast<long double>(remaining) * changed.at("g_over_rt");
-            const long double moved = static_cast<long double>(beta) * q.at("g_over_rt");
-            const long double original = static_cast<long double>(at.amount[p]) * old.at("g_over_rt");
-            const double delta = rest + moved - original;
-            const double error = remaining * energy_estimate(changed) + beta * energy_estimate(q)
-                + at.amount[p] * energy_estimate(old) + parent.repair_error + beta * (standard + exchange)
-                + gamma * (std::abs(rest) + std::abs(moved) + std::abs(original));
+            double v = 0;
+            auto seed = write_seed(beta, trial.phase, w, takes, check, true, v);
+            const auto delta = check.at("delta_g_over_rt"), error = check.at("error_estimate_over_rt");
             check["admitted"] = 1;
-            check["delta_g_over_rt"] = delta;
-            check["error_estimate_over_rt"] = error;
             if (!descent_resolved(q.at("tpd_over_rt"), delta, error)) continue;
             trial.resolved_descent = true;
             trial.evidence = "numerically_resolved_descending_split_with_estimated_uncertainty";
@@ -1190,7 +1317,11 @@ void conserved_split_check(const CompiledSystem& c, const ParentPlane& parent, S
                     for (auto& value : y) value /= share;
                     Quantities reduced_checks;
                     try {
-                        trial.reduced_split_coordinates = std::get<2>(write_seed(beta * share, reduced, y, y, v, reduced_checks));
+                        if (collective) {
+                            retain_transfers(takes, omitted, share);
+                            transfer_work(y, beta * share);
+                        } else takes[*trial.donor] = y;
+                        trial.reduced_split_coordinates = write_seed(beta * share, reduced, y, takes, reduced_checks, false, v);
                     } catch (const std::domain_error& error) {
                         trial.message += "; reduced split: " + std::string(error.what());
                     }
@@ -1392,7 +1523,7 @@ public:
             if (supplied || distance < 0 || reservoir) {
                 const bool relaxed = explicit_search && !supplied && distance < 0 && relaxed_candidate(trial, v, limits);
                 if (relaxed) q["reaction_relaxed"] = 1;
-                conserved_split_check(c, parent, trial, report, options, limits, reservoir, relaxed);
+                conserved_split_check(c, parent, trial, report, options, limits, reservoir, relaxed, fitting);
                 if (!trial.diagnostic_cause.empty() && c.has_reaction && trial.evidence == "no_resolved_descent")
                     trial.evidence = "indeterminate";
             }
@@ -2535,6 +2666,53 @@ std::vector<double> k_seed(const HelmholtzModel& model, double T, double P, cons
 
 } // namespace
 
+std::vector<double> replacement_seed(const CompiledSystem& current, const StabilityReport& report,
+    StabilityTrial& trial, EquilibriumProblem& next, const PhaseSpec& entering, double uncertainty) {
+    auto& q = trial.quantities;
+    const auto& model = *current.model;
+    const double temperature = next.temperature.value;
+    const double volume = q.at("volume_m3_per_mol");
+    auto w = trial.composition;
+    double cost = q.at("tpd_over_rt");
+    if (entering.support != trial.phase.support) {
+        for (auto i : trial.optimizer.bound_species) w[i] = 0;
+        const double share = sum(w);
+        for (auto& x : w) x /= share;
+        const auto reduced = phase_energy(model, temperature, next.pressure.value, volume, w, report.standard_over_rt);
+        cost = reduced.at("g_over_rt") - std::inner_product(w.begin(), w.end(), report.plane_over_rt.begin(), 0.0);
+    }
+    std::vector<std::vector<double>> columns;
+    for (std::size_t p = 0; p < next.phases.size(); ++p) {
+        std::vector<double> x(w.size());
+        auto offset = phase_offset(current, p);
+        for (auto i : next.phases[p].support) x[i] = std::exp(report.candidate_coordinates[offset++]);
+        columns.push_back(matvec(current.B, x));
+    }
+    columns.push_back(matvec(current.B, w));
+    if (!(cost < -policy::EQUILIBRIUM_ROW_RESIDUAL.value))
+        throw std::domain_error("replacement cost does not clear entry criterion");
+    const auto solution = frozen_assemblage(current.balance, columns, {cost});
+    if (solution.status != InventoryStatus::Optimal) throw std::domain_error(inventory_cause(solution.status));
+    const auto& amounts = solution.amounts;
+    const double gain = -amounts.back() * cost;
+    q["replacement_predicted_gain_over_rt_mol"] = gain;
+    q["addition_gibbs_estimate_over_rt_mol"] = uncertainty;
+    if (!(gain > uncertainty)) throw std::domain_error("replacement seed Gibbs decrease does not exceed the admission margin");
+    std::vector<double> seed;
+    next.phases.clear();
+    for (std::size_t p = 0; p < current.problem.phases.size(); ++p) {
+        if (amounts[p] == 0) continue;
+        const auto& phase = next.phases.emplace_back(current.problem.phases[p]);
+        const auto start = report.candidate_coordinates.begin() + phase_offset(current, p);
+        seed.insert(seed.end(), start, start + phase.support.size() + 2);
+        seed.end()[-2] = amounts[p];
+    }
+    next.phases.push_back(entering);
+    append_phase(seed, model, temperature, entering, w, amounts.back(), volume);
+    check_seed_inventory(current, next.phases, seed, q);
+    return seed;
+}
+
 EquilibriumResult discover_phases(const HelmholtzModel& model, const EquilibriumProblem& input) {
     if (model.parameters().ideal_gas) throw std::invalid_argument("ideal-gas phase discovery is deferred");
     if (!input.discovery || input.topology_declared || !input.phases.empty()
@@ -2564,8 +2742,15 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         const auto base = reconstruct_trial_composition(std::vector<double>(feed.size(), 1.0), initial.support, z, initial.kind);
         for (auto i : initial.support) initial.composition_guess.push_back(base[i]);
     }
+    return discover_from(model, std::move(declaration), options);
+}
+
+EquilibriumResult discover_from(const HelmholtzModel& model, EquilibriumProblem declaration,
+    const StabilityOptions& options, const EquilibriumResult* initial, std::optional<StabilityReport> first_round) {
     core::CalculationWork work;
     auto current = compile_problem(model, declaration);
+    const auto& z = model.parameters().charge_number;
+    const bool fast = options.mode != DiscoveryMode::Full;
     stability_supports(current, options);
     const auto rank = current.rank;
     const auto cap = options.declaration_budget.value_or(2 * rank);
@@ -2631,10 +2816,10 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         if (result.coordinates.empty() && !endpoint.empty()) result.coordinates = std::move(endpoint);
         return result;
     };
-    best = solve(current, {}, "initial");
+    best = initial ? *initial : solve(current, {}, "initial");
     const auto liquid_density = best.success ? std::optional{best.molar_densities.front()} : std::nullopt;
     std::optional<double> vapor_density;
-    if (!ions && calls < cap) {
+    if (!initial && !ions && calls < cap) {
         declaration.phases.front().name = "V1";
         declaration.phases.front().kind = PhaseKind::Vapor;
         auto vapor = compile_problem(model, declaration);
@@ -2676,7 +2861,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
             && result.objective < best.objective - uncertainty;
     };
     bool seeded = false;
-    if (!ions && !current.has_reaction && rank > 1 && !options.trials && !options.trial_budget
+    if (!initial && !ions && !current.has_reaction && rank > 1 && !options.trials && !options.trial_budget
         && !options.declaration_budget && liquid_density && calls < cap) {
         const auto before = record->declarations.size();
         const auto fallback_calls = calls;
@@ -2687,7 +2872,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
             other.kind = other.kind == PhaseKind::Liquid ? PhaseKind::Vapor : PhaseKind::Liquid;
             other.name = other.kind == PhaseKind::Vapor ? "V2" : "L2";
             next.phases.push_back(std::move(other));
-            auto coordinates = k_seed(model, input.temperature.value, input.pressure.value, current.feed_composition,
+            auto coordinates = k_seed(model, next.temperature.value, next.pressure.value, current.feed_composition,
                 current.feed_total, next.phases, *liquid_density, vapor_density);
             if (coordinates.empty()) result.message = "no interior Rachford–Rice root";
             else {
@@ -2739,13 +2924,23 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
     for (std::size_t round = seeded; round < 2 * rank + 1; ++round) {
         auto search = remaining_trials();
         search.mode = fast && !check_only ? DiscoveryMode::Fast : DiscoveryMode::Full;
-        auto& report = retain_round(seeded ? test_stability<true>(current, best, search, nullptr, removed)
+        auto& report = retain_round(initial && round == 0 && first_round ? std::move(*first_round)
+            : seeded ? test_stability<true>(current, best, search, nullptr, removed)
             : test_stability(current, best, search, nullptr, removed));
         std::vector<std::size_t> witnesses;
         for (std::size_t i = 0; i < report.trials.size(); ++i)
             if (report.trials[i].resolved_descent && std::none_of(witnesses.begin(), witnesses.end(), [&](auto j) {
                 return same_stationary_trial(report.trials[i], report.trials[j], false);
             })) witnesses.push_back(i);
+        // An unresolved collective withdrawal has no slope to compare.
+        for (const auto& t : report.trials) {
+            if (t.evidence == "indeterminate" && !t.quantities.count("donor_slope_over_rt")
+                && t.quantities.count("tpd_over_rt") && t.quantities.at("tpd_over_rt") < 0) {
+                report.completed = false;
+                report.message = "unresolved donor transfer: " + t.message;
+                return finish(false, "incomplete", report.message);
+            }
+        }
         const bool indeterminate = std::any_of(report.trials.begin(), report.trials.end(), [](const auto& t) {
             return t.evidence == "indeterminate" && t.quantities.count("donor_slope_over_rt")
                 && descent_resolved(t.quantities.at("tpd_over_rt"), t.quantities.at("donor_slope_over_rt"),
@@ -2770,7 +2965,8 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         if (witnesses.empty())
             return finish(!fast || report.no_descent_in_trial_set, best.phase_count > 1 ? "admitted_two_phase" : "no_admitted_split",
                 "no admitted split in the recorded trial set");
-        if (best.phase_count >= rank) return finish(false, "incomplete", "resolved descent at the balance-rank phase limit");
+        const bool replace = best.phase_count >= rank;
+        std::string cause = "unresolved replacement at the balance-rank phase limit";
         if (!fast) std::stable_sort(witnesses.begin(), witnesses.end(), [&](auto a, auto b) {
             return report.trials[a].quantities.at("donor_slope_over_rt") < report.trials[b].quantities.at("donor_slope_over_rt");
         });
@@ -2779,7 +2975,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
         double uncertainty = 0;
         for (std::size_t p = 0; p < best.phase_count; ++p) uncertainty += best.amounts[p] * energy_estimate(report.present_phases[p]);
         const bool quotient = model.parameters().permittivity_form.is(PermittivityForm::DensityTemperatureIonSuppression);
-        for (auto i : witnesses) {
+        for (auto& [i, addition] : phase_addition_attempts(report, witnesses)) {
             auto& trial = report.trials[i];
             if (calls >= cap) break;
             auto phase = trial.phase;
@@ -2793,27 +2989,47 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 if (side != DensityBranch::Unspecified) phase.kind = side == DensityBranch::Liquid ? PhaseKind::Liquid : PhaseKind::Vapor;
                 if (phase.kind == PhaseKind::Vapor && has_charge_support(phase, z)) continue;
                 auto next = current.problem;
-                phase.name = (phase.kind == PhaseKind::Liquid ? "L" : "V") + std::to_string(next.phases.size() + 1);
+                std::size_t index = next.phases.size();
+                do {
+                    phase.name = (phase.kind == PhaseKind::Liquid ? "L" : "V") + std::to_string(++index);
+                } while (std::any_of(next.phases.begin(), next.phases.end(), [&](const auto& p) { return p.name == phase.name; }));
                 phase.composition_guess.clear();
                 phase.declared_composition_guess = false;
                 phase.packing_guess.reset();
-                std::set<std::size_t> omitted;
-                auto* seed = &trial.split_coordinates;
-                if (!trial.reduced_split_coordinates.empty()) {
-                    omitted.insert(trial.optimizer.bound_species.begin(), trial.optimizer.bound_species.end());
-                    phase.support.erase(std::remove_if(phase.support.begin(), phase.support.end(),
-                        [&](auto i) { return omitted.count(i); }), phase.support.end());
-                    seed = &trial.reduced_split_coordinates;
+                addition.kind = phase.kind;
+                if (!remember_phase_addition(attempted, addition)) continue;
+                const auto& omitted = addition.omitted_species;
+                phase.support = addition.support;
+                auto* seed = addition.seed;
+                std::vector<double> replacement;
+                if (replace) {
+                    replacement = replacement_seed(current, report, trial, next, phase, uncertainty);
+                    seed = &replacement;
+                } else next.phases.push_back(phase);
+                CompiledSystem c;
+                try {
+                    if (replace || !omitted.empty()) {
+                        // The parent's effective supports already exclude zero-inventory species.
+                        std::vector<bool> required(z.size()), covered(z.size());
+                        for (const auto& present : current.problem.phases)
+                            for (auto j : present.support) required[j] = true;
+                        admit_phase_supports(next.phases, z, required, covered);
+                    }
+                    c = compile_problem(model, next);
+                } catch (const std::invalid_argument& error) {
+                    if (!replace && omitted.empty()) throw;
+                    if (replace) cause = "unresolved replacement: " + std::string(error.what());
+                    trial.message += (omitted.empty() ? "; replacement support refused: " : "; reduced support refused: ")
+                        + std::string(error.what());
+                    continue;
                 }
-                if (!remember_phase_addition(attempted, {phase.kind, phase.support, seed, omitted})) continue;
-                next.phases.push_back(phase);
-                auto c = compile_problem(model, next);
                 EquilibriumAttemptReporting reporting;
                 if (const auto liquid = root->density_loop.outer(DensityBranch::Liquid);
                     liquid && phase.kind == PhaseKind::Liquid && requires_condensed_domain(model, phase))
                     reporting.log_packing_lower_bound = {c.problem.phases.size() - 1, std::log(
                         model.packing_fraction_coefficient(*best.temperature, trial.composition) * *liquid)};
-                auto result = solve(c, *seed, "addition", reporting);
+                auto result = solve(c, *seed, replace ? "replacement" : "addition", reporting);
+                if (!omitted.empty() && result.topology_event != TopologyEvent::None) continue;
                 while (!fast && !result.success && result.topology_event != TopologyEvent::None
                     && !result.coordinates.empty() && calls < cap) {
                     const auto topology = check_topology(c, result.coordinates);
@@ -2868,7 +3084,11 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     c = compile_problem(model, reduced);
                     result = solve(c, std::move(start), "removal");
                 }
-                if (!lower_gibbs_addition(result, uncertainty)) continue;
+                if (!lower_gibbs_addition(result, uncertainty)) {
+                    if (replace) cause = result.success ? "replacement failed row or Gibbs decrease criterion"
+                        : "unresolved replacement: " + result.message;
+                    continue;
+                }
                 for (std::size_t p = 0; p < c.problem.phases.size(); ++p) {
                     const auto& spec = c.problem.phases[p];
                     if (spec.kind != PhaseKind::Liquid || !requires_condensed_domain(model, spec)) continue;
@@ -2891,7 +3111,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                         const auto species = std::to_string(i);
                         trial.quantities["addition_omitted_log_fraction_" + species] = estimate;
                         trial.quantities["addition_omitted_log_bound_" + species] = bound;
-                        return estimate < bound;
+                        return std::isfinite(estimate) && estimate < bound;
                     })) continue;
                 }
                 trial.quantities["addition_gibbs_estimate_over_rt_mol"] = uncertainty;
@@ -2901,11 +3121,15 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                 break;
             } catch (const std::exception& error) {
                 rethrow_driver_defect(error);
-                core::retain_failure(report.first_numerical_failure, error, "phase addition");
+                if (replace) {
+                    cause = "unresolved replacement: " + std::string(error.what());
+                    trial.message += "; " + cause;
+                }
+                core::retain_failure(report.first_numerical_failure, error, replace ? "phase replacement" : "phase addition");
             }
         }
         if (!added) return finish(false, "incomplete", calls >= cap ? "resolved descent with exhausted declaration budget"
-            : "resolved descent without an admitted lower-G declaration");
+            : replace ? cause : "resolved descent without an admitted lower-G declaration");
         if (options.mode == DiscoveryMode::Fast) return finish(true, "admitted_two_phase", "locally admitted two-phase state; post-flash stability unsearched");
         check_only = options.mode == DiscoveryMode::FastTested;
     }

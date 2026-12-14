@@ -1928,6 +1928,394 @@ epcsaft::Parameters gross_2002_water_pentanol() {
     return epcsaft::build_parameters(d);
 }
 
+// ADR 0012 manufactured W/Na/Cl reference with an independently conserved labelled copy of W.
+// Its separate liquid makes supplying a mixed trial from either donor alone impossible.
+void check_reactive_withdrawal() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    auto p = properties_support::aqueous_electrolyte();
+    p.permittivity_form = PermittivityForm::DensityTemperature;
+    p.dielectric_volume_m3_per_mol[0] = 3.777e-4;
+    p.dielectric_temperature_k[0] = 1403;
+    for (auto* v : {&p.segment_count, &p.sigma_constant, &p.dispersion_energy_over_k, &p.molar_mass_kg_per_mol,
+            &p.packing_diameter_angstrom, &p.debye_huckel_diameter_angstrom, &p.born_diameter_angstrom,
+            &p.solvation_factor, &p.relative_permittivity, &p.permittivity_reference_temperature_k,
+            &p.ion_suppression_coefficient, &p.dielectric_volume_m3_per_mol, &p.dielectric_temperature_k,
+            &p.dipole_scaling_debye2, &p.polarizability_scaling_angstrom3, &p.correlation_integral_parameter})
+        v->push_back(v->front());
+    p.charge_number.push_back(0);
+    p.sigma_term_component.insert(p.sigma_term_component.end(), {3, 3});
+    p.site_component.insert(p.site_component.end(), {3, 3});
+    p.site_multiplicity.insert(p.site_multiplicity.end(), {1, 1});
+    for (auto* v : {&p.sigma_term_amplitude, &p.sigma_term_exponent}) {
+        const auto terms = *v;
+        v->insert(v->end(), terms.begin(), terms.end());
+    }
+    const auto duplicate = [](auto& matrix, int n) {
+        const auto original = matrix;
+        matrix.resize(16);
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            matrix[4 * i + j] = original[n * (i % n) + j % n];
+    };
+    for (auto* v : {&p.k_ij, &p.k_ij_reciprocal_temperature_slope, &p.k_ij_reference_temperature_k, &p.l_ij})
+        duplicate(*v, 3);
+    duplicate(p.association_active, 2);
+    duplicate(p.association_energy_over_k, 2);
+    duplicate(p.association_volume, 2);
+    const HelmholtzModel model(p);
+    auto problem = equilibrium_support::flash(4);
+    problem.temperature = FreeValue::fixed(298.15);
+    problem.feed.values = {0, 1, 1, 1};
+    problem.phases.front().support = {0, 1, 2};
+    problem.phases.front().composition_guess = {0.98, 0.01, 0.01};
+    auto& label = problem.phases.emplace_back(equilibrium_support::phase("label", PhaseKind::Liquid));
+    label.support = {3};
+    label.composition_guess = {1.0};
+    // Frozen K from the density-temperature selection, x*=(0.98,0.01,0.01), 298.15 K, 1 bar.
+    problem.reactions = {{"2W=Na+Cl", {2, -1, -1, 0}, 3.205544914804826e123}};
+    const auto c = compile_problem(model, problem);
+    const auto parent = solve_compiled(c);
+    CHECK(parent.success);
+    auto family = equilibrium_support::phase("mixed", PhaseKind::Liquid);
+    family.support = {0, 1, 2, 3};
+    StabilityOptions options;
+    options.trials = std::vector<PhaseSpec>{family};
+    const auto report = stability_test(c, parent, options);
+    const auto witnesses = report.witnesses();
+    CHECK(!witnesses.empty());
+    const auto& t = witnesses.front();
+    const auto& q = t.quantities;
+    CHECK(!t.donor && q.at("donor_0_withdrawal_mol") > 0 && q.at("donor_1_withdrawal_mol") > 0);
+    CHECK(q.at("split_delta_g_over_rt") < -q.at("split_error_estimate_over_rt"));
+    const auto& point = t.split_coordinates;
+    CHECK(point.size() == 14 && point[3] < parent.amounts[0] && point[6] < parent.amounts[1]);
+    const double w = point[3] * std::exp(point[0]) + point[12] * std::exp(point[8]);
+    const double na = point[3] * std::exp(point[1]) + point[12] * std::exp(point[9]);
+    const double cl = point[3] * std::exp(point[2]) + point[12] * std::exp(point[10]);
+    const double labelled = point[6] * std::exp(point[5]) + point[12] * std::exp(point[11]);
+    const double defect = std::max({std::abs(w + 2 * na - 2), std::abs(w + 2 * cl - 2), std::abs(labelled - 1)});
+    CHECK(defect <= policy::ADDITION_MATERIAL_BALANCE.value * c.feed_total);
+    CHECK(std::abs(na - cl) <= 1e-12 * c.feed_total);
+    CHECK(std::abs(std::exp(point[1]) - std::exp(point[2])) <= 1e-12);
+    CHECK(std::abs(std::exp(point[9]) - std::exp(point[10])) <= 1e-12);
+    std::printf("reactive transfer,TPD=%.17g,delta=%.17g,error=%.17g,defect=%.17g,charge=%.17g\n",
+        q.at("tpd_over_rt"), q.at("split_delta_g_over_rt"), q.at("split_error_estimate_over_rt"), defect, na-cl);
+    // Two positive fluid columns span the charge-neutral face of the three original balances.
+    auto entering = t;
+    auto next = c.problem;
+    const auto seed = replacement_seed(c, report, entering, next, t.phase, 0);
+    std::vector<double> inventory(4);
+    std::size_t offset = 0;
+    for (const auto& phase : next.phases) {
+        const double amount = seed[offset + phase.support.size()];
+        double charge = 0;
+        for (auto i : phase.support) {
+            const auto n = amount * std::exp(seed[offset++]);
+            inventory[i] += n;
+            charge += p.charge_number[i] * n;
+        }
+        CHECK(std::abs(charge) <= 1e-12 * amount);
+        offset += 2;
+    }
+    const double error = std::max({std::abs(inventory[0] + 2 * inventory[1] - 2),
+        std::abs(inventory[0] + 2 * inventory[2] - 2), std::abs(inventory[3] - 1)});
+    CHECK(error <= policy::ADDITION_MATERIAL_BALANCE.value * c.feed_total);
+    CHECK(std::abs(inventory[1] - inventory[2]) <= 1e-12 * c.feed_total);
+    std::printf("reactive seed,defect=%.17g,charge=%.17g\n", error, inventory[1] - inventory[2]);
+    const auto added = discover_from(model, c.problem, options, &parent);
+    CHECK(added.success && added.objective < parent.objective && added.discovery->rounds.back().no_descent_in_trial_set);
+}
+
+// A common standard-state shift cancels for a split between pure, disjoint donors.
+static void check_trace_transfer() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    auto parameters = properties_support::neutral_binary();
+    parameters.k_ij[1] = parameters.k_ij[2] = 0.89;
+    const HelmholtzModel model(parameters);
+    auto problem = equilibrium_support::flash(2);
+    problem.temperature = FreeValue::fixed(97);
+    problem.pressure = FreeValue::fixed(1e6);
+    problem.phases.front().support = {0};
+    problem.phases.emplace_back(equilibrium_support::phase("ethane", PhaseKind::Liquid)).support = {1};
+    for (auto& phase : problem.phases) phase.composition_guess = {1};
+    std::size_t count = 0;
+    for (double shift : {10000., -10000.}) {
+        problem.standard_gibbs_j_per_mol = {shift, shift};
+        const auto c = compile_problem(model, problem);
+        const auto parent = solve_compiled(c);
+        CHECK(parent.success);
+        auto report = stability_test(c, parent);
+        const auto witnesses = report.witnesses();
+        std::printf("trace transfer,shift=%g,witnesses=%zu,no_descent=%d\n", shift, witnesses.size(), report.no_descent_in_trial_set);
+        CHECK(report.completed && !witnesses.empty() && !report.no_descent_in_trial_set);
+        if (count) CHECK(witnesses.size() == count);
+        count = witnesses.size();
+        const auto& t = witnesses.front();
+        const auto& q = t.quantities;
+        const double methane = q.at("donor_0_withdrawal_mol");
+        const double expected = q.at("donor_capacity_mol") * t.composition[0];
+        CHECK(t.composition[0] > 0 && t.composition[0] < 1e-9);
+        CHECK(std::abs(methane - expected) <= 1e-12 * expected);
+        const double defect = t.split_checks.back().at("component_error_mol");
+        CHECK(defect <= 1e-15);
+        CHECK(q.at("split_delta_g_over_rt") < -q.at("split_error_estimate_over_rt"));
+        std::printf("trace transfer,x=%.17g,withdrawn=%.17g,TPD=%.17g,slope=%.17g,delta=%.17g,error=%.17g,defect=%.17g\n",
+            t.composition[0], methane, q.at("tpd_over_rt"), q.at("donor_slope_over_rt"),
+            q.at("split_delta_g_over_rt"), q.at("split_error_estimate_over_rt"), defect);
+
+        // Manufacture a neutral omission on this real witness. The reduced entrant
+        // duplicates pure ethane and fails the cost test. The full seed must still close.
+        auto& trial = report.trials.front();
+        CHECK(trial.resolved_descent);
+        trial.optimizer.bound_species = {0};
+        trial.reduced_split_coordinates = {0, 0.5, trial.split_coordinates[2], 0, 0.25, trial.split_coordinates[5],
+            0, 0.25, trial.split_coordinates.back()};
+        const auto attempts = phase_addition_attempts(report, {0, 1});
+        CHECK(attempts.size() >= 3 && attempts[0].first == 0 && attempts[1].first == 0 && attempts[2].first == 1);
+        const auto& reduced = attempts[0].second;
+        const auto& full = attempts[1].second;
+        auto phase = trial.phase;
+        phase.support = reduced.support;
+        auto next = c.problem;
+        CHECK(recording_support::refusal([&] {
+            replacement_seed(c, report, trial, next, phase, 0);
+        }) == "replacement cost does not clear entry criterion");
+        CHECK(full.support == trial.phase.support && full.seed == &trial.split_coordinates && full.omitted_species.empty());
+        phase.support = full.support;
+        next = c.problem;
+        const auto seed = replacement_seed(c, report, trial, next, phase, 0);
+        CHECK(!seed.empty() && trial.quantities.at("component_error_mol") <= 1e-15);
+    }
+}
+
+// Pure donors isolate a trace withdrawal and a sub-HiGHS-tolerance leaving amount.
+static void check_pure_donor_replacement() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    constexpr double f = 0.50000662932159412, w = 0.50000662931159412;
+    const auto solution = frozen_assemblage({f, 1 - f}, {{1, 0}, {0, 1}, {w, 1 - w}}, {-0.69274724392039566});
+    CHECK(solution.status == InventoryStatus::Optimal);
+    const auto& x = solution.amounts;
+    const double defect = std::max(std::abs(x[0] + w * x[2] - f), std::abs(x[1] + (1 - w) * x[2] - (1 - f)));
+    CHECK(defect <= 1e-15 && x[1] == 0 && std::abs(x[0] - (f - w) / (1 - w)) <= 1e-15);
+    std::printf("slack recovery,methane=%.17g,defect=%.17g\n", x[0], defect);
+
+    for (std::size_t n : {2u, 3u}) {
+        auto p = n == 2 ? properties_support::neutral_binary() : properties_support::neutral_ternary();
+        auto problem = equilibrium_support::flash(n);
+        const auto kind = n == 2 ? PhaseKind::Vapor : PhaseKind::Liquid;
+        if (n == 2) problem.feed.values = {f, 1 - f};
+        else {
+            for (auto* v : {&p.segment_count, &p.sigma_constant, &p.dispersion_energy_over_k, &p.molar_mass_kg_per_mol})
+                (*v)[2] = (*v)[1];
+            p.k_ij[1] = p.k_ij[2] = p.k_ij[3] = p.k_ij[6] = 2.5;
+            problem.temperature = FreeValue::fixed(97);
+            problem.pressure = FreeValue::fixed(1e6);
+        }
+        const HelmholtzModel model(p);
+        problem.phases.clear();
+        for (std::size_t i = 0; i < n; ++i) {
+            auto& phase = problem.phases.emplace_back(equilibrium_support::phase(("P" + std::to_string(i)).c_str(), kind));
+            phase.support = {i};
+            phase.composition_guess = {1};
+        }
+        const auto c = compile_problem(model, problem);
+        const auto parent = solve_compiled(c);
+        CHECK(parent.success);
+        StabilityOptions options;
+        options.trials = std::vector<PhaseSpec>{equilibrium_support::phase("mixed", kind)};
+        const auto result = discover_from(model, c.problem, options, &parent);
+        const auto& record = *result.discovery;
+        CHECK(result.success && result.objective < parent.objective && result.phase_count == n - 1);
+        CHECK(record.declaration_roles.front() == "replacement" && record.rounds.back().no_descent_in_trial_set);
+        const auto& trials = record.rounds.front().trials;
+        const auto it = std::find_if(trials.begin(), trials.end(), [](const auto& t) {
+            return t.resolved_descent && t.quantities.count("replacement_predicted_gain_over_rt_mol");
+        });
+        CHECK(it != trials.end() && !it->donor);
+        const auto& q = it->quantities;
+        CHECK(q.at("component_error_mol") <= 1e-15);
+        CHECK(q.at("split_delta_g_over_rt") < -q.at("split_error_estimate_over_rt"));
+        std::printf("pure donors,n=%zu,x=%.17g,TPD=%.17g,delta=%.17g,error=%.17g,gain=%.17g,rows=%.17g\n",
+            n, it->composition[0], q.at("tpd_over_rt"), q.at("split_delta_g_over_rt"),
+            q.at("split_error_estimate_over_rt"), parent.objective - result.objective, result.convergence.residual);
+        if (n == 2) {
+            CHECK(std::abs(it->composition[0] - w) < 1e-12 && std::abs(result.mole_fractions[0] - f) < 1e-12);
+            continue;
+        }
+        CHECK(it->composition[0] > 0 && it->composition[0] < 1e-24);
+        CHECK(std::abs(q.at("split_delta_g_over_rt") + std::log(2.) / 3) < 1e-12);
+        const auto trace = donor_transfer(c, c.prepare(parent.coordinates), {1e-300, 0.5, 0.5});
+        CHECK(trace.status == InventoryStatus::Optimal && trace.capacity > 0 && trace.per_mole[0][0] == 1e-300);
+
+        // Replay a failed transfer before the donor slope has been formed.
+        StabilityReport failed;
+        failed.completed = true;
+        auto& trial = failed.trials.emplace_back();
+        trial.evidence = "indeterminate";
+        trial.message = inventory_cause(InventoryStatus::NumericalFailure);
+        trial.quantities["tpd_over_rt"] = q.at("tpd_over_rt");
+        const auto unresolved = discover_from(model, c.problem, options, &parent, std::move(failed));
+        CHECK(!unresolved.success && unresolved.discovery->termination == "incomplete");
+        CHECK(unresolved.discovery->candidate.objective == parent.objective && unresolved.discovery->declarations.empty());
+        CHECK(unresolved.message.find(inventory_cause(InventoryStatus::NumericalFailure)) != std::string::npos);
+    }
+}
+
+static void check_reduced_replacement() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel model(properties_support::neutral_binary());
+    auto problem = equilibrium_support::flash(2);
+    problem.temperature = FreeValue::fixed(140);
+    problem.feed.values = {1, 0};
+    problem.reactions = {{"A=B", {-1, 1}, 1e-10}};
+    problem.phases[0].composition_guess = {0.5, 0.5};
+    const auto c = compile_problem(model, problem);
+    const auto parent = solve_compiled(c);
+    CHECK(parent.success);
+    StabilityOptions options;
+    options.trials = std::vector<PhaseSpec>{equilibrium_support::phase("vapor", PhaseKind::Vapor)};
+    options.declaration_budget = 1;
+    auto report = stability_test(c, parent, options);
+    CHECK(!report.witnesses().empty());
+    // Manufacture a bound on B on the actual vapor witness. At rank one the
+    // only liquid leaves, so the reduced vapor loses a reaction participant.
+    report.trials = {report.witnesses().front()};
+    auto& trial = report.trials.front();
+    trial.optimizer.bound_species = {1};
+    trial.reduced_split_coordinates = trial.split_coordinates;
+    trial.reduced_split_coordinates.erase(trial.reduced_split_coordinates.end() - 3);
+    trial.reduced_split_coordinates.end()[-3] = 0;
+    const auto result = discover_from(model, c.problem, options, &parent, std::move(report));
+    const auto& record = *result.discovery;
+    const auto& entered = record.rounds.front().trials.front();
+    CHECK(entered.message.find("species 1 has no support") != std::string::npos);
+    CHECK(result.success && record.declaration_roles == std::vector<std::string>{"replacement"});
+    CHECK(record.rounds.back().no_descent_in_trial_set && result.objective < parent.objective);
+    CHECK(record.declaration.phases.front().kind == PhaseKind::Vapor && result.mole_fractions[1] > 0);
+    std::printf("reduced retry,gain=%.17g,solves=%zu,x_B=%.17g,rows=%.17g\n",
+        parent.objective - result.objective, record.declarations.size(), result.mole_fractions[1], result.convergence.residual);
+
+    // Caller-supplied restricted trial support on a rank-one reactive feed must be
+    // refused locally as an unresolved replacement, retaining the candidate and trying
+    // any subsequent witness instead of throwing out of discover_phases.
+    auto twin = properties_support::neutral_binary();
+    for (auto* v : {&twin.segment_count, &twin.sigma_constant, &twin.dispersion_energy_over_k, &twin.molar_mass_kg_per_mol})
+        (*v)[0] = (*v)[1];
+    twin.k_ij[1] = twin.k_ij[2] = 1.0;
+    const HelmholtzModel twin_model(twin);
+    auto restricted = equilibrium_support::flash(2);
+    restricted.phases.clear();
+    restricted.topology_declared = false;
+    restricted.temperature = FreeValue::fixed(140);
+    restricted.pressure = FreeValue::fixed(1e6);
+    restricted.feed.values = {1, 0};
+    restricted.reactions = {{"A=B", {-1, 1}, 1.0}};
+    PhaseSpec only_a;
+    only_a.name = "A_only";
+    only_a.kind = PhaseKind::Liquid;
+    only_a.support = {0};
+    for (std::size_t budget : {3u, 4u}) {
+        restricted.discovery = StabilityOptions{};
+        restricted.discovery->trials = std::vector<PhaseSpec>{only_a};
+        restricted.discovery->declaration_budget = budget;
+        const auto refused = discover_phases(twin_model, restricted);
+        CHECK(!refused.success && refused.amounts.empty() && refused.discovery);
+        CHECK(refused.discovery->termination == "incomplete");
+        CHECK(refused.discovery->candidate.success && refused.discovery->candidate.convergence.residual <= 1e-10);
+        CHECK(refused.message.find("species 1 has no support") != std::string::npos);
+        CHECK(refused.discovery->rounds.front().trials.front().message.find("species 1 has no support") != std::string::npos);
+    }
+}
+
+// #472 S2: at 372 K the Gross water/pentanol liquid pair is metastable to vapor.
+void check_rank_replacement() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel model(gross_2002_water_pentanol());
+    auto problem = equilibrium_support::flash(2);
+    problem.temperature = FreeValue::fixed(372);
+    problem.pressure = FreeValue::fixed(101300);
+    problem.feed.values = {0.68, 0.32};
+    problem.phases.push_back(equilibrium_support::phase("water", PhaseKind::Liquid));
+    problem.phases[0].composition_guess = {0.55, 0.45};
+    problem.phases[1].composition_guess = {0.995, 0.005};
+    const auto compiled = compile_problem(model, problem);
+    const auto parent = solve_compiled(compiled);
+    CHECK(parent.success && !parent.discovery);
+    problem.phases[1].kind = PhaseKind::Vapor;
+    problem.phases[1].composition_guess = {0.87, 0.13};
+    const auto stable = solve_equilibrium(model, problem);
+    CHECK(stable.success && !stable.discovery);
+    StabilityOptions options;
+    options.declaration_budget = 1;
+    const auto result = discover_from(model, compiled.problem, options, &parent);
+    const auto& record = *result.discovery;
+    std::printf("rank-replacement: %s, rounds=%zu, solves=%zu\n", result.message.c_str(),
+        record.rounds.size(), record.declarations.size());
+    CHECK(result.success && record.declaration_roles == std::vector<std::string>{"replacement"});
+    CHECK(record.rounds.size() == 2 && record.rounds.back().no_descent_in_trial_set);
+    const auto& trials = record.rounds.front().trials;
+    const auto it = std::find_if(trials.begin(), trials.end(), [](const auto& t) {
+        return t.resolved_descent && t.quantities.count("replacement_predicted_gain_over_rt_mol");
+    });
+    CHECK(it != trials.end() && record.declaration.phases.back().kind == PhaseKind::Vapor);
+    const auto& q = it->quantities;
+    const double margin = q.at("addition_gibbs_estimate_over_rt_mol");
+    CHECK(q.at("replacement_predicted_gain_over_rt_mol") > margin && parent.objective - result.objective > margin);
+    CHECK(q.at("component_error_mol") <= policy::ADDITION_MATERIAL_BALANCE.value);
+    const auto same = [](const auto& a, const auto& b) {
+        CHECK(a.size() == b.size());
+        for (std::size_t j = 0; j < a.size(); ++j)
+            CHECK(std::abs(a[j] - b[j]) <= 1e-10 * std::max(std::abs(a[j]), std::abs(b[j])));
+    };
+    same(result.mole_fractions, stable.mole_fractions);
+    same(result.amounts, stable.amounts);
+    same(result.molar_densities, stable.molar_densities);
+    CHECK(std::abs(result.objective - stable.objective) <= 1e-10 * std::abs(stable.objective));
+    std::printf("rank-replacement,TPD=%.17g,predicted=%.17g,gain=%.17g,margin=%.17g,component=%.17g,"
+        "rows=%.17g,reference_g_error=%.17g\n", q.at("tpd_over_rt"), q.at("replacement_predicted_gain_over_rt_mol"),
+        parent.objective - result.objective, margin, q.at("component_error_mol"), result.convergence.residual,
+        result.objective - stable.objective);
+    options.declaration_budget = 0;
+    const auto exhausted = discover_from(model, compiled.problem, options, &parent);
+    CHECK(!exhausted.success && exhausted.discovery->declarations.empty());
+    CHECK(exhausted.discovery->candidate.objective == parent.objective && exhausted.discovery->candidate.success);
+
+    const auto coincident = frozen_assemblage({1, 1}, {{0.5, 0.5}, {0.5, 0.5}, {1, 0}}, {-1});
+    CHECK(coincident.status == InventoryStatus::DependentPresent && coincident.amounts.empty());
+    const auto tied = frozen_assemblage({1, 1}, {{1, 0}, {0, 1}, {1, 1}, {1, 1}}, {-1, -1});
+    CHECK(tied.status == InventoryStatus::Optimal && tied.amounts == std::vector<double>({0, 0, 1, 0}));
+    // A reduced cost inside HiGHS' dual tolerance is not an exact tie.
+    const auto close = frozen_assemblage({1}, {{1}, {1}, {1}}, {-1, -1 - 1e-11});
+    CHECK(close.status == InventoryStatus::Optimal && close.amounts == std::vector<double>({0, 0, 1}));
+    const double trace = 5e-10;
+    const auto tiny = frozen_assemblage({0.5, 0.5}, {{1, 0}, {0, 1}, {1 - trace, trace}}, {-1});
+    CHECK(tiny.status == InventoryStatus::Optimal);
+    const auto& n = tiny.amounts;
+    const double defect = std::max(std::abs(n[0] + (1 - trace) * n[2] - 0.5), std::abs(n[1] + trace * n[2] - 0.5));
+    std::printf("trace inventory,amounts=%.17g,%.17g,%.17g,defect=%.17g\n", n[0], n[1], n[2], defect);
+    CHECK(defect <= 1e-15 && n[0] == 0);
+    CHECK(std::abs(n[1] - (0.5 - 0.5 * trace / (1 - trace))) <= 1e-15 && std::abs(n[2] - 0.5 / (1 - trace)) <= 1e-15);
+    for (double cost : {-2e-10, -2e-11}) {
+        const auto unique = frozen_assemblage({1, 1}, {{1, 0}, {0, 1}, {1, 0}, {0, 1}}, {-10, cost});
+        CHECK(unique.status == InventoryStatus::Optimal && unique.amounts == std::vector<double>({0, 0, 1, 1}));
+    }
+    auto marginal = *it;
+    marginal.quantities["tpd_over_rt"] = -policy::EQUILIBRIUM_ROW_RESIDUAL.value;
+    auto next = compiled.problem;
+    CHECK(recording_support::refusal([&] {
+        replacement_seed(compiled, record.rounds.front(), marginal, next, marginal.phase, 0);
+    }) == "replacement cost does not clear entry criterion");
+    check_trace_transfer();
+    check_pure_donor_replacement();
+    check_reduced_replacement();
+    CHECK(frozen_assemblage({1}, {{1}, {-1}}, {-1}).status == InventoryStatus::Unbounded);
+    CHECK(frozen_assemblage({-1}, {{1}, {1}}, {-1}).status == InventoryStatus::Infeasible);
+}
+
 // #391: Gross 2002 Fig. 10 water(0.87)/1-pentanol dew at 101,300 Pa, k_ij 0.016, temperature
 // started at 375 K. The ordinary solve fails; the cooling onset reaches the first liquid on
 // cooling, the pentanol-rich declared-start dew, not the lower 369.425 K root. Water 0.8875
@@ -2515,6 +2903,12 @@ void check_phase_addition_omitted_species() {
     // A different omission changes the chemical rows checked after the solve.
     CHECK(remember_phase_addition(attempted, {PhaseKind::Liquid, {0, 2}, &same_seed, {3}}));
     CHECK(!remember_phase_addition(attempted, {PhaseKind::Liquid, {0, 2}, &same_seed, {1}}));
+
+    // A shared neutral can come from either donor. Keep the actual split on it.
+    std::vector<std::vector<double>> takes{{0.125, 0.25, 0}, {0.375, 0, 0.25}};
+    retain_transfers(takes, {1}, 0.75);
+    CHECK(0.75 * takes[0][0] == 0.125 && 0.75 * takes[1][0] == 0.375);
+    CHECK(takes[0][1] == 0 && takes[1][1] == 0 && 0.75 * takes[1][2] == 0.25);
 }
 
 void check_mea_discovery_omitted_species() {

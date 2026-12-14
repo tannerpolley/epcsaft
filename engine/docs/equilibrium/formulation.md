@@ -614,8 +614,11 @@ then check positivity, support and domain and reevaluate; keep this corrected
 candidate separate from the public result. No failed initialization supplies a
 trial point. Arithmetic reconstruction does not assert exact-real feasibility.
 
-A negative plane value requires a strictly positive donor with the entire trial
-support and finite withdrawal capacity. The actual fixed-molar-volume donor
+A negative plane value requires a feasible withdrawal of positive capacity.
+Prefer a single donor containing the entire trial support. Otherwise use
+EqID: `conserved_donor_transfer` to withdraw from positive fluid inventories
+at fixed donor molar volumes. Preserve each donor's charge and the original
+moiety totals, allowing reactions at the same frozen standards. The actual fixed-molar-volume donor
 slope includes chemical and pressure corrections (EqID:
 `tangent_plane_donor_descent`); present phases obey the full chemical-plus-pressure
 identity (EqID: `present_phase_tangent_plane_identity`). Association derivative
@@ -678,8 +681,12 @@ invalid. A finite outer approximation alone does not close the global gap.
 EqID: `outer_approximation_bound` and the historical tunneling/candidate
 relations describe source methods, not a selected current discovery algorithm.
 The adopted finite native controller does not implement those global-bound
-methods. Justified global bounds, replacement at the balance-rank phase limit
-and generalized multi-donor/reactive withdrawal remain separately scoped work.
+methods. At the balance-rank phase limit a resolved witness can replace one
+or more phases using EqID: `frozen_plane_assemblage`. Both the frozen seed
+and the solved declaration must lower G/RT beyond the extensive addition
+margin. The shared driver must close the rows and admit the density branches.
+Dependent present columns or an unresolved replacement retain the candidate
+with incomplete discovery.
 Budget exhaustion never means proven stable. The qualification notebook (private research repository)
 retains neutral comparisons, admitted density-dependent ionic/reacting checks,
 density-independent charged-search refusals and unchanged declared work.
