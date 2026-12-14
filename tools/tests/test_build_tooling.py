@@ -97,6 +97,33 @@ def test_clang_extension_fails_only_on_changed_lines(native):
     assert check("--base", "HEAD", "engine/native/new.hpp").returncode == 1
 
 
+def test_clang_uses_merge_base_when_base_branch_advances(native):
+    """Advancing main on a pre-existing extension line must not cause false failures on a PR branch."""
+    root, _, check = native
+    header = root / "engine/native/value.hpp"
+    source = root / "engine/native/a.cpp"
+    git_env = {"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
+    assert run(["git", "-C", root, "init", "-q", "-b", "main"]).returncode == 0
+    assert run(["git", "-C", root, "add", "engine"]).returncode == 0
+    assert run(["git", "-C", root, "commit", "-q", "-m", "base"], **git_env).returncode == 0
+    # Fork PR branch and touch only an unrelated function in a.cpp.
+    assert run(["git", "-C", root, "checkout", "-q", "-b", "pr"]).returncode == 0
+    source.write_text('#include "value.hpp"\ndouble a() { return span(); }\ndouble b() { return 2.0; }\n')
+    assert run(["git", "-C", root, "commit", "-qam", "pr edit"], **git_env).returncode == 0
+    # Advance main by touching the pre-existing structured-binding line in value.hpp.
+    assert run(["git", "-C", root, "checkout", "-q", "main"]).returncode == 0
+    header.write_text(CAPTURE.replace("[lower, upper] = domain;", "[lower, upper] = domain;  // main comment"))
+    assert run(["git", "-C", root, "commit", "-qam", "main advances"], **git_env).returncode == 0
+    main_sha = run(["git", "-C", root, "rev-parse", "main"]).stdout.strip()
+    assert run(["git", "-C", root, "checkout", "-q", "pr"]).returncode == 0
+    # Checking PR against advanced main resolves merge-base(main, HEAD), so main's edit does not fail PR.
+    ok = check("--base", main_sha, "engine/native/a.cpp")
+    assert ok.returncode == 0, ok.stdout + ok.stderr
+    # Missing --base value exits cleanly with an error instead of IndexError.
+    bad_cli = check("--base")
+    assert bad_cli.returncode != 0 and "IndexError" not in bad_cli.stderr
+
+
 def test_clang_resolves_headers_from_the_ninja_log(native):
     """An angle include is invisible to the quoted-include scan, so only the dependency log finds a.cpp."""
     root, build, check = native

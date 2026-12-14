@@ -1068,7 +1068,7 @@ def _cache_load(
             if _file_sha256(resolved, sha_memo) != expected_sha:
                 return None
         cached_unit.export_templates = {
-            (name, Path(root / "engine/native", rel), offset): owner
+            (name, Path(root_resolved / "engine/native", rel), offset): owner
             for (name, rel, offset), owner in cached_unit.export_templates.items()
         }
         cached_unit.inclusions = {
@@ -1076,7 +1076,7 @@ def _cache_load(
             for origin, recorded in inclusion_entries
         }
         return cached_unit
-    except (OSError, EOFError, pickle.UnpicklingError, ValueError, KeyError, TypeError, AttributeError):
+    except (OSError, EOFError, ImportError, pickle.UnpicklingError, ValueError, KeyError, TypeError, AttributeError):
         return None
 
 

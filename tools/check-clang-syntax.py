@@ -87,7 +87,11 @@ def git(*args):
 
 
 def changed_lines(base):
-    """File -> line numbers added or changed since base; None for an untracked file (every line)."""
+    """File -> line numbers added or changed since merge-base(base, HEAD); None for an untracked file (every line)."""
+    try:
+        base = git("merge-base", base, "HEAD").strip() or base
+    except subprocess.CalledProcessError:
+        pass
     lines, current = {}, None
     for line in git("diff", "-U0", "--find-renames", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/",
                     base, "--", "engine").splitlines():
@@ -151,6 +155,8 @@ def main(argv):
         return 0
     build, rest, lines = Path(argv[0]).resolve(), argv[1:], None
     if rest[:1] == ["--base"]:
+        if len(rest) < 2:
+            sys.exit("check-clang-syntax.py: --base requires a revision argument")
         lines, rest = changed_lines(rest[1]), rest[2:]
     changed = {(ROOT / p).resolve() for p in rest
                if p.startswith(NATIVE) and p.endswith((".cpp", ".hpp", ".h"))}
