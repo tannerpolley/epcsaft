@@ -263,9 +263,15 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
             if (volume_error)
                 floor = volume_site_error(sites, delta, products, rho, volume, total, t, x, p, *prepared);
     }
-    const auto energy = extensive_residual_helmholtz(
-        total, residual_helmholtz(t, rho, x, p, sigma, diameter, sites, products, moments, false,
-            static_cast<PolarChecks<S>*>(nullptr), &electro.bjerrum_length, &electro.inverse_length), electro.screening, born, p);
+    S local_bjerrum_m(0);
+    if (p.local_mixing()) {
+        const auto &eps = electro.bulk_relative_permittivity;
+        local_bjerrum_m = bjerrum_length_angstrom(t, scalar_select_less(S(0), eps, eps, S(1))) * S(ANGSTROM_M);
+    }
+    const auto terms = residual_helmholtz<S, ParameterSet, Fixed>(
+        t, rho, x, p, sigma, diameter, sites, products, moments, false, nullptr, local_bjerrum_m,
+        &electro.bjerrum_length, &electro.inverse_length);
+    const auto energy = extensive_residual_helmholtz(total, terms, electro.screening, born, p);
     if (fractions) *fractions = std::move(sites);
     return energy;
 }

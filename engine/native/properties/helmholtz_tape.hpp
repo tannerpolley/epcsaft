@@ -69,8 +69,14 @@ struct HelmholtzTape final {
         auto strength = p.ideal_gas ? std::vector<S>{} : association_delta(temperature, density, x, mapped, sigma, diameter,
             p.contact_distance_angstrom.empty() ? nullptr : &electro);
         auto products = association_products(density, x, mapped, fractions, strength);
+        S local_bjerrum_m(0);
+        if (p.local_mixing()) {
+            const auto& eps = electro.bulk_relative_permittivity;
+            local_bjerrum_m = bjerrum_length_angstrom(temperature, scalar_select_less(S(0), eps, eps, S(1))) * S(ANGSTROM_M);
+        }
         const auto terms = residual_helmholtz<S, ParameterRecord<S>, S>(temperature, density, x, mapped,
-            sigma, diameter, fractions, products, nullptr, checked_roots, polar, &electro.bjerrum_length, &electro.inverse_length);
+            sigma, diameter, fractions, products, nullptr, checked_roots, polar, local_bjerrum_m,
+            &electro.bjerrum_length, &electro.inverse_length);
         return Outputs{extensive_residual_helmholtz(total, terms, electro.screening, born, p),
             {terms.hard_chain, terms.dispersion, terms.association, electro.screening, born, terms.dipolar,
                 terms.cation_mixing, electro.bulk_relative_permittivity}, std::move(strength), std::move(products)};
