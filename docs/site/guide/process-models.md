@@ -22,8 +22,9 @@ parameter packets under `data/` are not included in the wheel. The optional
 `epcsaft.idaes` module uses IDAES 2.12.0 and Pyomo 6.10.1. It constructs a
 `GenericParameterBlock` configuration with the existing FTPx state definition,
 LogBubbleDew fugacity equalities and SmoothVLE phase-equilibrium formulation.
-The Engine supplies density, total molar enthalpy and component ln(phi),
-including exact first/second derivatives in T, P and composition weights.
+The Engine supplies density, component ln(phi), total molar enthalpy,
+entropy, heat capacities and Gibbs energy. Exact first and second derivatives
+include T, P, composition weights and active EOS parameters.
 
 Run the short standard-unit example:
 
@@ -94,6 +95,28 @@ Hessians on supported axes. Only live arguments (absent or zero ASL
 the row unit divided by each differentiated input unit.
 `epcsaft_pressure_property_first_order` returns the same value and gradient
 and leaves live Hessian entries NaN even after an exact call.
+
+### Phase calorics
+
+The IDAES phase expressions below use the selected density branch and the
+same thermochemistry as `enth_mol_phase`. For direct ASL calls, use
+`epcsaft_pressure_caloric` or `epcsaft_pressure_caloric_first_order` with
+the pressure-property arguments and derivative conventions above. These
+callbacks have their own selectors and share the pressure-property density
+root at the same point.
+
+| IDAES expression | Caloric row | Unit |
+|---|---|---|
+| `entr_mol_phase` | 0 | J/(mol K) |
+| `cp_mol_phase` | 1 | J/(mol K) |
+| `cv_mol_phase` | 2 | J/(mol K) |
+| `gibbs_mol_phase` | 3 | J/mol |
+
+The native `PropertyObservable.TotalGibbs` action differentiates $G=H-TS$
+including temperature cross terms. Missing records or temperatures outside
+their intervals leave density and log fugacity available. At an included
+interval endpoint the caloric value remains available, but a derivative
+that moves temperature is refused.
 
 ### Library and external solver setup
 

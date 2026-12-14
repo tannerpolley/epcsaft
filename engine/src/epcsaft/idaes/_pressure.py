@@ -12,6 +12,7 @@ from pyomo.environ import Var, check_optimal_termination, log, value, units as u
 from .. import _core
 from .. import pynumero as _pynumero  # noqa: F401 - initialize PyNumero ASL discovery for IDAES callers
 from ..eos import DensityBranch, PressureActionDirection, _branch
+from ._calorics import CaloricProperties
 
 
 def _phase_options(block: Any, phase: str) -> Any:
@@ -61,7 +62,7 @@ def asl_library() -> Path:
     raise FileNotFoundError(f"ASL property library missing beside {_core.__file__}")
 
 
-class PressureProperties(EoSBase):  # type: ignore[misc]
+class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
     """Generic-property EOS methods supplied by native pressure actions; weights and rows follow record order."""
 
     electrolyte_support = True
@@ -84,16 +85,18 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         options = phase.config.equation_of_state_options
         if b.component("_pressure_property") is None:
             reals = len(b.component_list) + len(b.params.epcsaft_active_parameter)  # weights, then parameters
-            for name, unit in (
-                ("_pressure_property", u.dimensionless),
-                ("_density_property", u.mol / u.m**3),
-                ("_enthalpy_property", u.J / u.mol),
+            for name, callback, unit in (
+                ("_pressure_property", "epcsaft_pressure_property", u.dimensionless),
+                ("_density_property", "epcsaft_pressure_property", u.mol / u.m**3),
+                ("_enthalpy_property", "epcsaft_pressure_property", u.J / u.mol),
+                ("_caloric_property", "epcsaft_pressure_caloric", u.J / (u.mol * u.K)),
+                ("_gibbs_property", "epcsaft_pressure_caloric", u.J / u.mol),
             ):
                 b.add_component(
                     name,
                     PropertyExternalFunction(
                         library=options["library"],
-                        function="epcsaft_pressure_property",
+                        function=callback,
                         units=unit,
                         arg_units=[u.K, u.Pa, *[u.dimensionless] * reals, None, None, None],
                     ),
@@ -104,14 +107,15 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         """Use generic-state scaling; log-fugacity equations have unit scale."""
 
     @staticmethod
-    def _at(b: Any, p: str, row: int, T: Any, P: Any, x: Any, strict: bool) -> Any:
+    def _at(b: Any, p: str, row: int, T: Any, P: Any, x: Any, strict: bool, function: Any = None) -> Any:
         phase = b.params.get_phase(p)
         options = phase.config.equation_of_state_options
-        rows = options["rows"]
-        function = (
-            b._density_property if row == rows["density"] else
-            b._enthalpy_property if row == rows["molar_enthalpy"] else b._pressure_property
-        )
+        if function is None:
+            rows = options["rows"]
+            function = (
+                b._density_property if row == rows["density"] else
+                b._enthalpy_property if row == rows["molar_enthalpy"] else b._pressure_property
+            )
         return function(
             T,
             P,
@@ -123,17 +127,16 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         )
 
     @staticmethod
-    def _bulk_row(b: Any, p: str, name: str) -> Any:
-        row = _phase_options(b, p)["rows"][name]
-        return PressureProperties._at(b, p, row, b.temperature, b.pressure, _phase_composition(b, p), False)
+    def _bulk_row(b: Any, p: str, row: int, function: Any = None) -> Any:
+        return PressureProperties._at(b, p, row, b.temperature, b.pressure, _phase_composition(b, p), False, function)
 
     @staticmethod
     def dens_mol_phase(b: Any, p: str) -> Any:
-        return PressureProperties._bulk_row(b, p, "density")
+        return PressureProperties._bulk_row(b, p, _phase_options(b, p)["rows"]["density"])
 
     @staticmethod
     def enth_mol_phase(b: Any, p: str) -> Any:
-        return PressureProperties._bulk_row(b, p, "molar_enthalpy")
+        return PressureProperties._bulk_row(b, p, _phase_options(b, p)["rows"]["molar_enthalpy"])
 
     @staticmethod
     def _log_fugacity(b: Any, p: str, j: str, T: Any, P: Any, x: Any) -> Any:

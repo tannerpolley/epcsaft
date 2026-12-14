@@ -1,4 +1,5 @@
 #include "equilibrium_record.hpp"
+#include "asl_calorics.hpp"
 
 #include <charconv>
 #include <algorithm>
@@ -43,10 +44,10 @@ auto& equilibrium_contexts = prepared_records.equilibrium;
 
 #include "asl_pressure.hpp"
 
-constexpr int property_kind = 3;
+constexpr int property_kind = 3, caloric_kind = 4;
 
 double dispatch(arglist* arguments, int kind, EquilibriumOrder maximum) {
-    const bool property = kind == property_kind;
+    const bool property = kind == property_kind || kind == caloric_kind;
     const bool value_only = maximum == EquilibriumOrder::Value;
     auto& records = prepared_records;
     std::lock_guard<std::mutex> lock(property ? records.property.mutex : records.equilibrium.mutex);
@@ -54,7 +55,7 @@ double dispatch(arglist* arguments, int kind, EquilibriumOrder maximum) {
     if (!value_only) Derivatives{arguments}.invalidate();
     std::string observable = "request";
     try {
-        if (property) return property_value(arguments, maximum, records.property);
+        if (property) return property_value(arguments, maximum, records.property, kind == caloric_kind);
         return equilibrium_value(arguments, kind, maximum, observable, records.equilibrium);
     } catch (const EquilibriumFailure& error) {
         callback_error = error.what();
@@ -102,6 +103,8 @@ extern "C" void funcadd_ASL(AmplExports* exports) {
         {"epcsaft_equilibrium_solid_amount_value", callback<2, Order::Value>, -4},
         {"epcsaft_pressure_property", callback<property_kind, Order::Exact>, -7},
         {"epcsaft_pressure_property_first_order", callback<property_kind, Order::First>, -7},
+        {"epcsaft_pressure_caloric", callback<caloric_kind, Order::Exact>, -7},
+        {"epcsaft_pressure_caloric_first_order", callback<caloric_kind, Order::First>, -7},
         {"epcsaft_ionic_reference", ionic_reference_value, 4}};
     for (const auto& [name, function, count] : functions)
         exports->Addfunc(name, function, FUNCADD_REAL_VALUED | FUNCADD_STRING_ARGS, count, nullptr, exports);

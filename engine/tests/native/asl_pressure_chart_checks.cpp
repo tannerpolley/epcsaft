@@ -71,18 +71,107 @@ struct PropertyCall {
     ~PropertyCall() { prepared_records.property.contexts.erase(strings[0]); }
     PropertyContext& context() { return *prepared_records.property.contexts.at(strings[0]); }
 
-    double read(std::size_t row, int order, EquilibriumOrder mode = EquilibriumOrder::Exact) {
+    double read(std::size_t row, int order, EquilibriumOrder mode = EquilibriumOrder::Exact, int kind = property_kind) {
         const auto name = std::to_string(row);
         strings[1] = name.c_str();
         args.ra = q.data(); args.dig = fixed.data();
         args.derivs = order ? gradient.data() : nullptr;
         args.hes = order == 2 ? hessian.data() : nullptr;
-        return dispatch(&args, property_kind, mode);
+        return dispatch(&args, kind, mode);
     }
     void refused(std::size_t row, int order, const std::string& cause) {
         CHECK(std::isnan(read(row, order)) && args.Errmsg && std::string_view(args.Errmsg).find(cause) != std::string_view::npos);
     }
 };
+
+void check_caloric_actions() {
+    using namespace epcsaft;
+    using O = PropertyObservable;
+    using properties_checks::close;
+    const auto parameters = properties_support::identical_ethane_pair();
+    const auto record = properties_support::p3_binary_record();
+    const std::vector<ActiveParameter> active{{ParameterFamily::DispersionEnergyOverK, {0}}};
+    const double epsilon = parameters.dispersion_energy_over_k[0];
+    const std::vector rows{O::TotalEntropy, O::TotalIsobaricHeatCapacity, O::TotalIsochoricHeatCapacity, O::TotalGibbs};
+    const PressureActionDirection t{1., 0., {0., 0.}, {}};
+    const std::vector<PressureActionDirection> axes{t, {0., 1e5, {0., 0.}, {}}, {0., 0., {1., -1.}, {}},
+        {0., 0., {0., 0.}, {{active[0].family, {0}, 1.}}}};
+    const HelmholtzModel model(parameters, active, record);
+    const auto actions = [&](const auto& directions) {
+        return model.pressure_actions(300., 1e6, {.3, .7}, DensityBranch::Vapor, rows, directions).results;
+    };
+    const auto first = actions(std::vector{t}), second = actions(std::vector{t, t});
+    const auto third = actions(std::vector{t, t, t});
+    const auto h = model.pressure_actions(300., 1e6, {.3, .7}, DensityBranch::Vapor, {O::TotalEnthalpy}, {t,t,t});
+    CHECK(close(third[3].action.value(), h.results[0].action.value() - 300. * third[0].action.value()
+                - 3. * second[0].action.value(), 1e-10));
+    for (std::size_t i = 0; i < axes.size(); ++i) {
+        const auto& d = axes[i];
+        const auto neighbor = [&](double step) {
+            auto moved = parameters;
+            if (i == 3) moved.dispersion_energy_over_k[0] += step;
+            return HelmholtzModel(moved, active, record).pressure_actions(300. + step * d.temperature,
+                1e6 + step * d.pressure, {.3 + step * d.composition[0], .7 + step * d.composition[1]},
+                DensityBranch::Vapor, {O::TotalGibbs}, {t}).results.front();
+        };
+        for (bool mixed : {false, true}) {
+            const auto exact = actions(mixed ? std::vector{t, d} : std::vector{d});
+            properties_checks::ladder("asl/caloric/gibbs/" + std::to_string(i) + (mixed ? "/mixed" : "/first"),
+                mixed ? "J/(mol K)" : "J/mol", exact[3].action.value(), {.001, .0005, .00025},
+                [&](double step) {
+                    const auto result = neighbor(step);
+                    return (mixed ? result.action : result.value).value();
+                }, recording_support::field("axis", i));
+        }
+    }
+
+    PropertyCall call(std::make_unique<HelmholtzModel>(parameters, active, record), {300., 1e6, .6, 1.4, epsilon}, {});
+    call.strings[2] = "1";
+    const eq::AslPropertyRows layout(2, 0);
+    core::CalculationWork work;
+    CHECK(call.read(layout.density, 0) > 0.);
+    const auto enthalpy = call.read(layout.molar_enthalpy, 2);
+    CHECK(close(first[3].value.value(), enthalpy - 300. * first[0].value.value(), 1e-10));
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const auto value = call.read(i, 2, EquilibriumOrder::First, caloric_kind);
+        CHECK(close(value, first[i].value.value(), 1e-10));
+        CHECK(close(call.gradient[0], first[i].action.value(), 1e-10));
+        CHECK(std::all_of(call.hessian.begin(), call.hessian.end(), [](double v) { return std::isnan(v); }));
+        const auto gradient = call.gradient;
+        CHECK(call.read(i, 2, EquilibriumOrder::Exact, caloric_kind) == value && gradient == call.gradient);
+        CHECK(close(call.hessian[0], second[i].action.value(), 1e-10));
+    }
+    const auto hessian = call.hessian;
+    call.fixed[2] = 1;
+    call.gradient[2] = 9.;
+    std::fill(call.hessian.begin(), call.hessian.end(), 9.);
+    CHECK(std::isfinite(call.read(3, 2, EquilibriumOrder::Exact, caloric_kind)) && call.gradient[2] == 9.);
+    for (std::size_t j = 0; j < call.q.size(); ++j)
+        for (std::size_t i = 0; i <= j; ++i) {
+            const auto k = packed_index(i, j);
+            CHECK(call.hessian[k] == (call.fixed[i] || call.fixed[j] ? 9. : hessian[k]));
+        }
+    CHECK(work.counts().root_calls == 1);
+}
+
+void check_caloric_availability() {
+    using namespace epcsaft;
+    for (bool outside : {false, true}) {
+        std::optional<ThermochemistryRecord> record;
+        if (outside) record = properties_support::p3_binary_record();
+        PropertyCall call(std::make_unique<HelmholtzModel>(properties_support::identical_ethane_pair(),
+            std::vector<ActiveParameter>{}, record), {360., 1e5, 2., 3.}, {});
+        call.strings[2] = "1";
+        const auto cause = outside ? "epcsaft_property:OutsideInterval" : "epcsaft_property:MissingThermochemistry";
+        for (int i = 0; i < 4; ++i) {
+            CHECK(std::isnan(call.read(i, 2, EquilibriumOrder::Exact, caloric_kind)));
+            CHECK(call.args.Errmsg && std::string_view(call.args.Errmsg).find(cause) != std::string_view::npos);
+        }
+        const eq::AslPropertyRows layout(2, 0);
+        for (auto i : {layout.density, layout.first_ln_fugacity_coefficient, layout.compressibility_factor})
+            CHECK(std::isfinite(call.read(i, 2)) && !call.args.Errmsg);
+    }
+}
 
 void check_osmotic_work() {
     using namespace epcsaft;
@@ -297,6 +386,8 @@ int main(int argc, char** argv) {
                 });
             CHECK((factorizations == std::vector<std::size_t>{1, 0}));  // one shared association setup, charged once
         }},
+        {{"native.regression.asl-caloric-actions", "ASLCaloricActions"}, check_caloric_actions},
+        {{"native.regression.asl-caloric-availability", "ASLCaloricAvailability"}, check_caloric_availability},
         {{"native.regression.asl-osmotic-work", "ASLOsmoticWork"}, check_osmotic_work},
         {{"native.regression.asl-osmotic-availability", "ASLOsmoticAvailability"}, check_osmotic_availability},
         {{"native.regression.asl-osmotic-unresolved", "ASLOsmoticUnresolved"}, check_unresolved_osmotic},

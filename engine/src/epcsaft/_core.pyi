@@ -1189,6 +1189,8 @@ class PropertyObservable:
     """Frozen sound speed, m/s."""
     JouleThomsonCoefficient: PropertyObservable
     """Isenthalpic temperature slope, K/Pa."""
+    TotalGibbs: PropertyObservable
+    """Total molar Gibbs energy, J/mol."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -5007,6 +5009,9 @@ def property_asl_record(document: ParameterDocument, model: HelmholtzModel, requ
                         solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None,
                         solvent: str | None = None) -> str:
     """Serialize ``document`` with the model's native declarations; ``epcsaft.eos.property_asl_record`` owns the arguments."""
+    ...
+def caloric_asl_rows() -> dict[str, int]:
+    """Return the independent pressure-caloric callback selectors."""
     ...
 def property_asl_rows(model: HelmholtzModel, solid_count: int) -> dict[str, int]:
     """Return the native property selectors, including reserved rows."""
