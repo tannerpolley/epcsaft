@@ -369,3 +369,92 @@ def test_halite_calorics_archive(evidence: Any) -> None:
     assert "epcsaft.asl.equilibrium.v9" in text
     with pytest.raises(RuntimeError, match="epcsaft_equilibrium:.*equilibrium.v9"):
         fgh(text.replace("equilibrium.v9", "equilibrium.v8"), H_Q0, None, 0, 3, 1)
+
+
+def test_candidate_salt_outlet_enthalpies(evidence: Any) -> None:
+    """Close v10 outlet energies through order two on either side of sylvite appearance."""
+    from epcsaft import IdealCorrelation, IdealShomate, ThermochemistryPacket
+    from tests.equilibrium.test_halite_sylvite import INVARIANT_FEED, SYLVITE_LAW, TERNARY, liquid_molalities, problem
+    from tests.packets import PACKETS
+
+    nasa = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-ideal-gas/1/parameters/nasa9-records.json").select(["water"])
+    thermal = ThermochemistryRecord(nasa.standard_pressure, [nasa.component_intervals[0], [], [], []])
+    params = Parameters.from_json(parameters_json("held-2014-strategy2", 2), components=list(TERNARY))
+    mixture = Mixture(params, thermochemistry=thermal)
+    # NIST-JANAF (Chase 1998), KCl(cr), 298–900 K, 1 bar. Formation enthalpy in J/mol.
+    kcl = IdealShomate([35.41597, 70.03472, -91.38233, 52.52426, 0.153460, -449.1357, 108.9982, -436.6841], -436684.1)
+    correlation = IdealCorrelation(kcl, 1e5)
+    sylvite = [IdealInterval(298., 900., True, True, correlation)]
+    water = 1. / WATER_MOLAR_MASS
+    na, k = INVARIANT_FEED
+    matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 1., 1.]]
+    target = problem(T, na, k)
+    target.phases = [eq.Phase("L", kind="liquid", support=TERNARY)]
+    target.feed = eq.Amounts(dict(zip(TERNARY, (water, na, k, na+k), strict=True)))
+    halite, salt = target.solids
+    target.solids = [replace(halite, calorics=HALITE_CALORICS), replace(salt, calorics=sylvite)]
+    _, _, onset, _ = liquid_molalities(solve(mixture, target))
+
+    def record() -> str:
+        return eq.asl_record(mixture, target, OPTIONS, [0.] * 4, matrix, [water, na, k], 0, 0., candidate_solids=True)
+
+    def check(text: str, feed: float, label: str) -> None:
+        q = (T, P, water, na, feed)
+
+        def row(name: str, index: int) -> np.ndarray:
+            v, g, h = raw("epcsaft_equilibrium_" + name, [*q, text, str(index)], 2)
+            n = len(q)
+            return np.array([v, *g[:n], *h[:n * (n + 1) // 2]])
+
+        liquid = row("phase_enthalpy", 0)
+        crystal = row("solid_enthalpy", 0)
+        potassium = row("solid_enthalpy", 1)
+        amount = row("solid_amount", 1)
+        si = row("solid_saturation_index", 1)
+        assert row("solid_amount", 0)[0] > 0. and crystal[0] < 0. and liquid[0] < 0.
+        assert np.isfinite(si).all()
+        if feed < onset:
+            assert (amount == 0.).all() and (potassium == 0.).all()
+            assert si[0] < 0. and si[5] > 0. and si[-1] != 0.
+        else:
+            assert amount[0] > 0. and potassium[0] < 0. and abs(si[0]) < 1e-10
+        system = np.array(callback_row(text, q, None, 4, 1))
+        # Scale each entry in J per corresponding coordinate product by its largest summand or total.
+        scale = np.max(np.abs([liquid, crystal, potassium, system]), axis=0)
+        residual = np.abs(liquid + crystal + potassium - system)
+        evidence.observe("outlet/" + label, kcl_mol=feed, solid_mol=amount[0], si_decades=si[0],
+                         si_gradient=si[5], si_curvature=si[-1], system_J=system[0],
+                         value_error_J=residual[0], gradient_errors=residual[1:6].tolist(), hessian_errors=residual[6:].tolist())
+        assert np.isfinite(scale).all() and np.all(residual <= np.maximum(1e-12 * scale, 1e-10 * scale))
+
+    text = record()
+    check(text, 1., "absent")
+    check(text, k, "present")
+    low = replace(target, feed=eq.Amounts(dict(zip(TERNARY, (water, na, 1., na+1.), strict=True))))
+    index_read = eq.SolvedStateObservable(Kind.SolidSaturationIndex, 1)
+    expected, = native(mixture, [water, na, 1.], low, matrix=matrix, reads=[index_read])
+    check_outlet(text, (T, P, water, na, 1.), "solid_saturation_index", 1, expected)
+    for name, index in (("solid_enthalpy", 1), ("solid_saturation_index", 1), ("phase_enthalpy", 0)):
+        args = [T, P, water, na, onset, text, str(index)]
+        symbol = "epcsaft_equilibrium_" + name
+        assert np.isfinite(raw(symbol + "_value", args, 0)[0])
+        for suffix, order in (("_first_order", 1), ("", 2)):
+            with pytest.raises(RuntimeError, match="phase_boundary_not_differentiable"):
+                raw(symbol + suffix, args, order)
+
+    # The fluid loses its neutral KCl(aq) anchor. Inactive solid energy remains exactly zero.
+    target.solids = [target.solids[0], salt]
+    unanchored = record()
+    with pytest.raises(RuntimeError, match="undetermined neutral calorics"):
+        raw("epcsaft_equilibrium_phase_enthalpy", [T, P, water, na, 1., unanchored, "0"], 2)
+    check_outlet(unanchored, (T, P, water, na, 1.), "solid_enthalpy", 1, [0.] * 21)
+
+    # A manufactured less stable copy supplies the missing row independently.
+    # A constant ln K shift leaves its enthalpy unchanged.
+    law = SYLVITE_LAW
+    shifted = eq.ReactionLogPolynomial(law.a + 0.1, law.b, law.c, law.d, law.reference_temperature,
+                                       law.temperature_min, law.temperature_max, law.standard_state_id, law.e, law.f)
+    anchor = replace(salt, name="KCl-anchor", correlation=shifted, calorics=sylvite)
+    for label, intervals in (("missing", []), ("outside", [IdealInterval(300., 900., True, True, correlation)])):
+        target.solids = [target.solids[0], replace(salt, calorics=intervals), anchor]
+        check(record(), 1., label)
