@@ -353,14 +353,40 @@ def test_undersaturated_solubility_refused() -> None:
     assert {(f.status, "halite" in f.message) for f in result.failures} == {(reg.ObservationStatus.TopologyEvent, True)}
 
 
-@pytest.mark.parametrize("crossing", ["identical", "entropy", "volume"])
+def test_resolved_polymorph_cost_inside_row_tolerance() -> None:
+    request = problem(7.5)
+    first = request.solids[0]
+    request.solids = [first, dataclasses.replace(first, name="cheaper", correlation=law(LAW.a - 9e-11))]
+    result = solve_equilibrium(model(), request)
+    assert result.success, result.message
+    assert result.solid_amounts[0] == 0. and result.solid_amounts[1] > 1.
+    assert result.tied_with == [[], []]
+    assert result.solid_classification_errors[0] < -math.log(10.) * result.solid_affinity_decades[0] < 1e-10
+
+
+def test_unresolved_absence_outside_row_tolerance() -> None:
+    molality = liquid_molality(solve(6.5)) - 2.4e-10
+    result = solve(molality)
+    slack = -math.log(10.) * result.solid_affinity_decades[0]
+    assert result.solid_amounts == [0.] and result.solid_weak == [True]
+    assert 1e-10 < slack < result.solid_classification_errors[0]
+    feed = SolvedStateActionDirection(0., 0., [0., 1., 1.], [])
+    item = eq.derivative(model(), result, ("SolidAmount", "halite"), feed)
+    assert item.status == Status.PhaseBoundaryNotDifferentiable and item.action is None
+
+
+@pytest.mark.parametrize("crossing", ["identical", "entropy", "volume", "quadratic"])
 def test_persistent_halite_tie(crossing: str) -> None:
     request = problem(7.5)
     first = request.solids[0]
     # Change d ln K/dT while fixing its value at T, or change V at P = P0.
     shifted = ReactionLogPolynomial(LAW.a - 1., LAW.b + T, LAW.c, LAW.d, T, 288.15, 308.15,
                                     "molality-infinite-dilution")
-    copy = dataclasses.replace(first, name="copy", correlation=shifted if crossing == "entropy" else LAW,
+    if crossing == "quadratic":
+        # Delta ln K = -0.001 (temperature - T)^2 has zero first derivative at the crossing.
+        shifted = ReactionLogPolynomial(LAW.a - .001*T*T, LAW.b, LAW.c, LAW.d + .002*T, T,
+                                        288.15, 308.15, LAW.standard_state_id, 0., -.001)
+    copy = dataclasses.replace(first, name="copy", correlation=shifted if crossing in ("entropy", "quadratic") else LAW,
                                molar_volume_m3_per_mol=V_SOLID * (2 if crossing == "volume" else 1))
     request = dataclasses.replace(request, solids=[first, copy])
     center = solve_equilibrium(model(), request)
@@ -376,7 +402,7 @@ def test_persistent_halite_tie(crossing: str) -> None:
     warm = SolvedStateActionDirection(1., 0., [0.] * 3, [])
     compress = SolvedStateActionDirection(0., 1., [0.] * 3, [])
     batches = solved_state_first_actions(compile_problem(model(), request), center, reads, [change, feed, warm, compress])
-    for batch, breaks in zip(batches, (True, False, crossing == "entropy", crossing == "volume"), strict=True):
+    for batch, breaks in zip(batches, (True, False, crossing in ("entropy", "quadratic"), crossing == "volume"), strict=True):
         for item in batch.results:
             assert item.status == (Status.PhaseBoundaryNotDifferentiable if breaks else Status.Available)
             if breaks:
@@ -407,3 +433,35 @@ def test_duplicate_incident_solid_family() -> None:
         assert branch.actions is not None
         slopes = [item.action for item in branch.actions.results if item.action is not None]
         assert len(slopes) == 2 and abs(sum(slopes) - 1.) <= 1e-10 and slopes[1-branch.entering[0]] == 0.
+
+
+def test_polymorph_crossing_needs_two_locators() -> None:
+    request = problem(liquid_molality(solve(6.5)), Pinned(0.))
+    first = request.solids[0]
+    crossing = ReactionLogPolynomial(LAW.a - 1., LAW.b + T, LAW.c, LAW.d, T, 288.15, 308.15, LAW.standard_state_id)
+    request.solids = [first, dataclasses.replace(first, name="copy", correlation=crossing)]
+    center = solve_equilibrium(model(), request)
+    assert center.success, center.message
+    warm = eq.BoundaryPath(SolvedStateActionDirection(1., 0., [0.] * 3, []))
+    salt = eq.BoundaryControls(0., 0., [0., 1., 1.])
+    thermal = eq.BoundaryControls(1., 0., [0.] * 3)
+    for locator in (salt, thermal):
+        event = eq.solid_boundary_actions(model(), center, ["halite", "copy"], warm, locators=[locator])
+        assert event.status != eq.BoundaryStatus.Transverse and event.cause == "missing_independent_solid_locators"
+    event = eq.solid_boundary_actions(model(), center, ["halite", "copy"], warm, locators=[salt, thermal])
+    assert event.status == eq.BoundaryStatus.Transverse, event.cause
+    assert event.center_radii is not None and event.before.complete and event.after.complete
+
+
+def test_solid_log_k_stationary_absent_side() -> None:
+    center = solve(liquid_molality(solve(6.5)), Pinned(0.))
+    change = SolvedStateActionDirection(0., 0., [0.] * 3, [])
+    change.solid_log_k = [1.]
+    locator = eq.BoundaryControls(0., 0., [0., 1., 1.])
+    event = eq.solid_boundary_actions(model(), center, ["halite"], eq.BoundaryPath(change),
+                                      [("SolidAmount", 0), ("PhaseAmount", 0), ("PhaseMolarDensity", 0)], locators=[locator])
+    assert event.status == eq.BoundaryStatus.Transverse, event.cause
+    absent, = event.after.branches
+    assert absent.amount_slopes == [0.] and absent.dual_slopes == [1.]
+    assert absent.path_rate is None and absent.actions is not None
+    assert [item.action for item in absent.actions.results] == [0., 0., 0.]

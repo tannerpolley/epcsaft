@@ -309,6 +309,21 @@ def test_unusable_candidate_calorics(outside: bool) -> None:
     assert liquid.status == amount.status == index.status == Status.Available and read(zero, True) == 0.
 
 
+def test_inactive_caloric_anchor_prefers_interior() -> None:
+    target = brine(5., True)
+    wide = target.solids[0]
+    interval = HALITE_CALORICS[0]
+    edge = replace(wide, name="edge", calorics=[IdealInterval(T, interval.upper, True, True, interval.correlation)])
+    fluid = eq.SolvedStateObservable(Kind.PhaseEnthalpy, 0)
+    reference, = actions(model(), target, solve(model(), target), [fluid], THERMAL)
+    assert read(reference, True) == pytest.approx(3180.206, abs=0.0005, rel=0.)
+    for order in ([edge, wide], [wide, edge]):
+        target.solids = order
+        result, = actions(model(), target, solve(model(), target), [fluid], THERMAL)
+        for derivative in (False, True):
+            assert read(result, derivative) == pytest.approx(read(reference, derivative), rel=1e-10, abs=0.)
+
+
 def test_solid_enthalpy_refusals_and_amounts(evidence: Any) -> None:
     """G6. The row consistency rule and caloric admission leave the equilibrium amounts available."""
     target = brine(7.0, True)
@@ -445,8 +460,13 @@ def test_candidate_salt_outlet_enthalpies(evidence: Any) -> None:
     # The fluid loses its neutral KCl(aq) anchor. Inactive solid energy remains exactly zero.
     target.solids = [target.solids[0], salt]
     unanchored = record()
-    with pytest.raises(RuntimeError, match="undetermined neutral calorics"):
-        raw("epcsaft_equilibrium_phase_enthalpy", [T, P, water, na, 1., unanchored, "0"], 2)
+    crystal_read = eq.SolvedStateObservable(Kind.SolidEnthalpy, 0)
+    crystal, = native(mixture, [water, na, 1.], low, matrix=matrix, reads=[crystal_read])
+    assert crystal[0] == pytest.approx(-793525.45, abs=0.005, rel=0.)
+    check_outlet(unanchored, (T, P, water, na, 1.), "solid_enthalpy", 0, crystal)
+    for name, selector in (("phase", ["0"]), ("system", [])):
+        with pytest.raises(RuntimeError, match="reference_unavailable.*undetermined neutral calorics"):
+            raw(f"epcsaft_equilibrium_{name}_enthalpy", [T, P, water, na, 1., unanchored, *selector], 2)
     check_outlet(unanchored, (T, P, water, na, 1.), "solid_enthalpy", 1, [0.] * 21)
 
     # A manufactured less stable copy supplies the missing row independently.

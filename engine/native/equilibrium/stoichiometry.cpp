@@ -377,7 +377,7 @@ Assemblage frozen_assemblage(const std::vector<double>& balance,
 // Minimize on the solid face with all fluid inventories held fixed. Pass
 // *every* column as a variable-cost column: the incoming basis may be singular.
 // Subtract an inventory plane first so proportional Gibbs costs within the
-// classification tolerance have exactly the same reduced cost.
+// projected cost uncertainty have exactly the same reduced cost.
 InventoryStatus reduce_solid_face(CompiledSystem& c, std::vector<double>& point,
     const std::vector<std::size_t>& indices, EquilibriumResult& result) {
     if (indices.size() < 2) return InventoryStatus::Optimal;
@@ -397,9 +397,24 @@ InventoryStatus reduce_solid_face(CompiledSystem& c, std::vector<double>& point,
         amounts[j] = point[*c.solids[indices[j]].column];
     }
     const Eigen::VectorXd balance = a * amounts;
-    const Eigen::VectorXd reduced = g - a.transpose() * a.transpose().fullPivLu().solve(g);
-    std::vector<double> costs(reduced.data(), reduced.data() + reduced.size());
-    for (auto& v : costs) if (std::abs(v) <= c.problem.solver_options.value(policy::row)) v = 0;
+    // The provisional support is singular. Project the source and arithmetic
+    // errors along the same inventory-neutral exchanges as the Gibbs costs.
+    auto face_chart = c;
+    for (auto s : indices) face_chart.solids[s].present = true;
+    RowSeriesWorkspace geometry(at);
+    RowSeriesErrors budget;
+    const auto rows = face_chart.row_series(geometry, {point}, std::vector<double>(c.extended_control_width()),
+        0, false, false, {}, true, &budget);
+    if (!budget.reference_cause.empty() || rows.energy != PropertyActionStatus::Available)
+        return InventoryStatus::NumericalFailure;
+    Eigen::VectorXd errors(indices.size());
+    for (std::size_t j = 0; j < indices.size(); ++j) errors[j] = budget.solid_affinity[indices[j]].radius();
+    const Eigen::MatrixXd exchange = Eigen::MatrixXd::Identity(a.cols(), a.cols()) - lu.solve(a);
+    const Eigen::VectorXd reduced = exchange.transpose() * g;
+    const Eigen::VectorXd radii = exchange.cwiseAbs().transpose() * (errors + RowError::gamma(a.cols()) * g.cwiseAbs());
+    if (!radii.allFinite() || !reduced.allFinite()) return InventoryStatus::NumericalFailure;
+    std::vector<double> costs(indices.size());
+    for (std::size_t j = 0; j < indices.size(); ++j) if (std::abs(reduced[j]) > radii[j]) costs[j] = reduced[j];
     const auto face = frozen_assemblage({balance.data(), balance.data() + balance.size()}, columns, costs);
     if (face.status != InventoryStatus::Optimal) return face.status;
     for (std::size_t j = 0; j < indices.size(); ++j) {

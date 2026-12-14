@@ -71,7 +71,9 @@ struct Limit {
 
     // The border fixes the external path speed at one. Eliminate that scalar,
     // then differentiate the normalization t / sqrt(t' W t) in the projection.
-    Status estimate(const BoundaryPath& path, const Series& tangent, const Series& du, BoundaryIndicator& result, bool normalize) {
+    enum class Slope { Locator, Arclength, External };
+    Status estimate(const BoundaryPath& path, const Series& tangent, const Series& du, BoundaryIndicator& result, Slope basis) {
+        const bool normalize = basis == Slope::Arclength;
         const auto& c = system;
         const auto& at = center.at;
         const auto n = tangent.size(), m = controls.size();
@@ -93,7 +95,7 @@ struct Limit {
         } else g[change.column] = 1 / unit;
         // Only physical columns enter the metric. A shadow is not a phase.
         Vector weight = Vector::Zero(n), external = Vector::Zero(m);
-        if (normalize) {
+        if (basis != Slope::Locator) {
             for (std::size_t p = 0; p < c.shape.size(); ++p) {
                 if (center.shadow && p == change.ordinal) continue;
                 const auto& l = c.shape[p];
@@ -106,12 +108,18 @@ struct Limit {
             external[1] = 1 / at.pressure;
             external.segment(2, c.n_feed.size()).setConstant(1 / c.feed_total);
         }
-        const Vector wt = weight.cwiseProduct(t), wd = external.cwiseProduct(vector(d));
-        const double length = normalize ? std::sqrt(wt.squaredNorm() + wd.squaredNorm()) : 1;
-        if (!(length > 0 && std::isfinite(length))) return Status::RankDeficient;
-        const double speed = 1 / length;
+        Vector wt = weight.cwiseProduct(t), wd = external.cwiseProduct(vector(d));
+        const double length = std::sqrt(wt.squaredNorm() + wd.squaredNorm());
+        if (length > 0 && std::isfinite(length) && std::isfinite(1 / length)) branch.path_rate = 1 / length;
+        else if (normalize) return Status::RankDeficient;
+        // A pure source motion may leave every physical coordinate stationary.
+        // Its external slope and error do not differentiate the length metric.
+        if (!normalize) {
+            wt.setZero();
+            wd.setZero();
+        }
+        const double speed = normalize ? 1 / length : 1;
         result.slope = raw * speed;
-        if (normalize) branch.path_rate = speed;
         if (!budget.reference_cause.empty()) {
             result.cause = budget.reference_cause;
             return Status::ReferenceUnavailable;
@@ -242,7 +250,8 @@ struct Limit {
             auto action = limit_action(system, center, {reads, {path.direction}});
             result.status = action.status;
             result.cause = std::move(action.cause);
-            if (result.status == Status::Available) result.status = estimate(path, action.tangent, du, result, normalize);
+            if (result.status == Status::Available) result.status = estimate(path, action.tangent, du, result,
+                normalize ? Slope::Arclength : Slope::Locator);
             if (result.status != Status::Available) {
                 if (result.cause.empty()) result.cause = solved_state_status_name(result.status);
                 return;
@@ -555,7 +564,7 @@ using namespace action_detail;
 // Enumerate supported vertices of the reduced Gibbs complementarity problem.
 // A dependent column cannot extend an independent support. Its circuit can
 // still give an unbounded nonnegative ray, including the zero-matrix case.
-SolidBoundarySide incident_sides(const Vector& h, const Matrix& m, const Matrix& inventory) {
+SolidBoundarySide incident_sides(const Vector& h, const Matrix& m, const Matrix* inventory = nullptr) {
     SolidBoundarySide out;
     const auto n = h.size();
     const double eps = policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value;
@@ -574,20 +583,18 @@ SolidBoundarySide incident_sides(const Vector& h, const Matrix& m, const Matrix&
         if (!active.empty()) {
             const Matrix block = m(active, active);
             const EquilibratedFactor factor(block);
-            const Matrix columns = inventory(Eigen::all, active);
-            const auto basis = columns.fullPivLu();
-            const bool dependent = basis.rank() < columns.cols();
+            const bool dependent = inventory &&
+                EquilibratedFactor((*inventory)(Eigen::all, active)).lu.rank() < block.cols();
             regular = !dependent && factor.status() == Status::Available;
             if (!regular) {
-                const Matrix full = m(Eigen::all, active);
-                const auto lu = full.fullPivLu();
-                if (lu.dimensionOfKernel() == 1) {
+                const EquilibratedFactor full(m(Eigen::all, active));
+                if (full.lu.dimensionOfKernel() == 1) {
                     Vector ray = Vector::Zero(n);
-                    ray(active) = lu.kernel().col(0);
+                    ray(active) = full.column.cwiseProduct(full.lu.kernel().col(0));
                     if (ray.maxCoeff() <= 0) ray *= -1;
                     if (ray.minCoeff() >= 0 && norm(m * ray) <= eps * matrix_norm(m) * norm(ray)) rays.push_back(ray);
                 }
-                if (dependent || lu.rank() < full.cols()) return;
+                if (dependent || full.lu.rank() < full.scaled.cols()) return;
             } else {
                 const Vector rhs = -h(active);
                 const Vector x = factor.solve_scaled(factor.row.cwiseProduct(rhs));
@@ -687,7 +694,7 @@ SolidBoundarySide solid_lcp(const std::vector<double>& h, const std::vector<std:
         if (m[i].size() != h.size() || !all_numeric(m[i])) throw std::invalid_argument("invalid solid LCP matrix");
         a.row(i) = action_detail::vector(m[i]).transpose();
     }
-    return incident_sides(action_detail::vector(h), a, a);
+    return incident_sides(action_detail::vector(h), a);
 }
 
 SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const EquilibriumResult& b,
@@ -736,14 +743,10 @@ SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const 
             p.solids[s].amount = AmountSpec::free();
             inventory.col(ids.size()) = vector(solid.balance);
             ids.push_back(s);
-            if (inventory.leftCols(ids.size()).fullPivLu().rank() > Eigen::Index(independent.size()))
-                independent.push_back(ids.size()-1);
         } else if (!solid.present && !(affinity < -tolerance))
             return refuse("unlisted_weak_solid", Event::SimultaneousEvents);
     }
     if (ids.size() != count) return refuse("boundary_identity");
-    const auto borders = radii ? 0 : independent.size();
-    if (locators.size() != borders) return refuse("missing_independent_solid_locators");
     auto tp = compile_problem(*pinned.model, p);
     if (tp.B != c.B || tp.charge_row != c.charge_row || tp.n_feed != c.n_feed)
         return refuse("incompatible_boundary_chart");
@@ -751,7 +754,6 @@ SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const 
     Series point = b.coordinates;
     for (auto s : ids) point.insert(point.begin() + *tp.solids[s].column, 0);
     const auto n = point.size(), width = tp.extended_control_width();
-    const auto size = n + borders;
     Series external(width), zero(n), fixed(width), du(width);
     std::vector<bool> sites;
     bool plane = false;
@@ -772,6 +774,33 @@ SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const 
         if (vector(du).minCoeff() < 0) return refuse("negative_path_uncertainty");
     }
     try {
+        // Eq. 3.62. Count independent saturation equalities on the inactive
+        // chart over T, P and neutral feed motions, including the liquid response.
+        // Equal inventory columns need not have equal thermal or pressure slopes.
+        if (!radii) {
+            if (count == 1) independent.push_back(0);
+            else {
+                const auto& charge = tp.model->parameters().charge_number;
+                const auto pivot = std::find_if(charge.begin(), charge.end(), [](auto z) { return z != 0; });
+                Matrix events(count, 2 + tp.n_feed.size());
+                for (std::size_t k = 0; k < 2 + tp.n_feed.size(); ++k) {
+                    Series q(width);
+                    q[k] = k == 0 ? at.temperature : k == 1 ? at.pressure : tp.feed_total;
+                    if (k >= 2 && pivot != charge.end())
+                        q[2 + (pivot - charge.begin())] -= q[k] * charge[k-2] / *pivot;
+                    const auto col = center.series(tp, {point, zero}, q);
+                    if (col.energy != PropertyActionStatus::Available) return refuse("locator_action_unavailable");
+                    const Vector dw = center.factor->solve(-vector(col.rows[1]));
+                    events.col(k) = inventory.transpose() * dw.segment(tp.primal_size, tp.rank);
+                    for (std::size_t i = 0; i < count; ++i) events(i,k) += col.solid_affinity[ids[i]][1];
+                }
+                if (!events.allFinite()) return refuse("locator_action_unavailable");
+                const auto rank = events.transpose().eval().fullPivLu();
+                for (Eigen::Index i = 0; i < rank.rank(); ++i) independent.push_back(rank.permutationQ().indices()[i]);
+            }
+            if (independent.empty() || locators.size() != independent.size()) return refuse("missing_independent_solid_locators");
+        }
+        const auto borders = independent.size(), size = n + borders;
         // The inactive chart has one extra identity row per weak amount.
         // Border it with an independent affinity equation per locator.
         Matrix j = Matrix::Zero(size, size);
@@ -864,7 +893,7 @@ SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const 
         if (!m.allFinite() || !all_numeric(out.forcing_h)) return refuse("nonfinite_reduced_system");
         for (std::size_t i = 0; i < count; ++i) out.reduced_matrix_m.push_back(coefficients(m.row(i).transpose()));
         const auto side = [&](double sign, BoundarySide which) {
-            auto answer = incident_sides(sign * vector(out.forcing_h), m, inventory);
+            auto answer = incident_sides(sign * vector(out.forcing_h), m, &inventory);
             for (auto& family : answer.families) for (auto& t : family.totals) t *= sign;
             for (auto& branch : answer.branches) {
                 for (auto& u : branch.amount_slopes) u *= sign;
@@ -892,13 +921,13 @@ SolidBoundaryActions solid_boundary_actions(const CompiledSystem& pinned, const 
                         branch.cause = limit.source_bound(Motion(path), which, reads);
                         if (!branch.cause.empty()) break;
                         BoundaryIndicator indicator;
-                        const auto status = limit.estimate(path, result.tangent, du, indicator, true);
+                        const auto status = limit.estimate(path, result.tangent, du, indicator, Limit::Slope::External);
                         if (status != Status::Available) {
                             branch.cause = solved_state_status_name(status);
                             break;
                         }
                         branch.path_rate = work.path_rate;
-                        const double unit = (limit.present ? 1 : std::log(10.)) / *work.path_rate;
+                        const double unit = limit.present ? 1 : std::log(10.);
                         const double slope = *indicator.slope * unit;
                         const double predicted = limit.present ? branch.amount_slopes[i] : branch.dual_slopes[i];
                         const double radius = *indicator.error * unit;

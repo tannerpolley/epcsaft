@@ -1,5 +1,6 @@
 #include "equilibrium/boundary_event.hpp"
 #include "equilibrium/stoichiometry.hpp"
+#include "equilibrium/gibbs_minimizer.hpp"
 #include "equilibrium_support.hpp"
 #include "caloric_specification_inputs.hpp"
 
@@ -903,6 +904,10 @@ void solid_complementarity() {
     CHECK(one.complete && !one.nonunique && !one.degenerate && one.branches.size() == 1);
     CHECK(one.branches.front().amount_slopes == std::vector<double>({.5,0}));
     CHECK(one.branches.front().dual_slopes == std::vector<double>({0,.25}));
+    const auto scaled = solid_lcp({-1,-1e-16}, {{1,0},{0,1e-16}});
+    CHECK(scaled.complete && !scaled.nonunique && !scaled.degenerate && scaled.branches.size() == 1);
+    CHECK(scaled.branches[0].amount_slopes == std::vector<double>({1,1}));
+    CHECK(scaled.branches[0].dual_slopes == std::vector<double>({0,0}));
     const auto face = solid_lcp({-1,-1}, {{1,1},{1,1}});
     CHECK(face.complete && face.nonunique && face.degenerate && face.branches.size() == 2);
     CHECK(face.families.size() == 1 && face.families[0].vertices.size() == 2);
@@ -920,8 +925,53 @@ void solid_complementarity() {
     CHECK(!partial.complete && partial.cause == "solid_support_budget_exhausted" && partial.branches.size() == 1);
 }
 
+void solid_selection(const HelmholtzModel& model) {
+    const auto ms = saturation(model).value;
+    // Seed the actual Newton driver with a closed liquid and prescribed
+    // provisional support, before the optimizer can select the final face.
+    for (bool repair : {true, false}) {
+        auto p = salt(ms + (repair ? 1e-11 : 2.4e-10));
+        p.solids[0].amount = AmountSpec::pinned(0);
+        auto seed = solve(model, p).coordinates;
+        p.solids[0].amount = AmountSpec::free();
+        if (repair) {
+            auto stable = p.solids.front();
+            stable.name = "stable";
+            stable.correlation->a -= .01;
+            p.solids.push_back(stable);
+        }
+        const auto c = compile_problem(model, p);
+        for (const auto& solid : c.solids) seed.insert(seed.begin() + *solid.column, 0.);
+        if (repair) seed[*c.solids[0].column] = 1e-11;
+        core::Capture capture(true);
+        core::Scope scope("solid_selection");
+        const auto result = run_driver(c, seed, structural_result(c, scope), scope, nullptr, nullptr, Attempt::Newton);
+        if (repair) {
+            // First remove the unresolved halite, then add the cheaper polymorph.
+            std::vector<double> sizes;
+            for (const auto& e : capture.trace().events)
+                if (std::string_view(e.name) == "solid_support_correction") sizes.push_back(e.values.front());
+            CHECK(sizes == std::vector<double>({0.,1.}));
+            CHECK(result.success && result.solid_amounts[0] == 0 && result.solid_amounts[1] > 0);
+            CHECK(result.solid_affinity_decades[0] < 0 && result.residual_norm() <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+        } else {
+            CHECK(!result.success && result.convergence.cause == "solid_classification");
+            CHECK(result.message.find("unresolved solid affinity") != std::string::npos);
+            CHECK(result.coordinates.empty() && result.solid_diagnostic_coordinates.size() == c.unknown_count());
+            const auto at = c.prepare(result.solid_diagnostic_coordinates);
+            const double affinity = c.solid_affinity(at, 0);
+            CHECK(affinity > policy::EQUILIBRIUM_ROW_RESIDUAL.value && affinity <= result.solid_classification_errors[0]);
+            CHECK(result.solid_present == std::vector<bool>{false});
+            CHECK(result.residuals == c.evaluate_at(at).values);
+            CHECK(result.classified_residuals == c.classified_residuals(at, result.residuals));
+            CHECK(result.last_rank && result.last_rank->basis == "canonical" && result.last_rank->rank == c.unknown_count());
+        }
+    }
+}
+
 void solid_inventory() {
     auto model = brine();
+    solid_selection(model);
     auto p = salt(6);
     auto copy = p.solids.front();
     copy.name = "copy";

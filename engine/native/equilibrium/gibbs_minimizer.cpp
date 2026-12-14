@@ -1612,7 +1612,7 @@ std::string solid_margins(const CompiledSystem& c, const CorrectorPoint& point,
 }
 
 template<class Correct>
-std::string classify_solids(CompiledSystem& c, CorrectorPoint& at, EquilibriumResult& result, Correct correct) {
+std::string classify_solids(CompiledSystem& c, CorrectorPoint& at, EquilibriumResult& result, core::Scope& scope, Correct correct) {
     const auto count = c.solids.size();
     const double tolerance = c.problem.solver_options.value(policy::row);
     std::set<std::vector<bool>> visited;
@@ -1629,9 +1629,13 @@ std::string classify_solids(CompiledSystem& c, CorrectorPoint& at, EquilibriumRe
             const auto& solid = c.solids[s];
             support.push_back(solid.present);
             if (!solid.column) continue;
+            // Screen only well-separated states out of the projection. The
+            // row tolerance alone cannot resolve a near-zero inactive slack.
+            const double near = std::max(tolerance, std::sqrt(std::numeric_limits<double>::epsilon()));
             project |= solid.present ? point[*solid.column] <= tolerance * c.feed_total
-                                     : c.solid_affinity(at.phase, s) >= -tolerance;
+                                     : c.solid_affinity(at.phase, s) >= -near;
         }
+        if (round) scope.probe("solid_support_correction", double(std::count(support.begin(), support.end(), true)), round);
         if (!visited.insert(support).second) return "repeated solid support";
         std::vector<double> margins(count);
         const bool nonpositive = std::any_of(c.solids.begin(), c.solids.end(), [&](const auto& solid) {
@@ -1667,7 +1671,7 @@ std::string classify_solids(CompiledSystem& c, CorrectorPoint& at, EquilibriumRe
             baseline.reset();
         }
         const auto present = positive_solids(c);
-        std::vector<std::size_t> entrants, earlier_copies;
+        std::vector<std::size_t> entrants, exchanges;
         std::vector<double> costs;
         for (std::size_t s = 0; s < count; ++s) {
             const auto& solid = c.solids[s];
@@ -1686,21 +1690,26 @@ std::string classify_solids(CompiledSystem& c, CorrectorPoint& at, EquilibriumRe
                     const auto b = action_detail::vector(solid.balance);
                     const Eigen::VectorXd weights = a.fullPivLu().solve(b);
                     if ((a * weights - b).lpNorm<Eigen::Infinity>() <= policy::ADDITION_MATERIAL_BALANCE.value) {
-                        for (std::size_t j = 0; j < present.size(); ++j)
-                            if (weights[j] != 0) result.tied_with[s].push_back(c.problem.solids[present[j]].name);
-                        // Ipopt may have put the entire tied inventory on a later copy.
-                        if (result.tied_with[s].size() == 1)
+                        if (std::abs(affinity) <= margins[s]) {
                             for (std::size_t j = 0; j < present.size(); ++j)
-                                if (weights[j] > 0 && s < present[j]) earlier_copies.push_back(s);
+                                if (weights[j] != 0) result.tied_with[s].push_back(c.problem.solids[present[j]].name);
+                            // Ipopt may have put the entire tied inventory on a later copy.
+                            if (result.tied_with[s].size() == 1)
+                                for (std::size_t j = 0; j < present.size(); ++j)
+                                    if (weights[j] > 0 && s < present[j]) exchanges.push_back(s);
+                        } else if (affinity > 0) {
+                            // A cheaper polymorph can be resolved inside the row tolerance.
+                            exchanges.push_back(s);
+                        }
                     }
                 }
                 result.solid_weak[s] = result.tied_with[s].empty();
             }
         }
-        if (!earlier_copies.empty()) {
-            earlier_copies.insert(earlier_copies.end(), present.begin(), present.end());
-            std::sort(earlier_copies.begin(), earlier_copies.end());
-            const auto status = reduce_solid_face(c, point, earlier_copies, result);
+        if (!exchanges.empty()) {
+            exchanges.insert(exchanges.end(), present.begin(), present.end());
+            std::sort(exchanges.begin(), exchanges.end());
+            const auto status = reduce_solid_face(c, point, exchanges, result);
             if (status != InventoryStatus::Optimal) return inventory_cause(status);
             at = correct(point);
             continue;
@@ -1931,7 +1940,7 @@ EquilibriumResult run_ipopt_or_newton(const CompiledSystem& declared, const std:
         }
         auto at = polish_endpoint && solid_failure.empty() ? correct_from(full) : evaluate_point(c, full, result, limits, true);
         if (polish_endpoint && !c.solids.empty() && solid_failure.empty())
-            solid_failure = classify_solids(c, at, result, correct_from);
+            solid_failure = classify_solids(c, at, result, scope, correct_from);
         for (const auto& solid : c.solids) result.solid_present.push_back(solid.present);
         if (trial && status == Ipopt::SUCCESS && !newton) {
             const auto before = check_topology(c, full), after = endpoint_topology(c, at.phase.point, &at.phase);

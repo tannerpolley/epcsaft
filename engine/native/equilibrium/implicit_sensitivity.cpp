@@ -349,7 +349,6 @@ Polynomial Projection::solid(std::size_t s, Kind kind) const {
     if (!contributes(amount)) return {};
     require_solid_record(s);
     if (!ref) throw Unavailable(Status::MissingThermochemistry);
-    if (ref->status != Status::Available) throw Unavailable(ref->status, ref->message);
     const auto& data = ref->solid_calorics[s];
     const auto& [value, first, second] = kind == Kind::SystemEntropy ? data.entropy : data.enthalpy;
     auto dt = t;
@@ -725,9 +724,13 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
     std::vector<Series> state{center.at.point};
     std::array<Tangent, 4> coefficients_;
     const auto found = center.first.find(control);
+    // A vanishing first variation can mask a quadratic polymorph crossing.
+    const bool check_curvature = order == 1 && std::any_of(result.tied_with.begin(), result.tied_with.end(),
+        [](const auto& ties) { return !ties.empty(); });
+    const auto depth = check_curvature ? 2 : order;
     const auto rows = [&] {
         try {
-            auto path = center.series(c, state, control, pairs, parameters[intensive_group(control)]);
+            auto path = center.series(c, state, control, pairs || check_curvature, parameters[intensive_group(control)]);
             info.maximum_energy_order = std::max(info.maximum_energy_order, path.maximum_energy_order);
             if (path.energy != PropertyActionStatus::Available)
                 throw Unavailable(path.energy == PropertyActionStatus::Nonfinite ? Status::NonfiniteJacobian : solved_state_status(path.energy),
@@ -737,7 +740,7 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
             throw Unavailable(Status::ReferenceUnavailable, e.what());
         }
     };
-    for (std::size_t k = 1; k <= order; ++k) {
+    for (std::size_t k = 1; k <= depth; ++k) {
         if (k == 1 && found != center.first.end()) {
             coefficients_[1] = found->second;
             state.push_back(found->second.state);
@@ -776,7 +779,7 @@ RowSeries Context::follow(const Series& control, std::size_t order, bool pairs) 
                 reference_calorics(c, center.at.temperature, center.at.pressure, {}).thermal_boundary;
         if (*center.thermal_boundary) throw Unavailable(Status::ThermalBoundary, "caloric condition derivative crosses an interval endpoint");
     }
-    for (std::size_t k = 1; k <= order; ++k) {
+    for (std::size_t k = 1; k <= depth; ++k) {
         auto& a = coefficients_[k];
         // A tie is directional, never a property of the cached factor.
         // The classified representative closes its own affinity row. The
@@ -859,7 +862,7 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
         auto& item = batch.results[i];
         item.status = Status::Available;
         const auto kind = os[i].kind;
-        if (caloric_observable(os[i]) || kind == Kind::EquilibriumIsobaricHeatCapacity) {
+        if ((caloric_observable(os[i]) && kind != Kind::SolidEnthalpy) || kind == Kind::EquilibriumIsobaricHeatCapacity) {
             if (c.model->parameters().ideal_gas) {
                 item.status = Status::EnergyOrderUnavailable;
                 item.diagnostic_message = "ideal-gas solved-state calorics are deferred";

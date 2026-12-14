@@ -4038,7 +4038,7 @@ electroneutral path.
 A tied zero slot is distinct from a weakly active switch. Check the omitted
 affinity coefficients for each direction and order against the action
 backward-error criterion, outside the cached center test. Representative
-and invariant actions require preservation of the tie. A single-solid
+and invariant actions require preservation of the tie through at least second order, even for a first action. A single-solid
 $\ln K_s$ perturbation or a polymorph crossing with different entropies or
 volumes can break it. Return `PhaseBoundaryNotDifferentiable` for that
 motion. Ordinary smooth callbacks also refuse weakly active switches.
@@ -4049,8 +4049,11 @@ motion. Ordinary smooth callbacks also refuse weakly active switches.
 weak solids pinned to zero in declaration order. Check model identity,
 regular fluid topology, balance and charge rows, zero weak affinities and
 strict slack for other absent solids. Use certified external radii or one
-signed locator per independent weak inventory column. Require full rank
-of the bordered locator system. One path direction alone need not locate
+signed locator per independent saturation equality (Eq. 3.62). Determine
+the rank from the event derivatives in temperature, pressure and neutral
+feed coordinates after solving the inactive liquid response. Polymorphs
+with identical inventories can have independent thermal slopes. Require
+full rank of the bordered locator system. One path direction alone need not locate
 a simultaneous event.
 
 Apply EqID `solid_boundary_complementarity_action` (Eq. 3.63). Restore
@@ -4074,7 +4077,8 @@ center. Check the tangent, source domain and projected slope errors.
 Report both sides in forward path orientation by negating the response
 to the reversed direction. Amount slopes refer to feed fractions,
 $\dot n_s=N_{\rm feed}\dot u_s$, with the arclength rate reported
-separately. Unresolved signs, grazing and nonuniqueness preclude a
+separately. A stationary physical state has no arclength rate, but its
+external-coordinate slopes remain defined. Unresolved signs, grazing and nonuniqueness preclude a
 unique transverse derivative.
 
 ### Local actions at a simple boundary event
@@ -6325,7 +6329,9 @@ reduced-Hessian test. The Newton attempts remain ineligible.
 **S6 selection.** Reduce dependent positive conserved columns $B\nu_s$
 before the first square polish. Preserve their total inventory and select
 an independent minimum-cost vertex with the shared frozen assemblage
-calculation. Distinct proportional costs favor the cheaper solid. On a
+calculation. Project cost errors along each inventory-neutral exchange.
+A resolved proportional cost difference favors the cheaper solid even
+inside the defining-row tolerance. On a
 tied face maximize retained amounts lexicographically in declaration
 order within present fluids, present solids, then entrants. The first
 equivalent copy carries the total in its formula units. Report later
@@ -6363,6 +6369,8 @@ term of ln K^ρ in (T, θ); a requested column the reference does not admit
 refuses with its cause. Usable present and zero-pinned solid
 records enter the caloric completion. An inactive free solid enters only
 when its record adds independent information for the missing species.
+Prefer interior intervals over endpoint anchors so a redundant record
+cannot suppress a thermal derivative.
 The dissolution rows use the same reference contractions through the
 order consumed, including third Gibbs derivatives for moving second
 enthalpy actions. A source $\ln K_s$ direction can supply amount and
