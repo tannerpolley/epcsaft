@@ -312,11 +312,17 @@ std::vector<Fixed> temperature_law_values(const Fixed& temperature, const Parame
     return values;
 }
 
+// EqID: vapor_safe_ion_mixing
+template<class Scalar>
+Scalar mixing_polynomial(const Scalar& a) {
+    return a*a*a*a * (126.0 - a * (420.0 - a * (540.0 - a * (315.0 - 70.0*a))));
+}
+
 // EqID: unsymmetrical_electrostatic_mixing
 // J(x)/x^2, #467 R3. Keep inactive arguments inside the overlap on replay:
 // one tape serves compositions and temperatures on either side of both joins.
 template<class Scalar>
-Scalar scaled_mixing_integral(const Scalar& x) {
+Scalar scaled_mixing_integral(const Scalar& x, bool local = false) {
     static constexpr double low[][2] = {
         {0.16666666666666666, -0.06995171418964034},
         {0.16666666666666666, 0.0487679404017295},
@@ -398,7 +404,7 @@ Scalar scaled_mixing_integral(const Scalar& x) {
     const Scalar hi = (0.25 + z4 * (high[0] + u * next - after)) / b;
     const Scalar t = scalar_log(scalar_select_less(a, left, left, a) / left) / scalar_log(right / left);
     const Scalar d = scalar_select_less(t, Scalar(0.5), t, Scalar(1) - t);
-    const Scalar weight = d*d*d*d * (35.0 - d * (84.0 - d * (70.0 - 20.0*d)));
+    const Scalar weight = local ? d * mixing_polynomial(d) : d*d*d*d * (35.0 - d * (84.0 - d * (70.0 - 20.0*d)));
     return scalar_select_less(t, Scalar(0.5), lo + weight * (hi - lo), hi + weight * (lo - hi));
 }
 
@@ -413,33 +419,102 @@ Scalar electrostatic_mixing(double zi, double zj, const Scalar& slope, const Sca
     return (zi * zj / 4.0) * (term(zi*zj) - 0.5 * (term(zi*zi) + term(zj*zj)));
 }
 
+// EqID: vapor_safe_ion_mixing
+// The beta integral divided by u^p. Keep both arms finite on tape replay.
+template<class Scalar>
+Scalar liquid_mixing_kernel(const Scalar& u, int p) {
+    const Scalar one(1);
+    const Scalar a = scalar_select_less(u, one, u, one);
+    const Scalar b = one / scalar_select_less(u, one, one, u);
+    const Scalar polynomial = p == 1 ? mixing_polynomial(a)
+        : a*a*a*a * (210.0 - a * (720.0 - a * (945.0 - a * (560.0 - 126.0*a))));
+    return scalar_select_less(u, one, polynomial, p == 1 ? b : b*b);
+}
+
+// EqID: local_electrostatic_mixing
+template<class Fixed, class Scalar>
+Scalar mixing_ionic_density(const std::vector<Fixed>& x, const std::vector<int>& charge, const Scalar& rho) {
+    Fixed sum(0);
+    for (std::size_t i = 0; i < charge.size(); ++i) if (charge[i]) sum += x[i] * (double(charge[i]) * charge[i]);
+    return rho * sum * 0.5;
+}
+
+// EqID: local_electrostatic_mixing
+template<class Scalar>
+Scalar local_electrostatic_mixing(double zi, double zj, const Scalar& length, const Scalar& ionic) {
+    const Scalar safe = scalar_select_less(Scalar(0), ionic, ionic, Scalar(1));
+    const Scalar scale = (8.0 * PI * AVOGADRO_PER_MOL) * length;
+    const Scalar kappa = scalar_sqrt(scale * safe);
+    const auto q = [&](double product) {
+        return product * product * scale * length * length * scaled_mixing_integral(product * length * kappa, true);
+    };
+    const Scalar theta = (zi*zj / 4.0) * (q(zi*zj) - 0.5 * (q(zi*zi) + q(zj*zj)));
+    return scalar_select_less(Scalar(0), ionic, theta, Scalar(0));
+}
+
 // EqID: cation_pair_triple_mixing_helmholtz
-template <typename Scalar, typename ParameterSet>
-Scalar cation_mixing_helmholtz(const std::vector<Scalar>& x, const ParameterSet& parameters,
-                               const Scalar& temperature = Scalar(0)) {
-    if (parameters.cation_mixing.empty()) return Scalar(0.0);
+// EqID: vapor_safe_ion_mixing
+template <typename Fixed, typename ParameterSet, typename Scalar = Fixed>
+Scalar cation_mixing_helmholtz(const std::vector<Fixed>& x, const ParameterSet& parameters,
+    const Fixed& temperature = Fixed(0), const Scalar& rho = Scalar(0), const Scalar& local_bjerrum_m = Scalar(0),
+    const std::vector<Fixed>& diameter = {}, const Fixed& ratio = Fixed(0),
+    const Scalar& zeta_2 = Scalar(0), const Scalar& eta = Scalar(0)) {
     Scalar result(0.0);
-    std::vector<Scalar> laws;
+    std::vector<Fixed> laws;
     const auto& charge = parameters.charge_number;
+    std::size_t offset = 0;
     for (std::size_t r = 0; r < parameters.cation_mixing.size(); ++r) {
         const auto& record = parameters.cation_mixing[r];
         const auto [s, i, j, k] = record.participants;
-        if (record.dry(x) && (x[i] == Scalar(0.0) || x[j] == Scalar(0.0))) continue;
-        Scalar mass = parameters.molar_mass_kg_per_mol[s] * x[s];
+        const auto first = offset;
+        offset += record.triple_count();
+        const bool legacy = record.kernel == IonMixingKernel::Legacy;
+        if (legacy && record.dry(x) && (x[i] == Fixed(0.0) || x[j] == Fixed(0.0))) continue;
+        Fixed mass = parameters.molar_mass_kg_per_mol[s] * x[s];
         for (int solvent : record.additional_solvents) mass += parameters.molar_mass_kg_per_mol[solvent] * x[solvent];
-        if (!(mass > Scalar(0.0))) throw core::FluidDomainError("cation mixing requires positive solvent mass");
-        Scalar theta = parameters.cation_pair_mixing[r];
-        if (record.unsymmetrical(charge)) {
-            if (laws.empty()) laws = temperature_law_values(temperature, parameters);
-            const Scalar& slope = laws[record.slope_law];
-            Scalar ionic(0);
-            for (std::size_t l = 0; l < charge.size(); ++l)
-                if (charge[l]) ionic += x[l] * (double(charge[l]) * charge[l]);
-            if (ionic > Scalar(0))
-                theta += electrostatic_mixing(charge[i], charge[j], slope, ionic / (2.0 * mass));
+        Fixed theta = parameters.cation_pair_mixing[r];
+        if (legacy) {
+            if (!(mass > Fixed(0.0))) throw core::FluidDomainError("cation mixing requires positive solvent mass");
+            if (record.unsymmetrical(charge)) {
+                if (laws.empty()) laws = temperature_law_values(temperature, parameters);
+                const Fixed& slope = laws[record.slope_law];
+                Fixed ionic(0);
+                for (std::size_t l = 0; l < charge.size(); ++l)
+                    if (charge[l]) ionic += x[l] * (double(charge[l]) * charge[l]);
+                if (ionic > Fixed(0))
+                    theta += electrostatic_mixing(charge[i], charge[j], slope, ionic / (2.0 * mass));
+            }
+            result += Scalar(2.0 * theta * x[i] * x[j] / mass
+                + parameters.cation_triple_mixing[first] * x[i] * x[j] * x[k] / (mass * mass));
+            continue;
         }
-        result += 2.0 * theta * x[i] * x[j] / mass
-            + parameters.cation_triple_mixing[r] * x[i] * x[j] * x[k] / (mass * mass);
+        const Scalar u = rho * mass / record.reference_density_kg_per_m3;
+        const Scalar scaled = rho / record.reference_density_kg_per_m3;
+        Scalar pair, triple;
+        if (record.kernel == IonMixingKernel::L) {
+            pair = liquid_mixing_kernel(u, 1);
+            triple = liquid_mixing_kernel(u, 2);
+        } else {
+            const Scalar v = 2.0 * u / (1.0 + u);
+            pair = v*v*v*v;
+            if (record.contact == IonMixingContact::Additive) {
+                const Fixed b = diameter[i] * diameter[j] / (diameter[i] + diameter[j]);
+                const Fixed ref(record.reference_packing_fraction);
+                pair *= (1.0 + hard_sphere_contact_departure(b, zeta_2, eta))
+                    / (1.0 + hard_sphere_contact_departure(b, ref * ratio, ref));
+            }
+            triple = pair;
+        }
+        Fixed psi(0);
+        for (std::size_t l = 0; l < record.counter_ions.size(); ++l)
+            psi += x[record.counter_ions[l]] * parameters.cation_triple_mixing[first + l];
+        Scalar energy = 2.0 * scaled * theta * pair + scaled * scaled * triple * psi;
+        if (record.unsymmetrical(charge)) {
+            const Scalar h = scalar_select_less(u, Scalar(1), u * liquid_mixing_kernel(u, 1), Scalar(1));
+            energy += 2.0 * rho * h * local_electrostatic_mixing(double(charge[i]), double(charge[j]),
+                local_bjerrum_m, mixing_ionic_density(x, charge, rho));
+        }
+        result += x[i] * x[j] * energy;
     }
     return result;
 }
@@ -669,7 +744,7 @@ HelmholtzResult<Scalar> residual_helmholtz(
     const std::vector<Scalar>& site_fraction,
     const std::pair<std::vector<Scalar>, std::vector<Scalar>>& products,
     const IsothermMoments<Fixed>* prepared = nullptr, bool checked_roots = false,
-    PolarChecks<Scalar>* polar_checks = nullptr
+    PolarChecks<Scalar>* polar_checks = nullptr, const Scalar& local_bjerrum_m = Scalar(0)
 ) {
     if (parameters.ideal_gas) return {Scalar(0), Scalar(0), Scalar(0), Scalar(0), Scalar(0)};
     const std::size_t size = parameters.segment_count.size();
@@ -761,7 +836,8 @@ HelmholtzResult<Scalar> residual_helmholtz(
         }
         association += term;
     }
-    return {hard_chain, dispersion, association, dipolar, cation_mixing_helmholtz(mole_fractions, parameters, temperature)};
+    return {hard_chain, dispersion, association, dipolar, cation_mixing_helmholtz(mole_fractions, parameters,
+        temperature, molar_density, local_bjerrum_m, diameter, ratio, zeta_2, eta)};
 }
 
 // EqID: residual_helmholtz

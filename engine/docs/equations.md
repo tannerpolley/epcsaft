@@ -3156,7 +3156,7 @@ $$
 - Section: Residual Helmholtz energy
 - Status: Exact derivation
 - Source: Solvent-mass integration of the constant short-range terms in Song et al. (2010), §2, p. 1287, Eqs. (1), (2), (10-1), (10-2), Zotero W3AX2GHK. Multi-anion indexing: Pitzer and Kim (1974), Eqs. (8), (9), (11), [doi:10.1021/ja00825a004](https://doi.org/10.1021/ja00825a004); like-sign θ independent of the counter-ion and ψ per ion triple as written in Peiper and Pitzer (1982), J. Chem. Thermodyn. 14, 613–638, Eqs. (7)–(8), Zotero X8GEDSJ2.
-- Description: Each record declares a nonempty subset S of neutral solvents, two distinct same-sign ions i and j and one counter-ion k. M_s is in kg/mol, W in kg solvent, theta in kg/mol and psi in kg²/mol². The sum of the records gives the reduced molar contribution. The osmotic increment below applies per record for one solvent s.
+- Description: Each legacy record declares a nonempty subset S of neutral solvents, two distinct same-sign ions i and j and one counter-ion k. M_s is in kg/mol, W in kg solvent, theta in kg/mol and psi in kg²/mol². The sum of the records gives the reduced molar contribution. The osmotic increment below applies per record for one solvent s.
 - Change note: Each unordered ion pair occurs once. Only the declared counter-ion has a triple coefficient for that pair. The optional electrostatic term follows `unsymmetrical_electrostatic_mixing`. Legacy cation records have one solvent and zero electrostatic correction. At zero solvent mass the fixed-support value is zero if either partner is absent. Both partners present require positive solvent mass. Full EOS §12 describes insertion limits and the qualification of aqueous coefficients.
 
 $$
@@ -3182,6 +3182,51 @@ q=xe^{-y}/y,\qquad
 j(x)=\frac{J_0(x)}{x^2}=\frac{1}{x^3}\int_0^\infty y^2(1-q+q^2/2-e^{-q})\,dy,\qquad
 {}^E\theta_{ij}=\frac{z_i z_j}{4}
 \left[b_{ij}^2j(x_{ij})-\tfrac12 b_{ii}^2j(x_{ii})-\tfrac12 b_{jj}^2j(x_{jj})\right].
+$$
+
+## `vapor_safe_ion_mixing`
+
+- Section: Residual Helmholtz energy
+- Status: Exact derivation
+- Source: ADR 0019, #600, frontier EOS §3.9, Eqs. (3.27)–(3.28). Proposed solvent-mediated continuations of `cation_pair_triple_mixing_helmholtz`.
+- Description: Molar density $\rho$ in mol/m³, solvent mass density $r$ and fixed $r_*>0$ in kg/m³, $\Theta$ in kg/mol and $\Psi$ in kg²/mol². Sum once per unordered like pair and over its declared opposite-sign counter-ions.
+- Change note: $B(5,5)=1/630$ and $B(6,5)=1/1260$. For X use unity or additive contact with fixed $0<\eta_*<\pi/(3\sqrt{2})$. Use the packing diameters and differentiate all moments, including the reference contact.
+
+$$
+\begin{aligned}
+r&=\rho\sum_{s\in S}M_s x_s,\quad u=r/r_*,\quad
+a_{\rm sr}=\sum_{i<j,\,z_i z_j>0}x_i x_j
+\left[2\rho\Theta_{ij}K_1+\rho^2K_2\sum_{k\in\mathcal K_{ij}}x_k\Psi_{ijk}\right],\\
+r_*^p K_p^L&=L_p(u)=
+\begin{cases}
+u^4(126-420u+540u^2-315u^3+70u^4),&p=1,\ u<1,\\
+u^4(210-720u+945u^2-560u^3+126u^4),&p=2,\ u<1,\\
+u^{-p},&u\ge1,
+\end{cases}
+\quad H_p=u^p L_p,\qquad p=1,2,\\
+r_*^p K_p^X&=[2u/(1+u)]^4G_{ij},\qquad
+G_{ij}=1\ \text{or}\ \frac{g(b_{ij},\zeta_2,\eta)}{g(b_{ij},\eta_*D_2/D_3,\eta_*)},\\
+D_q&=\sum_l x_l\mathfrak m_l d_l^q,\quad b_{ij}=d_i d_j/(d_i+d_j),\quad
+g(b,z,e)=\frac{1}{1-e}+\frac{3bz}{(1-e)^2}+\frac{2b^2z^2}{(1-e)^3}.
+\end{aligned}
+$$
+
+## `local_electrostatic_mixing`
+
+- Section: Residual Helmholtz energy
+- Status: Exact derivation
+- Source: ADR 0019, #600, frontier EOS §3.9, Eqs. (3.29)–(3.30), change of variables in `unsymmetrical_electrostatic_mixing`.
+- Description: Optional increment per unequal like pair for L or X. $\ell_B$ in metres uses the bulk dielectric response. $I_V$ in mol/m³ counts all ions. Use $j$ from the scaled integral and $H_1$ from `vapor_safe_ion_mixing`.
+- Change note: The increment is zero at zero ionic density or equal charges. Its concentrated-medium extension is a hypothesis. MSA screening does not replace the Debye wave number in this term.
+
+$$
+\begin{aligned}
+I_V&=\tfrac12\rho\sum_l z_l^2 x_l,\qquad
+\kappa^2=8\pi N_A\ell_B I_V,\qquad y_{ab}=z_a z_b\ell_B\kappa,\\
+Q_{ab}&=8\pi N_A(z_a z_b)^2\ell_B^3 j(y_{ab}),\\
+a_E&=2\rho x_i x_j H_1(u)\frac{z_i z_j}{4}
+\left[Q_{ij}-\tfrac12(Q_{ii}+Q_{jj})\right].
+\end{aligned}
 $$
 
 ## `residual_helmholtz`
