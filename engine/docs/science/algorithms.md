@@ -2907,23 +2907,24 @@ seed identities, alternate additions, post-flash stability and three-or-more
 phase topologies. Salt-rich minima, remote splits and a third phase may be
 missed. No component-order invariance or global stability follows.
 
-`Discover(mode="fast-tested")` is opt-in and keeps round 1 exactly as `fast`.
-Only after an admitted split it runs `test_snapshot` once on that endpoint with
-the Full default trial set (the call Full's second round and `stability_test`
-make) and the remaining trial budget, and appends the report to `rounds`. The
-check flags only: it adds, removes and retries nothing, so the returned split
-is the fast split, and no second stability search exists. Any resolved descent
-among the evaluated trials, complete or not, or a negative tangent plane with
-unresolved finite descent gives `success=false`, `termination=descent_after_split`
-and a cleared state, while `record.candidate` keeps the split. A completed check
-without either keeps the state, reports `admitted_two_phase` and drops
-`post-flash stability` from `unsearched`. An incomplete check (a user trial
-budget; no work limit reaches it) with neither keeps the state and `unsearched`, with
-"post-flash check incomplete" in the message; this differs from Full, which
-reports an incomplete round as failure. Full may reach a different two-phase
-endpoint (donor-slope order, `recover_physical_amounts`); fast-tested tests the
-fast split, not Full's. Not flagged means no witness in that finite trial set,
-not a global stability certificate. `stability_test`, `stability_measure` and
+`flash(..., mode="full")` (the default) requests `Discover(mode="full")`.
+`flash(..., mode="fast")` requests `Discover(mode="fast-tested")`. Both
+return the native discovery result. Declared `tp_flash` runs no discovery.
+
+`Discover(mode="fast-tested")` uses Fast to select a candidate. After an
+admitted split (including a K-seed split) or a Fast round without a witness,
+it checks that candidate once with the Full trial set and remaining trial
+budget. The check appends a report to `rounds` without adding, removing or
+retrying phases. A resolved witness or a negative tangent plane with unresolved
+finite descent gives `descent_after_split`, even on a single phase or a partial
+round. Otherwise an unfinished check gives `incomplete`. Both failures set
+`success=false`, clear public state arrays and retain `record.candidate`.
+A completed check without either indication of descent removes
+`post-flash stability` from `unsearched` and reports `admitted_two_phase` for
+a split or `no_admitted_split` for a single phase. Full discovery may reach a
+different endpoint through donor-slope ordering and `recover_physical_amounts`.
+Absence of a witness applies only to the finite trial set.
+`stability_test`, `stability_measure` and
 fitting observations reject this mode as they reject `fast`.
 
 ### Unfinished optimized trials

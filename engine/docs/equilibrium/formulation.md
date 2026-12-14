@@ -523,7 +523,11 @@ balance multipliers, recovered for all-free cells or primal for pinned cells,
 not optimizer constraint multipliers. Freeze actual standard terms, including
 reference transfer and gauge, at the solved T/P snapshot.
 
-Only explicit `Discover()` requests run discovery. Only explicit
+`flash` requests `Discover()` by default. Its `mode="fast"` selects
+`Discover(mode="fast-tested")`, which requires a completed Full check on
+the Fast candidate even when no split was found. An incomplete check without
+descent returns `incomplete` and retains the candidate for diagnosis.
+Declared `tp_flash` runs no discovery. Only explicit
 `stability_test(...)` calls test an accepted declared result. Declared solves,
 continuation, parameter fitting and ASL never invoke either implicitly.
 The fixed-T/P phase-disappearance exception has its own finite search. When

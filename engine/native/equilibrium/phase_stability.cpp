@@ -2750,11 +2750,18 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     t.quantities.at("descent_error_estimate_over_rt"));
         });
         if (check_only) {
-            if (!witnesses.empty() || indeterminate) return finish(false, "descent_after_split", "descent at the fast admitted split");
-            if (report.completed) record->unsearched.erase(std::remove(record->unsearched.begin(), record->unsearched.end(),
+            if (!witnesses.empty() || indeterminate)
+                return finish(false, "descent_after_split", best.phase_count > 1
+                    ? "descent at the fast admitted split" : "descent at the fast single-phase candidate");
+            if (!report.completed) return finish(false, "incomplete", report.message);
+            record->unsearched.erase(std::remove(record->unsearched.begin(), record->unsearched.end(),
                 "post-flash stability"), record->unsearched.end());
-            return finish(true, "admitted_two_phase", report.completed ? "no witness in the Full endpoint trial set"
-                : "post-flash check incomplete");
+            return finish(true, best.phase_count > 1 ? "admitted_two_phase" : "no_admitted_split",
+                "no witness in the Full endpoint trial set");
+        }
+        if (witnesses.empty() && options.mode == DiscoveryMode::FastTested) {
+            check_only = true;
+            continue;
         }
         if ((!fast && !report.completed) || (witnesses.empty() && (indeterminate || !report.completed)))
             return finish(false, "incomplete", report.message);
