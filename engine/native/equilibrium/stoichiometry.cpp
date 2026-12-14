@@ -173,6 +173,148 @@ void restrict_inventory_balances(CompiledSystem& compiled, const std::vector<boo
     compiled.conserves_total_moles = conserves_total_moles(basis);
 }
 
+namespace {
+// Equality-constrained amount programs. Keep the simplex basis for the lexicographic solves.
+InventoryStatus optimize(Highs& lp) {
+    if (lp.run() != HighsStatus::kError) {
+        switch (lp.getModelStatus()) {
+        case HighsModelStatus::kOptimal: return InventoryStatus::Optimal;
+        case HighsModelStatus::kInfeasible: return InventoryStatus::Infeasible;
+        case HighsModelStatus::kUnbounded: return InventoryStatus::Unbounded;
+        default: break;
+        }
+    }
+    return InventoryStatus::NumericalFailure;
+}
+
+InventoryStatus amount_program(Highs& lp, const Eigen::MatrixXd& matrix, const std::vector<double>& rhs,
+    const std::vector<double>& upper, const std::vector<double>& cost) {
+    lp.setOptionValue("output_flag", false);
+    lp.setOptionValue("threads", 1);
+    lp.setOptionValue("solver", "simplex");
+    lp.setOptionValue("primal_feasibility_tolerance", policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    lp.setOptionValue("dual_feasibility_tolerance", policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    const std::vector<double> lower(cost.size(), 0);
+    const auto width = static_cast<HighsInt>(cost.size());
+    if (lp.addVars(width, lower.data(), upper.data()) == HighsStatus::kError ||
+        lp.changeColsCost(0, width - 1, cost.data()) == HighsStatus::kError) return InventoryStatus::NumericalFailure;
+    std::vector<HighsInt> indices(width);
+    std::iota(indices.begin(), indices.end(), 0);
+    for (Eigen::Index k = 0; k < matrix.rows(); ++k) {
+        const Eigen::VectorXd row = matrix.row(k);
+        if (lp.addRow(rhs[k], rhs[k], width, indices.data(), row.data()) == HighsStatus::kError)
+            return InventoryStatus::NumericalFailure;
+    }
+    return optimize(lp);
+}
+}  // namespace
+
+const char* inventory_cause(InventoryStatus status) {
+    switch (status) {
+    case InventoryStatus::DependentPresent: return "dependent present columns";
+    case InventoryStatus::Infeasible: return "infeasible inventory";
+    case InventoryStatus::Unbounded: return "unbounded amount";
+    case InventoryStatus::NumericalFailure: return "inventory program numerical failure";
+    case InventoryStatus::Optimal: return "optimal";
+    }
+    throw std::logic_error("unknown inventory status");
+}
+
+Assemblage frozen_assemblage(const std::vector<double>& balance,
+    const std::vector<std::vector<double>>& columns, const std::vector<double>& entering_cost) {
+    const auto present = columns.size() - entering_cost.size();
+    Eigen::MatrixXd matrix(balance.size(), columns.size());
+    for (std::size_t j = 0; j < columns.size(); ++j)
+        matrix.col(j) = Eigen::Map<const Eigen::VectorXd>(columns[j].data(), balance.size());
+    if (numerical_rank(matrix.leftCols(present)) < static_cast<Eigen::Index>(present))
+        return {InventoryStatus::DependentPresent, {}};
+    std::vector<double> upper(columns.size(), kHighsInf), cost(columns.size());
+    for (std::size_t j = present; j < columns.size(); ++j) {
+        const double r = entering_cost[j - present];
+        if (r < -policy::EQUILIBRIUM_ROW_RESIDUAL.value) cost[j] = r;
+        else upper[j] = 0;
+    }
+    // An admitted molar cost may be smaller than the solver's default dual tolerance.
+    const double scale = -*std::min_element(cost.begin(), cost.end());
+    if (scale > 0) for (auto& r : cost) r /= scale;
+    Highs lp;
+    auto rhs = balance;
+    double unit = 0;
+    for (auto value : rhs) unit = std::max(unit, std::abs(value));
+    if (unit == 0) unit = 1;
+    for (auto& value : rhs) value /= unit;
+    auto status = amount_program(lp, matrix, rhs, upper, cost);
+    if (status != InventoryStatus::Optimal) return {status, {}};
+    std::vector<HighsInt> tied;
+    const auto& solution = lp.getSolution();
+    for (HighsInt j = 0; j < matrix.cols(); ++j)
+        if (upper[j] > 0 && (solution.col_value[j] > 0 || std::abs(solution.col_dual[j]) <= policy::EQUILIBRIUM_ROW_RESIDUAL.value))
+            tied.push_back(j);
+    if (numerical_rank(matrix(Eigen::all, tied)) < static_cast<Eigen::Index>(tied.size())) {
+        // Pin the primary objective before changing costs. Never trade energy for declaration order.
+        std::vector<HighsInt> indices(columns.size());
+        std::iota(indices.begin(), indices.end(), 0);
+        const auto width = static_cast<HighsInt>(columns.size());
+        const double optimum = lp.getObjectiveValue();
+        std::vector<double> zero(columns.size());
+        if (lp.addRow(optimum, optimum, width, indices.data(), cost.data()) == HighsStatus::kError ||
+            lp.changeColsCost(0, width - 1, zero.data()) == HighsStatus::kError)
+            return {InventoryStatus::NumericalFailure, {}};
+        for (auto j : tied) {
+            if (lp.changeColCost(j, -1.0) == HighsStatus::kError) return {InventoryStatus::NumericalFailure, {}};
+            status = optimize(lp);
+            if (status != InventoryStatus::Optimal) return {status, {}};
+            const double amount = lp.getSolution().col_value[j];
+            if (j == tied.back()) break;
+            if (lp.changeColBounds(j, amount, amount) == HighsStatus::kError)
+                return {InventoryStatus::NumericalFailure, {}};
+        }
+    }
+    auto amounts = lp.getSolution().col_value;
+    std::vector<HighsInt> positive;
+    for (HighsInt j = 0; j < matrix.cols(); ++j) {
+        if (!(amounts[j] >= 0)) return {InventoryStatus::NumericalFailure, {}};
+        if (amounts[j] > 0) positive.push_back(j);
+        amounts[j] *= unit;
+    }
+    if (numerical_rank(matrix(Eigen::all, positive)) < static_cast<Eigen::Index>(positive.size()))
+        return {InventoryStatus::NumericalFailure, {}};
+    return {status, std::move(amounts)};
+}
+
+DonorTransfer donor_transfer(const CompiledSystem& c, const PhasePoint& at, const std::vector<double>& trial) {
+    const auto& z = c.model->parameters().charge_number;
+    std::vector<std::pair<std::size_t, std::size_t>> cells;
+    for (std::size_t p = 0; p < at.amount.size(); ++p)
+        if (at.amount[p] > 0) for (auto i : c.problem.phases[p].support) cells.emplace_back(p, i);
+    Eigen::MatrixXd matrix = Eigen::MatrixXd::Zero(c.rank + at.amount.size(), cells.size() + 1);
+    std::vector<double> upper(matrix.cols()), cost(matrix.cols());
+    for (std::size_t j = 0; j < cells.size(); ++j) {
+        const auto [p, i] = cells[j];
+        upper[j] = at.amount[p] * at.composition[p][i] / c.feed_total;
+        for (std::size_t k = 0; k < c.rank; ++k) matrix(k, j) = c.B[k][i];
+        matrix(c.rank + p, j) = z[i];
+    }
+    const auto target = matvec(c.B, trial);
+    for (std::size_t k = 0; k < c.rank; ++k) matrix(k, cells.size()) = -target[k];
+    upper.back() = kHighsInf;
+    cost.back() = -1;
+    Highs lp;
+    const auto status = amount_program(lp, matrix, std::vector<double>(matrix.rows()), upper, cost);
+    if (status != InventoryStatus::Optimal) return {status, 0, {}};
+    const auto& amounts = lp.getSolution().col_value;
+    DonorTransfer result{status, amounts.back() * c.feed_total, std::vector<std::vector<double>>(at.amount.size())};
+    if (!(result.capacity > 0)) return result;
+    for (std::size_t j = 0; j < cells.size(); ++j) {
+        const auto [p, i] = cells[j];
+        if (!(amounts[j] >= 0 && amounts[j] <= upper[j])) return {InventoryStatus::NumericalFailure, 0, {}};
+        if (amounts[j] == 0) continue;
+        if (result.per_mole[p].empty()) result.per_mole[p].resize(trial.size());
+        result.per_mole[p][i] = amounts[j] / amounts.back();
+    }
+    return result;
+}
+
 std::vector<InventoryBound> inventory_bounds(const CompiledSystem& c,
     const std::vector<std::size_t>& indices, bool fraction, double floor) {
     core::Scope scope("inventory_bounds");

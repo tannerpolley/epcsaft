@@ -9,6 +9,12 @@
 
 namespace epcsaft::equilibrium {
 
+// Explicit fixed-T/P discovery can start with an already accepted declaration.
+EquilibriumResult discover_from(const HelmholtzModel&, EquilibriumProblem, const StabilityOptions&,
+    const EquilibriumResult* initial = nullptr);
+std::vector<double> replacement_seed(const CompiledSystem&, const StabilityReport&, StabilityTrial&,
+    EquilibriumProblem&, const PhaseSpec&, double uncertainty);
+
 struct PhaseAddition final {
     PhaseKind kind;
     std::vector<std::size_t> support;

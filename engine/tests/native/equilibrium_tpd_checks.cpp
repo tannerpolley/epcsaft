@@ -1895,6 +1895,168 @@ epcsaft::Parameters gross_2002_water_pentanol() {
     return epcsaft::build_parameters(d);
 }
 
+// ADR 0012 manufactured W/Na/Cl reference with an independently conserved labelled copy of W.
+// Its separate liquid makes supplying a mixed trial from either donor alone impossible.
+void check_reactive_withdrawal() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    auto p = properties_support::aqueous_electrolyte();
+    p.permittivity_form = PermittivityForm::DensityTemperature;
+    p.dielectric_volume_m3_per_mol[0] = 3.777e-4;
+    p.dielectric_temperature_k[0] = 1403;
+    for (auto* v : {&p.segment_count, &p.sigma_constant, &p.dispersion_energy_over_k, &p.molar_mass_kg_per_mol,
+            &p.packing_diameter_angstrom, &p.debye_huckel_diameter_angstrom, &p.born_diameter_angstrom,
+            &p.solvation_factor, &p.relative_permittivity, &p.permittivity_reference_temperature_k,
+            &p.ion_suppression_coefficient, &p.dielectric_volume_m3_per_mol, &p.dielectric_temperature_k,
+            &p.dipole_scaling_debye2, &p.polarizability_scaling_angstrom3, &p.correlation_integral_parameter})
+        v->push_back(v->front());
+    p.charge_number.push_back(0);
+    p.sigma_term_component.insert(p.sigma_term_component.end(), {3, 3});
+    p.site_component.insert(p.site_component.end(), {3, 3});
+    p.site_multiplicity.insert(p.site_multiplicity.end(), {1, 1});
+    for (auto* v : {&p.sigma_term_amplitude, &p.sigma_term_exponent}) {
+        const auto terms = *v;
+        v->insert(v->end(), terms.begin(), terms.end());
+    }
+    const auto duplicate = [](auto& matrix, int n) {
+        const auto original = matrix;
+        matrix.resize(16);
+        for (int i = 0; i < 4; ++i) for (int j = 0; j < 4; ++j)
+            matrix[4 * i + j] = original[n * (i % n) + j % n];
+    };
+    for (auto* v : {&p.k_ij, &p.k_ij_reciprocal_temperature_slope, &p.k_ij_reference_temperature_k, &p.l_ij})
+        duplicate(*v, 3);
+    duplicate(p.association_active, 2);
+    duplicate(p.association_energy_over_k, 2);
+    duplicate(p.association_volume, 2);
+    const HelmholtzModel model(p);
+    auto problem = equilibrium_support::flash(4);
+    problem.temperature = FreeValue::fixed(298.15);
+    problem.feed.values = {0, 1, 1, 1};
+    problem.phases.front().support = {0, 1, 2};
+    problem.phases.front().composition_guess = {0.98, 0.01, 0.01};
+    auto& label = problem.phases.emplace_back(equilibrium_support::phase("label", PhaseKind::Liquid));
+    label.support = {3};
+    label.composition_guess = {1.0};
+    // Frozen K from the density-temperature selection, x*=(0.98,0.01,0.01), 298.15 K, 1 bar.
+    problem.reactions = {{"2W=Na+Cl", {2, -1, -1, 0}, 3.205544914804826e123}};
+    const auto c = compile_problem(model, problem);
+    const auto parent = solve_compiled(c);
+    CHECK(parent.success);
+    auto family = equilibrium_support::phase("mixed", PhaseKind::Liquid);
+    family.support = {0, 1, 2, 3};
+    StabilityOptions options;
+    options.trials = std::vector<PhaseSpec>{family};
+    const auto report = stability_test(c, parent, options);
+    const auto witnesses = report.witnesses();
+    CHECK(!witnesses.empty());
+    const auto& t = witnesses.front();
+    const auto& q = t.quantities;
+    CHECK(!t.donor && q.at("donor_0_withdrawal_mol") > 0 && q.at("donor_1_withdrawal_mol") > 0);
+    CHECK(q.at("split_delta_g_over_rt") < -q.at("split_error_estimate_over_rt"));
+    const auto& point = t.split_coordinates;
+    CHECK(point.size() == 14 && point[3] < parent.amounts[0] && point[6] < parent.amounts[1]);
+    const double w = point[3] * std::exp(point[0]) + point[12] * std::exp(point[8]);
+    const double na = point[3] * std::exp(point[1]) + point[12] * std::exp(point[9]);
+    const double cl = point[3] * std::exp(point[2]) + point[12] * std::exp(point[10]);
+    const double labelled = point[6] * std::exp(point[5]) + point[12] * std::exp(point[11]);
+    const double defect = std::max({std::abs(w + 2 * na - 2), std::abs(w + 2 * cl - 2), std::abs(labelled - 1)});
+    CHECK(defect <= policy::ADDITION_MATERIAL_BALANCE.value * c.feed_total);
+    CHECK(std::abs(na - cl) <= 1e-12 * c.feed_total);
+    CHECK(std::abs(std::exp(point[1]) - std::exp(point[2])) <= 1e-12);
+    CHECK(std::abs(std::exp(point[9]) - std::exp(point[10])) <= 1e-12);
+    std::printf("reactive transfer,TPD=%.17g,delta=%.17g,error=%.17g,defect=%.17g,charge=%.17g\n",
+        q.at("tpd_over_rt"), q.at("split_delta_g_over_rt"), q.at("split_error_estimate_over_rt"), defect, na-cl);
+    // Two positive fluid columns span the charge-neutral face of the three original balances.
+    auto entering = t;
+    auto next = c.problem;
+    const auto seed = replacement_seed(c, report, entering, next, t.phase, 0);
+    std::vector<double> inventory(4);
+    std::size_t offset = 0;
+    for (const auto& phase : next.phases) {
+        const double amount = seed[offset + phase.support.size()];
+        double charge = 0;
+        for (auto i : phase.support) {
+            const auto n = amount * std::exp(seed[offset++]);
+            inventory[i] += n;
+            charge += p.charge_number[i] * n;
+        }
+        CHECK(std::abs(charge) <= 1e-12 * amount);
+        offset += 2;
+    }
+    const double error = std::max({std::abs(inventory[0] + 2 * inventory[1] - 2),
+        std::abs(inventory[0] + 2 * inventory[2] - 2), std::abs(inventory[3] - 1)});
+    CHECK(error <= policy::ADDITION_MATERIAL_BALANCE.value * c.feed_total);
+    CHECK(std::abs(inventory[1] - inventory[2]) <= 1e-12 * c.feed_total);
+    std::printf("reactive seed,defect=%.17g,charge=%.17g\n", error, inventory[1] - inventory[2]);
+    const auto added = discover_from(model, c.problem, options, &parent);
+    CHECK(added.success && added.objective < parent.objective && added.discovery->rounds.back().no_descent_in_trial_set);
+}
+
+// #472 S2: at 372 K the Gross water/pentanol liquid pair is metastable to vapor.
+void check_rank_replacement() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel model(gross_2002_water_pentanol());
+    auto problem = equilibrium_support::flash(2);
+    problem.temperature = FreeValue::fixed(372);
+    problem.pressure = FreeValue::fixed(101300);
+    problem.feed.values = {0.68, 0.32};
+    problem.phases.push_back(equilibrium_support::phase("water", PhaseKind::Liquid));
+    problem.phases[0].composition_guess = {0.55, 0.45};
+    problem.phases[1].composition_guess = {0.995, 0.005};
+    const auto compiled = compile_problem(model, problem);
+    const auto parent = solve_compiled(compiled);
+    CHECK(parent.success && !parent.discovery);
+    problem.phases[1].kind = PhaseKind::Vapor;
+    problem.phases[1].composition_guess = {0.87, 0.13};
+    const auto stable = solve_equilibrium(model, problem);
+    CHECK(stable.success && !stable.discovery);
+    StabilityOptions options;
+    options.declaration_budget = 1;
+    const auto result = discover_from(model, compiled.problem, options, &parent);
+    const auto& record = *result.discovery;
+    std::printf("rank-replacement: %s, rounds=%zu, solves=%zu\n", result.message.c_str(),
+        record.rounds.size(), record.declarations.size());
+    CHECK(result.success && record.declaration_roles == std::vector<std::string>{"replacement"});
+    CHECK(record.rounds.size() == 2 && record.rounds.back().no_descent_in_trial_set);
+    const auto& trials = record.rounds.front().trials;
+    const auto it = std::find_if(trials.begin(), trials.end(), [](const auto& t) {
+        return t.resolved_descent && t.quantities.count("replacement_predicted_gain_over_rt_mol");
+    });
+    CHECK(it != trials.end() && record.declaration.phases.back().kind == PhaseKind::Vapor);
+    const auto& q = it->quantities;
+    const double margin = q.at("addition_gibbs_estimate_over_rt_mol");
+    CHECK(q.at("replacement_predicted_gain_over_rt_mol") > margin && parent.objective - result.objective > margin);
+    CHECK(q.at("component_error_mol") <= policy::ADDITION_MATERIAL_BALANCE.value);
+    const auto same = [](const auto& a, const auto& b) {
+        CHECK(a.size() == b.size());
+        for (std::size_t j = 0; j < a.size(); ++j)
+            CHECK(std::abs(a[j] - b[j]) <= 1e-10 * std::max(std::abs(a[j]), std::abs(b[j])));
+    };
+    same(result.mole_fractions, stable.mole_fractions);
+    same(result.amounts, stable.amounts);
+    same(result.molar_densities, stable.molar_densities);
+    CHECK(std::abs(result.objective - stable.objective) <= 1e-10 * std::abs(stable.objective));
+    std::printf("rank-replacement,TPD=%.17g,predicted=%.17g,gain=%.17g,margin=%.17g,component=%.17g,"
+        "rows=%.17g,reference_g_error=%.17g\n", q.at("tpd_over_rt"), q.at("replacement_predicted_gain_over_rt_mol"),
+        parent.objective - result.objective, margin, q.at("component_error_mol"), result.convergence.residual,
+        result.objective - stable.objective);
+    options.declaration_budget = 0;
+    const auto exhausted = discover_from(model, compiled.problem, options, &parent);
+    CHECK(!exhausted.success && exhausted.discovery->declarations.empty());
+    CHECK(exhausted.discovery->candidate.objective == parent.objective && exhausted.discovery->candidate.success);
+
+    const auto coincident = frozen_assemblage({1, 1}, {{0.5, 0.5}, {0.5, 0.5}, {1, 0}}, {-1});
+    CHECK(coincident.status == InventoryStatus::DependentPresent && coincident.amounts.empty());
+    const auto tied = frozen_assemblage({1, 1}, {{1, 0}, {0, 1}, {1, 1}, {1, 1}}, {-1, -1});
+    CHECK(tied.status == InventoryStatus::Optimal && tied.amounts == std::vector<double>({0, 0, 1, 0}));
+    const auto marginal = frozen_assemblage({1}, {{1}, {1}}, {-policy::EQUILIBRIUM_ROW_RESIDUAL.value});
+    CHECK(marginal.status == InventoryStatus::Optimal && marginal.amounts == std::vector<double>({1, 0}));
+    CHECK(frozen_assemblage({1}, {{1}, {-1}}, {-1}).status == InventoryStatus::Unbounded);
+    CHECK(frozen_assemblage({-1}, {{1}, {1}}, {-1}).status == InventoryStatus::Infeasible);
+}
+
 // #391: Gross 2002 Fig. 10 water(0.87)/1-pentanol dew at 101,300 Pa, k_ij 0.016, temperature
 // started at 375 K. The ordinary solve fails; the cooling onset reaches the first liquid on
 // cooling, the pentanol-rich declared-start dew, not the lower 369.425 K root. Water 0.8875

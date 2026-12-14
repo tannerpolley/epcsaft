@@ -3326,6 +3326,40 @@ d_p=\left.\frac{d(G_{\mathrm{split}}/RT)}{d\beta}\right|_{0}
 \end{aligned}
 $$
 
+## `frozen_plane_assemblage`
+
+- Section: Equilibrium / Tangent-plane testing
+- Status: Exact derivation
+- Source: Frozen intensive states in the conserved Gibbs-dual identity, ADR 0012 D5
+- Description: Minimize extensive reduced Gibbs change in mol on the original balance basis. Each fluid column is its phase composition mapped by B. A stoichiometric solid column uses its formula vector instead.
+- Change note: Set present costs to zero and admit entering costs strictly below minus EQUILIBRIUM_ROW_RESIDUAL. Refuse dependent present columns. On a tied optimal face maximize amounts lexicographically in declaration order within present fluids, present solids, then entrants. This selects a vertex with independent positive columns.
+
+$$
+\begin{aligned}
+c_j &= B x_j\ \text{or}\ B\nu_j, &
+r_j &= g_j/(RT)-\lambda^\mathsf{T}c_j,\\
+\min_{N\ge0}\quad &\sum_j r_jN_j &
+\text{subject to}\quad &\sum_j c_jN_j=b.
+\end{aligned}
+$$
+
+## `conserved_donor_transfer`
+
+- Section: Equilibrium / Tangent-plane testing
+- Status: Exact derivation
+- Source: Conserved finite variation of system_gibbs_helmholtz_coordinates, ADR 0012 D5
+- Description: Maximize trial amount ε in mol with withdrawals t from positive supported fluid inventories. Each donor remains neutral. Compare endpoints at the original T, P and standards and each donor's fixed molar volume. The trial molar Gibbs energy is g_w.
+- Change note: The common plane cancels by moiety conservation even when species change. For a positive fraction θ below one, require the extensive reduced change to lie below minus its propagated error estimate.
+
+$$
+\begin{aligned}
+\max_{\epsilon\ge0,\ 0\le t_p\le n_p}\quad &\epsilon &
+\text{subject to}\quad &\sum_p B t_p=\epsilon B w,\quad z^\mathsf{T}t_p=0\quad(\forall p),\\
+\frac{\Delta G}{RT}&=\sum_p\frac{G_p(n_p-\theta t_p)-G_p(n_p)}{RT}
++\theta\epsilon\frac{g_w}{RT}.
+\end{aligned}
+$$
+
 ## `tangent_plane_descent_uncertainty`
 
 - Section: Equilibrium / Tangent-plane testing

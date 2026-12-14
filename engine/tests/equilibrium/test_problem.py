@@ -329,6 +329,45 @@ def test_supplied_charged_trials_count_only_on_their_liquid_side() -> None:
         assert refused.message.endswith("charged trial outside the condensed domain of density-independent permittivity")
 
 
+def test_discovery_retains_the_three_liquid_rank_limit_state() -> None:
+    # #472 F2.3, retained neutral case 4 at 10 MPa, before replacement was available.
+    model = Mixture(Parameters.from_json(
+        Path(__file__).parents[1] / "cases/phase-stability-cutover/inputs/phase-stability-neutral-ternary.json"))
+    found = solve_equilibrium(model, Problem(T=300., P=1e7, feed=Amounts(dict.fromkeys(model.component_ids, 1 / 3)),
+                                            phases=equilibrium.Discover()))
+    assert found.success and found.phase_count == 3 and found.discovery is not None
+    assert found.discovery.rounds[-1].no_descent_in_trial_set
+    assert found.objective == pytest.approx(4.853173166818561, rel=1e-10)
+    for i, (amount, density, fractions) in zip(sorted(range(3), key=found.molar_densities.__getitem__), (
+        (0.39309814401928445, 14363.587590277022, (0.1252784457010974, 0.10104191035062793, 0.7736796439482747)),
+        (0.33029385988806215, 16185.259668288058, (0.09594092209275744, 0.846663597111521, 0.05739548079572145)),
+        (0.2766079960926533, 18739.231839494783, (0.9124751089221247, 0.05049079776054252, 0.03703409331733283)),
+    ), strict=True):
+        assert found.amounts[i] == pytest.approx(amount, rel=1e-10)
+        assert found.molar_densities[i] == pytest.approx(density, rel=1e-10)
+        assert found.phase_mole_fractions(i) == pytest.approx(fractions, rel=1e-10)
+
+
+def test_disjoint_vapors_supply_a_conserving_mixed_witness() -> None:
+    model = mixture()
+    problem = Problem(T=300., P=1e5, feed=Amounts(dict.fromkeys(model.component_ids, 0.5)), phases=[
+        Phase(name, kind="vapor", support=[name], composition_guess=[1.]) for name in model.component_ids])
+    parent = solve_equilibrium(model, problem)
+    assert parent.success and parent.discovery is None
+    report = equilibrium.stability_test(equilibrium.compile_problem(model, problem), parent)
+    assert report.witnesses
+    trial = report.witnesses[0]
+    assert trial.donor is None
+    assert trial.quantities["split_delta_g_over_rt"] < -trial.quantities["split_error_estimate_over_rt"]
+    # Each pure donor retains its molar volume and supplies exactly its component in the trial.
+    seed = trial.split_coordinates
+    for i, amount in enumerate(parent.amounts):
+        remaining = seed[3 * i + 1]
+        assert 0 < remaining < amount
+        assert math.isclose(remaining + seed[8] * math.exp(seed[6 + i]), amount, rel_tol=0, abs_tol=1e-12)
+        assert math.isclose(math.exp(seed[3 * i + 2]), parent.packing_fractions[i], rel_tol=1e-10)
+
+
 @pytest.mark.parametrize("mode", ["full", "fast"])
 def test_ionic_discovery_reproduces_the_declared_split(mode: str) -> None:
     # #568 F1: Khudaida Figure 2 point 7, Discover() from the feed against the declared cold two-liquid solve
