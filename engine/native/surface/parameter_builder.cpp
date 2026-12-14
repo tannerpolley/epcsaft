@@ -283,6 +283,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         weight{{3}, 3};
     const Layout loading{{n, n}}, cation{{n, n, n, n}}, sigma{{count, n}}, reciprocal{{count, n}}, term{{count, 4}},
         slope{{count}}, combining{{s, s, s, s, s, s}};
+    const Layout mixing{{n, n, n}}, triple{{n, n, n, n}};
     const Layout polynomial{{count, n, std::size_t(INT_MAX) + 1}};
     // Presence masks distinguish a neutral molecule, a simple ion, and a molecular ion.
     constexpr int neutral = 1, simple = 2, molecular = 4, charged = simple | molecular, all = neutral | charged;
@@ -379,6 +380,14 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         {"site_correction", site, one, &P::site_correction},
         {"pathway_loading", loading, one},
         {"pathway_weight", weight, one, F::PathwayWeight},
+        {"ion_mixing_kernel", mixing, one},
+        {"ion_mixing_contact", mixing, one},
+        {"ion_mixing_electrostatic", mixing, one},
+        {"ion_mixing_reference_density", mixing, "kilogram / meter ** 3"},
+        {"ion_mixing_reference_packing", mixing, one},
+        {"ion_mixing_additional_solvent", mixing, one},
+        {"ion_pair_mixing", mixing, "kilogram / mole", F::CationPairMixing},
+        {"ion_triple_mixing", triple, "kilogram ** 2 / mole ** 2", F::CationTripleMixing},
         {"ion_mixing", cation, one},
         {"ion_mixing_solvent", cation, one},
         {"mixing_a_phi", cation, mixing_slope_unit, F::TemperatureLawCoefficient, optional, mixing_slope_target},
@@ -410,7 +419,12 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
     if (!p.ideal_gas) p.molecular_ion.resize(n);
     if (mole || volume) p.permittivity_solvent.resize(n);
     using Cations = std::pair<std::string, std::string>;
-    std::map<Cations, std::size_t> cations;
+    struct MixingSlots {
+        bool legacy;
+        std::size_t pair = 0, first = 0;
+        std::map<std::string, std::size_t> counters;
+    };
+    std::map<Cations, MixingSlots> cations;
     std::map<std::size_t, std::pair<int, double>> laws;
     Owners owners;
     std::vector<const Entry *> rules;
@@ -437,7 +451,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (t.family == F::IonSuppressionCoefficient && e.index.empty() && quotient) reject("unconsumed " + id(e));
         const bool shared = t.family == F::IonSuppressionCoefficient && e.index.empty() && !quotient;
         const auto *shape = shared ? &global : &f.layout;
-        if (declaring && !declaration && shape != &cation) return;
+        const bool ion = shape == &mixing || shape == &triple;
+        if (declaring && !declaration && shape != &cation && !ion) return;
         const auto &bounds = shape->bounds;
         Index ix = e.index;
         if (ix.size() != bounds.size() + declaration) reject("invalid index for " + id(e));
@@ -445,15 +460,18 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (!std::equal(ix.begin(), ix.end(), bounds.begin(), std::less<>{}))
             reject(std::string(shape == &term ? "invalid temperature law term " : "invalid index for ") + id(e));
         if ((shape == &pair || shape == &loading) && ix[0] == ix[1]) reject("invalid component pair for " + id(e));
-        if (shape == &cation && ix[1] > ix[2]) std::swap(ix[1], ix[2]);
+        if ((shape == &cation || ion) && ix[1] > ix[2]) std::swap(ix[1], ix[2]);
         const bool swapped = shape->width && ix[0] > ix[1];
         if (swapped) std::swap(ix[0], ix[1]);
         const auto w = shape->width;
         const auto first = ix.empty() ? 0 : ix.front();
         auto slot = w ? first * w + ix[1] : first, reverse = w ? ix[1] * w + first : first;
         if (declaring) {
-            if (shape == &cation) {
-                cations[std::minmax(names[ix[1]], names[ix[2]])];
+            if (shape == &cation || ion) {
+                auto &slots = cations.try_emplace(std::minmax(names[ix[1]], names[ix[2]]),
+                                                  MixingSlots{!ion, 0, 0, {}}).first->second;
+                if (slots.legacy == ion) reject("conflicting cation mixing topology: " + id(e));
+                if (shape == &triple) slots.counters.emplace(names[ix[3]], ix[3]);
                 if (!declaration) return;
             }
             const auto info = std::pair{f.law, law ? e.magnitude * factor(e, K) : 0.};
@@ -473,25 +491,44 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
             if (kind == ASSOCIATION_ION_PAIR_EDGE) p.contact_distance_angstrom.resize(edge.size);
             p.association_active[slot] = p.association_active[reverse] = kind;
         }
-        if (shape == &cation) {
-            slot = reverse = cations.at(std::minmax(names[ix[1]], names[ix[2]]));
-            auto &record = p.cation_mixing[slot];
+        if (ion || shape == &cation) {
+            const auto &slots = cations.at(std::minmax(names[ix[1]], names[ix[2]]));
+            auto &record = p.cation_mixing[slots.pair];
+            slot = reverse = slots.pair;
+            if (t.family == F::CationTripleMixing)
+                slot = reverse = ion ? slots.counters.at(names[ix[3]]) : slots.first;
             auto &dest = record.participants;
-            if (dest[3] >= 0 && dest[3] != int(ix[3])) reject("conflicting cation mixing topology: " + id(e));
-            dest[3] = int(ix[3]);
+            if (!ion) {
+                if (dest[3] >= 0 && dest[3] != int(ix[3])) reject("conflicting cation mixing topology: " + id(e));
+                dest[3] = int(ix[3]);
+            }
             if (f.law == mixing_slope_target) {
                 if (record.slope_law >= 0) reject("duplicate ion_mixing A_phi");
                 record.reference_solvent = int(ix[0]);
                 record.slope_law = int(e.index[0]);
-            } else if (e.field == "ion_mixing_solvent") {
+            } else if (e.field == "ion_mixing_solvent" || e.field == "ion_mixing_additional_solvent") {
                 factor(e, one);
                 if (e.magnitude != 1) reject("invalid ion_mixing solvent");
                 record.additional_solvents.push_back(int(ix[0]));
                 return;
             } else {
-                const std::array<int, 4> topology{int(ix[0]), int(ix[1]), int(ix[2]), int(ix[3])};
+                const std::array<int, 4> topology{int(ix[0]), int(ix[1]), int(ix[2]), ion ? -1 : int(ix[3])};
                 if (dest[0] >= 0 && dest != topology) reject("conflicting cation mixing topology: " + id(e));
                 dest = topology;
+                if (ion && t.family == fixed) {
+                    const double value = e.magnitude * factor(e, f.unit);
+                    if (e.field == "ion_mixing_reference_density") record.reference_density_kg_per_m3 = value;
+                    else if (e.field == "ion_mixing_reference_packing") record.reference_packing_fraction = value;
+                    else if (e.field == "ion_mixing_kernel") {
+                        if (value != 1 && value != 2) reject("invalid ion_mixing kernel");
+                        record.kernel = IonMixingKernel(int(value));
+                    } else {
+                        if (value != 0 && value != 1) reject("invalid " + id(e));
+                        if (e.field == "ion_mixing_contact") record.contact = IonMixingContact(int(value));
+                        else record.form = value ? ElectrostaticMixing::Local : ElectrostaticMixing::None;
+                    }
+                    return;
+                }
                 if (e.field == "ion_mixing") {
                     factor(e, one);
                     if (e.magnitude != 0 && e.magnitude != 1) reject("invalid electrostatic_mixing");
@@ -602,13 +639,31 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
     };
     // Only temperature-law ownership and sorted cation slots need a declaration pass.
     for (const auto &e : d.entries) visit(e, true);
-    for (auto &[key, slot] : cations) {
-        slot = p.cation_mixing.size();
-        p.cation_mixing.push_back({-1, -1, -1, -1});
+    std::size_t triples = 0;
+    for (auto &[key, slots] : cations) {
+        slots.pair = p.cation_mixing.size();
+        slots.first = triples;
+        auto &record = p.cation_mixing.emplace_back(-1, -1, -1, -1);
+        if (slots.legacy) ++triples;
+        for (auto &[name, index] : slots.counters) {
+            record.counter_ions.push_back(int(index));
+            index = triples++;
+        }
     }
     p.cation_pair_mixing.resize(cations.size(), NAN);
-    p.cation_triple_mixing.resize(cations.size(), NAN);
+    p.cation_triple_mixing.resize(triples, NAN);
     for (const auto &e : d.entries) visit(e, false);
+    for (const auto &[key, slots] : cations) {
+        if (slots.legacy) continue;
+        const auto &record = p.cation_mixing[slots.pair];
+        const auto &dest = record.participants;
+        const Index index{std::size_t(dest[0]), std::size_t(dest[1]), std::size_t(dest[2])};
+        for (auto field : {"ion_mixing_kernel", "ion_mixing_contact", "ion_mixing_electrostatic",
+                           "ion_mixing_reference_density", "ion_pair_mixing"})
+            if (!rows[field].count(index)) reject("missing " + std::string(field));
+        if (bool(rows["ion_mixing_reference_packing"].count(index)) != (record.contact == IonMixingContact::Additive))
+            reject("missing or unconsumed ion_mixing_reference_packing");
+    }
     if (!p.ideal_gas) {
         for (const auto *field : {"sigma_term_amplitude", "sigma_term_exponent"})
             if (rows[field].size() != p.sigma_term_component.size()) reject("incomplete sigma term");

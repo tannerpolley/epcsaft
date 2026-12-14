@@ -1430,3 +1430,120 @@ def test_ion_mixing_selection_and_cross_key_duplicate(tmp_path: Path) -> None:
         Parameters.from_mapping(doc, components=["water", "magnesium-cation", "lithium-cation"])
     assert Parameters.from_mapping(doc, components=["water", "lithium-cation", "chloride-anion"]).component_ids == (
         "water", "lithium-cation", "chloride-anion")
+
+
+def sparse_ion_document() -> dict[str, Any]:
+    doc = ion_mixing_document()
+    record = doc["ion_mixing"]
+    record.update(kernel="X", contact="additive", electrostatic_mixing="local",
+                  reference_density={"magnitude": 500, "unit": "kilogram / meter ** 3"},
+                  reference_packing_fraction={"magnitude": .25, "unit": "dimensionless"})
+    pair, triple = record["coefficients"]
+    triple["counter_ion"] = record.pop("counter_ion")
+    # A manufactured divalent anion with chloride geometry and explicit unlike edges.
+    extra = deepcopy(next(c for c in doc["components"] if c["component_id"] == "chloride-anion"))
+    extra["component_id"] = "second-anion"
+    extra["fixed"]["charge_number"] = {"value": {"magnitude": -2, "unit": "elementary-charge"}}
+    for c in extra["coefficients"]:
+        c["identity"] = "second-anion/" + c["family"]
+    for component in doc["components"]:
+        other = component["component_id"]
+        if other != "chloride-anion":
+            doc["pairs"].append(dict(component_id_a=other, component_id_b="second-anion", coefficients=[
+                dict(identity=f"second-anion/{other}", family="k_ij", value=dict(magnitude=0, unit="dimensionless"))]))
+    doc["components"].append(extra)
+    second = deepcopy(triple)
+    second.update(identity="mixing/second", counter_ion=extra["component_id"])
+    second["value"]["magnitude"] = -.03
+    record["coefficients"] = [second, pair, triple]
+    return doc
+
+
+def test_sparse_ion_coordinates_and_roundtrip(tmp_path: Path) -> None:
+    from epcsaft import regression as reg
+
+    doc = sparse_ion_document()
+    ids = ["water", "magnesium-cation", "lithium-cation", "second-anion", "chloride-anion"]
+    pair = tuple(ids[1:3])
+    parameters = Parameters.from_mapping(doc, components=ids)
+    assert parameters._document is not None
+    with pytest.raises(ParameterError, match="ambiguous"):
+        reg.active_parameter(parameters, "cation_triple_mixing", pair)
+    with pytest.raises(ParameterError, match="counter-ion"):
+        reg.active_parameter(parameters, "cation_triple_mixing", (*pair, "water"))
+    with pytest.raises(ParameterError, match="omits"):
+        Parameters.from_mapping(doc, components=ids[:-1])
+    coordinates = [reg.coordinate(parameters, [("cation_triple_mixing", (*pair, k), 1)],
+                                  origin=0, scale=1, bounds=(-1, 1)) for k in ids[3:]]
+    chart = reg.evaluate_coordinates(parameters, coordinates, [-.04, .05], [])
+    written = _core.fitted_document(parameters._document, chart.parameters)
+    assert {e.identity: e.magnitude for e in written.entries if e.field == "ion_triple_mixing"} == {
+        "mixing/second": -.04, "mixing/Li-Mg-Cl/psi": .05}
+    written.entries = list(reversed(written.entries))
+    rebuilt = _core.build_parameters(written)
+    assert native_document_entries(_core.fitted_document(written, rebuilt)) == native_document_entries(written)
+    for input_doc in (doc, ion_mixing_document(), packet("figiel-2025-chloride-mixture-refit/2")):
+        selected = ids if input_doc is doc else [*ids[:3], ids[-1]]
+        before = Parameters.from_mapping(input_doc, components=selected)
+        path = tmp_path / "mixing.json"
+        path.write_text(json.dumps(document_mapping(before)), encoding="utf-8")
+        after = Parameters.from_json(path, components=selected)
+        assert native(before) == native(after)
+    record = doc["ion_mixing"]
+    record["coefficients"].pop(0)
+    one = Parameters.from_mapping(doc, components=ids)
+    assert reg.active_parameter(one, "cation_triple_mixing", pair).indices == [0]
+    record["coefficients"].pop()
+    zero = Parameters.from_mapping(doc, components=ids)
+    with pytest.raises(ParameterError, match="missing"):
+        reg.active_parameter(zero, "cation_triple_mixing", pair)
+    assert reg.active_parameter(zero, "cation_pair_mixing", pair).indices == [0]
+
+
+@pytest.mark.parametrize(("key", "value", "reason"), [
+    ("kernel", "legacy", "kernel"),
+    ("kernel", "L", "additive"),
+    ("contact", "unity", "reference_packing_fraction"),
+    ("reference_density", {"magnitude": 0, "unit": "kilogram / meter ** 3"}, "reference density"),
+    ("reference_density", {"magnitude": 1, "unit": "kelvin"}, "expected kilogram"),
+    ("reference_packing_fraction", {"magnitude": .75, "unit": "dimensionless"}, "reference packing"),
+    ("electrostatic_mixing", "unsymmetrical", "electrostatic_mixing"),
+])
+def test_sparse_mixing_admission(key: str, value: Any, reason: str) -> None:
+    doc = sparse_ion_document()
+    doc["ion_mixing"][key] = value
+    with pytest.raises(ValueError, match=reason):
+        Mixture(Parameters.from_mapping(doc))
+
+
+def test_sparse_mixing_topology() -> None:
+    doc = sparse_ion_document()
+    record = doc["ion_mixing"]
+    second, pair, first = record["coefficients"]
+    for invalid, reason in [([pair, first, first], "distinct"), ([pair, pair], "one pair"),
+                            ([second, first], "one pair"), ([pair, dict(second, counter_ion="calcium-cation")], "counter-ion")]:
+        record["coefficients"] = invalid
+        with pytest.raises(ValueError, match=reason):
+            Mixture(Parameters.from_mapping(doc))
+
+
+def test_ion_mixing_kernel_selection() -> None:
+    doc = ion_mixing_document()
+    record = doc["ion_mixing"]
+    ids = ["water", "lithium-cation", "magnesium-cation", "chloride-anion"]
+
+    def state() -> Any:
+        return Mixture(Parameters.from_mapping(doc, components=ids)).state(298.15, rho=30000, x=[.95, .01, .01, .03])
+
+    legacy = state()
+    record["coefficients"][1]["counter_ion"] = record.pop("counter_ion")
+    record.update(kernel="L", contact="unity",
+                  reference_density={"magnitude": 500, "unit": "kilogram / meter ** 3"})
+    plateau = state()
+    assert plateau.cation_mixing == pytest.approx(legacy.cation_mixing, rel=1e-10)
+    assert plateau.pressure == pytest.approx(legacy.pressure, rel=1e-10)
+    record["kernel"] = "X"
+    changed = state()
+    assert changed.pressure != pytest.approx(legacy.pressure, rel=1e-10)
+    record["electrostatic_mixing"] = "local"
+    assert state().cation_mixing != pytest.approx(changed.cation_mixing, rel=1e-10)

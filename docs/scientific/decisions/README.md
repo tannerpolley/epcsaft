@@ -17,6 +17,7 @@ Current accepted decisions use one sequence. Read the
 - [0016: segment-indexed chains, copolymers and hydrate comparisons](0016-segment-indexed-chain-kernel.md)
 - [0017: equilibrium specifications and phase-boundary paths](0017-equilibrium-specifications-and-paths.md)
 - [0018: unified dielectric response and gas-safe Born charging](0018-unified-dielectric-gas-safe-born.md)
+- [0019: vapor-safe mixed-brine kernels](0019-vapor-safe-mixed-brine-kernel.md)
 
 Record a decision when real alternatives materially affect scientific or
 computational work and the equations/code alone do not explain the choice.

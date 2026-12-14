@@ -205,10 +205,21 @@ def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
     if family.startswith("cation_"):
         from .parameters import _ion_mixing
         records = _ion_mixing(parameters._source[0] if parameters._source else {}, parameters.component_ids)
+        triple = family == "cation_triple_mixing"
+        components = target if isinstance(target, tuple) else ()
+        keyed = triple and len(components) == 3
         if target is None and len(records) == 1:
-            return [0]
-        pair = sorted(target) if isinstance(target, tuple) and len(target) == 2 else []
-        return [_index([r["ions"] for r in records], pair, "cation pair")]
+            slot = 0
+        else:
+            pair = sorted(components[:2]) if len(components) == 2 or keyed else []
+            slot = _index([r["ions"] for r in records], pair, "cation pair")
+        if not triple:
+            return [slot]
+        counters = records[slot]["counters"]
+        if not keyed and len(counters) != 1:
+            raise ParameterError("missing or ambiguous cation triple; supply (i, j, counter_ion)")
+        offset = sum(len(r["counters"]) for r in records[:slot])
+        return [offset + (_index(counters, components[2], "counter-ion") if keyed else 0)]
     if family in ("born_c_dielectric", "ionic_region_relative_permittivity"):
         if target is not None:
             raise ParameterError(f"{family} is global and takes no component target")
@@ -253,6 +264,8 @@ def active_parameter(parameters: Parameters, family: str, target: object) -> _co
         record's identity in the diameter correlation. For
         ``permittivity_term_coefficient``, use the coefficient identity of a
         polynomial term (K to the power −p) or reciprocal term (K).
+        For ``cation_triple_mixing``, append the counter-ion to the unordered
+        like-ion pair. The pair alone selects a unique triple.
         For ``pathway_weight``, use term index 0 (intercept), 1 (loading slope),
         or 2 (temperature slope).
 
