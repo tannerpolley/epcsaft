@@ -1084,7 +1084,63 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(msa || p.debye_huckel_diameter_angstrom[i] > 0.0, "debye_huckel_diameter");
         require(!born || p.born_diameter_angstrom[i] > 0.0, "born_diameter");
     }
-    require(std::isfinite(p.ionic_region_relative_permittivity) && (!born || p.ionic_region_relative_permittivity > 0.0),
+    const bool local = local_field_permittivity(p.permittivity_form);
+    require((p.born_work_form != BornWorkForm::Legacy) == (local && born), "born_work_form");
+    if (local) {
+        require(p.local_field_orientation_law.size() == nc && p.local_field_order.size() == nc, "local_field_orientation_law");
+        auto order = p.local_field_order;
+        std::sort(order.begin(), order.end());
+        check(nc, {{p.local_field_dipole, "local_field_dipole"}, {p.local_field_polarizability, "local_field_polarizability"},
+            {p.local_field_reducing_volume, "local_field_reducing_volume"}, {p.local_field_b, "local_field_b"},
+            {p.local_field_d, "local_field_d"}, {p.local_field_e, "local_field_e"},
+            {p.local_field_reference_temperature, "local_field_reference_temperature"}});
+        check(pairs, {{p.local_field_cross_even, "local_field_cross_even"}, {p.local_field_cross_odd, "local_field_cross_odd"},
+            {p.local_field_suppression_volume, "local_field_suppression_volume"},
+            {p.born_shell_loading_volume, "born_shell_loading_volume"}, {p.born_shell_thickness, "born_shell_thickness"}});
+        const bool shell = p.born_work_form == BornWorkForm::C1Shell;
+        const bool common = p.local_field_reduction == LocalFieldReduction::CommonReducedDensity;
+        require(common || p.local_field_reduction == LocalFieldReduction::PartialDensity, "local_field_reduction");
+        require(!born || shell || p.born_work_form == BornWorkForm::DirectGasSafe, "born_work_form");
+        require(shell ? p.born_shell_dielectric_fraction >= 0 && p.born_shell_dielectric_fraction <= 1 :
+            p.born_shell_dielectric_fraction == 0, "born_shell_dielectric_fraction");
+        require(p.permittivity_term_component.empty() && p.permittivity_solvent.empty(), "unconsumed legacy dielectric law");
+        require(symmetric(p.local_field_cross_even, nc) && symmetric(p.local_field_suppression_volume, nc) &&
+            symmetric(p.born_shell_loading_volume, nc) && symmetric(p.born_shell_thickness, nc), "local-field pair symmetry");
+        require(p.born_c_shell == 0 && p.born_c_dielectric == 0 && p.ionic_region_relative_permittivity == 0 &&
+            p.born_solvation_membership.empty(), "unconsumed legacy Born inputs");
+        for (std::size_t i = 0; i < nc; ++i) {
+            require(order[i] == i && p.local_field_polarizability[i] >= 0 && p.solvation_factor[i] == 0, "local-field component");
+            const auto law = p.local_field_orientation_law[i];
+            require(p.relative_permittivity[i] == 0 && p.ion_suppression_coefficient[i] == 0 &&
+                p.dielectric_volume_m3_per_mol[i] == 0 && p.dielectric_temperature_k[i] == 0, "unconsumed legacy permittivity");
+            require(law == OrientationLaw::None || law == OrientationLaw::IapwsR897 ||
+                law == OrientationLaw::LogReducedDensity, "local_field_orientation_law");
+            require(law == OrientationLaw::None ? p.local_field_dipole[i] == 0 :
+                !p.charge_number[i] && p.local_field_dipole[i] > 0, "local_field_dipole");
+            const bool generic = law == OrientationLaw::LogReducedDensity;
+            require((generic || (!p.charge_number[i] && common)) ? p.local_field_reducing_volume[i] > 0 :
+                p.local_field_reducing_volume[i] == 0, "local_field_reducing_volume");
+            require(generic ? p.local_field_reference_temperature[i] > 0 :
+                p.local_field_reference_temperature[i] == 0 && p.local_field_b[i] == 0 &&
+                p.local_field_d[i] == 0 && p.local_field_e[i] == 0, "local_field_reference_temperature");
+            for (std::size_t j = 0; j < nc; ++j) {
+                const auto slot = i * nc + j;
+                const bool salt = bool(p.charge_number[i]) != bool(p.charge_number[j]);
+                if (!shell || !salt)
+                    require(p.born_shell_loading_volume[slot] == 0 && p.born_shell_thickness[slot] == 0, "unconsumed Born shell");
+                if (!local_field_ion_suppression(p.permittivity_form) || !salt ||
+                    p.local_field_orientation_law[p.charge_number[i] ? j : i] == OrientationLaw::None)
+                    require(p.local_field_suppression_volume[slot] == 0, "unconsumed local_field_suppression_volume");
+                if (!common || i == j || p.charge_number[i] || p.charge_number[j])
+                    require(p.local_field_cross_even[slot] == 0 && p.local_field_cross_odd[slot] == 0, "unconsumed local_field_cross");
+                require(p.local_field_cross_odd[slot] == -p.local_field_cross_odd[j * nc + i], "local_field_cross_odd");
+                require(p.local_field_suppression_volume[slot] >= 0 && p.born_shell_loading_volume[slot] >= 0 &&
+                    p.born_shell_thickness[slot] >= 0, "negative local-field pair coefficient");
+            }
+        }
+    }
+    require(std::isfinite(p.ionic_region_relative_permittivity) &&
+        (!born || p.born_work_form != BornWorkForm::Legacy || p.ionic_region_relative_permittivity > 0.0),
         "ionic_region_relative_permittivity");
     require(std::isfinite(p.born_c_shell), "born_c_shell");
     require(std::isfinite(p.born_c_dielectric), "born_c_dielectric");
@@ -1116,7 +1172,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         || std::count(p.charge_number.begin(), p.charge_number.end(), 0), "dielectric solvent");
     require(ions == p.ionic_dispersion.declared(), "ionic_dispersion");
     require(ions == p.electrolyte_form.declared(), "electrolyte_form");
-    require(ions == p.permittivity_form.declared(), "permittivity_form");
+    require((ions || local) == p.permittivity_form.declared(), "permittivity_form");
     std::set<std::pair<ParameterFamily, std::size_t>> used;
     for (const auto& item : active_) {
         validate_parameter_coordinate(*this, item.family, item.indices, true);
@@ -1439,7 +1495,7 @@ HelmholtzDerivatives HelmholtzModel::evaluate_point(detail::HelmholtzWorkspace& 
     core::CalculationWork::energy_evaluation();
     validate_point(t, v, amounts);
     const auto nc = amounts.size(), physical = nc + 2, width = physical + active_.size();
-    const double total = std::accumulate(amounts.begin(), amounts.end(), 0.0), rho = total / v;
+    const double total = composition_total(amounts, parameters_), rho = total / v;
     const bool defer = order == D::PhaseGradient || order == D::IsothermalPhaseGradient;
     const bool isothermal = order == D::IsothermalPhaseHessian || order == D::IsothermalPhaseGradient;
     const bool phase = defer || isothermal || order == D::PhaseHessian;
@@ -1715,7 +1771,7 @@ std::vector<double> HelmholtzModel::residual_coefficient_errors(
     auto& workspace = lease.get();
     const auto& q = path.front();
     std::vector<double> x(q.begin() + 2, q.begin() + physical);
-    const double amount = std::accumulate(x.begin(), x.end(), 0.0), rho = amount / q[1];
+    const double amount = composition_total(x, parameters_), rho = amount / q[1];
     for (auto& fraction : x) fraction /= amount;
     const auto p = detail::make_tape_parameters<double>(parameters_, active_, {q.begin() + physical, q.end()});
     const auto delta = central_strength(p, q[0], rho, x);
@@ -1946,7 +2002,7 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
     const auto order = directions.size(), nc = amounts.size(), width = 2 + nc + active_.size();
     require(coordinates ? order == 2 : order >= 3 && order <= maximum_energy_order, "energy action order");
     const auto point = action_point(*this, t, v, amounts);
-    const double total = std::accumulate(amounts.begin(), amounts.end(), 0.0);
+    const double total = composition_total(amounts, parameters_);
     auto normalized = directions;
     std::vector<double> scales(order);
     for (std::size_t j = 0; j < order; ++j) {
@@ -2121,7 +2177,7 @@ static ReferenceTaylorError reference_error(const HelmholtzModel& model, const R
             else for (std::size_t i = 0; i < nc; ++i) q[i + 2].c[slot] = sign * insertion[i];
             const auto mapped = detail::make_tape_parameters<S>(p, model.active_parameters(), {q.begin() + 2 + nc, q.end()});
             std::vector<S> x(q.begin() + 2, q.begin() + 2 + nc);
-            const auto total = std::accumulate(x.begin(), x.end(), S(0));
+            const auto total = composition_total(x, p);
             for (auto& xi : x) xi /= total;
             const auto rho = total / q[1];
             auto [energy, terms, delta, products] = detail::HelmholtzTape::residual_outputs(
@@ -2318,8 +2374,8 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
                 if (solvent_weighted_permittivity(parameters_.permittivity_form)
                     && parameters_.permittivity_solvent_normalized)
                     (void)bulk_relative_permittivity(t, rho, x, parameters_);
-                const auto eps = electrolyte_contribution(t, rho, x, x, parameters_).bulk_relative_permittivity;
-                (void)born_contribution(t, x, parameters_, eps);
+                const auto electro = electrolyte_contribution(t, rho, x, x, parameters_);
+                (void)born_contribution(t, rho, x, parameters_, electro.bulk_relative_permittivity, electro.susceptibility);
             }
             if (!tape || tape->predicates != signature || tape->regular_count != point.size()) {
                 tape = detail::HelmholtzTape::record(*this, point, center.site_fractions, std::move(signature), {}, 0.0, true, dilute, false, checked_roots);
@@ -3530,7 +3586,7 @@ double HelmholtzModel::pressure_density_slope(double t, double rho, double fvv) 
 
 bool HelmholtzModel::pure_volume_series(bool fixed) const {
     return parameters_.component_count() == 1 && !parameters_.ideal_gas && parameters_.charge_number[0] == 0
-        && parameters_.site_component.empty() && (fixed || active_.empty());
+        && !local_field_permittivity(parameters_.permittivity_form) && parameters_.site_component.empty() && (fixed || active_.empty());
 }
 
 HelmholtzDerivatives HelmholtzModel::state_derivatives(detail::HelmholtzWorkspace& workspace, double t, double v, const std::vector<double>& x, bool fixed,
@@ -3552,7 +3608,12 @@ HelmholtzDerivatives HelmholtzModel::state_derivatives(detail::HelmholtzWorkspac
     const double eps = contributions->values[Tape::Permittivity];
     if ((charged || solvent_mass != 0.0) && !(eps > 0.0 && std::isfinite(eps)))
         throw core::FluidDomainError("bulk relative permittivity is nonpositive");
-    if (charged && born_charging(parameters_.electrolyte_form)) (void)born_contribution(t, composition, parameters_, eps);
+    if (charged && born_charging(parameters_.electrolyte_form)) {
+        const double rho = composition_total(x, parameters_) / v;
+        const double q = local_field_permittivity(parameters_.permittivity_form)
+            ? local_field_response(t, rho, composition, parameters_).q : 0;
+        (void)born_contribution(t, rho, composition, parameters_, eps, q);
+    }
     if (!fixed && !active_.empty() && eps != 0.0) {
         contributions->permittivity_gradient = workspace.tape->contribution_gradient(Tape::Permittivity, workspace.evaluation.weights);
         ++workspace.counters.reverse;
@@ -3756,16 +3817,8 @@ State HelmholtzModel::state(double t, double rho, const std::vector<double>& x, 
                 mu[i] ? closure : out.component_property_status[i]);
         }
         if (!dielectric) continue;
-        const auto& gradient = terms.permittivity_gradient;
-        double eps_a = NAN;
-        if (density && !gradient.empty()) eps_a = gradient[col] - gradient[1] * v * v * *density;
-        else if (density) {
-            std::vector<double> direction(columns);
-            direction[a] = 1.0;
-            std::vector<std::vector<double>> composition;
-            for (double xi : x) composition.push_back({xi, 0.0});
-            eps_a = bulk_relative_permittivity_series({t, 0.0}, {rho, *density}, composition, direction)[1];
-        }
+        const double eps_a = density ? detail::pressure_permittivity_derivative(
+            *this, t, rho, x, terms.permittivity_gradient, a, *density) : NAN;
         out.permittivity_parameter_derivative[a] = optional(key("permittivity_parameter_derivative", a), eps_a, closure);
     }
     const auto ideal = thermochemistry() ? evaluate_ideal_properties(*thermochemistry(), t, rho, x)
@@ -3894,7 +3947,7 @@ LogFugacityTerms HelmholtzModel::log_fugacity_terms(double t, double rho, const 
     validate_electroneutrality(x);
     require_molar_density(rho);
     const bool implicit = !parameters_.site_pathway.empty() || !parameters_.site_correction.empty();
-    const double v = 1.0 / rho, total = std::accumulate(x.begin(), x.end(), 0.0);
+    const double v = 1.0 / rho, total = composition_total(x, parameters_);
     const detail::HelmholtzWorkspaceLease lease(*this);
     auto& workspace = lease.get();
     const auto center = evaluate_point(workspace, t, v, x, implicit ? DerivativeOrder::FixedParameterGradient : DerivativeOrder::Value);
@@ -4026,9 +4079,14 @@ double HelmholtzModel::molar_density_upper_bound(
     validate_composition(mole_fractions);
     require(std::isfinite(temperature) && temperature > 0.0, "temperature");
     const auto geometry = detail::admitted_segment_geometry(temperature, parameters_);
+    auto normalized = mole_fractions;
+    if (local_field_permittivity(parameters_.permittivity_form)) {
+        const double total = composition_total(normalized, parameters_);
+        for (auto& fraction : normalized) fraction /= total;
+    }
     const double coefficient = parameters_.ideal_gas ? 0.0
-        : packing_fraction_from_geometry(1.0, mole_fractions, parameters_, geometry.diameter);
-    return detail::density_upper_bound(coefficient, mole_fractions, geometry.sigma, parameters_);
+        : packing_fraction_from_geometry(1.0, normalized, parameters_, geometry.diameter);
+    return detail::density_upper_bound(temperature, coefficient, normalized, geometry.sigma, parameters_);
 }
 
 std::vector<double> HelmholtzModel::active_parameter_values() const {

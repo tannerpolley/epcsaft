@@ -76,4 +76,33 @@ Scalar born_contribution(
         / (4.0 * Fixed(PI) * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * temperature);
 }
 
+// EqID: gas_safe_born_charging_work
+template<class S, class Fixed, class P>
+S born_contribution(const Fixed& t, const S& density, const std::vector<Fixed>& x, const P& p,
+                    const S& epsilon, const S& q) {
+    if (p.born_work_form == BornWorkForm::Legacy) return born_contribution(t, x, p, epsilon);
+    const S direct = q / epsilon;
+    S work{};
+    for (auto i : p.local_field_order) {
+        const int z = p.charge_number[i];
+        if (!z) continue;
+        S response = direct;
+        if (p.born_work_form == BornWorkForm::C1Shell) {
+            // EqID: born_competing_shell_charging_work
+            S numerator{}, denominator(1);
+            for (auto j : p.local_field_order) if (!p.charge_number[j]) {
+                const auto slot = i * x.size() + j;
+                const S loading = density * x[j] * p.born_shell_loading_volume[slot];
+                numerator += loading * p.born_shell_thickness[slot];
+                denominator += loading;
+            }
+            const S h = numerator / denominator, inner = p.born_shell_dielectric_fraction * q;
+            response = (direct + h * (inner / (S(1) + inner))) / (S(1) + h);
+        }
+        work += response * x[i] * z * z / (p.born_diameter_angstrom[i] * ANGSTROM_M);
+    }
+    return -S(ELEMENTARY_CHARGE_C) * ELEMENTARY_CHARGE_C * work
+        / (4.0 * Fixed(PI) * VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K * t);
+}
+
 }  // namespace epcsaft

@@ -291,8 +291,10 @@ struct PressureSeries {
     AssociationWorkspace workspace;
     std::optional<core::Convergence> failure;
 
+    mutable std::optional<core::Convergence> domain_gap;
+
     PressureSeries(const HelmholtzModel &m, double t, const std::vector<double> &fractions)
-        : model(m), temperature(t), total(std::accumulate(fractions.begin(), fractions.end(), 0.0)), composition(fractions), x(fractions),
+        : model(m), temperature(t), total(composition_total(fractions, m.parameters())), composition(fractions), x(fractions),
           geometry(detail::admitted_segment_geometry(t, m.parameters())) {
         const auto &p = m.parameters();
         if (p.ideal_gas) return;
@@ -320,7 +322,7 @@ struct PressureSeries {
     double cap() const {
         return model.parameters().ideal_gas
                    ? std::numeric_limits<double>::max()
-                   : detail::density_upper_bound(packing_coefficient(), x, geometry.sigma, model.parameters());
+                   : detail::density_upper_bound(temperature, packing_coefficient(), x, geometry.sigma, model.parameters(), &domain_gap);
     }
 };
 
@@ -1597,18 +1599,287 @@ std::array<double, 2> properties::density_search_domain(double t, double p, doub
             cap * policy::DENSITY_UPPER_FRACTION.value};
 }
 
+namespace {
+// Critical points partition a scaled R8 polynomial into monotone pieces.
+// Resolve signs in the wider scalar, keeping a possible touching root as a gap.
+using Polynomial = std::vector<WiderScalar>;
+std::vector<double> orientation_zeros(const Polynomial& p, std::optional<double>& uncertain) {
+    std::vector<double> roots;
+    if (p.size() < 2) return roots;
+    if (p.size() == 2) {
+        const auto root = -p[0] / p[1];
+        if (root > 0 && root <= 1) roots.push_back(double(root));
+        return roots;
+    }
+    Polynomial derivative(p.size() - 1);
+    for (std::size_t k = 1; k < p.size(); ++k) derivative[k-1] = p[k] * k;
+    std::optional<double> stationary_gap;
+    auto cuts = orientation_zeros(derivative, stationary_gap);
+    if (stationary_gap) cuts.push_back(*stationary_gap);
+    cuts.push_back(1);
+    std::sort(cuts.begin(), cuts.end());
+    const auto value = [&](double x) {
+        using wide_math::abs;
+        WiderScalar y = 0, scale = 0;
+        for (auto it = p.rbegin(); it != p.rend(); ++it) {
+            y = y * x + *it;
+            scale = scale * x + abs(*it);
+        }
+        return scale == 0 ? WiderScalar(0) : y / scale;
+    };
+    double left = 0;
+    for (double right : cuts) {
+        using wide_math::abs;
+        using wide_math::isfinite;
+        const auto a = value(left), b = value(right);
+        if (!isfinite(b) || abs(b) <= 2 * p.size() * std::numeric_limits<WiderScalar>::epsilon()) {
+            if (!uncertain) uncertain = right;
+        } else if (a * b < 0) {
+            double lo = left, hi = right;
+            properties::finite_boundary(lo, hi, [&](double x) { return value(x) * a > 0; });
+            roots.push_back(hi);
+        }
+        left = right;
+    }
+    return roots;
+}
+} // namespace
+
+double detail::local_field_density_cap(double t, double cap, const std::vector<double>& x,
+                                      const Parameters& p, std::optional<core::Convergence>* gap) {
+    require_positive_permittivity_operand(t, "invalid local-field temperature");
+    double optical = 0, volume = 0;
+    for (auto i : p.local_field_order) {
+        optical += x[i] * (AVOGADRO_PER_MOL * p.local_field_polarizability[i] / (3 * VACUUM_PERMITTIVITY_F_PER_M));
+        if (!p.charge_number[i]) volume += x[i] * p.local_field_reducing_volume[i];
+    }
+    if (optical > 0) cap = std::min(cap, 1 / optical);
+    const double geometric = cap;
+    for (auto i : p.local_field_order) {
+        if (p.local_field_orientation_law[i] != OrientationLaw::IapwsR897) continue;
+        const auto coefficients = iapws_orientation_coefficients(WiderScalar(t));
+        const double slope = (p.local_field_reduction == LocalFieldReduction::CommonReducedDensity
+            ? volume / p.local_field_reducing_volume[i] : x[i]) / IAPWS_CRITICAL_MOLAR_DENSITY;
+        if (!slope) continue;
+        Polynomial poly;
+        WiderScalar scale = 1;
+        for (auto c : coefficients) {
+            poly.push_back(c * scale);
+            scale *= WiderScalar(geometric) * slope;
+        }
+        std::optional<double> uncertain;
+        auto roots = orientation_zeros(poly, uncertain);
+        if (uncertain || roots.size() > 1) {
+            const double lo = uncertain ? *uncertain : roots[1];
+            std::ostringstream message;
+            message << "unresolved R8-97 orientation domain T=" << t << " component=" << i
+                    << " density=[" << lo * geometric << ',' << geometric << "] x=";
+            for (auto fraction : x) message << fraction << ',';
+            auto failure = core::refusal(message.str());
+            WiderScalar y = 0, magnitude = 0;
+            for (auto it = poly.rbegin(); it != poly.rend(); ++it) {
+                using wide_math::abs;
+                y = y * lo + *it;
+                magnitude = magnitude * lo + abs(*it);
+            }
+            failure.residual = double(y / magnitude);
+            if (!gap) throw core::ConvergenceFailure(failure);
+            *gap = failure;
+            if (uncertain) cap = std::min(cap, lo * geometric);
+        }
+        if (!roots.empty()) {
+            // The polynomial is isolated in wider precision. Verify the inward
+            // neighbor in the same arithmetic as the production correlation.
+            double outside = roots.front() * geometric;
+            const auto production = iapws_orientation_coefficients(t);
+            const auto positive_g = [&](double rho) {
+                const double delta = (p.local_field_reduction == LocalFieldReduction::CommonReducedDensity
+                    ? rho * volume / p.local_field_reducing_volume[i] : rho * x[i]) / IAPWS_CRITICAL_MOLAR_DENSITY;
+                double g = production.back();
+                for (int j = 9; j >= 0; --j) g = g * delta + production[j];
+                return g > 0 && std::isfinite(g);
+            };
+            if (!positive_g(std::nextafter(outside, 0.))) {
+                double inside = 0;
+                properties::finite_boundary(inside, outside, positive_g);
+            }
+            cap = std::min(cap, outside);
+        }
+    }
+    return cap;
+}
+
 double properties::maximum_ion_pair_coupling(double ell, const Parameters& p) {
     double largest = 0;
     for (std::size_t k = 0; k < p.contact_distance_angstrom.size(); ++k) {
         if (p.association_active[k] != ASSOCIATION_ION_PAIR_EDGE) continue;
         const auto i = p.site_component[k / p.site_count()], j = p.site_component[k % p.site_count()];
-        largest = std::max(largest, -double(p.charge_number[i]) * p.charge_number[j] * ell / p.contact_distance_angstrom[k]);
+        largest = std::max(largest, ion_pair_coupling(double(p.charge_number[i]) * p.charge_number[j], ell, p.contact_distance_angstrom[k]));
     }
     return largest;
 }
 
+namespace {
+// Outward-rounded intervals for density Taylor coefficients. Mixed signs in
+// products are essential at a turning point of the orientational response.
+struct DensityRange {
+    double lo = 0, hi = 0;
+    DensityRange() = default;
+    DensityRange(double value) : lo(value), hi(value) {}
+    DensityRange(double low, double high) : lo(low), hi(high) {}
+    static DensityRange outward(double a, double b) {
+        return {std::nextafter(a, -INFINITY), std::nextafter(b, INFINITY)};
+    }
+    bool excludes_zero() const { return lo > 0 || hi < 0; }
+    friend DensityRange operator+(DensityRange a, DensityRange b) { return outward(a.lo+b.lo, a.hi+b.hi); }
+    friend DensityRange operator-(DensityRange a) { return {-a.hi, -a.lo}; }
+    friend DensityRange operator-(DensityRange a, DensityRange b) { return a + (-b); }
+    friend DensityRange operator*(DensityRange a, DensityRange b) {
+        const auto limits = std::minmax({a.lo*b.lo, a.lo*b.hi, a.hi*b.lo, a.hi*b.hi});
+        return outward(limits.first, limits.second);
+    }
+    friend DensityRange operator/(DensityRange a, DensityRange b) {
+        if (!b.excludes_zero()) return {-INFINITY, INFINITY};
+        return a * outward(1/b.hi, 1/b.lo);
+    }
+    friend DensityRange sqrt(DensityRange a) {
+        return outward(std::sqrt(std::max(0., a.lo)), std::sqrt(a.hi));
+    }
+    friend DensityRange exp(DensityRange a) {
+        return outward(double(std::exp(static_cast<long double>(a.lo))), double(std::exp(static_cast<long double>(a.hi))));
+    }
+    DensityRange& operator+=(DensityRange b) { return *this = *this + b; }
+    DensityRange& operator-=(DensityRange b) { return *this = *this - b; }
+    DensityRange& operator*=(DensityRange b) { return *this = *this * b; }
+    DensityRange& operator/=(DensityRange b) { return *this = *this / b; }
+};
+
+properties::IonPairDensityDomain local_field_pair_domain(double t, const std::vector<double>& x,
+    const Parameters& p, double lower, double upper, double amount) {
+    properties::IonPairDensityDomain result;
+    const double k = properties::maximum_ion_pair_coupling(bjerrum_length_angstrom(t, 1.), p);
+    const double limit = policy::EBELING_MAX_B.value;
+    const auto mapped = [amount](double rho) { return amount / (1 / rho); };
+    const auto epsilon = [&](double rho) { return local_field_response(t, rho, x, p).epsilon; };
+    // K/epsilon rounds differently from the association kernel at the inclusive limit.
+    const auto coupling = [&](double rho) {
+        return properties::maximum_ion_pair_coupling(bjerrum_length_angstrom(t, epsilon(rho)), p);
+    };
+    const auto admitted = [&](double rho) {
+        const double b = std::max(coupling(rho), coupling(mapped(rho)));
+        result.minimum_b = std::min(result.minimum_b, b);
+        return b <= limit;
+    };
+    const auto retain = [&](double lo, double hi) {
+        if (lo > hi) return;
+        if (!result.intervals.empty() && std::nextafter(result.intervals.back()[1], INFINITY) >= lo)
+            result.intervals.back()[1] = std::max(hi, result.intervals.back()[1]);
+        else result.intervals.push_back({lo, hi});
+    };
+    const bool constant = std::none_of(p.local_field_order.begin(), p.local_field_order.end(), [&](auto i) {
+        return x[i] > 0 && (p.local_field_polarizability[i] > 0 || p.local_field_dipole[i] > 0);
+    });
+    if (k == 0 || constant) {
+        if (admitted(lower)) retain(lower, upper);
+        return result;
+    }
+    const auto slope = [&](double rho) {
+        Taylor<1> r(rho);
+        r.c[1] = 1;
+        return local_field_response(t, r, x, p).epsilon.c[1];
+    };
+    std::size_t cells = 0;
+    const auto scan = [&](const auto& self, double l, double h) -> void {
+        Taylor<2, DensityRange> r(DensityRange(std::min(l, mapped(l)), std::max(h, mapped(h))));
+        r.c[1] = 1;
+        const auto enclosure = local_field_response<true>(t, r, x, p).epsilon;
+        const auto first = enclosure.c[1], second = enclosure.c[2];
+        const auto unresolved = [&](const std::string& reason) {
+            if (result.unresolved) return;
+            std::ostringstream message;
+            message.precision(17);
+            message << "local-field ion-pair " << reason << " T=" << t << " density=[" << l << ',' << h
+                    << "] epsilon'=[" << first.lo << ',' << first.hi << "] x=";
+            for (auto fraction : x) message << fraction << ',';
+            result.unresolved = core::refusal(message.str());
+            result.unresolved->residual = k / (limit * enclosure.c[0].hi) - 1;
+        };
+        if (++cells > policy::DENSITY_DIAGNOSTIC_MAX_EVALUATIONS.value) {
+            unresolved("isolation budget");
+            return;
+        }
+        if (!std::isfinite(enclosure.c[0].lo) && !std::isfinite(enclosure.c[0].hi)) {
+            unresolved("nonfinite dielectric enclosure");
+            return;
+        }
+        if (!first.excludes_zero() && !second.excludes_zero()) {
+            const double mid = l + (h - l) / 2;
+            if (!(mid > l && mid < h)) {
+                unresolved("unresolved stationary point");
+                return;
+            }
+            self(self, l, mid);
+            self(self, mid, h);
+            return;
+        }
+        try {
+            std::vector<double> cuts{l, h};
+            if (!first.excludes_zero()) {
+                for (bool trip : {false, true}) {
+                    const auto derivative = [&](double rho) { return slope(trip ? mapped(rho) : rho); };
+                    const int left = sign(derivative(l));
+                    if (left * sign(derivative(h)) < 0) {
+                        double lo = l, hi = h;
+                        properties::finite_boundary(lo, hi, [&](double rho) { return sign(derivative(rho)) == left; });
+                        cuts.insert(cuts.end(), {lo, hi});
+                    }
+                }
+            }
+            std::sort(cuts.begin(), cuts.end());
+            for (std::size_t i = 1; i < cuts.size(); ++i) {
+                double lo = cuts[i-1], hi = cuts[i];
+                // On opposite slopes the minimum worst coupling can be at the
+                // switch between the two arguments, even with two rejected ends.
+                const auto difference = [&](double rho) { return epsilon(rho) - epsilon(mapped(rho)); };
+                const int left = sign(difference(lo));
+                if (left * sign(difference(hi)) < 0) {
+                    double a = lo, b = hi;
+                    properties::finite_boundary(a, b, [&](double rho) { return sign(difference(rho)) == left; });
+                    admitted(a);
+                    admitted(b);
+                }
+                admitted(lo);
+                admitted(hi);
+                bool excluded = false;
+                for (bool trip : {false, true}) {
+                    const auto inside = [&](double rho) { return coupling(trip ? mapped(rho) : rho) <= limit; };
+                    const bool a = inside(lo), b = inside(hi);
+                    if (!a && !b) { excluded = true; break; }
+                    if (a != b) {
+                        double valid = a ? lo : hi, outside = a ? hi : lo;
+                        properties::finite_boundary(valid, outside, inside);
+                        (a ? hi : lo) = valid;
+                    }
+                }
+                if (excluded) continue;
+                // Intersecting the second rounded boundary can move the first
+                // predicate across its limit. Verify both representable ends.
+                while (lo < hi && !admitted(lo)) lo = std::nextafter(lo, hi);
+                while (hi > lo && !admitted(hi)) hi = std::nextafter(hi, lo);
+                if (admitted(lo) && admitted(hi)) retain(lo, hi);
+            }
+        } catch (const BulkPermittivityDomainError& error) {
+            unresolved(error.what());
+        }
+    };
+    scan(scan, lower, upper);
+    return result;
+}
+} // namespace
+
 properties::IonPairDensityDomain properties::ion_pair_density_domain(double t, const std::vector<double>& x,
     const Parameters& p, double lower, double upper, double amount) {
+    if (local_field_permittivity(p.permittivity_form)) return local_field_pair_domain(t, x, p, lower, upper, amount);
     IonPairDensityDomain domain;
     const auto coupling = [&](double rho) {
         const double epsilon = bulk_relative_permittivity<PermittivityUse::DensityBoundary>(t, rho, x, p);
@@ -1838,11 +2109,14 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
         return root;
     }
     if (!positive(iso.domain[0]) || !(iso.domain[0] < iso.domain[1])) throw std::runtime_error("density domain is empty");
+    auto gap = series.domain_gap;
     const auto offered = iso.domain;
     std::vector<std::array<double, 2>> intervals;
     const auto& parameters = model.parameters();
     if (!parameters.contact_distance_angstrom.empty()) {
         auto domain = properties::ion_pair_density_domain(t, series.x, parameters, iso.domain[0], iso.domain[1], series.total);
+        if (domain.unresolved) gap = domain.unresolved;
+        if (domain.intervals.empty() && gap) throw core::ConvergenceFailure(*gap);
         if (domain.intervals.empty()) require_ebeling_domain(domain.minimum_b);
         intervals = std::move(domain.intervals);
         iso.domain = intervals.front();
@@ -1864,6 +2138,10 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
         }
         try {
             auto anchored = iso.anchored(*start, branch, lower, upper);
+            if (gap) {
+                anchored.first_numerical_failure = gap;
+                anchored.stable_root_count.reset();
+            }
             scope.finish(anchored.convergence);
             return anchored;
         } catch (const std::exception &error) {
@@ -1894,6 +2172,7 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
     }
     scope.probe("stable_root_count", double(roots.size()));
     if (!iso.loop.outer(DensityBranch::Vapor)) scope.probe("structured_broken", {}, 0, "loop absence unresolved");
+    if (gap && (roots.empty() || branch == DensityBranch::Unspecified)) throw core::ConvergenceFailure(*gap);
     if (roots.empty())
         throw DensityStructureError("no stable density root (count 0); check the units (K, Pa)", iso.series.failure,
                                     iso.has_marginal_fold);
@@ -1908,7 +2187,10 @@ DensityRoot solve_density(const HelmholtzModel &model, double t, double p, const
             selected.result.evaluations = iso.result.evaluations;
             auto root = selected.root(cross, roots.size() > 1 ? side : DensityBranch::Unspecified);
             iso.result.evaluations = selected.result.evaluations;
-            root.stable_root_count = roots.size();
+            if (gap) {
+                root.first_numerical_failure = gap;
+                root.stable_root_count.reset();
+            } else root.stable_root_count = roots.size();
             return root;
         } catch (const std::runtime_error &error) {
             if (!selected.subdivide) throw;

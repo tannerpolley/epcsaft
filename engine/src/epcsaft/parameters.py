@@ -178,16 +178,20 @@ def _scalar(item: Mapping[str, object], field: str, index: Sequence[int], laws: 
 
 _FAMILY_DEFAULTS = dict.fromkeys(("base", "association", "electrolyte", "permittivity")) | {"polar": "none"}
 _VOLUME_WEIGHTED_CHOICES = ("solvent-volume-weighting", "solvent-volume-weighting-ion-specific-suppression")
+_LOCAL_FIELD = ("local-field-density", "local-field-density-ion-suppression")
+_LOCAL_PAIRS = {"local_field_cross_even", "local_field_cross_odd", "local_field_suppression_volume",
+                "born_shell_loading_volume", "born_shell_thickness"}
 _FIELDS = {
     "component": dict.fromkeys(
         ("segment_count dispersion_energy_over_k packing_diameter debye_huckel_diameter born_diameter msa_diameter "
          "solvation_factor relative_permittivity solvent_molar_volume dielectric_volume dielectric_temperature "
          "dipole_scaling polarizability_scaling correlation_integral_parameter dipole_moment dipole_count "
-         "quadrupole_moment quadrupole_count").split()
+         "quadrupole_moment quadrupole_count local_field_dipole local_field_polarizability "
+         "local_field_reducing_volume local_field_b local_field_d local_field_e local_field_reference_temperature").split()
     ) | {"segment_diameter": "sigma_constant", "ion_specific_suppression_coefficient": "ion_suppression_coefficient"},
-    "model": {"ionic_region_relative_permittivity": None, "ion_fraction_suppression_coefficient": "ion_suppression_coefficient"},
+    "model": {"born_shell_dielectric_fraction": None, "ionic_region_relative_permittivity": None, "ion_fraction_suppression_coefficient": "ion_suppression_coefficient"},
     "pair": dict.fromkeys(("k_ij", "l_ij", "k_ij_qq", "k_ij_mu_q", "k_ij_reciprocal_temperature_slope",
-                           "k_ij_complement", "ion_solvent_suppression_coefficient")),
+                           "k_ij_complement", "ion_solvent_suppression_coefficient", *_LOCAL_PAIRS)),
     "cation_mixing": dict.fromkeys(("cation_pair_mixing", "cation_triple_mixing")),
     "pathway_weight": dict.fromkeys(("intercept", "loading_slope", "temperature_slope")),
 }
@@ -214,7 +218,7 @@ def _field(record: Mapping[str, object], group: str) -> str:
     fields = _FIELDS[group]
     if not isinstance(family, str) or family not in fields:
         raise ParameterError(_FIELD_ERRORS[group].format(family=family, identity=record.get("identity")))
-    if family in ("dipole_moment", "dipole_count", "quadrupole_moment", "quadrupole_count", "k_ij_qq", "k_ij_mu_q"):
+    if family.startswith(("local_field_", "born_shell_")) or family in ("dipole_moment", "dipole_count", "quadrupole_moment", "quadrupole_count", "k_ij_qq", "k_ij_mu_q"):
         if "value" not in record or {"temperature_law", "slope", "reciprocal_temperature_slope", "reference_temperature"} & record.keys():
             raise ParameterError(f"{family} requires a constant value")
     return fields[family] or family
@@ -243,6 +247,36 @@ def _family_records(document: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]
             raise ParameterError("dipole_chain_policy must be a polar model choice string")
         records[kind] = record
     return records
+
+
+def _selector(entries: _Entries, field: str, identity: str, index: tuple[int, ...], value: object,
+              choices: tuple[str, ...]) -> None:
+    if not isinstance(value, str) or value not in choices:
+        raise ParameterError(f"missing or invalid {identity}")
+    entries.marker(identity, field, index, choices.index(value))
+
+
+def _neutral_local_selection(document: Mapping[str, Any], selected: set[str]) -> bool:
+    def charged(record: Mapping[str, Any]) -> bool:
+        return bool(record.get("fixed", {}).get("charge_number", {}).get("value", {}).get("magnitude"))
+
+    return (any(r.get("choice") in _LOCAL_FIELD for r in document["model_families"])
+            and any(charged(c) for c in document["components"])
+            and not any(charged(c) for c in document["components"] if c["component_id"] in selected))
+
+
+def _canonical_pairs(document: Mapping[str, Any]) -> None:
+    for pair in document.get("pairs", ()):
+        if not any(c.get("family") in _LOCAL_PAIRS for c in pair.get("coefficients", ())):
+            continue
+        a, b = pair["component_id_a"], pair["component_id_b"]
+        if a > b:
+            pair["component_id_a"], pair["component_id_b"] = b, a
+        for item in pair["coefficients"]:
+            if item["family"] == "local_field_cross_odd":
+                value = item["value"]
+                odd = value["magnitude"]
+                value["magnitude"] = 0.0 if odd == 0 else -odd if a > b else odd
 
 
 def _model_families(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
@@ -284,14 +318,34 @@ def _model_families(document: Mapping[str, Any], entries: _Entries, positions: M
                 if name in solvents:
                     entries.marker(f"permittivity/solvent/{name}", "permittivity_solvent", (index,), 1)
             entries.marker("permittivity/normalization", "permittivity_normalization", (), magnitude=int(mode == "solvent-normalized"))
-    if choices["electrolyte_choice"] in ("born", "msa-born"):
+    local = choices["permittivity_choice"] in _LOCAL_FIELD
+    neutral_selection = _neutral_local_selection(document, set(positions))
+    if local:
+        for key in ("solvents", "normalization", "reference_temperature", "reference_pressure"):
+            if key in permittivity:
+                raise ParameterError(f"unconsumed legacy permittivity/{key} on local-field model")
+        _selector(entries, "local_field_reduction", "model/permittivity/local_field_reduction", (),
+                  permittivity.get("local_field_reduction"), ("partial-density", "common-reduced-density"))
+        if any(name in electrolyte for name in ("c_shell", "c_dielectric")):
+            raise ParameterError("unconsumed legacy Born shell declaration")
+        if neutral_selection:
+            choices.update(electrolyte_choice="none", ionic_dispersion_choice="")
+    elif "local_field_reduction" in permittivity:
+        raise ParameterError("unconsumed local_field_reduction")
+    if "born_work_form" in electrolyte and not neutral_selection:
+        if not local or choices["electrolyte_choice"] not in ("born", "msa-born"):
+            raise ParameterError("unconsumed born_work_form")
+        _selector(entries, "born_work_form", "model/electrolyte/born_work_form", (),
+                  electrolyte["born_work_form"], ("legacy", "direct-gas-safe", "c1-shell"))
+    elif not local and choices["electrolyte_choice"] in ("born", "msa-born"):
         for name in ("c_shell", "c_dielectric"):
             if name not in electrolyte:
                 raise ParameterError(f"missing electrolyte/{name}")
             entries.marker(f"model/electrolyte/{name}", f"born_{name}", (), magnitude=electrolyte[name])
             entries.scalars.append((len(entries) - 1, electrolyte, name))
     for item in _records(document.get("model_coefficients", ()), "model coefficients"):
-        entries.coefficient(item, _field(item, "model"), ())
+        if not (neutral_selection and item.get("family") == "born_shell_dielectric_fraction"):
+            entries.coefficient(item, _field(item, "model"), ())
     return choices
 
 
@@ -456,6 +510,7 @@ def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapp
 _TOPOLOGY_KEYS = ("sites", "edges", "no_cross_association")
 _RECORD_KEYS = ("correlations", "pairs")
 _FAMILY_FIELDS = {
+    **{("permittivity", choice): ("local_field_reduction",) for choice in _LOCAL_FIELD},
     **{("permittivity", choice): ("normalization", "reference_temperature", "reference_pressure")
        for choice in _VOLUME_WEIGHTED_CHOICES},
     ("permittivity", "solvent-mole-weighting"): ("solvents", "normalization"),
@@ -479,7 +534,7 @@ def _family_key(record: Mapping[str, Any]) -> dict[str, Any]:
     kind, choice = record.get("kind"), record.get("choice")
     fields: tuple[str, ...]
     if kind == "electrolyte":
-        fields = ("ionic_dispersion", "c_shell", "c_dielectric") if choice in ("born", "msa-born") else ("ionic_dispersion",)
+        fields = ("ionic_dispersion", "c_shell", "c_dielectric", "born_work_form") if choice in ("born", "msa-born") else ("ionic_dispersion",)
     else:
         fields = _FAMILY_FIELDS.get((kind, choice), ()) if isinstance(kind, str) and isinstance(choice, str) else ()
     key = {k: sorted(record[k]) if k == "solvents" else _unstamped(record[k]) for k in ("choice", *fields) if k in record}
@@ -554,7 +609,8 @@ def _manifest_domains(manifest: Sequence[Mapping[str, Any]], declared: Sequence[
 
 def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[str]]], *,
                        k_ij: Mapping[tuple[str, str], float] | None = None,
-                       l_ij: Mapping[tuple[str, str], float] | None = None) -> dict[str, object]:
+                       l_ij: Mapping[tuple[str, str], float] | None = None,
+                       local_field_cross_odd: Mapping[tuple[str, str], float] | None = None) -> dict[str, object]:
     """Combine selected packet components into one parameter document.
 
     Parameters
@@ -568,6 +624,8 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         value replaces that pair's constant and temperature-law declarations.
     l_ij : mapping of tuple of str to float, optional
         Dimensionless unlike diameter corrections, replacing existing values.
+    local_field_cross_odd : mapping of ordered component pairs to float, optional
+        Dimensionless D1m odd coefficient in the supplied pair orientation.
 
     Returns
     -------
@@ -624,6 +682,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                 f"{packet} has no component {missing[0]}; see components[].component_id in {path}"
             )
         selected |= chosen  # a component taken twice is refused by from_mapping as a duplicate component_id
+        _canonical_pairs(document)
         declared = _family_records(document)
         for kind in absent:
             family_record = declared.get(kind, absent[kind])
@@ -652,7 +711,7 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
             if a not in declared_ids or b not in declared_ids:
                 for item in pair.get("coefficients", ()):
                     if isinstance(item, Mapping) and (fam := item.get("family")) in {
-                        "ion_solvent_suppression_coefficient", "k_ij_qq", "k_ij_mu_q"
+                        "ion_solvent_suppression_coefficient", "k_ij_qq", "k_ij_mu_q", *_LOCAL_PAIRS
                     }:
                         raise _core.ParameterError(f"{fam} on unknown pair {a}/{b}")
         for key, records in _packet_records(document).items():
@@ -677,17 +736,30 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         for source in _sources(document):
             if source["domain_id"] in own_ids or "packet" not in source:
                 source["packet"] = packet
-    for family, values in (("k_ij", k_ij or {}), ("l_ij", l_ij or {})):
+    seen_odd: set[tuple[str, str]] = set()
+    for family, values in (("k_ij", k_ij or {}), ("l_ij", l_ij or {}), ("local_field_cross_odd", local_field_cross_odd or {})):
         for (a, b), magnitude in values.items():
             if a == b or not {a, b} <= selected:
                 raise _core.ParameterError(f"{family} pair ({a}, {b}) needs two selected components")
+            if family == "local_field_cross_odd":
+                if a > b:
+                    a, b, magnitude = b, a, -magnitude
+                if (a, b) in seen_odd:
+                    raise ParameterError(f"duplicate {family} override for {a}/{b}")
+                seen_odd.add((a, b))
+                if not magnitude:
+                    magnitude = 0.
             matches = [p for p in merged["pairs"] if {p["component_id_a"], p["component_id_b"]} == {a, b}]
+            if family == "local_field_cross_odd":
+                matches = [p for p in matches if any(c["family"] == family for c in p["coefficients"])]
+                if len(matches) != 1 or sum(c["family"] == family for c in matches[0]["coefficients"]) != 1:
+                    raise ParameterError(f"override requires one declared {family} for {a}/{b}")
             if not matches:
                 pair = {"component_id_a": a, "component_id_b": b, "coefficients": []}
                 merged["pairs"].append(pair)
                 matches = [pair]
             # A set k_ij replaces the pair's k_ij temperature law and reciprocal-temperature slope across all matching records.
-            replaced = {"k_ij", "k_ij_reciprocal_temperature_slope"} if family == "k_ij" else {"l_ij"}
+            replaced = {"k_ij", "k_ij_reciprocal_temperature_slope"} if family == "k_ij" else {family}
             old: list[dict[str, Any]] = []
             for match in matches:
                 retained_coeffs: list[dict[str, Any]] = []
@@ -702,6 +774,12 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
                 "family": family, "value": {"magnitude": magnitude, "unit": "dimensionless"},
                 "provenance": {"locator": "caller-declared"}})
             merged["pairs"] = [p for p in merged["pairs"] if p["coefficients"]]
+    if any(r.get("choice") in _LOCAL_FIELD for r in merged["model_families"]) and any(
+        _neutral_local_selection(doc, selected) for _, doc, _ in documents
+    ) and not any(c["fixed"]["charge_number"]["value"]["magnitude"] for c in merged["components"]):
+        merged["model_families"] = [dict(kind="electrolyte", choice="none") if r["kind"] == "electrolyte" else r
+                                    for r in merged["model_families"]]
+        merged["model_coefficients"] = [c for c in merged["model_coefficients"] if c["family"] != "born_shell_dielectric_fraction"]
     return merged
 
 
@@ -817,7 +895,8 @@ class Parameters:
     @classmethod
     def from_packets(cls, root: str | Path, packets: Sequence[tuple[str, Sequence[str]]], *,
                      k_ij: Mapping[tuple[str, str], float] | None = None,
-                     l_ij: Mapping[tuple[str, str], float] | None = None) -> Parameters:
+                     l_ij: Mapping[tuple[str, str], float] | None = None,
+                     local_field_cross_odd: Mapping[tuple[str, str], float] | None = None) -> Parameters:
         """Load a native parameter set from selected source packets.
 
         Parameters
@@ -830,6 +909,8 @@ class Parameters:
             Dimensionless unlike dispersion corrections replacing source pair laws.
         l_ij : mapping of tuple of str to float, optional
             Dimensionless unlike diameter corrections replacing source pair laws.
+        local_field_cross_odd : mapping of ordered component pairs to float, optional
+            Dimensionless D1m odd coefficient in the supplied pair orientation.
 
         Returns
         -------
@@ -852,7 +933,8 @@ class Parameters:
         """
         directory = Path(root).absolute()
         selection = tuple((packet, tuple(components)) for packet, components in packets)
-        parameters = cls.from_mapping(parameter_document(directory, selection, k_ij=k_ij, l_ij=l_ij))
+        parameters = cls.from_mapping(parameter_document(directory, selection, k_ij=k_ij, l_ij=l_ij,
+                                                         local_field_cross_odd=local_field_cross_odd))
         parameters._packet_selection = directory, selection
         return parameters
 
@@ -914,6 +996,7 @@ class Parameters:
         if missing := next((name for name in selected_ids if name not in component_records), None):
             raise ParameterError(f"unknown component_id {missing}")
 
+        _canonical_pairs(document)
         entries = _Entries()
         laws: dict[str, tuple[int, Mapping[str, object]]] = {}
         for mixing in _ion_mixing(document, selected_ids):
@@ -943,6 +1026,9 @@ class Parameters:
             prefix = f"component/{name}"
             record = component_records[name]
             fixed = _mapping(record.get("fixed", {}), f"{prefix}/fixed")
+            if "local_field_orientation_law" in fixed:
+                _selector(entries, "local_field_orientation_law", f"{prefix}/local_field_orientation_law", (position,),
+                          fixed["local_field_orientation_law"], ("none", "iapws-r8-97", "log-reduced-density"))
             for field in ("molar_mass", "charge_number", "charged_molecule_ion", "born_solvent"):
                 if field in fixed:
                     identity = f"{prefix}/{field}"
@@ -962,7 +1048,7 @@ class Parameters:
                 if a not in component_records or b not in component_records:
                     for item in coefficients:
                         fam = item.get("family")
-                        if fam in {"ion_solvent_suppression_coefficient", "k_ij_qq", "k_ij_mu_q"}:
+                        if fam in _LOCAL_PAIRS or fam in {"ion_solvent_suppression_coefficient", "k_ij_qq", "k_ij_mu_q"}:
                             raise ParameterError(f"{fam} on unknown pair {a}/{b}")
                 continue
             indices = (positions[a], positions[b])
@@ -1062,7 +1148,7 @@ class Parameters:
                                 intensive_bounds.add(bound)
                             solvent = 0 if intensive or fraction else positions[domain["solvent"]]
                             bounds.append(_core.DomainBound(packet, domain_id, solute, unit, quantity, limit, solvent, bound_indices, magnitude))
-        if bounds:
+        if bounds or choices["permittivity_choice"] in _LOCAL_FIELD:
             result._bounds = _core.admit_domains(result._native, bounds)
         result._document = native_document
         result._source = (document, entries.values, entries.scalars)

@@ -10,11 +10,22 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <numeric>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
 
 namespace epcsaft {
+
+template<class S>
+S composition_total(const std::vector<S>& amounts, const Parameters& p) {
+    if (!local_field_permittivity(p.permittivity_form))
+        return std::accumulate(amounts.begin(), amounts.end(), S(0));
+    S total(0);
+    // Descending IDs preserve the water/sodium/chloride reference summation.
+    for (auto i = p.local_field_order.rbegin(); i != p.local_field_order.rend(); ++i) total += amounts[*i];
+    return total;
+}
 
 template <class ParameterSet>
 bool uses_solvent_ratio(const ParameterSet& parameters) {
@@ -29,6 +40,7 @@ inline bool dielectric_solvent_component(
     std::size_t component,
     const ParameterSet& parameters
 ) {
+    if (local_field_permittivity(parameters.permittivity_form)) return parameters.charge_number[component] == 0;
     if (solvent_weighted_permittivity(parameters.permittivity_form))
         return parameters.permittivity_solvent[component] != 0;
     const auto& terms = parameters.permittivity_term_component;
@@ -67,6 +79,7 @@ struct ElectrolyteResult final {
     Scalar bulk_relative_permittivity;
     Scalar screening;
     Scalar bjerrum_length{}, inverse_length{}, msa_coupling{};  // Å, Å⁻¹, c P_n in Å⁻²
+    Scalar susceptibility{};
 };
 
 struct EPC_EXCEPTION BulkPermittivityDomainError final : std::domain_error {
@@ -127,6 +140,118 @@ std::pair<Fixed, Fixed> weighted_permittivity_terms(const std::vector<Fixed>& re
     return {numerator / denominator, suppressed ? Fixed(1.0) + suppression / denominator : Fixed(1.0)};
 }
 
+// EqID: iapws_r8_97_orientation_factor
+inline constexpr double IAPWS_CRITICAL_MOLAR_DENSITY = 322.0 / 0.018015268;
+
+template<class S>
+std::array<S, 11> iapws_orientation_coefficients(const S& temperature) {
+    if (!(permittivity_primal(scalar_lead(temperature)) > 228))
+        throw BulkPermittivityDomainError("IAPWS R8-97 requires T > 228 K");
+    constexpr double n[] = {0.978224486826, -0.957771379375, 0.237511794148, 0.714692244396,
+        -0.298217036956, -0.108863472196, 0.0949327488264, -0.00980469816509,
+        0.0000165167634970, 0.0000937359795772, -0.000000000123179218720};
+    constexpr int i[] = {1, 1, 1, 2, 3, 3, 4, 5, 6, 7, 10};
+    constexpr double j[] = {0.25, 1, 2.5, 1.5, 1.5, 2.5, 2, 2, 5, 0.5, 10};
+    std::array<S, 11> p{};
+    p[0] = S(1);
+    const S log_tau = scalar_log(S(647.096) / temperature);
+    for (int h = 0; h < 11; ++h) p[i[h]] += n[h] * scalar_exp(j[h] * log_tau);
+    p[1] += 0.00196096504426 * scalar_exp(-1.2 * scalar_log(temperature / 228.0 - S(1)));
+    return p;
+}
+
+template<class S> struct LocalFieldResponse { S epsilon, q; };
+
+// EqID: local_field_dielectric_response
+template<bool Enclose = false, class S>
+LocalFieldResponse<S> local_field_root(const S& a, const S& b) {
+    const S c = a + 9.0 * b, gap = S(1) - b, shift = c - S(3);
+    const S radical = scalar_sqrt(shift * shift + 8.0 * gap * c);
+    const S large = (shift + radical) / (4.0 * gap);
+    if constexpr (Enclose) return {S(1) + large, large};
+    else {
+        // Even an inactive division must be finite during CppAD Forward sweeps.
+        const S denominator = scalar_select_less(c, S(3), radical - shift, S(1));
+        const S q = scalar_select_less(c, S(3), 2.0 * c / denominator, large);
+        return {S(1) + q, q};
+    }
+}
+
+template<bool Enclose = false, class S, class Fixed, class P>
+LocalFieldResponse<S> local_field_response(const Fixed& t, const S& rho, const std::vector<Fixed>& x, const P& p) {
+    using wide_math::isfinite;
+    const auto lead = [](const auto& value) { return permittivity_primal(scalar_lead(value)); };
+    const bool common = p.local_field_reduction == LocalFieldReduction::CommonReducedDensity;
+    const auto& order = p.local_field_order;
+    const auto n = x.size();
+    std::vector<S> partial(n), u(n);
+    S total{}, a{}, b{}, cross{};
+    bool susceptible = false;
+    if constexpr (!Enclose) {
+        require_positive_permittivity_operand(t, "invalid local-field temperature");
+        if (!(lead(rho) >= 0 && isfinite(lead(rho)))) throw BulkPermittivityDomainError("invalid local-field density");
+    }
+    for (auto i : order) {
+        if constexpr (!Enclose) {
+            if (!(lead(x[i]) >= 0 && isfinite(lead(x[i])))) throw BulkPermittivityDomainError("invalid local-field fraction");
+            if (lead(rho) > 0 && lead(x[i]) > 0 && (p.local_field_polarizability[i] > 0 || p.local_field_dipole[i] > 0))
+                susceptible = true;
+        }
+        partial[i] = rho * x[i];
+        b += partial[i] * (AVOGADRO_PER_MOL * p.local_field_polarizability[i] / (3 * VACUUM_PERMITTIVITY_F_PER_M));
+        if (!p.charge_number[i]) {
+            u[i] = partial[i] * p.local_field_reducing_volume[i];
+            total += u[i];
+        }
+    }
+    if constexpr (!Enclose)
+        if (!(lead(b) >= 0 && lead(b) < 1)) throw BulkPermittivityDomainError("local-field B outside [0,1)");
+    // EqID: common_reduced_density_mixing
+    if (common) {
+        const S inverse = S(1) / (S(1) + total);
+        for (std::size_t k = 0; k < n; ++k) for (auto l = k + 1; l < n; ++l) {
+            const auto i = order[k], j = order[l], slot = i*n + j;
+            if (p.local_field_cross_even[slot] == 0 && p.local_field_cross_odd[slot] == 0) continue;
+            const S d = (u[j] - u[i]) * inverse;
+            cross += 16.0 * u[i] * u[j] * inverse * inverse * (S(p.local_field_cross_even[slot]) + p.local_field_cross_odd[slot] * d);
+        }
+    }
+    for (auto i : order) {
+        const auto law = p.local_field_orientation_law[i];
+        if (law == OrientationLaw::None) continue;
+        S g{};
+        if (law == OrientationLaw::IapwsR897) {
+            const auto poly = iapws_orientation_coefficients(t);
+            const S delta = (common ? total / p.local_field_reducing_volume[i] : partial[i]) / IAPWS_CRITICAL_MOLAR_DENSITY;
+            g = S(poly.back());
+            for (int k = 9; k >= 0; --k) g = g * delta + S(poly[k]);
+            if (common) g *= scalar_exp(cross);
+        } else {
+            // EqID: reduced_density_orientation_factor
+            const auto& y = common ? total : u[i];
+            const Fixed thermal = p.local_field_e[i] * (Fixed(p.local_field_reference_temperature[i]) / t - Fixed(1));
+            g = scalar_exp(y * (S(Fixed(p.local_field_b[i]) + thermal) + p.local_field_d[i] * y) + cross);
+        }
+        if constexpr (!Enclose) require_positive_permittivity_operand(g, "invalid local-field orientation factor");
+        // EqID: local_field_ion_suppression
+        S denominator(1);
+        if (local_field_ion_suppression(p.permittivity_form))
+            for (auto j : order) if (p.charge_number[j]) denominator += partial[j] * p.local_field_suppression_volume[i*n+j];
+        const double mu = p.local_field_dipole[i];
+        a += partial[i] * (AVOGADRO_PER_MOL * mu * mu / (VACUUM_PERMITTIVITY_F_PER_M * BOLTZMANN_J_PER_K))
+             * g / (denominator * t);
+    }
+    if constexpr (!Enclose)
+        if (!(lead(a) >= 0 && isfinite(lead(a)))) throw BulkPermittivityDomainError("invalid local-field A");
+    const auto response = local_field_root<Enclose>(a, b);
+    if constexpr (!Enclose) {
+        const auto q = lead(response.q);
+        if (!isfinite(q) || !(susceptible ? q > 0 : q == 0) || !isfinite(lead(response.epsilon)))
+            throw BulkPermittivityDomainError("invalid local-field susceptibility");
+    }
+    return response;
+}
+
 enum class PermittivityUse { State, DensityBoundary };
 
 template <PermittivityUse Use = PermittivityUse::State, typename Scalar, class ParameterSet, typename Fixed>
@@ -137,6 +262,7 @@ Scalar bulk_relative_permittivity(
     const ParameterSet& parameters
 ) {
     const auto form = parameters.permittivity_form;
+    if (local_field_permittivity(form)) return local_field_response(temperature, molar_density, mole_fractions, parameters).epsilon;
     // EqID: arithmetic_density_correlated_bulk_permittivity
     if (form.is(PermittivityForm::DensityTemperatureArithmetic)) {
         Fixed coefficient = Fixed(0.0);
@@ -291,7 +417,8 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     const std::vector<Fixed>* segment_sizes = nullptr,
     bool ion_free_regular_part = false
 ) {
-    if (std::none_of(parameters.charge_number.begin(), parameters.charge_number.end(), [](int z) { return z != 0; }))
+    const bool local = local_field_permittivity(parameters.permittivity_form);
+    if (!local && std::none_of(parameters.charge_number.begin(), parameters.charge_number.end(), [](int z) { return z != 0; }))
         return {};
     // EqID: ionic_strength_charge_sum
     const auto composition_sums = [&](const auto& fractions) {
@@ -306,8 +433,12 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     };
     const auto reference_sums = composition_sums(reference_mole_fractions);
     const auto& [reference_mass, reference_charge] = reference_sums;
-    if (reference_charge == 0.0 && reference_mass == 0.0) return {};
-    const Scalar bulk_permittivity = bulk_relative_permittivity(temperature, molar_density, mole_fractions, parameters);
+    if (!local && reference_charge == 0.0 && reference_mass == 0.0) return {};
+    const auto response = local
+        ? local_field_response(temperature, molar_density, mole_fractions, parameters)
+        : LocalFieldResponse<Scalar>{bulk_relative_permittivity(temperature, molar_density, mole_fractions, parameters), Scalar(0)};
+    const auto& bulk_permittivity = response.epsilon;
+    const auto& q = response.q;
     Fixed charge_square_sum{};
     if (reference_charge != 0.0) {
         const auto [mass, charge] = [&] {
@@ -329,13 +460,13 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     const auto bjerrum = [&] { return bjerrum_length_angstrom(temperature, bulk_permittivity); };
     if (!ion_free_regular_part && (reference_charge == 0.0 ||
         (std::is_same_v<Scalar, double> && permittivity_primal(scalar_lead(charge_square_sum)) == 0.0)))
-        return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0)};
+        return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0), {}, {}, q};
 
     const bool msa = msa_screening(parameters.electrolyte_form);
     if (msa || reference_charge == 0.0) {
         const Scalar number_density = molar_density * NUMBER_DENSITY_PER_ANGSTROM3;
         if (permittivity_primal(scalar_lead(number_density)) == 0.0)
-            return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0)};
+            return {bulk_permittivity, Scalar(0.0), pairing ? bjerrum() : Scalar(0.0), {}, {}, q};
         const auto evaluated = msa && parameters.msa_diameter_angstrom.empty() && !segment_sizes
             ? segment_sigma(temperature, parameters) : std::vector<Fixed>{};
         const auto& sigma = segment_sizes ? *segment_sizes : evaluated;
@@ -354,7 +485,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
                 if (msa) charge_size += charge * size;
             }
             return {bulk_permittivity, (PI * number_density * bjerrum_length)
-                * (bjerrum_length * charge_square * size_moment - 0.5 * charge_size * charge_size), bjerrum_length};
+                * (bjerrum_length * charge_square * size_moment - 0.5 * charge_size * charge_size), bjerrum_length, {}, {}, q};
         }
         std::vector<Scalar> inputs{bjerrum_length};
         for (std::size_t i = 0; i < mole_fractions.size(); ++i) {
@@ -366,7 +497,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         const Scalar gamma = msa_gamma(inputs);
         Scalar coupling{};
         const Scalar energy = msa_helmholtz_density(gamma, inputs, &coupling) / number_density;
-        return {bulk_permittivity, energy, bjerrum_length, gamma, coupling};
+        return {bulk_permittivity, energy, bjerrum_length, gamma, coupling, q};
     }
 
     // EqID: debye_screening_parameter
@@ -393,8 +524,8 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         * ELEMENTARY_CHARGE_C * weighted_chi
         / (12.0 * Scalar(PI) * VACUUM_PERMITTIVITY_F_PER_M
            * bulk_permittivity * BOLTZMANN_J_PER_K * temperature);
-    if (!pairing) return {bulk_permittivity, debye_huckel};
-    return {bulk_permittivity, debye_huckel, bjerrum(), kappa * ANGSTROM_M};
+    if (!pairing) return {bulk_permittivity, debye_huckel, {}, {}, {}, q};
+    return {bulk_permittivity, debye_huckel, bjerrum(), kappa * ANGSTROM_M, {}, q};
 }
 
 template<class Base>
@@ -415,13 +546,18 @@ Scalar ebeling_volume(const Scalar& b, const Scalar& a) {
     return Scalar(PI / 3.0) * a * a * a * square * square * sum;
 }
 
+template<class S>
+S ion_pair_coupling(const S& zz, const S& length, const S& distance) {
+    return -zz * length / distance;
+}
+
 template <class Scalar, class Fixed, class ParameterSet>
 Scalar ion_pair_strength(const ElectrolyteResult<Scalar>& electro, const Scalar& contact,
                          const std::vector<Fixed>& sigma, const ParameterSet& p, std::size_t slot) {
     const auto i = p.site_component[slot / p.site_count()], j = p.site_component[slot % p.site_count()];
     const Scalar a(p.contact_distance_angstrom[slot]);
     const Scalar zz = Scalar(p.charge_number[i]) * Scalar(p.charge_number[j]);
-    const Scalar b = -zz * electro.bjerrum_length / a;
+    const Scalar b = ion_pair_coupling(zz, electro.bjerrum_length, a);
     const Scalar volume = ebeling_volume(b, a);
     const auto& inverse = electro.inverse_length;
     if (!msa_screening(p.electrolyte_form)) {

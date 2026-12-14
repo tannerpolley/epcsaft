@@ -511,6 +511,8 @@ explicitly requested alternative. Existing mass and density rules retain their a
 | `solvent-density-temperature-ion-specific-suppression` | [Density law divided by the suppression factor](../equations.md#ion_suppressed_density_correlated_bulk_permittivity) | Engine combination of Yang and Zuber relations |
 | `solvent-density-temperature-ion-specific-susceptibility-suppression` | [Susceptibility divided by the suppression factor](../equations.md#susceptibility_suppressed_density_correlated_bulk_permittivity) | Engine relation selected in #78 |
 | `dipolar-perturbation` | [Dipolar response](../equations.md#dipolar_perturbation_bulk_permittivity) | Rueben et al., Eqs. (4)–(6) |
+| `local-field-density` | [D1 or D1m](../equations.md#local_field_dielectric_response) | ADR 0018 |
+| `local-field-density-ion-suppression` | [D2 orientational suppression](../equations.md#local_field_ion_suppression) | ADR 0018 |
 | `none` | Electrolyte contribution removed | Engine convention |
 
 `solvent-only` and the `solvent-normalized` option of `solvent-mole-weighting`
@@ -653,6 +655,57 @@ values Na+ `(5.407 D2, 0 A3, 0.215)` and Cl- `(2.563 D2, 0 A3, 0.138)`.
 All three records are required for every selected component. The equation gives
 `epsilon_r,bulk -> 1` as all partial densities approach zero.
 
+### Local-field density topologies (D1, D1m and D2)
+
+[ADR 0018](../../../docs/scientific/decisions/0018-unified-dielectric-gas-safe-born.md)
+admits a common [EqID: `local_field_dielectric_response`](../equations.md#local_field_dielectric_response)
+for permittivity, screening and charging. The fast response $B$ consumes
+explicit nonnegative polarizabilities, including any declared ion optics.
+Only orientable neutrals with positive dielectric dipoles contribute to $A$.
+These inputs are independent of residual dipole counts and moments,
+quadrupoles and Rueben perturbation records. Determine susceptibility from
+positive partial densities and nonzero inputs before multiplication.
+Require $0\le B<1$ and evaluate the reduced root $q$ directly, switching
+algebra at $A+9B=3$. Carry $q$ through all derivative paths even if
+$1+q$ rounds to unity. Never clip the root or subtract one to recover it.
+
+Each component declares `local_field_orientation_law` as `none`,
+`iapws-r8-97` or `log-reduced-density`. The
+[EqID: `iapws_r8_97_orientation_factor`](../equations.md#iapws_r8_97_orientation_factor)
+uses the published coefficient table and explicit optical inputs. Historical
+replay normalizes those inputs once with the stated SI constants. Mathematical
+continuation above 228 K outside the release domain is extrapolation.
+[EqID: `reduced_density_orientation_factor`](../equations.md#reduced_density_orientation_factor)
+requires explicit coefficients, including zeros, and positive reducing
+volume and reference temperature. Convert declared volumes in L/mol to
+m³ per molecule by multiplying by $10^{-3}/N_{A,E}$ before use with number densities.
+
+Select one `local_field_reduction`. With `partial-density`, evaluate
+$g_s=g_s^0(T,n_s)$ without a cross exponent. With `common-reduced-density`,
+[EqID: `common_reduced_density_mixing`](../equations.md#common_reduced_density_mixing)
+uses only reducing solvents in $u$, retaining actual $n_s$ in $A$.
+Both recover each pure endpoint. For D1m, traverse each supported solvent
+pair once in stable component-ID order. Reversing $(w,a)$ reverses both
+$d=(u_a-u_w)/(1+u)$ and $b_1$, leaving $b_0$ unchanged. Preserve this
+orientation through overrides, serialization and component permutations.
+Reject duplicate unordered pairs and incomplete even/odd declarations.
+
+D1 and D1m use $F_s=1$. D2 applies
+[EqID: `local_field_ion_suppression`](../equations.md#local_field_ion_suppression)
+to either reduction. Require a nonnegative suppression volume for each
+orientable solvent–ion pair, including explicit zeros. Only neutral salt
+combinations are identifiable. Equal allocation to Na⁺ and Cl⁻ is a gauge.
+There is no site attenuation or fitted temperature exponent.
+
+A neutral nonideal selection with `electrolyte=none` and no ionic dispersion
+retains the bulk law, optics, solvent membership, reduction and selected
+cross records. Remove unselected ionic records before checking coverage.
+D2 then has an empty suppression sum. Born and screening energies vanish
+while the optical response remains available. At zero ionic loading in an
+ionic parent retain insertion derivatives. Declared ions still require an
+electrolyte and the charged-state solvent domain checks. Reject contradictory
+unused inputs and ideal-gas declarations with local-field records.
+
 <a id="65-common-electrostatic-owner-and-bounded-comparison"></a>
 
 ### 6.5 Common electrostatic owner
@@ -736,8 +789,8 @@ and first ionic insertion are zero.
 ## 7. Canonical Born source reconciliation
 
 Charged-slot Born diameters belong to the same scalar active record; the corrected
-Born owner consumes them directly. Source correction factors and solvent solvation
-factors stay fixed. A declared native hydration hold treats the diameter as a
+Born owner consumes them directly. In legacy radial work, source correction factors and
+solvent solvation factors stay fixed. A declared native hydration hold treats the diameter as a
 dependent coordinate through EqID: `dependent_born_diameter_derivative`; the
 observed target uses the single-ion x-process J/mol convention. The hold is not
 a high-weight residual. Stored-diameter acceptance is separate from the inner
@@ -791,9 +844,33 @@ The native source must not embed 8 or 7.01.
 
 The fixed pairs `(c_shell, c_dielectric) = (0,0), (1,0), (1,1)` recover the
 uncorrected, shell-only, and shell-plus-dielectric limits. The redundant
-`(0,1)` pair is rejected. Source packets retain the literature-specific
+`(0,1)` pair is rejected. Legacy packets retain the literature-specific
 diameter values and provenance, but all resolve through this single equation;
 no source or bundle selects a different runtime Born owner.
+
+### Gas-safe charging with a local-field dielectric
+
+For `born` and `msa-born`, screening remains a separate choice. A local-field
+Born packet explicitly selects one `born_work_form`. Both choices require
+positive ion diameters, retain the existing active diameter coordinate and
+use the same reduced molar sum in
+[EqID: `gas_safe_born_charging_work`](../equations.md#gas_safe_born_charging_work).
+All new coefficients are fixed. Reject legacy radial work with these bulk
+laws and reject legacy shell and dielectric corrections, ionic-region
+permittivity, solvation membership and solvation factors on new work forms.
+Legacy packets retain their positive ionic-region permittivity requirement.
+
+- `direct-gas-safe` charges from vacuum to the bulk using $q/(1+q)$.
+- `c1-shell` uses [EqID: `born_competing_shell_charging_work`](../equations.md#born_competing_shell_charging_work).
+  Declare both loading volume and thickness for every participating
+  ion–solvent pair. Convert L/mol as in §6. The state determines the
+  expansion $H_i$ and the shell permittivity $1+\lambda_h q$.
+  Either $H_i=0$ or $\lambda_h=1$ recovers direct work.
+
+On a fixed composition ray, $H_i$ and $q$ are $O(\rho_m)$. Both works
+therefore approach zero with the same first-order term. A small nonzero
+density generally gives finite charging work. The shell correction first
+enters the regular energy per volume at order $\rho_m^3$.
 
 ## 8. Common derivatives and state properties
 
@@ -1136,8 +1213,8 @@ class names and installed availability belong to the public interface and the
 On an ion-free support, Born and screening are identically zero before reciprocal
 permittivity, solvation mixing or screening operations are evaluated. Their
 supported temperature, density, neutral-composition and parameter actions,
-including mixed actions, are exactly zero. Pure CO₂ has no dielectric solvent
-in this model: its zero bulk-permittivity diagnostic supplies no ionic-insertion
+including mixed actions, are exactly zero. In the absence of a local-field declaration,
+pure CO₂ has no dielectric solvent in this model: its zero bulk-permittivity diagnostic supplies no ionic-insertion
 limit. The empty electrostatic sums require no replacement permittivity or floor.
 
 With finite positive limiting solvent permittivity, a dilute ionic path has a
