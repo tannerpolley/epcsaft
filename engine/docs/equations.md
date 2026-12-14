@@ -969,6 +969,55 @@ $$
 a^{\rm MSA}=\frac{\beta A_{\rm MSA}/V}{N_A\rho}.
 $$
 
+## `symmetric_bimsa_bond_density`
+
+- Section: Electrolyte screening
+- Status: Exact derivation
+- Source: [D7](https://github.com/tannerpolley/epcsaft/issues/602#issuecomment-7713784402), stationary bond population and `ion_pair_association_strength`.
+- Description: Two ion densities $s=(p,m)$ and one bond density $q$ in Å⁻³. Use $c=(p+m)/2$, $u=\Gamma D$, $\lambda=\ell_B z^2$, $b=\lambda/a$ and $b_D=\lambda/D$. The two lengths $a,D$ are in Å.
+- Change note: $g$ is `association_contact`. With one absent ion use the insertion fraction $X_i=1/(1+\Delta r_j)$ even when $s_i=0$.
+
+$$
+\begin{aligned}
+\Delta &= K^E(a,b)g\exp\{b_D[(1+u)^{-2}-1]\},\qquad r_i=s_i-q,\\
+q&=\Delta r_+r_-=
+\frac{2\Delta pm}{1+2c\Delta+\sqrt{1+4c\Delta+(p-m)^2\Delta^2}},\qquad
+X_i=\frac{1}{1+\Delta r_j}\quad(j\ne i).
+\end{aligned}
+$$
+
+## `symmetric_bimsa_helmholtz`
+
+- Section: Electrolyte screening
+- Status: Implementation convention
+- Source: [D7](https://github.com/tannerpolley/epcsaft/issues/602#issuecomment-7713784402), extensive potential and off-neutral continuation.
+- Description: Joint screening and edge energy density $F=\beta A/V$ in Å⁻³. $F_{\rm MSA}$ is the stationary `primitive_msa_helmholtz` density at the actual ion densities. $\Gamma_0$ is the restricted unpaired stationary field at their mean.
+- Change note: Hold all external inputs fixed for field variations. At stationarity the edge terms reduce to $\sum_i s_i\ln X_i+q$. Count these terms once in association. The difference $C$ vanishes along neutrality and retains the primitive transverse derivatives.
+
+$$
+\begin{aligned}
+B(\Gamma)&=-2c\lambda\Gamma/(1+u)+\Gamma^3/(3\pi),\qquad C=F_{\rm MSA}-B(\Gamma_0),\\
+F&=C+B(\Gamma)+\sum_i[r_i\ln(r_i/s_i)-r_i+s_i]
++q[\ln(q/(pm\Delta))-1],\\
+F_q&=\ln\frac{q}{r_+r_-\Delta},\qquad
+F_\Gamma=\frac{\Gamma^2}{\pi}-2\lambda\frac{c(1+u)-q}{(1+u)^3}.
+\end{aligned}
+$$
+
+## `symmetric_bimsa_screening`
+
+- Section: Electrolyte screening
+- Status: Exact derivation
+- Source: [D7](https://github.com/tannerpolley/epcsaft/issues/602#issuecomment-7713784402), joint stationarity.
+- Description: Positive screening root for $c>0$, $0<a\le D$, $g\ge1$, $0<b_D\le b\le30$ and positive MSA free volume. $\kappa^2=8\pi\lambda c$, $\bar X=1-q/c$.
+- Change note: At neutrality $\bar X=X_+=X_-=2/(1+\sqrt{1+4c\Delta})$. The $u$ in $\bar X+u$ retains the bound dipole. With $q=0$ the upper endpoint solves the equation.
+
+$$
+4\Gamma^2(1+u)^3=\kappa^2(\bar X+u),\qquad
+R=u-\sqrt{\frac{2\pi\lambda D^2[c(1+u)-q]}{(1+u)^3}}=0,\qquad
+0<u\le u_0=\Gamma_0D=\frac{\kappa D}{1+\sqrt{1+2\kappa D}}.
+$$
+
 ## `debye_screening_parameter`
 
 - Section: Electrolyte dielectric and Debye--Huckel relations

@@ -407,6 +407,58 @@ Scalar bjerrum_length_angstrom(const Fixed& temperature, const Scalar& bulk_perm
         / (bulk_permittivity * temperature);
 }
 
+template<class Base>
+void require_ebeling_domain(const Base& b) {
+    if (!(b >= 0.0 && b <= policy::EBELING_MAX_B.value))
+        throw core::FluidDomainError("ion-pair Ebeling b outside [0,30]: " + std::to_string(double(b)));
+}
+
+// EqID: ion_pair_association_strength
+// Silva et al. (2026), Eq. 24, per particle. Factor b^4/4! out of the positive series.
+template <class Scalar>
+Scalar ebeling_volume(const Scalar& b, const Scalar& a) {
+    require_ebeling_domain(permittivity_primal(scalar_lead(b)));
+    const Scalar square = b * b;
+    Scalar sum{};
+    for (int m = int(policy::EBELING_LAST_M.value); m >= 2; --m)
+        sum = Scalar(1.0) / Scalar(2 * m - 3) + sum * square / Scalar((2 * m + 1) * (2 * m + 2));
+    return Scalar(PI / 3.0) * a * a * a * square * square * sum;
+}
+
+template<class S>
+void require_bimsa_contact(const S& g, const S& b, const S& bd) {
+    const auto contact = permittivity_primal(scalar_lead(g));
+    using wide_math::isfinite;
+    if (!(contact >= 1 && isfinite(contact)))
+        throw core::FluidDomainError("symmetric-bimsa requires finite g >= 1");
+    const auto coupling = permittivity_primal(scalar_lead(b));
+    require_ebeling_domain(coupling);
+    const auto screened = permittivity_primal(scalar_lead(bd));
+    if (!(screened > 0 && screened <= coupling))
+        throw core::FluidDomainError("symmetric-bimsa requires 0 < b_D <= b");
+}
+
+template<class S, class Fixed, class ParameterSet>
+BiMsaInputs<S> bimsa_inputs(const Fixed& t, const S& rho, const std::vector<Fixed>& x, const ParameterSet& p,
+                           const S& epsilon, const S& length, const std::vector<Fixed>* sigma = nullptr) {
+    require_positive_permittivity_operand(epsilon, "symmetric-bimsa permittivity");
+    require_positive_permittivity_operand(length, "symmetric-bimsa Bjerrum length");
+    const auto edge = std::find(p.association_active.begin(), p.association_active.end(), ASSOCIATION_ION_PAIR_EDGE);
+    const auto slot = std::size_t(edge - p.association_active.begin());
+    const auto i = p.site_component.at(slot / p.site_count()), j = p.site_component.at(slot % p.site_count());
+    const S d(p.msa_diameter_angstrom[i]), a(p.contact_distance_angstrom[slot]);
+    const S ni = rho * NUMBER_DENSITY_PER_ANGSTROM3 * x[i], nj = rho * NUMBER_DENSITY_PER_ANGSTROM3 * x[j];
+    if (!msa_positive_delta(permittivity_primal(scalar_lead(msa_ion_volume(ni, d) + msa_ion_volume(nj, d)))))
+        throw core::FluidDomainError("symmetric-bimsa ion packing requires positive Delta");
+    const auto diameter = segment_diameter(t, p, sigma ? *sigma : segment_sigma(t, p));
+    const auto zeta = packing_moments(rho, x, p, diameter);
+    const auto reduced = diameter[i]*diameter[j]/(diameter[i]+diameter[j]);
+    const S g = S(1) + hard_sphere_contact_departure(reduced, zeta[2], zeta[3]);
+    const S lambda = -S(p.charge_number[i]) * S(p.charge_number[j]) * length;
+    require_bimsa_contact(g, lambda/a, lambda/d);
+    return {ni, nj, lambda, d, ebeling_volume(lambda/a, a)*g};
+}
+
 template <typename Scalar, class ParameterSet, typename Fixed>
 ElectrolyteResult<Scalar> electrolyte_contribution(
     const Fixed& temperature,
@@ -494,6 +546,13 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
             inputs.emplace_back(msa_contact_diameter(sigma, parameters, i));
             inputs.emplace_back(static_cast<double>(parameters.charge_number[i]));
         }
+        if (parameters.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)) {
+            const auto external = bimsa_inputs(temperature, molar_density, mole_fractions, parameters,
+                                               bulk_permittivity, bjerrum_length, segment_sizes);
+            const Scalar u = bimsa_root(external);
+            const Scalar energy = msa_helmholtz_density(msa_gamma(inputs), inputs) + bimsa_screening_change(u, external);
+            return {bulk_permittivity, energy / number_density, bjerrum_length, u / external[3], {}, q};
+        }
         const Scalar gamma = msa_gamma(inputs);
         Scalar coupling{};
         const Scalar energy = msa_helmholtz_density(gamma, inputs, &coupling) / number_density;
@@ -528,24 +587,6 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
     return {bulk_permittivity, debye_huckel, bjerrum(), kappa * ANGSTROM_M, {}, q};
 }
 
-template<class Base>
-void require_ebeling_domain(const Base& b) {
-    if (!(b >= 0.0 && b <= policy::EBELING_MAX_B.value))
-        throw core::FluidDomainError("ion-pair Ebeling b outside [0,30]: " + std::to_string(double(b)));
-}
-
-// EqID: ion_pair_association_strength
-// Silva et al. (2026), Eq. 24, per particle. Factor b^4/4! out of the positive series.
-template <class Scalar>
-Scalar ebeling_volume(const Scalar& b, const Scalar& a) {
-    require_ebeling_domain(permittivity_primal(scalar_lead(b)));
-    const Scalar square = b * b;
-    Scalar sum{};
-    for (int m = int(policy::EBELING_LAST_M.value); m >= 2; --m)
-        sum = Scalar(1.0) / Scalar(2 * m - 3) + sum * square / Scalar((2 * m + 1) * (2 * m + 2));
-    return Scalar(PI / 3.0) * a * a * a * square * square * sum;
-}
-
 template<class S>
 S ion_pair_coupling(const S& zz, const S& length, const S& distance) {
     return -zz * length / distance;
@@ -566,6 +607,11 @@ Scalar ion_pair_strength(const ElectrolyteResult<Scalar>& electro, const Scalar&
     }
     // The MSA contact is independent of the fitted Ebeling distance.
     const Scalar di(msa_contact_diameter(sigma, p, i)), dj(msa_contact_diameter(sigma, p, j));
+    if (p.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)) {
+        const Scalar bd = -zz * electro.bjerrum_length / di;
+        require_bimsa_contact(contact, b, bd);
+        return volume * contact * bimsa_contact_ratio(inverse * di, bd);
+    }
     const auto q = [&](int component, const Scalar& d) {
         return (Scalar(p.charge_number[component]) - electro.msa_coupling * d * d) / (Scalar(1.0) + inverse * d);
     };

@@ -962,6 +962,51 @@ def test_ion_pair_source_admission(field: str, value: Any, reason: str) -> None:
         Parameters.from_mapping(doc, components=AQUEOUS)
 
 
+def bimsa_document(diameter: float = 4.25, distance: float = 3.75) -> dict[str, Any]:
+    doc = ion_pair_document(distance, msa_document((diameter, diameter), "symmetric-bimsa"))
+    doc["model_coefficients"] = [c for c in doc["model_coefficients"] if c["family"] != "ionic_region_relative_permittivity"]
+    electrolyte = next(f for f in doc["model_families"] if f["kind"] == "electrolyte")
+    for key in ("c_shell", "c_dielectric"):
+        del electrolyte[key]
+    for component in doc["components"]:
+        component["coefficients"] = [c for c in component["coefficients"] if c["family"] not in ("born_diameter", "solvation_factor")]
+        if component["component_id"] in AQUEOUS[1:]:
+            component["fixed"]["charge_number"]["value"]["magnitude"] *= 2
+    return doc
+
+
+@pytest.mark.parametrize("defect", ["weighted", "cation-correction", "anion-correction", "unequal", "outside", "missing", "born"])
+def test_symmetric_bimsa_admission(defect: str) -> None:
+    doc = bimsa_document(distance=4.25)
+    sites = doc["topology"]["sites"]
+    ions = [c for c in doc["components"] if c["component_id"] in AQUEOUS[1:]]
+    reason = "unweighted and uncorrected"
+    if defect == "weighted":
+        for site in sites[-2:]:
+            site["pathway"] = "weighted"
+        weight = pathway_weight.document(("sym", "single"))["pathway_weight"]
+        weight["loading"] = {"numerator": AQUEOUS[1], "denominator": AQUEOUS[0]}
+        doc["pathway_weight"] = weight
+    elif defect.endswith("correction"):
+        sites[-2 if defect == "cation-correction" else -1]["symmetric_reactive_site_correction"] = True
+    elif defect == "unequal":
+        ions[0]["coefficients"][-1]["value"]["magnitude"] = 4.5
+        reason = "equal positive"
+    elif defect == "outside":
+        doc["topology"]["edges"][-1]["contact_distance"]["value"]["magnitude"] = math.nextafter(4.25, math.inf)
+        reason = "0 < a <= D"
+    elif defect == "missing":
+        for ion in ions:
+            ion["coefficients"].pop()
+        reason = "explicit msa_diameter"
+    else:
+        ions[0]["coefficients"].append({"identity": "excluded-born", "family": "born_diameter",
+                                        "value": {"magnitude": 4.25, "unit": "angstrom"}})
+        reason = "unconsumed .*born"
+    with pytest.raises(ParameterError, match=reason):
+        Parameters.from_mapping(doc, components=AQUEOUS)
+
+
 def test_ion_pair_length_admission() -> None:
     with pytest.raises(ParameterError, match="contact_distance"):
         Parameters.from_mapping(ion_pair_document(0.0), components=AQUEOUS)

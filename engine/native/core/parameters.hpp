@@ -68,10 +68,11 @@ enum class ElectrolyteForm {
     DebyeHuckelBorn = 2,
     Msa,
     MsaBorn,
+    SymmetricBiMsa,
 };
 
 inline bool msa_screening(core::Declared<ElectrolyteForm> form) {
-    return form.is(ElectrolyteForm::Msa) || form.is(ElectrolyteForm::MsaBorn);
+    return form.is(ElectrolyteForm::Msa) || form.is(ElectrolyteForm::MsaBorn) || form.is(ElectrolyteForm::SymmetricBiMsa);
 }
 
 inline bool born_charging(core::Declared<ElectrolyteForm> form) {

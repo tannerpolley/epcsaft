@@ -105,6 +105,7 @@ inline ParameterRecord<Scalar> make_tape_parameters(
         for (const auto index : active[i].indices) values[index] = coordinates[i];
     }
     static_cast<FixedParameters&>(result) = parameters;
+    if constexpr (std::is_same_v<Scalar, double>) validate_bimsa(result);
     return result;
 }
 

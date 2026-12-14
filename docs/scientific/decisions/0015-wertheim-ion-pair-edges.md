@@ -63,6 +63,23 @@ between primitive MSA and DH references, and moved closer to the indirect
 alcohol conductivity proxy. This choice supplies no general predictive
 qualification. Decision
 [D6](https://github.com/tannerpolley/epcsaft/issues/467#issuecomment-7567218672)
-on pair-dependent screening (joint BiMSA or binding Debye–Hückel), Born
-energy and permittivity remains deferred because IP2 cannot isolate
-screening feedback from reference, contact-distance and proxy errors.
+deferred pair-dependent screening, Born energy and permittivity because
+IP2 could not isolate screening feedback from reference, contact-distance
+and proxy errors.
+
+## D7 amendment to D6
+
+The owner admitted [symmetric variational Binding-MSA](https://github.com/tannerpolley/epcsaft/issues/602#issuecomment-7713784402)
+with [ordinary ion sites and one common screening diameter](https://github.com/tannerpolley/epcsaft/issues/602#issuecomment-7713937003).
+Restrict the model to two equal and opposite charges, one unweighted,
+uncorrected unit site each, and one Ebeling edge. Require $0<a\le D$,
+$g^{\rm hs}\ge1$, $0<b_D\le b\le30$, positive free volume and a finite
+positive bulk dielectric. Outside the length restriction the stationary
+equation can have three roots. The model adds no fitted parameter and
+excludes Born charging. See [full EOS §6.7](../../../engine/docs/science/full-eos.md#67-symmetric-variational-binding-msa).
+
+Predictive qualification requires the four-cell MgSO₄ comparison crossing
+screening feedback with frozen and recalibrated nuisance parameters.
+Asymmetric two-field BiMSA remains deferred until that test passes.
+Binding Debye–Hückel and pair-dependent Born and dielectric models remain
+deferred.

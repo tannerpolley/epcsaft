@@ -69,6 +69,7 @@ const bool cppad_initialized = [] {
     std::call_once(once, [] {
         cppad_thread_num();
         (void)epcsaft::msa_screening_atomic();
+        (void)epcsaft::bimsa_screening_atomic();
         CppAD::thread_alloc::parallel_setup(
             CPPAD_MAX_NUM_THREADS, cppad_in_parallel, cppad_thread_num);
         CppAD::parallel_ad<double>();
@@ -718,11 +719,12 @@ void validate_parameter_coordinate(
     const std::vector<std::size_t>& indices, bool active
 ) {
     const auto& parameters = model.parameters();
-    if (active || family == ParameterFamily::KijQQ || family == ParameterFamily::KijMuQ)
+    if (active || family == ParameterFamily::KijQQ || family == ParameterFamily::KijMuQ || family == ParameterFamily::MsaDiameter)
         detail::validate_active_support(parameters, family, indices);
     const auto& values = detail::family_values(parameters, family);
     require(!indices.empty(), "parameter indices");
     for (const auto index : indices) require(index < values.second, "parameter index");
+    if (family == ParameterFamily::MsaDiameter && parameters.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)) return;
     if (active && parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed) {
         const auto require_fixed_lij = [&](std::size_t slot) {
             const auto components = parameters.component_count(), sites = parameters.site_count();
@@ -1069,6 +1071,7 @@ HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParamete
         require(p.association_volume[i] >= 0.0, "association_volume");
     }
     const bool born = born_charging(p.electrolyte_form), msa = msa_screening(p.electrolyte_form);
+    detail::validate_bimsa(p);
     const auto& msa_diameter = p.msa_diameter_angstrom;
     if (!msa_diameter.empty()) {
         require(msa && ions, "unconsumed msa_diameter");

@@ -11,7 +11,7 @@ from epcsaft import (
 from epcsaft.equilibrium import Amounts, Continuation, Discover, EquilibriumWorkLimits, Phase, Problem, asl_record, compile_problem, solve_equilibrium
 from epcsaft.parameters import document_mapping
 
-from tests.eos.test_parameter_document import AQUEOUS, ion_pair_document, msa_document
+from tests.eos.test_parameter_document import AQUEOUS, bimsa_document, ion_pair_document, msa_document
 from tests.eos.test_permittivity_forms import _MIXED_SUPPRESSION, _PAIR_SUPPRESSION, _zuber_document
 from tests.eos.test_pathway_weight import L_STATE, document as pathway_document
 from tests.native_inputs import ETHANE, ROWS, bubble, budget, aqueous_electrolyte, associating_binary, p3_forms, parameters, record, same, surface_model
@@ -288,6 +288,76 @@ def test_fitted_ion_pair_document_round_trip(evidence: Any) -> None:
     assert restored.site_fractions == Mixture(fitted).state(298.15, P=100000, x=x, phase="liquid").site_fractions
     evidence.observe("contact-distance/fit-round-trip", distance=result.physical[0], site_fraction=restored.site_fractions[2],
                      initial_cost=result.initial_cost, final_cost=result.final_cost)
+
+
+def test_symmetric_bimsa_common_diameter(evidence: Any) -> None:
+    start = Parameters.from_mapping(bimsa_document(), components=AQUEOUS)
+    truth = Parameters.from_mapping(bimsa_document(4.5), components=AQUEOUS)
+    ions = (AQUEOUS[2], AQUEOUS[1])
+    active = regression.active_parameter(start, "msa_diameter", ions)
+    assert active.indices == [1, 2]
+    for target in (AQUEOUS[1], (AQUEOUS[1], AQUEOUS[1]), (AQUEOUS[0], AQUEOUS[2])):
+        with pytest.raises(ParameterError, match="common msa_diameter"):
+            regression.active_parameter(start, "msa_diameter", target)
+    with pytest.raises(ParameterError, match="common msa_diameter"):
+        regression.coordinate(start, [("msa_diameter", ion, 1) for ion in ions], origin=4.25, scale=1)
+    x = dict(zip(AQUEOUS, (0.98, 0.01, 0.01), strict=True))
+    model = Mixture(start, active_parameters=[active])
+    state = model.state(298.15, P=100000, x=x, phase="liquid")
+    problem = Problem(T=298.15, P=100000, feed=Amounts(x), phases=[Phase("L", kind="liquid")])
+    equilibrium = solve_equilibrium(model, problem)
+    assert equilibrium.success and equilibrium.molar_densities[0] == pytest.approx(state.molar_density, rel=1e-10)
+    assert 0 < state.site_fractions[2] < 1 and state.site_fractions[2] == pytest.approx(state.site_fractions[3], rel=1e-10)
+    row = regression.density(start, 298.15, 100000, x, phase="liquid", observed=1.0, form="difference", scale=1, mass_basis=False)
+    observed = regression.predict(Mixture(truth), row).value
+    assert observed is not None
+    row.observed = observed
+    coordinate = regression.coordinate(start, [("msa_diameter", ions, 1)], origin=4.25, scale=1, bounds=(3.75, 6.0))
+    result = regression.fit(start, [coordinate], [row], controls=budget())
+    assert result.usable and result.final_cost < result.initial_cost
+    assert result.physical == pytest.approx([4.5], rel=1e-8)
+    fitted = regression.fitted_parameters(start, result)
+    fitted_model = Mixture(fitted, active_parameters=[active])
+    direction = PressureActionDirection(composition=[0.0] * 3, parameter=[ParameterActionDirection(active.family, active.indices, 1.0)])
+    derivative = fitted_model.pressure_actions(298.15, 100000, x=list(x.values()), phase="liquid",
+                                               observables=(), directions=[direction]).density_action
+    assert result.optimizer_jacobian == pytest.approx(derivative, rel=1e-10, abs=1e-12)
+    components: Any = document_mapping(fitted)["components"]
+    values = [c["value"]["magnitude"] for component in components for c in component["coefficients"] if c["family"] == "msa_diameter"]
+    assert values == [result.physical[0]] * 2
+    evidence.observe("symmetric-bimsa/diameter", diameter=result.physical[0], column=result.optimizer_jacobian[0],
+                     density=state.molar_density, fraction=state.site_fractions[2])
+
+
+def test_symmetric_bimsa_rank_keeps_excluded_feed() -> None:
+    model = Mixture(Parameters.from_mapping(bimsa_document(), components=AQUEOUS))
+    rich = dict(zip(AQUEOUS, (0.2, 0.4, 0.4), strict=True))
+    problem = Problem(T=298.15, P=100000, feed=Amounts(rich), phases=[Phase("L", kind="liquid")])
+    compiled = compile_problem(model, problem)
+    assert compiled.generic_nullity == 0 and compiled.feed_composition == list(rich.values())
+    with pytest.raises(ParameterError, match="Ebeling b"):
+        solve_equilibrium(model, problem)
+
+
+def test_symmetric_bimsa_trial_boundary() -> None:
+    params = Parameters.from_mapping(bimsa_document(distance=4.25), components=AQUEOUS)
+    sites = ((AQUEOUS[1], "pair"), (AQUEOUS[2], "pair"))
+    # Exercise the native chart directly, including two independent targets tied to a single column.
+    for indices in ([[1]], [[2], [1]], [[0, 2]], [[2, 1]], [[1, 1]]):
+        invalid = regression.coordinate(params, [], origin=0, scale=1)
+        targets = []
+        for slots in indices:
+            entry = regression.CoordinateTarget()
+            entry.family, entry.indices, entry.coefficient = ParameterFamily.MsaDiameter, slots, 1
+            targets.append(entry)
+        invalid.targets = targets
+        with pytest.raises(ParameterError, match="common msa_diameter"):
+            regression.evaluate_coordinates(params, [invalid], [4.25], [])
+    for family, target, toward in [("msa_diameter", tuple(AQUEOUS[1:]), 0.0), ("contact_distance", sites, math.inf)]:
+        coordinate = regression.coordinate(params, [(family, target, 1)], origin=0, scale=1, bounds=(2, 6))
+        with pytest.raises(ParameterError, match="0 < a <= D"):
+            regression.evaluate_coordinates(params, [coordinate], [math.nextafter(4.25, toward)], [])
+        assert regression.evaluate_coordinates(params, [coordinate], [4.25], []).physical == [4.25]
 
 
 def test_fitted_msa_diameter_document_round_trip(evidence: Any) -> None:

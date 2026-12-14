@@ -19,6 +19,12 @@ Scalar msa_ion_volume(const Scalar& n, const Scalar& diameter) {
     return n * diameter * diameter * diameter;
 }
 
+// EqID: primitive_msa_auxiliaries
+template<class S>
+bool msa_positive_delta(const S& packing) {
+    return packing < S(6.0 / PI);
+}
+
 template <typename Scalar>
 struct MsaMoments final {
     Scalar denominator = Scalar(2.0 / PI), packing{}, coupling{}, q{}, q_gamma{}, h_moment{}, charge_square{}, energy{};
@@ -97,7 +103,7 @@ Scalar solve_msa_gamma(const std::vector<Scalar>& inputs, Scalar& slope) {
             throw std::domain_error("MSA requires nonnegative ion densities and positive contact diameters");
     MsaIons<Scalar> ions(inputs);
     const auto initial = ions.template moments<MsaEvaluation::Initial, true>(Scalar(0.0));
-    if (!(initial.packing < Scalar(6.0 / PI)))
+    if (!msa_positive_delta(initial.packing))
         throw std::domain_error("MSA ion packing requires positive Delta");
     const Scalar scale = scalar_sqrt(Scalar(PI) * inputs.front());
     Scalar lo = 0.0, hi = scale * scalar_sqrt(initial.q);
@@ -189,6 +195,119 @@ Scalar msa_helmholtz_density(const Scalar& gamma, const std::vector<Scalar>& inp
     const auto terms = msa_moments<MsaEvaluation::Energy>(gamma, inputs);
     if (coupling) *coupling = terms.coupling;
     return -inputs.front() * terms.energy + gamma * gamma * gamma / Scalar(3.0 * PI);
+}
+
+// EqIDs symmetric_bimsa_bond_density, symmetric_bimsa_screening
+// The field varies at fixed ion densities, lambda = l_B z^2, common D and K = K^E g.
+template<class S>
+using BiMsaInputs = std::array<S, 5>;
+
+template<class S>
+S bimsa_contact_ratio(const S& u, const S& coupling) {
+    const S h = S(1) + u;
+    return scalar_exp(-coupling * u * (S(2) + u) / (h * h));
+}
+
+template<class S>
+struct BiMsaField {
+    S residual, slope, root, bonds, delta, discriminant, mobile, free_mean;
+};
+
+template<class S>
+BiMsaField<S> bimsa_field(const S& u, const BiMsaInputs<S>& inputs) {
+    const auto& [p, m, lambda, d, k] = inputs;
+    const S c = (p + m) / S(2), h = S(1) + u, h3 = h*h*h;
+    const S delta = k * bimsa_contact_ratio(u, lambda / d);
+    const S imbalance = (p - m) * delta;
+    const S w = scalar_sqrt(S(1) + S(4)*c*delta + imbalance*imbalance);
+    const S bonds = S(2)*delta*p*m / (S(1) + S(2)*c*delta + w);
+    // Rationalize c-q to retain the free population even for nearly complete pairing.
+    const S free_mean = (S(2)*c + (p - m)*imbalance/S(2)) / (S(1) + w);
+    const S mobile = c*u + free_mean;
+    const S root = scalar_sqrt(S(2*PI)*lambda*d*d*mobile/h3);
+    const S dq = -S(2)*lambda*bonds/(d*h3*w);
+    return {u - root, S(1) - root/S(2)*((c - dq)/mobile - S(3)/h), root, bonds, delta, w, mobile, free_mean};
+}
+
+template<class S>
+S bimsa_unpaired(const S& c, const S& lambda, const S& d) {
+    const S kd = scalar_sqrt(S(8*PI)*lambda*c)*d;
+    return kd/(S(1) + scalar_sqrt(S(1) + S(2)*kd));
+}
+
+template<class S>
+S solve_bimsa(const BiMsaInputs<S>& inputs) {
+    core::Scope scope("bimsa_screening");
+    const auto& [p, m, lambda, d, k] = inputs;
+    if (!all_finite(inputs) || p < 0 || m < 0 || !(p + m > 0 && lambda > 0 && d > 0 && k >= 0))
+        throw core::FluidDomainError("invalid symmetric-bimsa field inputs");
+    S lo = 0, hi = bimsa_unpaired((p+m)/S(2), lambda, d), u = hi;
+    const auto& target = policy::DENSITY_ROOT_RESIDUAL;
+    const auto maximum = static_cast<std::size_t>(policy::DENSITY_MAX_ITERATIONS.value);
+    core::Convergence record;
+    while (true) {
+        const auto field = bimsa_field(u, inputs);
+        ++record.evaluations;
+        record.residual = double(wide_math::abs(field.residual)/u);
+        if (record.residual <= target.value || !std::isfinite(record.residual) || record.evaluations == maximum) {
+            record.stop = core::classify(record.residual, target, {}, {}, record.evaluations == maximum);
+            if (!wide_math::isfinite(field.slope)) record.stop = core::Stop::nonfinite;
+            else if (!(field.slope > 0)) record.stop = core::Stop::singular;
+            if (!scope.on() && record.stop == core::Stop::converged) return u;
+            record.iterations = record.evaluations - 1;
+            record.criterion = std::make_shared<const policy::Tolerance>(target);
+            record.cause = "symmetric-bimsa screening";
+            scope.probe("lower", double(lo));
+            scope.probe("upper", double(hi));
+            scope.probe("slope", double(field.slope));
+            scope.finish(record);
+            if (record.stop != core::Stop::converged) throw core::ConvergenceFailure(record);
+            return u;
+        }
+        if (field.residual > 0) hi = u;
+        else lo = u;
+        const S next = u - field.residual/field.slope;
+        u = lo < next && next < hi ? next : lo + (hi-lo)/S(2);
+    }
+}
+
+template<class S>
+S bimsa_root(const BiMsaInputs<S>& inputs);
+
+template<std::size_t N, class Base>
+void bimsa_coefficients(const BiMsaInputs<Taylor<N, Base>>& inputs, Taylor<N, Base>& u,
+                        std::size_t first, std::size_t last) {
+    BiMsaInputs<Base> center;
+    for (std::size_t i = 0; i < center.size(); ++i) center[i] = inputs[i].c[0];
+    if (!first) u.c[0] = bimsa_root(center);
+    if (!last) return;
+    const Base slope = bimsa_field(u.c[0], center).slope;
+    for (std::size_t j = std::max(first, std::size_t{1}); j <= last; ++j) {
+        u.c[j] = Base(0);
+        u.c[j] = -bimsa_field(u, inputs).residual.c[j] / slope;
+    }
+}
+
+template<class S>
+S bimsa_root(const BiMsaInputs<S>& inputs) {
+    if constexpr (is_taylor<S>) {
+        S u;
+        bimsa_coefficients(inputs, u, 0, u.c.size()-1);
+        return u;
+    } else if constexpr (std::is_floating_point_v<S> || std::is_same_v<S, WiderScalar>) {
+        return solve_bimsa(inputs);
+    } else throw std::logic_error("unsupported symmetric-bimsa scalar");
+}
+
+// EqID: symmetric_bimsa_helmholtz
+// Add only the change of restricted screening to primitive MSA, retaining its transverse derivatives.
+template<class S>
+S bimsa_screening_change(const S& u, const BiMsaInputs<S>& inputs) {
+    const auto& [p, m, lambda, d, k] = inputs;
+    const S u0 = bimsa_unpaired((p+m)/S(2), lambda, d);
+    // Factor the double zero at the stationary unpaired field.
+    return (u-u0)*(u-u0)*(u + S(2)*u0 + (u*u + S(2)*u*u0 + S(3)*u0*u0))
+        / (S(3*PI)*d*d*d*(S(1)+u));
 }
 
 }  // namespace epcsaft
