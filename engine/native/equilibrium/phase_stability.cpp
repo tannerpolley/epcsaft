@@ -150,6 +150,7 @@ template <bool TrialStart>
 void tangent_plane_trial(const HelmholtzModel& model, double T, double P, const PhaseSpec& phase,
     TrialPoint& point, double seed_density, const std::vector<double>& shift, StabilityTrial& trial, Quantities& work,
     const DriverLimits* limits = nullptr) {
+    core::Scope scope("tangent_plane_trial");
     // DriverLimits::spend reads no clock: the deadline is checked first.
     const auto charge = [limits](std::size_t& used, std::size_t cap) {
         if (limits->check(); !limits->spend(used, cap)) limits->check();
@@ -2750,10 +2751,10 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     t.quantities.at("descent_error_estimate_over_rt"));
         });
         if (check_only) {
+            if (!report.completed) return finish(false, "incomplete", report.message);
             if (!witnesses.empty() || indeterminate)
                 return finish(false, "descent_after_split", best.phase_count > 1
                     ? "descent at the fast admitted split" : "descent at the fast single-phase candidate");
-            if (!report.completed) return finish(false, "incomplete", report.message);
             record->unsearched.erase(std::remove(record->unsearched.begin(), record->unsearched.end(),
                 "post-flash stability"), record->unsearched.end());
             return finish(true, best.phase_count > 1 ? "admitted_two_phase" : "no_admitted_split",

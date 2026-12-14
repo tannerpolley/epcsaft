@@ -2915,9 +2915,10 @@ return the native discovery result. Declared `tp_flash` runs no discovery.
 admitted split (including a K-seed split) or a Fast round without a witness,
 it checks that candidate once with the Full trial set and remaining trial
 budget. The check appends a report to `rounds` without adding, removing or
-retrying phases. A resolved witness or a negative tangent plane with unresolved
-finite descent gives `descent_after_split`, even on a single phase or a partial
-round. Otherwise an unfinished check gives `incomplete`. Both failures set
+retrying phases. An unfinished check gives `incomplete`, retaining any partial
+round trials and diagnostics. A completed check with a resolved witness or a
+negative tangent plane with unresolved finite descent gives
+`descent_after_split`, even on a single phase. Both failures set
 `success=false`, clear public state arrays and retain `record.candidate`.
 A completed check without either indication of descent removes
 `post-flash stability` from `unsearched` and reports `admitted_two_phase` for

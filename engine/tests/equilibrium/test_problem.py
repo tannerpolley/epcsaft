@@ -579,6 +579,15 @@ def test_fast_tested_flags_the_missed_third_liquid_and_leaves_a_stable_split() -
     assert record is not None and not missed.success and not missed.amounts
     assert record.termination == "descent_after_split" and record.candidate.phase_count == 2
     assert any(t.resolved_descent and t.quantities["tpd_over_rt"] < -1e-2 for t in record.rounds[1].trials)
+
+    # An incomplete Full check must return incomplete even when a partial trial sees descent (ADR 0017).
+    partial = solve_equilibrium(ternary, Problem(T=300.0, P=1e7, feed=feed,
+        phases=equilibrium.Discover(mode="fast-tested", trial_budget=2)))
+    record = partial.discovery
+    assert record is not None and not partial.success and not partial.amounts
+    assert record.termination == "incomplete" and record.candidate.success and record.candidate.phase_count == 2
+    assert len(record.rounds) == 2 and not record.rounds[-1].completed
+    assert any(t.resolved_descent for t in record.rounds[-1].trials)
     feed = Amounts({"methane": 0.5, "ethane": 0.5})
     plain, tested = (solve_equilibrium(mixture(), Problem(T=190.0, P=1e6, feed=feed, phases=equilibrium.Discover(mode=mode)))
                      for mode in ("fast", "fast-tested"))
@@ -615,18 +624,23 @@ def test_flash_resolves_declared_water_isobutanol_descent(water: float, pressure
             result = (equilibrium.tp_flash(model, T=293.15, P=pressure, feed=feed) if len(phases) == 2
                       else solve_equilibrium(model, declaration))
         assert result.success and result.discovery is None
-        assert not any(span.name == "tangent_plane_trial" for span in capture.spans)
+        assert not any(span.name in ("tangent_plane_trial", "stability_test", "phase_discovery_declaration", "discovery_k_seed")
+                       for span in capture.spans)
         return result
 
     parent = declared()
-    report = equilibrium.stability_test(equilibrium.compile_problem(model, declaration), parent)
+    with _core.Capture() as test_capture:
+        report = equilibrium.stability_test(equilibrium.compile_problem(model, declaration), parent)
     assert report.descent == "resolved_descent"
+    assert sum(span.name == "tangent_plane_trial" for span in test_capture.spans) == int(report.work["trial_invocations"]) > 0
     margin = sum(q["amount_mol"] * (q["association_energy_estimate_over_rt"] + q["euler_defect_over_rt"]
                  + q["summation_estimate_over_rt"]) for q in report.present_phases)
-    result = equilibrium.flash(model, T=293.15, P=pressure, feed=feed)
+    with _core.Capture() as flash_capture:
+        result = equilibrium.flash(model, T=293.15, P=pressure, feed=feed)
     assert result.success and result.objective < parent.objective - margin
     record = result.discovery
     assert record is not None and record.mode == _core.DiscoveryMode.Full
+    assert sum(span.name == "tangent_plane_trial" for span in flash_capture.spans) == int(record.work["trial_invocations"]) > 0
     assert record.rounds[-1].completed and record.rounds[-1].descent == "no_witness"
     assert declared().objective == parent.objective
 

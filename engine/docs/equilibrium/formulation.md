@@ -525,8 +525,8 @@ reference transfer and gauge, at the solved T/P snapshot.
 
 `flash` requests `Discover()` by default. Its `mode="fast"` selects
 `Discover(mode="fast-tested")`, which requires a completed Full check on
-the Fast candidate even when no split was found. An incomplete check without
-descent returns `incomplete` and retains the candidate for diagnosis.
+the Fast candidate even when no split was found. An incomplete Full check
+returns `incomplete` and retains the candidate and partial round for diagnosis.
 Declared `tp_flash` runs no discovery. Only explicit
 `stability_test(...)` calls test an accepted declared result. Declared solves,
 continuation, parameter fitting and ASL never invoke either implicitly.

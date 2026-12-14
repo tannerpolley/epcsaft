@@ -475,12 +475,13 @@ def rule_surface_defaults() -> list[str]:
         except SyntaxError as error:
             bad.append(f"{path.relative_to(ROOT)}:{error.lineno}: syntax error")
             continue
+        top_level = {id(item) for item in tree.body}
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            # The flash API declares an empty reaction/solid set and Full search
-            # explicitly. These choices supply no physical input (ADR 0017).
-            flash = path == surface / "equilibrium/problem.py" and node.name == "flash"
+            # The module-level flash API declares an empty reaction/solid set and Full
+            # search explicitly. These choices supply no physical input (ADR 0017).
+            flash = path == surface / "equilibrium/problem.py" and id(node) in top_level and node.name == "flash"
             defaults = [(None, value) for value in node.args.defaults]
             defaults.extend((arg.arg, value) for arg, value in zip(node.args.kwonlyargs, node.args.kw_defaults)
                             if value is not None)
