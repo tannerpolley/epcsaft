@@ -485,7 +485,311 @@ void bubble() {
         CHECK(std::abs(charge) <= result.convergence.criterion->value);
     }
 }
+Parameters field_salt(bool pair = false) {
+    auto p = salt(pair);
+    p.charge_number = {0, 1, -1};
+    p.permittivity_form = PermittivityForm::LocalFieldDensity;
+    p.local_field_order = {0, 1, 2};
+    p.local_field_orientation_law = {OrientationLaw::IapwsR897, OrientationLaw::None, OrientationLaw::None};
+    p.local_field_dipole = {6.138e-30, 0, 0};
+    p.local_field_polarizability = {1.636e-40, 0, 0};
+    p.local_field_reducing_volume = p.local_field_b = p.local_field_d = p.local_field_e =
+        p.local_field_reference_temperature = p.solvation_factor = p.relative_permittivity =
+        p.permittivity_reference_temperature_k = Vector(3);
+    p.local_field_cross_even = p.local_field_cross_odd = p.local_field_suppression_volume =
+        p.born_shell_loading_volume = p.born_shell_thickness = Vector(9);
+    p.ionic_region_relative_permittivity = 0;
+    return p;
+}
+
+void field_switch() {
+    using AD = CppAD::AD<double>;
+    using Series = Taylor<4>;
+    std::vector<AD> z{0., .125};
+    CppAD::Independent(z);
+    const auto root = local_field_root(z[0], z[1]);
+    CppAD::ADFun<double> tape(z, {root.epsilon, root.q});
+    for (double base : {.25, 1.875-8e-16, 1.875-4e-16, 1.875, 1.875+4e-16, 1.875+8e-16, 100., .25}) {
+        Series a(base), b(.125);
+        a.c[1] = .8;
+        b.c[1] = -.03;
+        b.c[2] = .05;
+        const auto response = local_field_root(a, b);
+        const auto c = a + 9*b;
+        const auto q = response.q, e = response.epsilon;
+        const auto check = [&](const Series& first, const Series& second, const Series& third) {
+            for (int i = 0; i <= 4; ++i) {
+                const double scale = std::abs(first.c[i]) + std::abs(second.c[i]) + std::abs(third.c[i]);
+                CHECK(std::abs(first.c[i] + second.c[i] + third.c[i]) <= 1e-10 * scale);
+            }
+        };
+        check(2*(1-b)*q*q, (3-c)*q, -c);
+        check(2*(1-b)*e*e, -(1+a+5*b)*e, -(1+2*b));
+        for (int i = 0; i <= 4; ++i) {
+            const auto values = tape.Forward(i, Vector{a.c[i], b.c[i]});
+            CHECK(close(values[0], e.c[i], 1e-10) && close(values[1], q.c[i], 1e-10));
+        }
+    }
+}
+
+void field_limits() {
+    auto p = field_salt();
+    const Vector wet{.96, .02, .02};
+    const auto vacuum_response = local_field_response(T, 0., wet, p);
+    CHECK(vacuum_response.epsilon == 1 && vacuum_response.q == 0);
+    CHECK(local_field_response(T, 10., Vector{0, .5, .5}, p).q == 0);
+    relative(local_field_root(0., .125).epsilon, 1.25/.875);
+    for (const Vector& x : {Vector{1,0,0}, wet}) {
+        const double mu = p.local_field_dipole[0];
+        const double slope = AVOGADRO_PER_MOL*x[0]/VACUUM_PERMITTIVITY_F_PER_M *
+            (p.local_field_polarizability[0]+mu*mu/(3*BOLTZMANN_J_PER_K*T));
+        const double rho = std::ldexp(1., -55)/slope;
+        const auto v = local_field_response(T, rho, x, p);
+        CHECK(v.epsilon == 1 && v.q > 0 && v.q < std::ldexp(1., -53));
+        relative(v.q/rho, slope);
+        p.electrolyte_form = ElectrolyteForm::DebyeHuckelBorn;
+        p.born_shell_loading_volume[1] = p.born_shell_loading_volume[3] = 1e-4;
+        p.born_shell_thickness[1] = p.born_shell_thickness[3] = .7;
+        p.born_shell_dielectric_fraction = .2;
+        Taylor<2> density(0.);
+        density.c[1] = 1;
+        Taylor<2> direct;
+        for (auto work : {BornWorkForm::DirectGasSafe, BornWorkForm::C1Shell}) {
+            p.born_work_form = work;
+            const auto at = [&](auto r) {
+                const auto response = local_field_response(T, r, x, p);
+                return born_contribution(T, r, x, p, response.epsilon, response.q);
+            };
+            const double expected = -vacuum/T * slope * (x[1]/p.born_diameter_angstrom[1]+x[2]/p.born_diameter_angstrom[2]);
+            relative(at(rho)/rho, expected);
+            auto series = at(density);
+            CHECK(series.c[0] == 0);
+            relative(series.c[1], expected);
+            if (work == BornWorkForm::DirectGasSafe) direct = series;
+            else if (x[1] > 0) {
+                const double correction = vacuum/T * slope * x[1]/p.born_diameter_angstrom[1] * .8*.7*1e-4*x[0];
+                relative(series.c[2] - direct.c[2], correction);
+                const double loaded = at(50000.);
+                p.born_shell_dielectric_fraction = 1;
+                const double transparent = at(50000.);
+                p.born_shell_dielectric_fraction = .2;
+                p.born_shell_thickness[1] = p.born_shell_thickness[3] = 0;
+                const double empty = at(50000.);
+                p.born_work_form = BornWorkForm::DirectGasSafe;
+                relative(transparent, at(50000.));
+                relative(empty, at(50000.));
+                CHECK(loaded > empty);
+            }
+        }
+    }
+}
+
+void field_neutral_face() {
+    for (auto form : {PermittivityForm::LocalFieldDensity, PermittivityForm::LocalFieldDensityIonSuppression})
+        for (auto reduction : {LocalFieldReduction::PartialDensity, LocalFieldReduction::CommonReducedDensity}) {
+            auto p = field_salt();
+            p.permittivity_form = form;
+            p.local_field_reduction = reduction;
+            if (reduction == LocalFieldReduction::CommonReducedDensity) p.local_field_reducing_volume[0] = 1/55340.;
+            if (local_field_ion_suppression(form))
+                p.local_field_suppression_volume[1] = p.local_field_suppression_volume[3] = .00016;
+            auto neutral = p;
+            neutral.local_field_order = {0};
+            neutral.charge_number = {0};
+            neutral.electrolyte_form = {};
+            neutral.ionic_dispersion = {};
+            Taylor<4> rho(55000.);
+            rho.c[1] = 1000;
+            const Vector x{1,0,0}, pure{1};
+            auto parent = electrolyte_contribution(T, rho, x, x, p);
+            auto selected = electrolyte_contribution(T, rho, pure, pure, neutral);
+            CHECK(parent.susceptibility.c == selected.susceptibility.c);
+            CHECK(parent.bulk_relative_permittivity.c == selected.bulk_relative_permittivity.c);
+            CHECK(parent.screening.c == selected.screening.c && parent.screening.c[0] == 0);
+            // Mixed temperature/density through nested Taylor lanes versus polarization.
+            using Dual = Taylor<1>;
+            Dual t(T);
+            t.c[1] = 10;
+            Taylor<1, Dual> density(Dual(55000.));
+            density.c[1] = Dual(1000.);
+            const auto mixed = local_field_response(t, density, std::vector<Dual>{Dual(1)}, neutral).q.c[1].c[1];
+            const auto along = [&](double dr) {
+                Taylor<2> temp(T), r(55000.);
+                temp.c[1] = 10;
+                r.c[1] = dr;
+                return local_field_response(temp, r, std::vector<Taylor<2>>{Taylor<2>(1.)}, neutral).q.c[2];
+            };
+            CHECK(close(mixed, (along(1000.) - along(-1000.))/2, 1e-10));
+        }
+}
+
+void field_response_paths() {
+    auto p = field_salt();
+    const Vector wet{.96,.02,.02};
+    p.permittivity_form = PermittivityForm::LocalFieldDensityIonSuppression;
+    p.local_field_suppression_volume[1] = p.local_field_suppression_volume[3] = .00016;
+    using AD = CppAD::AD<double>;
+    std::vector<AD> input{T,10,.02};
+    CppAD::Independent(input);
+    std::vector<AD> x{1-2*input[2], input[2], input[2]};
+    const auto v = local_field_response(input[0], input[1], x, p);
+    CppAD::ADFun<double> tape(input, {v.epsilon, v.q});
+    for (double rho : {10., 55000., 2000., 1.}) {
+        Taylor<4> t(T), density(rho), ion(.02);
+        t.c[1] = 10;
+        density.c[1] = 100.;
+        ion.c[1] = .01;
+        const std::vector<Taylor<4>> fractions{1-2*ion,ion,ion};
+        const auto response = local_field_response(t, density, fractions, p);
+        for (int k = 0; k <= 4; ++k) {
+            const auto point = tape.Forward(k, Vector{t.c[k],density.c[k],ion.c[k]});
+            CHECK(close(response.epsilon.c[k],point[0],1e-10) && close(response.q.c[k],point[1],1e-10));
+        }
+    }
+    // Independent D2 law from the defining quadratic, with no optical background.
+    p.local_field_polarizability[0] = 0;
+    Taylor<4> density(55000.);
+    density.c[1] = 55000.;
+    const auto e = local_field_response(T,density,wet,p).epsilon;
+    const auto recovered = (2*e+1)*(e-1)/e;
+    p.permittivity_form = PermittivityForm::LocalFieldDensity;
+    p.local_field_suppression_volume.assign(9, 0);
+    const auto base = local_field_response(T,density,wet,p).epsilon;
+    const auto unsuppressed = (2*base+1)*(base-1)/base;
+    const auto expected = unsuppressed/(1+.00016*wet[1]*density);
+    for (int k = 0; k <= 4; ++k) CHECK(close(expected.c[k],recovered.c[k],1e-10));
+    // Release normalization preserves the two optical invariants with Engine constants.
+    const double ratio = (6.0221367e23/AVOGADRO_PER_MOL)*VACUUM_PERMITTIVITY_F_PER_M*4e-7*PI*
+        SPEED_OF_LIGHT_M_PER_S*SPEED_OF_LIGHT_M_PER_S;
+    p.local_field_polarizability[0] = ratio*1.636e-40;
+    p.local_field_dipole[0] = 6.138e-30*std::sqrt(ratio*BOLTZMANN_J_PER_K/1.380658e-23);
+    CHECK(std::abs(local_field_response(300.,55317.35,Vector{1,0,0},p).epsilon - 77.74735) < 5e-6);
+    p.electrolyte_form = ElectrolyteForm::Msa;
+    p.msa_diameter_angstrom = {0,20,20};
+    const double contact = 6/(PI*.04*8000*NUMBER_DENSITY_PER_ANGSTROM3);
+    relative(HelmholtzModel(p).molar_density_upper_bound(T, wet), contact);
+}
+
+void field_actions() {
+    auto p = field_salt();
+    p.electrolyte_form = ElectrolyteForm::DebyeHuckelBorn;
+    p.permittivity_form = PermittivityForm::LocalFieldDensityIonSuppression;
+    p.local_field_suppression_volume[1] = p.local_field_suppression_volume[3] = .00016;
+    const Vector x{.96,.02,.02};
+    const std::vector<std::vector<double>> composition{{x[0],0},{x[1],0},{x[2],0}};
+    for (auto work : {BornWorkForm::DirectGasSafe, BornWorkForm::C1Shell}) {
+        p.born_work_form = work;
+        if (work == BornWorkForm::C1Shell) {
+            p.born_shell_loading_volume[1] = p.born_shell_loading_volume[3] = .00002;
+            p.born_shell_thickness[1] = p.born_shell_thickness[3] = .5;
+            p.born_shell_dielectric_fraction = .1;
+        }
+        const HelmholtzModel model(p, {{ParameterFamily::BornDiameter, {1}}});
+        const auto state = model.state_at_pressure(T, P, x, DensityBranch::Liquid);
+        const double rho = state.molar_density;
+        std::printf("local-field work=%d rho=%.15g P=%.15g slope=%.15g\n", int(work), rho, state.pressure,
+                    state.pressure_density_derivative);
+        CHECK(state.pressure_density_derivative > 0 && state.density_parameter_derivative.at(0));
+        const double rho_d = *state.density_parameter_derivative[0];
+        const auto action = model.density_actions(T, rho, x, {PropertyObservable::Pressure},
+            {{0,0,{0,0,0},{{ParameterFamily::BornDiameter,{1},1}}}});
+        CHECK(action.results.at(0).action && state.permittivity_parameter_derivative.at(0));
+        const double pd = *action.results[0].action;
+        CHECK(pd != 0);
+        relative(rho_d, -pd/state.pressure_density_derivative);
+        const auto slope = model.bulk_relative_permittivity_series({T,0}, {rho,1}, composition, {0})[1];
+        CHECK(model.bulk_relative_permittivity_series({T,0}, {rho,0}, composition, {1})[1] == 0);
+        const double expected = slope * rho_d;
+        relative(state.permittivity_parameter_derivative.at(0).value(), expected);
+        Vector gradient(6);
+        gradient[1] = -slope * rho * rho;
+        for (const auto& g : {Vector{}, gradient})
+            relative(detail::pressure_permittivity_derivative(model, T, rho, x, g, 0, rho_d), expected);
+    }
+}
+
+void field_density_domain() {
+    auto p = field_salt();
+    const Vector pure{1,0,0};
+    auto packing = salt(false);
+    // Move close packing above the R8 zero at both control temperatures.
+    packing.sigma_constant[0] = p.sigma_constant[0] = 2.5;
+    for (double t : {T, 320.}) {
+        const HelmholtzModel model(p);
+        const auto bound = model.molar_density_upper_bound(t, pure);
+        const auto poly = iapws_orientation_coefficients(t);
+        const auto g = [&](double rho) {
+            double sum = 0;
+            for (int i = 0; i <= 10; ++i) sum += poly[i]*std::pow(rho/IAPWS_CRITICAL_MOLAR_DENSITY,i);
+            return sum;
+        };
+        auto geometric = HelmholtzModel(packing).molar_density_upper_bound(t, pure);
+        CHECK(g(geometric) < 0 && bound < geometric);
+        double lo = 0;
+        properties::finite_boundary(lo, geometric, [&](double rho) { return g(rho) > 0; });
+        relative(bound, lo);
+        const auto target = model.state(t, 10., pure);
+        CHECK(target.pressure_density_derivative > 0);
+        for (auto anchor : {std::optional<double>{}, std::optional<double>{10.05}})
+            CHECK(close(model.state_at_pressure(t, target.pressure, pure, DensityBranch::Vapor, anchor).molar_density, 10., 1e-10));
+    }
+    p.local_field_polarizability[0] = 3*VACUUM_PERMITTIVITY_F_PER_M/(AVOGADRO_PER_MOL*10000);
+    relative(HelmholtzModel(p).molar_density_upper_bound(T,pure), 10000);
+    CHECK(!recording_support::refusal([&] { (void)local_field_response(T, 10001., pure, p); }).empty());
+    p = field_salt(true);
+    // Isolate the dielectric maximum on a stable repulsive solvent.
+    p.dispersion_energy_over_k[0] = 0;
+    for (int slot : {1, 4}) {
+        p.association_active[slot] = 0;
+        p.association_energy_over_k[slot] = p.association_volume[slot] = 0;
+    }
+    p.local_field_orientation_law[0] = OrientationLaw::LogReducedDensity;
+    p.local_field_polarizability[0] = 0;
+    p.local_field_dipole[0] = 3e-29;
+    p.local_field_reference_temperature[0] = T;
+    p.local_field_b[0] = -1;
+    const Vector x{.99999998,1e-8,1e-8};
+    const double peak = 1000;
+    p.local_field_reducing_volume[0] = 1/(x[0]*peak);
+    const double maximum = local_field_response(T,peak,x,p).epsilon;
+    const double k = .8*policy::EBELING_MAX_B.value*maximum;
+    p.contact_distance_angstrom[11] = p.contact_distance_angstrom[14] = vacuum/(T*k);
+    const auto intervals = properties::ion_pair_density_domain(T,x,p,1,20000);
+    CHECK(!intervals.unresolved && intervals.intervals.size() == 1);
+    relative(intervals.minimum_b, k/maximum);
+    const auto independent = [&](double rho) {
+        const double u = rho/peak;
+        const double a = AVOGADRO_PER_MOL*x[0]*peak*9e-58/(VACUUM_PERMITTIVITY_F_PER_M*BOLTZMANN_J_PER_K*T)*u*std::exp(-u);
+        const double epsilon = (1+a+std::sqrt((1+a)*(1+a)+8))/4;
+        return k/epsilon <= policy::EBELING_MAX_B.value;
+    };
+    for (int i : {0,1}) {
+        double inside = peak, outside = i ? 20000 : 1;
+        CHECK(independent(inside) && !independent(outside));
+        properties::finite_boundary(inside,outside,independent);
+        relative(intervals.intervals[0][i], inside);
+    }
+    const HelmholtzModel model(p);
+    const auto target = model.state(T, peak, x);
+    CHECK(target.pressure_density_derivative > 0);
+    for (auto anchor : {std::optional<double>{}, std::optional<double>{peak}})
+        CHECK(close(model.state_at_pressure(T,target.pressure,x,DensityBranch::Vapor,anchor).molar_density,peak,1e-10));
+    CHECK(recording_support::refusal([&] { (void)model.state_at_pressure(T,target.pressure,x,DensityBranch::Vapor,1.); })
+          .find("outside the admitted") != std::string::npos);
+    p.local_field_b[0] = -1e6;
+    const auto unresolved = properties::ion_pair_density_domain(T,x,p,peak,std::nextafter(peak, INFINITY));
+    CHECK(unresolved.unresolved && unresolved.intervals.empty());
+}
 }  // namespace
+
+void local_field() {
+    field_switch();
+    field_limits();
+    field_neutral_face();
+    field_response_paths();
+    field_actions();
+    field_density_domain();
+}
 
 void ion_pair() {
     series();

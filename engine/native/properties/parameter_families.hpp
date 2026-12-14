@@ -39,6 +39,12 @@ inline bool moment_family(ParameterFamily family) {
 
 inline void validate_active_support(const Parameters& parameters, ParameterFamily family,
                                     const std::vector<std::size_t>& indices) {
+    if (local_field_permittivity(parameters.permittivity_form) &&
+        (family == ParameterFamily::IonSuppressionCoefficient || family == ParameterFamily::BornCDielectric ||
+         family == ParameterFamily::IonicRegionRelativePermittivity || family == ParameterFamily::DielectricVolume ||
+         family == ParameterFamily::DielectricTemperature || family == ParameterFamily::PermittivityTermCoefficient ||
+         (family == ParameterFamily::BornDiameter && !born_charging(parameters.electrolyte_form))))
+        throw std::invalid_argument("unconsumed coordinate on local-field permittivity");
     if (family == ParameterFamily::DebyeHuckelDiameter && msa_screening(parameters.electrolyte_form))
         throw std::invalid_argument("debye_huckel_diameter cannot be an active coordinate with MSA screening");
     if (family == ParameterFamily::SigmaTermAmplitude)

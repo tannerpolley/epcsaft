@@ -48,16 +48,22 @@ SegmentGeometry<Fixed> admitted_segment_geometry(const Fixed& temperature, const
     return result;
 }
 
+double local_field_density_cap(double temperature, double cap, const std::vector<double>& composition,
+                               const Parameters& parameters, std::optional<core::Convergence>* gap = nullptr);
+
 // EqID: density_upper_bound
-inline double density_upper_bound(double coefficient, const std::vector<double>& composition,
-    const std::vector<double>& sigma, const Parameters& parameters) {
+inline double density_upper_bound(double temperature, double coefficient, const std::vector<double>& composition,
+    const std::vector<double>& sigma, const Parameters& parameters, std::optional<core::Convergence>* gap = nullptr) {
     if (!(std::isfinite(coefficient) && coefficient > 0.0)) throw core::FluidDomainError("invalid packing coefficient");
     const double pcsaft = policy::CLOSE_PACKING_FRACTION.value / coefficient;
-    if (!msa_screening(parameters.electrolyte_form)) return pcsaft;
+    const bool local = local_field_permittivity(parameters.permittivity_form);
+    if (!msa_screening(parameters.electrolyte_form))
+        return local ? local_field_density_cap(temperature, pcsaft, composition, parameters, gap) : pcsaft;
     double packing = 0.0;
     for (std::size_t i = 0; i < composition.size(); ++i)
         if (parameters.charge_number[i] != 0) packing += msa_ion_volume(composition[i], msa_contact_diameter(sigma, parameters, i));
-    return packing > 0.0 ? std::min(pcsaft, (6.0 / PI) / (packing * NUMBER_DENSITY_PER_ANGSTROM3)) : pcsaft;
+    const double cap = packing > 0.0 ? std::min(pcsaft, (6.0 / PI) / (packing * NUMBER_DENSITY_PER_ANGSTROM3)) : pcsaft;
+    return local ? local_field_density_cap(temperature, cap, composition, parameters, gap) : cap;
 }
 
 template <typename Scalar, class ParameterSet, typename Fixed>
@@ -67,7 +73,18 @@ std::pair<ElectrolyteResult<Scalar>, Scalar> supported_electrostatics(const Fixe
     const ParameterSet& parameters, const std::vector<Fixed>* sigma = nullptr, bool ion_free_regular_part = false) {
     const auto electrolyte = electrolyte_contribution(temperature, density, composition, reference, parameters, sigma, ion_free_regular_part);
     return {electrolyte, charged_support(reference, parameters)
-        ? born_contribution(temperature, composition, parameters, electrolyte.bulk_relative_permittivity) : Scalar(0)};
+        ? born_contribution(temperature, density, composition, parameters, electrolyte.bulk_relative_permittivity, electrolyte.susceptibility) : Scalar(0)};
+}
+
+inline double pressure_permittivity_derivative(const HelmholtzModel& model, double t, double rho,
+    const std::vector<double>& x, const std::vector<double>& gradient, std::size_t a, double rho_a) {
+    const double v = 1 / rho;
+    if (!gradient.empty()) return gradient[2 + x.size() + a] - gradient[1] * v * v * rho_a;
+    std::vector<double> direction(model.active_parameters().size());
+    direction[a] = 1;
+    std::vector<std::vector<double>> composition;
+    for (double xi : x) composition.push_back({xi, 0.0});
+    return model.bulk_relative_permittivity_series({t, 0.0}, {rho, rho_a}, composition, direction)[1];
 }
 
 template<typename Scalar>

@@ -65,7 +65,7 @@ struct HelmholtzTape final {
         const auto sigma = segment_sigma(temperature, mapped), diameter = segment_diameter(temperature, mapped, sigma);
         auto [electro, born] = supported_electrostatics(temperature, density, x, reference, mapped, &sigma, ion_free);
         if (reference_insertion || ion_free)
-            born = born_contribution(temperature, x, mapped, electro.bulk_relative_permittivity);
+            born = born_contribution(temperature, density, x, mapped, electro.bulk_relative_permittivity, electro.susceptibility);
         auto strength = p.ideal_gas ? std::vector<S>{} : association_delta(temperature, density, x, mapped, sigma, diameter,
             p.contact_distance_angstrom.empty() ? nullptr : &electro);
         auto products = association_products(density, x, mapped, fractions, strength);
@@ -143,7 +143,7 @@ struct HelmholtzTape final {
         tape->ideal_offset = ideal_offset;
         tape->contribution_offset = contributions ? 1 + sites : 0;
         if (include_residual) tape->site_values = site_fractions;
-        if (include_residual && (density_temperature_ion_suppression(p.permittivity_form)
+        if (include_residual && (local_field_permittivity(p.permittivity_form) || density_temperature_ion_suppression(p.permittivity_form)
             || p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)))
             tape->permittivity_domain_model = &model;
         return tape;
@@ -160,7 +160,7 @@ struct HelmholtzTape final {
                 bool has_electrolyte_support = charged_support(composition, parameters);
                 for (std::size_t i = 0; i < composition.size() && !has_electrolyte_support; ++i)
                     has_electrolyte_support = composition[i] > 0.0 && dielectric_solvent_component(i, parameters);
-                if (has_electrolyte_support) {
+                if (has_electrolyte_support || local_field_permittivity(parameters.permittivity_form)) {
                     const auto evaluate = [&](const Parameters& mapped) {
                         return bulk_relative_permittivity(point[0], total / point[1], composition, mapped);
                     };
