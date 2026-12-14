@@ -2746,7 +2746,7 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
 }
 
 EquilibriumResult discover_from(const HelmholtzModel& model, EquilibriumProblem declaration,
-    const StabilityOptions& options, const EquilibriumResult* initial) {
+    const StabilityOptions& options, const EquilibriumResult* initial, std::optional<StabilityReport> first_round) {
     core::CalculationWork work;
     auto current = compile_problem(model, declaration);
     const auto& z = model.parameters().charge_number;
@@ -2924,13 +2924,23 @@ EquilibriumResult discover_from(const HelmholtzModel& model, EquilibriumProblem 
     for (std::size_t round = seeded; round < 2 * rank + 1; ++round) {
         auto search = remaining_trials();
         search.mode = fast && !check_only ? DiscoveryMode::Fast : DiscoveryMode::Full;
-        auto& report = retain_round(seeded ? test_stability<true>(current, best, search, nullptr, removed)
+        auto& report = retain_round(initial && round == 0 && first_round ? std::move(*first_round)
+            : seeded ? test_stability<true>(current, best, search, nullptr, removed)
             : test_stability(current, best, search, nullptr, removed));
         std::vector<std::size_t> witnesses;
         for (std::size_t i = 0; i < report.trials.size(); ++i)
             if (report.trials[i].resolved_descent && std::none_of(witnesses.begin(), witnesses.end(), [&](auto j) {
                 return same_stationary_trial(report.trials[i], report.trials[j], false);
             })) witnesses.push_back(i);
+        // An unresolved collective withdrawal has no slope to compare.
+        for (const auto& t : report.trials) {
+            if (t.evidence == "indeterminate" && !t.quantities.count("donor_slope_over_rt")
+                && t.quantities.count("tpd_over_rt") && t.quantities.at("tpd_over_rt") < 0) {
+                report.completed = false;
+                report.message = "unresolved donor transfer: " + t.message;
+                return finish(false, "incomplete", report.message);
+            }
+        }
         const bool indeterminate = std::any_of(report.trials.begin(), report.trials.end(), [](const auto& t) {
             return t.evidence == "indeterminate" && t.quantities.count("donor_slope_over_rt")
                 && descent_resolved(t.quantities.at("tpd_over_rt"), t.quantities.at("donor_slope_over_rt"),
@@ -2996,7 +3006,21 @@ EquilibriumResult discover_from(const HelmholtzModel& model, EquilibriumProblem 
                     replacement = replacement_seed(current, report, trial, next, phase, uncertainty);
                     seed = &replacement;
                 } else next.phases.push_back(phase);
-                auto c = compile_problem(model, next);
+                CompiledSystem c;
+                try {
+                    if (replace || !omitted.empty()) {
+                        // The parent's effective supports already exclude zero-inventory species.
+                        std::vector<bool> required(z.size()), covered(z.size());
+                        for (const auto& present : current.problem.phases)
+                            for (auto j : present.support) required[j] = true;
+                        admit_phase_supports(next.phases, z, required, covered);
+                    }
+                    c = compile_problem(model, next);
+                } catch (const std::invalid_argument& error) {
+                    if (omitted.empty()) throw;
+                    trial.message += "; reduced support refused: " + std::string(error.what());
+                    continue;
+                }
                 EquilibriumAttemptReporting reporting;
                 if (const auto liquid = root->density_loop.outer(DensityBranch::Liquid);
                     liquid && phase.kind == PhaseKind::Liquid && requires_condensed_domain(model, phase))

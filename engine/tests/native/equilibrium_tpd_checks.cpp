@@ -2089,6 +2089,116 @@ static void check_trace_transfer() {
     }
 }
 
+// Pure donors isolate a trace withdrawal and a sub-HiGHS-tolerance leaving amount.
+static void check_pure_donor_replacement() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    constexpr double f = 0.50000662932159412, w = 0.50000662931159412;
+    const auto solution = frozen_assemblage({f, 1 - f}, {{1, 0}, {0, 1}, {w, 1 - w}}, {-0.69274724392039566});
+    CHECK(solution.status == InventoryStatus::Optimal);
+    const auto& x = solution.amounts;
+    const double defect = std::max(std::abs(x[0] + w * x[2] - f), std::abs(x[1] + (1 - w) * x[2] - (1 - f)));
+    CHECK(defect <= 1e-15 && x[1] == 0 && std::abs(x[0] - (f - w) / (1 - w)) <= 1e-15);
+    std::printf("slack recovery,methane=%.17g,defect=%.17g\n", x[0], defect);
+
+    for (std::size_t n : {2u, 3u}) {
+        auto p = n == 2 ? properties_support::neutral_binary() : properties_support::neutral_ternary();
+        auto problem = equilibrium_support::flash(n);
+        const auto kind = n == 2 ? PhaseKind::Vapor : PhaseKind::Liquid;
+        if (n == 2) problem.feed.values = {f, 1 - f};
+        else {
+            for (auto* v : {&p.segment_count, &p.sigma_constant, &p.dispersion_energy_over_k, &p.molar_mass_kg_per_mol})
+                (*v)[2] = (*v)[1];
+            p.k_ij[1] = p.k_ij[2] = p.k_ij[3] = p.k_ij[6] = 2.5;
+            problem.temperature = FreeValue::fixed(97);
+            problem.pressure = FreeValue::fixed(1e6);
+        }
+        const HelmholtzModel model(p);
+        problem.phases.clear();
+        for (std::size_t i = 0; i < n; ++i) {
+            auto& phase = problem.phases.emplace_back(equilibrium_support::phase(("P" + std::to_string(i)).c_str(), kind));
+            phase.support = {i};
+            phase.composition_guess = {1};
+        }
+        const auto c = compile_problem(model, problem);
+        const auto parent = solve_compiled(c);
+        CHECK(parent.success);
+        StabilityOptions options;
+        options.trials = std::vector<PhaseSpec>{equilibrium_support::phase("mixed", kind)};
+        const auto result = discover_from(model, c.problem, options, &parent);
+        const auto& record = *result.discovery;
+        CHECK(result.success && result.objective < parent.objective && result.phase_count == n - 1);
+        CHECK(record.declaration_roles.front() == "replacement" && record.rounds.back().no_descent_in_trial_set);
+        const auto& trials = record.rounds.front().trials;
+        const auto it = std::find_if(trials.begin(), trials.end(), [](const auto& t) {
+            return t.resolved_descent && t.quantities.count("replacement_predicted_gain_over_rt_mol");
+        });
+        CHECK(it != trials.end() && !it->donor);
+        const auto& q = it->quantities;
+        CHECK(q.at("component_error_mol") <= 1e-15);
+        CHECK(q.at("split_delta_g_over_rt") < -q.at("split_error_estimate_over_rt"));
+        std::printf("pure donors,n=%zu,x=%.17g,TPD=%.17g,delta=%.17g,error=%.17g,gain=%.17g,rows=%.17g\n",
+            n, it->composition[0], q.at("tpd_over_rt"), q.at("split_delta_g_over_rt"),
+            q.at("split_error_estimate_over_rt"), parent.objective - result.objective, result.convergence.residual);
+        if (n == 2) {
+            CHECK(std::abs(it->composition[0] - w) < 1e-12 && std::abs(result.mole_fractions[0] - f) < 1e-12);
+            continue;
+        }
+        CHECK(it->composition[0] > 0 && it->composition[0] < 1e-24);
+        CHECK(std::abs(q.at("split_delta_g_over_rt") + std::log(2.) / 3) < 1e-12);
+        const auto trace = donor_transfer(c, c.prepare(parent.coordinates), {1e-300, 0.5, 0.5});
+        CHECK(trace.status == InventoryStatus::Optimal && trace.capacity > 0 && trace.per_mole[0][0] == 1e-300);
+
+        // Replay a failed transfer before the donor slope has been formed.
+        StabilityReport failed;
+        failed.completed = true;
+        auto& trial = failed.trials.emplace_back();
+        trial.evidence = "indeterminate";
+        trial.message = inventory_cause(InventoryStatus::NumericalFailure);
+        trial.quantities["tpd_over_rt"] = q.at("tpd_over_rt");
+        const auto unresolved = discover_from(model, c.problem, options, &parent, std::move(failed));
+        CHECK(!unresolved.success && unresolved.discovery->termination == "incomplete");
+        CHECK(unresolved.discovery->candidate.objective == parent.objective && unresolved.discovery->declarations.empty());
+        CHECK(unresolved.message.find(inventory_cause(InventoryStatus::NumericalFailure)) != std::string::npos);
+    }
+}
+
+static void check_reduced_replacement() {
+    using namespace epcsaft;
+    using namespace epcsaft::equilibrium;
+    const HelmholtzModel model(properties_support::neutral_binary());
+    auto problem = equilibrium_support::flash(2);
+    problem.temperature = FreeValue::fixed(140);
+    problem.feed.values = {1, 0};
+    problem.reactions = {{"A=B", {-1, 1}, 1e-10}};
+    problem.phases[0].composition_guess = {0.5, 0.5};
+    const auto c = compile_problem(model, problem);
+    const auto parent = solve_compiled(c);
+    CHECK(parent.success);
+    StabilityOptions options;
+    options.trials = std::vector<PhaseSpec>{equilibrium_support::phase("vapor", PhaseKind::Vapor)};
+    options.declaration_budget = 1;
+    auto report = stability_test(c, parent, options);
+    CHECK(!report.witnesses().empty());
+    // Manufacture a bound on B on the actual vapor witness. At rank one the
+    // only liquid leaves, so the reduced vapor loses a reaction participant.
+    report.trials = {report.witnesses().front()};
+    auto& trial = report.trials.front();
+    trial.optimizer.bound_species = {1};
+    trial.reduced_split_coordinates = trial.split_coordinates;
+    trial.reduced_split_coordinates.erase(trial.reduced_split_coordinates.end() - 3);
+    trial.reduced_split_coordinates.end()[-3] = 0;
+    const auto result = discover_from(model, c.problem, options, &parent, std::move(report));
+    const auto& record = *result.discovery;
+    const auto& entered = record.rounds.front().trials.front();
+    CHECK(entered.message.find("species 1 has no support") != std::string::npos);
+    CHECK(result.success && record.declaration_roles == std::vector<std::string>{"replacement"});
+    CHECK(record.rounds.back().no_descent_in_trial_set && result.objective < parent.objective);
+    CHECK(record.declaration.phases.front().kind == PhaseKind::Vapor && result.mole_fractions[1] > 0);
+    std::printf("reduced retry,gain=%.17g,solves=%zu,x_B=%.17g,rows=%.17g\n",
+        parent.objective - result.objective, record.declarations.size(), result.mole_fractions[1], result.convergence.residual);
+}
+
 // #472 S2: at 372 K the Gross water/pentanol liquid pair is metastable to vapor.
 void check_rank_replacement() {
     using namespace epcsaft;
@@ -2147,6 +2257,9 @@ void check_rank_replacement() {
     CHECK(coincident.status == InventoryStatus::DependentPresent && coincident.amounts.empty());
     const auto tied = frozen_assemblage({1, 1}, {{1, 0}, {0, 1}, {1, 1}, {1, 1}}, {-1, -1});
     CHECK(tied.status == InventoryStatus::Optimal && tied.amounts == std::vector<double>({0, 0, 1, 0}));
+    // A reduced cost inside HiGHS' dual tolerance is not an exact tie.
+    const auto close = frozen_assemblage({1}, {{1}, {1}, {1}}, {-1, -1 - 1e-11});
+    CHECK(close.status == InventoryStatus::Optimal && close.amounts == std::vector<double>({0, 0, 1}));
     const double trace = 5e-10;
     const auto tiny = frozen_assemblage({0.5, 0.5}, {{1, 0}, {0, 1}, {1 - trace, trace}}, {-1});
     CHECK(tiny.status == InventoryStatus::Optimal);
@@ -2166,6 +2279,8 @@ void check_rank_replacement() {
         replacement_seed(compiled, record.rounds.front(), marginal, next, marginal.phase, 0);
     }) == "replacement cost does not clear entry criterion");
     check_trace_transfer();
+    check_pure_donor_replacement();
+    check_reduced_replacement();
     CHECK(frozen_assemblage({1}, {{1}, {-1}}, {-1}).status == InventoryStatus::Unbounded);
     CHECK(frozen_assemblage({-1}, {{1}, {1}}, {-1}).status == InventoryStatus::Infeasible);
 }

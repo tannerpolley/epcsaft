@@ -3299,8 +3299,13 @@ A maximum native floor can conservatively replace individual column estimates;
 it remains a local estimate. Final-sum rounding alone does not bound the EOS.
 
 When no single donor can supply a negative optimized trial, solve
-EqID: `conserved_donor_transfer` with HiGHS on the repaired inventories.
-Use its vertex in phase and support order. Contract the physical gradients
+EqID: `conserved_donor_transfer` on the repaired inventories. A neutral
+species alone in its only balance limits the trial amount to its available
+inventory divided by its positive trial fraction. Withdraw that species in
+proportion to each donor's inventory. Use HiGHS only for the coupled balances
+and donor charges, subject to the same capacity limits. A failed transfer
+leaves discovery incomplete with the candidate and the cause retained.
+Contract the physical gradients
 with each withdrawal per mole of trial, including each pressure correction.
 Try half capacity and up to eight halvings as below, keeping each donor at
 its original molar volume. Evaluate the extensive change on common frozen
@@ -3499,9 +3504,12 @@ is refused or rank-deficient at compilation, use the original support and seed.
 
 At the balance-rank limit use EqID: `frozen_plane_assemblage` for each
 distinct witness. Check the present columns with the stoichiometric SVD
-rank rule. Solve for nonnegative amounts with HiGHS. Only when zero
-reduced-cost columns are dependent, maximize each tied amount in order
-and fix it before the next solve on the optimal face. Drop zero amounts
+rank rule. Complete the HiGHS basis with independent amount columns in
+declaration order, starting again from the present columns if necessary.
+Polish the amounts by revised simplex with full-pivot LU and Bland's rule.
+Check nonnegativity and the compensated defect in the original balances.
+On exchanges with zero reduced cost within roundoff, maximize amounts
+lexicographically in declaration order. Drop zero amounts
 and keep the frozen compositions and molar volumes of the survivors and
 the entering phase. Check balances and charge as for a finite transfer.
 Require the predicted decrease in G/RT to exceed the same extensive margin

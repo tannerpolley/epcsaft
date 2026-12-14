@@ -9,9 +9,9 @@
 
 namespace epcsaft::equilibrium {
 
-// Explicit fixed-T/P discovery can start with an already accepted declaration.
+// Explicit fixed-T/P discovery can start with an accepted declaration and its first stability round.
 EquilibriumResult discover_from(const HelmholtzModel&, EquilibriumProblem, const StabilityOptions&,
-    const EquilibriumResult* initial = nullptr);
+    const EquilibriumResult* initial = nullptr, std::optional<StabilityReport> first_round = std::nullopt);
 std::vector<double> replacement_seed(const CompiledSystem&, const StabilityReport&, StabilityTrial&,
     EquilibriumProblem&, const PhaseSpec&, double uncertainty);
 

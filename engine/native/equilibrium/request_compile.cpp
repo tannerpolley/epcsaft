@@ -571,6 +571,25 @@ static CompiledSystem compile_prescribed_liquid(const HelmholtzModel& model, con
     return finish_compilation(std::move(compiled));
 }
 
+bool admit_phase_supports(const std::vector<PhaseSpec>& phases, const std::vector<int>& z,
+    const std::vector<bool>& required, std::vector<bool>& covered) {
+    bool has_ions = false;
+    for (const auto& phase : phases) {
+        if (phase.support.empty()) throw std::invalid_argument("empty support in phase " + phase.name);
+        for (const std::size_t index : phase.support) covered[index] = true;
+        const bool positive = std::any_of(phase.support.begin(), phase.support.end(), [&](std::size_t i) { return z[i] > 0; });
+        const bool negative = std::any_of(phase.support.begin(), phase.support.end(), [&](std::size_t i) { return z[i] < 0; });
+        has_ions = has_ions || positive || negative;
+        if (positive != negative) throw std::invalid_argument("support z sign in phase " + phase.name);
+    }
+    for (std::size_t i = 0; i < required.size(); ++i) {
+        if (!covered[i] && required[i]) {
+            throw std::invalid_argument("species " + std::to_string(i) + " has no support");
+        }
+    }
+    return has_ions;
+}
+
 static CompiledSystem compile_with_basis(
     const HelmholtzModel& model, const EquilibriumProblem& request,
     const std::vector<std::vector<double>>* trial_basis, const CompiledSystem* prepared = nullptr,
@@ -753,18 +772,10 @@ static CompiledSystem compile_with_basis(
                 compiled.removed_species.push_back(index);
             }
         }
-        if (phase.support.empty()) throw std::invalid_argument("empty support in phase " + phase.name);
-        for (const std::size_t index : phase.support) covered[index] = true;
-        const bool positive = std::any_of(phase.support.begin(), phase.support.end(), [&](std::size_t i) { return z[i] > 0; });
-        const bool negative = std::any_of(phase.support.begin(), phase.support.end(), [&](std::size_t i) { return z[i] < 0; });
-        compiled.has_ions = compiled.has_ions || positive || negative;
-        if (positive != negative) throw std::invalid_argument("support z sign in phase " + phase.name);
     }
-    for (std::size_t i = 0; i < components; ++i) {
-        if (!covered[i] && !absent[i] && (compiled.n_feed[i] != 0.0 || participant[i])) {
-            throw std::invalid_argument("species " + std::to_string(i) + " has no support");
-        }
-    }
+    auto required = participant;
+    for (auto i : all) required[i] = !absent[i] && (compiled.n_feed[i] != 0.0 || participant[i]);
+    compiled.has_ions = admit_phase_supports(compiled.problem.phases, z, required, covered);
     if (!trial_basis && !compiled.removed_species.empty()) restrict_inventory_balances(compiled, covered);
     if (!trial_basis && compiled.has_reaction && compiled.has_ions && compiled.rank && request.solids.empty())
         omit_redundant_charge_balance(compiled, z);

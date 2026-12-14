@@ -107,6 +107,9 @@ bool conserves_total_moles(const std::vector<std::vector<double>>& basis);
 // it forms ALG-STABILITY's U.
 std::vector<bool> reaction_participants(std::size_t components, const std::vector<ReactionSpec>& reactions);
 
+bool admit_phase_supports(const std::vector<PhaseSpec>& phases, const std::vector<int>& z,
+    const std::vector<bool>& required, std::vector<bool>& covered);
+
 // ALG-EQUILIBRIUM phase support: an omitted support is the candidates, zero-charge only in a vapor;
 // a declared support is sorted and refused (core::DeclarationError) if empty, repeated, out of range,
 // or, in a vapor, holding a charged component outside DensityTemperature permittivity.
