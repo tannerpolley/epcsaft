@@ -11,18 +11,20 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-FORBIDDEN = re.compile("hsl|ma27|ma57|cholmod|spqr|suitesparse|scotch|esmumps|gomp|glog|gflags|unwind|bz2|lzma", re.I)
+FORBIDDEN = re.compile("hsl|ma27|ma57|cholmod|spqr|suitesparse|scotch|esmumps|gomp|glog|gflags|unwind|bz2|lzma", re.IGNORECASE)
 ELF_SYSTEM = {
     "libc.so.6", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1", "libdl.so.2",
     "libpthread.so.0", "librt.so.1", "libutil.so.1", "libresolv.so.2", "libz.so.1",
 }
+# Provided by the Microsoft Visual C++ 2015-2022 Redistributable (proprietary; not bundled).
+MSVC_CPP_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")
 PE_SYSTEM = {
     "kernel32.dll", "kernelbase.dll", "advapi32.dll", "user32.dll", "shell32.dll", "ole32.dll",
     "oleaut32.dll", "ws2_32.dll", "bcrypt.dll", "ntdll.dll", "ucrtbase.dll", "msvcrt.dll",
-    "vcruntime140.dll", "vcruntime140_1.dll", "msvcp140.dll", "rpcrt4.dll", "shlwapi.dll",
+    "vcruntime140.dll", "vcruntime140_1.dll", *MSVC_CPP_RUNTIME, "rpcrt4.dll", "shlwapi.dll",
     "version.dll", "gdi32.dll", "crypt32.dll", "psapi.dll", "python3.dll",
 }
-NATIVE_SUFFIX = re.compile(r"\.(?:so(?:\.\d+)*|dll|dylib|pyd)$", re.I)
+NATIVE_SUFFIX = re.compile(r"\.(?:so(?:\.\d+)*|dll|dylib|pyd)$", re.IGNORECASE)
 MACH_MAGIC = {bytes.fromhex(s) for s in ("cffaedfe", "feedfacf", "cafebabe", "cafebabf")}
 
 
@@ -58,8 +60,8 @@ def dependencies(data: bytes, platform: str, name: str) -> list[str]:
         return imports
 
     if platform.startswith("macosx") and data[:4] in MACH_MAGIC:
-        from macholib.MachO import MachO
         from macholib.mach_o import MH_BUNDLE, MH_DYLIB
+        from macholib.MachO import MachO
 
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "library"

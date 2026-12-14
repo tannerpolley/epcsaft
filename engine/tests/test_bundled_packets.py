@@ -5,9 +5,11 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path
+from pathlib import Path, PurePath, PureWindowsPath
 from types import ModuleType
+from typing import Self
 
 import pytest
 
@@ -61,6 +63,33 @@ def stager(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
         patch.setattr(sys, "path", sys.path.copy())
         spec.loader.exec_module(stager)
     return stager
+
+
+def test_packet_fingerprint_uses_posix_order(stager: ModuleType) -> None:
+    class WindowsOrderPath(Path):
+        def __lt__(self, other: PurePath) -> bool:
+            return PureWindowsPath(self) < PureWindowsPath(other)
+
+        def rglob(self, pattern: str, *, case_sensitive: bool | None = None, **kwargs: bool) -> Iterator[Self]:
+            return iter(sorted(super().rglob(pattern, case_sensitive=case_sensitive, **kwargs)))
+
+    ref = "feos-gross-sadowski-2002-binary/1"
+    packet = WindowsOrderPath(stager.DATA / "packets" / ref)
+    assert stager.validator.packet_fingerprint(packet) == stager.selection()[ref]["packet_fingerprint"]
+
+
+def test_validate_packets_handles_cp1252_environment() -> None:
+    env = {**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0", "LC_ALL": "C"}
+    result = subprocess.run(
+        [sys.executable, REPO / "data/tools/validate_packets.py"],
+        capture_output=True,
+        text=True,
+        encoding="cp1252",
+        env=env,
+        check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "packet_validation: clean" in result.stdout
 
 
 def test_dist_stamps_copied_and_generated_members(

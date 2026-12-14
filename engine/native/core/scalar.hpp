@@ -34,6 +34,8 @@ struct Taylor final {
     explicit Taylor(Value value) : Taylor(Base(value)) {}
     friend bool operator==(const Taylor& a, const Taylor& b) { return a.c[0] == b.c[0]; }
     friend bool operator>(const Taylor& a, const Taylor& b) { return a.c[0] > b.c[0]; }
+    friend bool operator==(const Taylor& a, Base b) { return a.c[0] == b; }
+    friend bool operator>(const Taylor& a, Base b) { return a.c[0] > b; }
     [[gnu::always_inline]] Taylor& operator+=(const Taylor& o) { _Pragma("GCC unroll 8") for (std::size_t k = 0; k <= N; ++k) c[k] += o.c[k]; return *this; }
     [[gnu::always_inline]] Taylor& operator-=(const Taylor& o) { _Pragma("GCC unroll 8") for (std::size_t k = 0; k <= N; ++k) c[k] -= o.c[k]; return *this; }
     [[gnu::always_inline]] Taylor& operator*=(const Taylor& o) { return *this = *this * o; }

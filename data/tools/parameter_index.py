@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import json
 import re
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -94,14 +95,18 @@ def components(packet: Path) -> list[str]:
     found: list[str] = []
     for path in sorted((packet / "parameters").glob("*")):
         if path.suffix == ".json":
-            found += [item["component_id"] for item in json.loads(path.read_text()).get("components", [])]
+            found += [item["component_id"] for item in json.loads(path.read_text(encoding="utf-8")).get("components", [])]
         elif path.suffix == ".csv" and path.name != "groups.csv":
-            found += [row["component_id"] for row in csv.DictReader(path.open())]
+            with path.open(encoding="utf-8") as stream:
+                found += [row["component_id"] for row in csv.DictReader(stream)]
     return list(dict.fromkeys(found))
 
 
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
 locked: dict[str, list[str]] = defaultdict(list)
-for lock in json.loads((DATA / "packet-locks.json").read_text())["packets"]:
+for lock in json.loads((DATA / "packet-locks.json").read_text(encoding="utf-8"))["packets"]:
     locked[lock["packet_id"]].append(lock["packet_version"])
     ref = f"{lock['packet_id']}/{lock['packet_version']}"
     if private_packet(ref) and not PUBLIC_ARCHIVE:
@@ -134,7 +139,7 @@ for packet_id in sorted(locked):
         path = packet / "parameters" / filename
         if not path.is_file():
             continue
-        document = json.loads(path.read_text())
+        document = json.loads(path.read_text(encoding="utf-8"))
         for species in document["species"]:
             intervals = species.get("intervals", [species])
             left, right = ("(", ")") if species.get("endpoint_inclusion") == "open" else ("[", "]")

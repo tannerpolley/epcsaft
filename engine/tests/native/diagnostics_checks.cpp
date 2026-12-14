@@ -1,4 +1,5 @@
 #include "core/convergence.hpp"
+#include "core/decimal_parse.hpp"
 #include "equilibrium/gibbs_minimizer_nlp.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/physical_constants.hpp"
@@ -25,6 +26,22 @@
     static_cast<bool>(condition), __FILE__, __LINE__, #condition)
 
 namespace {
+void decimal_inputs() {
+    using epcsaft::core::parse_decimal_double;
+    double value = 0;
+    CHECK(parse_decimal_double("1.23456e5", value, true) && value == 123456);
+    CHECK(parse_decimal_double("1e-310", value, true) && value == 1e-310);
+    CHECK(parse_decimal_double("5e-324", value, true) && value == 5e-324);
+    const std::string_view summary = "1.23e-12 <= 1e-10";
+    CHECK(parse_decimal_double(summary, value) && value == 1.23e-12);
+    CHECK(!parse_decimal_double(summary, value, true));
+    for (auto token : {"", " 1", "+1", "- 1", "0x1p2", "-0X1", "1e999", "1e-400", "nan", "inf", "."})
+        CHECK(!parse_decimal_double(token, value));
+    CHECK(!parse_decimal_double(std::string_view("1\0x", 3), value));
+    CHECK(!parse_decimal_double(std::string(1024, '0'), value));
+    CHECK(value == 1.23e-12);
+}
+
 void core_constant_identities() {
     const double r_source = 8.31446261815324;
     // R has four literal/product roundings and C_rho has six at most.  The
@@ -527,6 +544,7 @@ void producer_boundaries() {
 
 int main(int argc, char** argv) {
     return recording_support::run(argc, argv, {
+        {{"native.diagnostics.decimal-inputs", "decimal-inputs"}, decimal_inputs},
         {{"native.diagnostics.c1", "C1"}, core_constant_identities},
         {{"native.diagnostics.d1", "D1"}, classifier_partition},
         {{"native.diagnostics.d2", "D2"}, contraction_window},

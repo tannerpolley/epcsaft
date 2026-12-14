@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from wheel_compliance import ROOT, identity
-from wheel_native import engine_members
+from wheel_native import MSVC_CPP_RUNTIME, engine_members
 from wheel_windows_sources import IPOPT, builder, provenance
 
 replace_once = import_module("render_recipe").replace_once
@@ -41,10 +41,6 @@ def recipe(directory: Path, archive: Path, commit: str, python: str, source: Pat
     text = text.replace("          EPCSAFT_BUILD_JOBS:",
                         '          SOURCE_DATE_EPOCH: ${{ env.get("SOURCE_DATE_EPOCH") }}\n          EPCSAFT_BUILD_JOBS:')
     template.write_text("".join(line for line in text.splitlines(True) if "- ceres-solver " not in line))
-    # The dense KKT probe links the provider directly on Windows. An import
-    # library for private Ipopt does not export its LAPACK dependencies.
-    with (directory / "build-env.bat").open("a") as env:
-        env.write('\nset "LINK=%LINK% /DEFAULTLIB:openblas.lib"\n')
     bindings = directory / "build.bat"
     script = replace_once(bindings.read_text(), "pip install ./engine", 'pip wheel -w "%WHEEL_STAGE%" ./engine')
     script = replace_once(script, '"%PYTHON%" -B engine/tools/stage_bundled_packets.py',
@@ -82,7 +78,8 @@ def repair(stage: Path, output: Path, abi: str) -> Path:
     # literal openblas target of the BLAS/LAPACK PE export forwarders.
     subprocess.run([sys.executable, "-m", "delvewheel", "repair", "--ignore-existing",
                     "--analyze-existing", "--with-mangle", "--no-mangle", "openblas.dll",
-                    "--exclude", "msvcp140.dll", "--add-path", stage, "-w", output, raw], check=True)
+                    "--exclude", os.pathsep.join(MSVC_CPP_RUNTIME),
+                    "--add-path", stage, "-w", output, raw], check=True)
     wheel, = output.glob("*.whl")
     return wheel
 

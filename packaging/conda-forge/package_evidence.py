@@ -53,7 +53,7 @@ def check_package(info, filename, platform, recipe):
         for notice in notice_paths(selection()):
             name = f"licenses/bundled-packets/{notice.as_posix()}"
             required.add(name)
-            if (licenses / name).read_bytes() != (ROOT / "data/packets" / notice).read_bytes():
+            if (licenses / name).read_text(encoding="utf-8") != (ROOT / "data/packets" / notice).read_text(encoding="utf-8"):
                 raise ValueError(f"altered packet notice: {name}")
     for name in ("LICENSE", "NOTICE"):
         if (licenses / name).read_text(encoding="utf-8") != (ROOT / name).read_text(encoding="utf-8"):

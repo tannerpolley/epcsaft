@@ -248,7 +248,8 @@ def main():
             dependencies = [ALLOWLIST, VALIDATOR, source / "packet-index.json", source / "packet-locks.json"]
             for ref in selection():
                 packet = source / "packets" / ref
-                dependencies.extend(path for path in sorted(packet.rglob("*")) if path.is_file())
+                files = (item for item in packet.rglob("*") if item.is_file())
+                dependencies.extend(sorted(files, key=lambda item: item.relative_to(packet).parts))
             args.depfile.write_text(
                 f"{args.stamp.name}: {' '.join(map(escape, dependencies))}\n", encoding="utf-8",
             )

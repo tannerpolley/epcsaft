@@ -126,7 +126,7 @@ def test_real_delvewheel_keeps_lock_and_finds_asl_only_dependencies(tmp_path):
 
     with ZipFile(raw, "w") as z:
         z.writestr("epcsaft/__init__.py", b"")
-        z.writestr("epcsaft/_core.cp313-win_amd64.pyd", pe(0x8664, [native]))
+        z.writestr("epcsaft/_core.cp313-win_amd64.pyd", pe(0x8664, [native, "msvcp140_1.dll", "msvcp140_2.dll"]))
         for dll, imports in [(native, [lock, IPOPT]), (asl, [lock, "extra.dll"]), (lock, [])]:
             z.writestr("epcsaft/" + dll, pe(0x8664, imports))
             z.writestr("epcsaft/" + dll[:-4] + ".lib", lib(dll))
@@ -143,6 +143,7 @@ def test_real_delvewheel_keeps_lock_and_finds_asl_only_dependencies(tmp_path):
     implib.write_bytes(lib(IPOPT))
     with ZipFile(windows.repair(tmp_path, tmp_path / "out", "cp313")) as wheel:
         records = native_inventory(wheel, "win_amd64", "cp313")
+        assert not any("msvcp140" in name.lower() for name in records)
         assert "epcsaft.libs/openblas.dll" in records
         assert any(name.startswith("epcsaft.libs/extra-") for name in records)
         assert lock in records["epcsaft/" + native]["needed"]

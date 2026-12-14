@@ -2,6 +2,7 @@
 #include "regression/bootstrap.hpp"
 
 #include "core/bitwise_equal.hpp"
+#include "core/decimal_parse.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
 #include "equilibrium/stoichiometry.hpp"
@@ -25,7 +26,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <cmath>
 #include <chrono>
 #include <cstring>
@@ -352,30 +352,38 @@ void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body
     std::atomic<bool> cancelled{false};
     std::vector<std::future<bool>> helpers;
     helpers.reserve(threads - 1);
-    try {
-        for (std::size_t chunk = 1; chunk < threads; ++chunk) {
-            helpers.emplace_back(std::async(std::launch::async, [&, chunk] {
-                // An unrelated property caller can take a slot after the capacity check.
-                if (!epcsaft::detail::try_acquire_cppad_thread_slot()) return false;
-                fit_cancellation = &cancelled;
-                run(chunk);
-                return true;
-            }));
+    // Dedicated threads release their CppAD slots and OS resources at partition exit.
+    struct JoinWorkers {
+        std::atomic<bool>& cancelled;
+        std::vector<std::thread> threads;
+        ~JoinWorkers() {
+            cancelled.store(true, std::memory_order_relaxed);
+            for (auto& thread : threads)
+                if (thread.joinable()) thread.join();
         }
-        run(0);
-        // Only the caller polls the host, including while waiting for a helper's last row.
-        for (std::size_t i = 0; i < helpers.size(); ++i) {
-            auto& helper = helpers[i];
-            while (helper.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
-                check_fit_interrupt();
-            check_fit_interrupt();
-            if (!helper.get()) run(i + 1);
-        }
-        check_fit_interrupt();
-    } catch (...) {
-        cancelled.store(true, std::memory_order_relaxed);
-        throw;  // Async futures join before the cancellation flag leaves scope.
+    } workers_guard{cancelled, {}};
+    workers_guard.threads.reserve(threads - 1);
+    for (std::size_t chunk = 1; chunk < threads; ++chunk) {
+        std::packaged_task<bool()> task([&, chunk] {
+            // An unrelated property caller can take a slot after the capacity check.
+            if (!epcsaft::detail::try_acquire_cppad_thread_slot()) return false;
+            fit_cancellation = &cancelled;
+            run(chunk);
+            return true;
+        });
+        helpers.emplace_back(task.get_future());
+        workers_guard.threads.emplace_back(std::move(task));
     }
+    run(0);
+    // Only the caller polls the host, including while waiting for a helper's last row.
+    for (std::size_t i = 0; i < helpers.size(); ++i) {
+        auto& helper = helpers[i];
+        while (helper.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+            check_fit_interrupt();
+        check_fit_interrupt();
+        if (!helper.get()) run(i + 1);
+    }
+    check_fit_interrupt();
 }
 
 unsigned long process_id() {
@@ -1166,8 +1174,7 @@ bool cost_roundoff_stop(std::string_view message, double relative_roundoff) {
     if (message.substr(0, prefix.size()) != prefix) return false;
     message.remove_prefix(prefix.size());
     double change = 0.0;
-    const auto parsed = std::from_chars(message.data(), message.data() + message.size(), change);
-    return parsed.ec == std::errc{} && change <= relative_roundoff;
+    return core::parse_decimal_double(message, change) && change <= relative_roundoff;
 }
 
 Eigen::VectorXd stationarity_step(const ObservationEvaluator::Impl& evaluator, const std::vector<int>& free,

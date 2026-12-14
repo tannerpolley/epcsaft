@@ -1,6 +1,7 @@
 #include "reactive_caloric_shared.hpp"
 #include "caloric_specification_shared.hpp"
 #include "binary128_support.hpp"
+#include <cppad/cppad.hpp>
 #include "equilibrium_support.hpp"
 #include "heat_capacity_adjoint_checks.hpp"
 

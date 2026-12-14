@@ -46,7 +46,14 @@ runs:
         mkdir wheel-evidence wheel-sources
         mkdir -p dist
         [[ -z "$(ls -A dist)" ]]
-        brew install bash coreutils flock gcc@15 automake pkgconf gnu-tar
+        brew install bash coreutils flock automake pkgconf gnu-tar
+        core_repo=$(brew --repository homebrew/core)
+        [[ -d "$core_repo" ]] || HOMEBREW_NO_AUTO_UPDATE=1 brew tap --force homebrew/core
+        if brew list --versions gcc@15 >/dev/null 2>&1; then
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew reinstall --force-bottle gcc@15
+        else
+          HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew install --force-bottle gcc@15
+        fi
         "$(brew --prefix bash)/bin/bash" tools/build-wheel-macos.sh 2>&1 | tee wheel-evidence/build.log
     - name: Install without build tools or loader overrides
       shell: bash

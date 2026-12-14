@@ -15,7 +15,8 @@ uv venv --no-project --managed-python --python "$version" .venv
 uv pip install --python .venv/bin/python --only-binary=:all: meson==1.12.0 meson-python==0.20.0 \
     nanobind==2.12.0 auditwheel==6.8.2 pyelftools==0.33 patchelf==0.19.1.0
 export PATH="$PWD/.venv/bin:$PATH" CC=gcc CXX=g++ FC=gfortran
-export CXXFLAGS=-DEIGEN_MPL2_ONLY
+export CFLAGS="${CFLAGS:+$CFLAGS }-fno-fast-math -ffp-contract=off"
+export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-fno-fast-math -ffp-contract=off -DEIGEN_MPL2_ONLY"
 jobs=$(tools/build-jobs)
 # Use the same header archives the release source set verifies.
 PYTHONPATH=tools python - <<'PY'
