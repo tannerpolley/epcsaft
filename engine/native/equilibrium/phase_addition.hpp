@@ -15,6 +15,9 @@ EquilibriumResult discover_from(const HelmholtzModel&, EquilibriumProblem, const
 std::vector<double> replacement_seed(const CompiledSystem&, const StabilityReport&, StabilityTrial&,
     EquilibriumProblem&, const PhaseSpec&, double uncertainty);
 
+std::pair<double,double> solid_gibbs_change(const CompiledSystem&, const PhasePoint&, const PhasePoint&,
+    const std::vector<double>& cost_errors);
+
 struct PhaseAddition final {
     PhaseKind kind;
     std::vector<std::size_t> support;

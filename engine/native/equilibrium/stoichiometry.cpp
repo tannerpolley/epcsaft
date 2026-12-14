@@ -293,8 +293,16 @@ InventoryStatus polish_assemblage(const HighsBasis& basis, const Eigen::MatrixXd
             if (lu.rank() != rank) break;
             x.setZero();
             x(basic) = lu.solve(b);
-            if (!x.allFinite() || x.minCoeff() < 0 ||
-                !(core::compensated_defect(matrix, x, b).lpNorm<Eigen::Infinity>() <= policy::ADDITION_MATERIAL_BALANCE.value))
+            if (!x.allFinite()) break;
+            // A degenerate basic withdrawal can round just below zero. Bound
+            // the correction by both solve roundoff and LP primal feasibility,
+            // then recheck all original balance rows with the clamped vertex.
+            if (x.minCoeff() < 0) {
+                const double dust = (rank + 1) * std::numeric_limits<double>::epsilon() * std::max(1., x.maxCoeff());
+                if (x.minCoeff() < -std::min(dust, policy::EQUILIBRIUM_ROW_RESIDUAL.value)) break;
+                x = x.cwiseMax(0.);
+            }
+            if (!(core::compensated_defect(matrix, x, b).lpNorm<Eigen::Infinity>() <= policy::ADDITION_MATERIAL_BALANCE.value))
                 break;
             const Eigen::VectorXd dual = lu.transpose().solve(r(basic));
             if (!dual.allFinite()) break;
@@ -369,9 +377,120 @@ Assemblage frozen_assemblage(const std::vector<double>& balance,
         if (amounts[j] > 0) positive.push_back(j);
         amounts[j] *= unit;
     }
+    const Eigen::Map<const Eigen::VectorXd> x(amounts.data(), matrix.cols()), b(balance.data(), matrix.rows());
+    if (!x.allFinite() || !(core::compensated_defect(matrix, x, b).lpNorm<Eigen::Infinity>() <=
+                           policy::ADDITION_MATERIAL_BALANCE.value * std::max(1., unit)))
+        return {InventoryStatus::NumericalFailure, {}};
     if (numerical_rank(matrix(Eigen::all, positive)) < static_cast<Eigen::Index>(positive.size()))
         return {InventoryStatus::NumericalFailure, {}};
     return {status, std::move(amounts)};
+}
+
+// Minimize on the solid face with all fluid inventories held fixed. Pass
+// *every* column as a variable-cost column: the incoming basis may be singular.
+// Subtract an inventory plane first so proportional Gibbs costs within the
+// projected cost uncertainty have exactly the same reduced cost.
+InventoryStatus reduce_solid_face(CompiledSystem& c, std::vector<double>& point,
+    const std::vector<std::size_t>& indices, EquilibriumResult& result) {
+    if (indices.size() < 2) return InventoryStatus::Optimal;
+    Eigen::MatrixXd a(c.rank, indices.size());
+    std::vector<std::vector<double>> columns;
+    for (std::size_t j = 0; j < indices.size(); ++j) {
+        columns.push_back(c.solids[indices[j]].balance);
+        a.col(j) = Eigen::Map<const Eigen::VectorXd>(columns.back().data(), c.rank);
+    }
+    const auto lu = a.fullPivLu();
+    if (lu.rank() == a.cols()) return InventoryStatus::Optimal;
+    core::retain_rank(result.rank_records, lu, "solid_inventory");
+    const auto at = c.prepare(point);
+    Eigen::VectorXd g(indices.size()), amounts(indices.size());
+    for (std::size_t j = 0; j < indices.size(); ++j) {
+        g[j] = c.solid_gibbs(at, indices[j]);
+        amounts[j] = point[*c.solids[indices[j]].column];
+    }
+    const Eigen::VectorXd balance = a * amounts;
+    // The provisional support is singular. Project the source and arithmetic
+    // errors along the same inventory-neutral exchanges as the Gibbs costs.
+    auto face_chart = c;
+    for (auto s : indices) face_chart.solids[s].present = true;
+    RowSeriesWorkspace geometry(at);
+    RowSeriesErrors budget;
+    const auto rows = face_chart.row_series(geometry, {point}, std::vector<double>(c.extended_control_width()),
+        0, false, false, {}, true, &budget);
+    if (!budget.reference_cause.empty() || rows.energy != PropertyActionStatus::Available)
+        return InventoryStatus::NumericalFailure;
+    Eigen::VectorXd errors(indices.size());
+    for (std::size_t j = 0; j < indices.size(); ++j) errors[j] = budget.solid_affinity[indices[j]].radius();
+    const Eigen::MatrixXd exchange = Eigen::MatrixXd::Identity(a.cols(), a.cols()) - lu.solve(a);
+    const Eigen::VectorXd reduced = exchange.transpose() * g;
+    const Eigen::VectorXd radii = exchange.cwiseAbs().transpose() * (errors + RowError::gamma(a.cols()) * g.cwiseAbs());
+    if (!radii.allFinite() || !reduced.allFinite()) return InventoryStatus::NumericalFailure;
+    std::vector<double> costs(indices.size());
+    for (std::size_t j = 0; j < indices.size(); ++j) if (std::abs(reduced[j]) > radii[j]) costs[j] = reduced[j];
+    const auto face = frozen_assemblage({balance.data(), balance.data() + balance.size()}, columns, costs);
+    if (face.status != InventoryStatus::Optimal) return face.status;
+    for (std::size_t j = 0; j < indices.size(); ++j) {
+        auto& s = c.solids[indices[j]];
+        point[*s.column] = face.amounts[j];
+        s.present = face.amounts[j] > 0;
+    }
+    return InventoryStatus::Optimal;
+}
+
+// One withdrawal variable per donor cell, shared by all entrants. A present
+// crystal may supply up to its current amount. Variables are feed-relative.
+Assemblage solid_donor_transfer(const CompiledSystem& c, const PhasePoint& at,
+    const std::vector<std::size_t>& entrants, const std::vector<double>& costs) {
+    const auto& z = c.model->parameters().charge_number;
+    std::vector<std::pair<std::size_t, std::size_t>> cells;
+    for (std::size_t p = 0; p < at.amount.size(); ++p) if (at.amount[p] > 0)
+        for (auto i : c.problem.phases[p].support) cells.emplace_back(p, i);
+    std::vector<std::size_t> donors;
+    for (std::size_t s = 0; s < c.solids.size(); ++s) if (c.solids[s].present) donors.push_back(s);
+    // Express each upper bound as withdrawal + remainder = inventory.
+    // The first variables are retained phase totals, retained solids, then
+    // new solids. Thus the shared assemblage pivot rule resolves ties in
+    // physical declaration order before selecting individual donor cells.
+    const auto phases = at.amount.size();
+    const auto entering = phases + donors.size();
+    const auto withdraw = entering + entrants.size();
+    const auto keep = withdraw + cells.size();
+    const auto leaving = keep + cells.size();
+    const auto total = c.rank + phases;
+    const auto capacity = total + phases;
+    std::vector<double> rhs(capacity + cells.size() + donors.size());
+    std::vector<std::vector<double>> columns(leaving + donors.size(), std::vector<double>(rhs.size()));
+    std::vector<double> objective(columns.size());
+    for (std::size_t p = 0; p < phases; ++p) {
+        columns[p][total+p] = 1;
+        rhs[total+p] = at.amount[p] / c.feed_total;
+    }
+    for (std::size_t j = 0; j < cells.size(); ++j) {
+        const auto [p, i] = cells[j];
+        auto& t = columns[withdraw+j];
+        rhs[capacity+j] = at.amount[p] * at.composition[p][i] / c.feed_total;
+        t[capacity+j] = columns[keep+j][capacity+j] = 1;
+        t[total+p] = 1;
+        for (std::size_t k = 0; k < c.rank; ++k) t[k] = c.B[k][i];
+        if (!z.empty()) t[c.rank+p] = z[i];
+    }
+    for (std::size_t j = 0; j < donors.size(); ++j) {
+        const auto& s = c.solids[donors[j]];
+        const auto row = capacity + cells.size() + j;
+        rhs[row] = at.point[*s.column] / c.feed_total;
+        columns[phases+j][row] = columns[leaving+j][row] = 1;
+        for (std::size_t k = 0; k < c.rank; ++k) columns[leaving+j][k] = s.balance[k];
+    }
+    for (std::size_t j = 0; j < entrants.size(); ++j) {
+        for (std::size_t k = 0; k < c.rank; ++k) columns[entering+j][k] = -c.solids[entrants[j]].balance[k];
+        objective[entering+j] = costs[j];
+    }
+    const auto vertex = frozen_assemblage(rhs, columns, objective);
+    if (vertex.status != InventoryStatus::Optimal) return vertex;
+    std::vector<double> amounts(c.solids.size());
+    for (std::size_t j = 0; j < donors.size(); ++j) amounts[donors[j]] = vertex.amounts[phases+j] * c.feed_total;
+    for (std::size_t j = 0; j < entrants.size(); ++j) amounts[entrants[j]] = vertex.amounts[entering+j] * c.feed_total;
+    return {vertex.status, std::move(amounts)};
 }
 
 DonorTransfer donor_transfer(const CompiledSystem& c, const PhasePoint& at, const std::vector<double>& trial) {

@@ -295,7 +295,47 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
     const auto& record = model.thermochemistry();
     const auto order = std::max(jets.temperature_order, std::size_t(1)), m = c.component_count();
     ReferenceCalorics result;
+    std::vector<const IdealInterval*> solid_intervals;
+    for (const auto& solid : problem.solids) solid_intervals.push_back(ideal_interval(solid.calorics, T));
+    // Record each usable crystal independently of the aqueous standards. Only
+    // selected anchors contribute to the dissolved-species equations.
+    const auto thermal_columns = [&](std::vector<AD>& temperature, std::vector<AD>& outputs,
+                                     const std::vector<std::size_t>& anchors) {
+        const auto offset = outputs.size();
+        const auto& t = temperature[0];
+        outputs.resize(offset + 2 * problem.solids.size(), AD(0.0));
+        for (std::size_t s = 0; s < problem.solids.size(); ++s) if (solid_intervals[s]) {
+            const auto& solid = problem.solids[s];
+            const auto& law = solid_intervals[s]->correlation;
+            const auto value = evaluate_ideal_correlation(law, t, law.source_pressure);
+            outputs[offset + 2*s] = value.h + solid.molar_volume_m3_per_mol * (*solid.reference->reference_pressure_pa - law.source_pressure);
+            outputs[offset + 2*s + 1] = value.s;
+        }
+        for (std::size_t i = 0; i < anchors.size(); ++i) {
+            const auto j = offset + 2 * anchors[i];
+            outputs[m + problem.reactions.size() + i] += outputs[j] - t * outputs[j + 1];
+        }
+        CppAD::ADFun<double> tape(temperature, outputs);
+        std::vector<std::vector<double>> thermal;
+        result.solid_calorics.resize(problem.solids.size());
+        for (std::size_t a = 0, factorial = 1; a <= order; ++a) {
+            if (a) factorial *= a;
+            auto& values = thermal.emplace_back(tape.Forward(a, std::vector<double>{a == 0 ? T : double(a == 1)}));
+            for (auto& value : values) value *= double(factorial);
+            if (a > 2) continue;
+            for (std::size_t s = 0; s < problem.solids.size(); ++s) {
+                result.solid_calorics[s].enthalpy[a] = values[offset + 2*s];
+                result.solid_calorics[s].entropy[a] = values[offset + 2*s + 1];
+            }
+        }
+        return thermal;
+    };
     const auto refuse = [&](SolvedStateActionStatus status, std::string message) {
+        if (!problem.solids.empty()) {
+            std::vector<AD> temperature{T}, outputs;
+            CppAD::Independent(temperature);
+            thermal_columns(temperature, outputs, {});
+        }
         result.status = status;
         result.message = std::move(message);
         return result;
@@ -365,17 +405,46 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
             return refuse(SolvedStateActionStatus::ReferenceUnavailable,
                 caloric_basis_context(i, basis, quantity) + "incompatible reacting anchor reference state or temperature");
     }
+    const auto add_solid = [&](std::size_t s) {
+        const auto& solid = problem.solids[s];
+        solid_rows.push_back(s);
+        const auto* interval = solid_intervals[s];
+        result.thermal_boundary |= T == interval->lower || T == interval->upper;
+        laws.push_back(solid_law(solid));
+        labels.push_back("solid " + solid.name);
+    };
+    std::vector<std::size_t> candidates;
     for (std::size_t s = 0; s < problem.solids.size(); ++s) {
         const auto& solid = problem.solids[s];
         if (solid.calorics.empty()) continue;
         if (explicit_basis) return refuse(SolvedStateActionStatus::ReferenceUnavailable,
             "solid " + solid.name + " has no reacting anchor on " + caloric_basis_name(basis) + " basis");
-        const auto* interval = select(solid.calorics);
-        if (!interval) return refuse(SolvedStateActionStatus::OutsideInterval, "record excludes temperature for solid " + solid.name);
-        solid_rows.push_back(s);
-        intervals.push_back(interval);
-        laws.push_back(solid_law(solid));
-        labels.push_back("solid " + solid.name);
+        // The outlet checks its own interval. An unusable record supplies no fluid anchor.
+        if (!solid_intervals[s]) continue;
+        if (s < c.solids.size() && c.solids[s].column && !c.solids[s].present)
+            candidates.push_back(s);
+        else add_solid(s);  // Pinned reference rows retain their consistency checks.
+    }
+    // A strictly absent candidate enters the fluid reference only if it closes a missing freedom.
+    if (!candidates.empty() && !derived.empty()) {
+        // Prefer a basis valid on both sides of T before admitting endpoint rows.
+        std::stable_partition(candidates.begin(), candidates.end(), [&](auto s) {
+            return T > solid_intervals[s]->lower && T < solid_intervals[s]->upper;
+        });
+        Eigen::MatrixXd anchors(laws.size() + candidates.size(), derived.size());
+        const auto append = [&](std::size_t r, const auto& law) {
+            for (std::size_t j = 0; j < derived.size(); ++j) anchors(r, j) = law.stoichiometry[derived[j]];
+        };
+        for (std::size_t r = 0; r < laws.size(); ++r) append(r, laws[r]);
+        Eigen::Index rank = laws.empty() ? 0 : anchors.topRows(laws.size()).completeOrthogonalDecomposition().rank();
+        for (const auto s : candidates) {
+            append(laws.size(), problem.solids[s]);
+            const auto next = anchors.topRows(laws.size() + 1).completeOrthogonalDecomposition().rank();
+            if (next > rank) {
+                add_solid(s);
+                rank = next;
+            }
+        }
     }
     const auto rows = laws.size();
     Eigen::MatrixXd nu(rows, m), missing(rows, derived.size());
@@ -470,28 +539,7 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
             outputs[m + r] = -rt * (log_k + center.log_scale(law));
         }
     }
-    for (std::size_t i = 0; i < solid_rows.size(); ++i) {
-        const auto& solid = problem.solids[solid_rows[i]];
-        const auto& law = intervals[m + i]->correlation;
-        const auto value = evaluate_ideal_correlation(law, t, law.source_pressure);
-        const AD h = value.h + solid.molar_volume_m3_per_mol * (*solid.reference->reference_pressure_pa - law.source_pressure);
-        outputs[m + problem.reactions.size() + i] += h - t * value.s;
-        outputs.insert(outputs.end(), {h, value.s});
-    }
-    CppAD::ADFun<double> tape(temperature, outputs);
-    std::vector<std::vector<double>> thermal;
-    result.solid_calorics.resize(problem.solids.size());
-    for (std::size_t a = 0, factorial = 1; a <= order; ++a) {
-        if (a) factorial *= a;
-        thermal.push_back(tape.Forward(a, std::vector<double>{a == 0 ? T : double(a == 1)}));
-        for (auto& value : thermal.back()) value *= double(factorial);
-        if (a > 2) continue;
-        for (std::size_t i = 0; i < solid_rows.size(); ++i) {
-            auto& solid = result.solid_calorics[solid_rows[i]];
-            solid.enthalpy[a] = thermal[a][m + rows + 2 * i];
-            solid.entropy[a] = thermal[a][m + rows + 2 * i + 1];
-        }
-    }
+    const auto thermal = thermal_columns(temperature, outputs, solid_rows);
     const auto project = [&](std::size_t a, std::size_t b, std::optional<std::size_t> p = {}, std::optional<std::size_t> q = {}) {
         auto& column = result.gibbs.emplace_back(ReferenceCalorics::Derivative{a, b, p, q, {}}).column;
         column.values.resize(m);

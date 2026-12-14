@@ -3593,7 +3593,7 @@ $$
 - Section: Reference thermochemistry / Declared derivations
 - Status: Exact derivation
 - Source: Gibbs-Helmholtz and Gibbs derivatives, using standard_pressure_density_conversion and the anchored Gibbs construction
-- Description: Supplied species records anchor density-standard Gibbs energy, enthalpy and entropy. Record-less species and every consumed derivative are completed through the same stoichiometric system. Its remaining null space, embedded into the full species vector with zeros on supplied-record coordinates, must lie in the full charge span, which cancels in electroneutral phases and neutral directions. The chemical rows' minimum-norm representative preserves affinities but cannot replace these caloric anchors. Each declared pure solid carrying calorics supplies a dissolution row with right side given by `solid_standard_calorics`, including a solid pinned at zero amount.
+- Description: Supplied species records anchor density-standard Gibbs energy, enthalpy and entropy. Record-less species and every consumed derivative are completed through the same stoichiometric system. Its remaining null space, embedded into the full species vector with zeros on supplied-record coordinates, must lie in the full charge span, which cancels in electroneutral phases and neutral directions. The chemical rows' minimum-norm representative preserves affinities but cannot replace these caloric anchors. Present and zero-pinned solids with usable records supply dissolution rows from `solid_standard_calorics`. An inactive free solid supplies a row only when its usable record increases the rank of the missing-species system.
 - Change note: The completion checks consistency with supplied records on the selected smooth interval. Each raw derivative retains its own admission status. The bounded reference inventory is T/P order at most four and T/P order at most three with one EOS-coordinate derivative and at most two with two. Source coefficients are evaluated at the path temperature. Missing anchors, an undetermined neutral combination, or a singular chart cannot be supplied by a gauge. Numerical availability is qualified by the retained notebook, not by this equation definition.
 
 $$
@@ -3709,6 +3709,20 @@ $$
 
 $$
 H=\sum_i n_i\,h^{\circ}_i(T)+H^{\mathrm{res}}(T,V,\mathbf{n}),\qquad H^{\mathrm{res}}=A^{\mathrm{res}}-T\left(\frac{\partial A^{\mathrm{res}}}{\partial T}\right)_{V,\mathbf{n}}+PV-nRT
+$$
+
+## `phase_enthalpy_contribution`
+
+- Section: Reference thermochemistry / Totals
+- Status: Exact derivation
+- Source: Extensive products of `total_enthalpy` and `solid_standard_calorics` on the solved branch, differentiated by `implicit_sensitivity` and `implicit_second_action`
+- Description: Each fluid phase p contributes its total molar enthalpy times its amount. Each pure solid s contributes its record enthalpy corrected to system pressure times its formula amount. Amounts in mol give J. With a common mol/s basis the same products give J/s. Subscripts a,b denote total directional derivatives of either product H = nh.
+- Change note: The completed fluid reference already carries reaction enthalpies. A charge-gauge shift contributes zero in each electroneutral phase. Strict absence zeros every amount coefficient. At an entering limit the first product term can survive at n = 0.
+
+$$
+H_p=N_p h_p^{\rm tot},\qquad H_s=n_s[h_{s,\rm rec}(T)+V_s(P-p_{s,\rm rec})],\qquad
+H_{\rm sys}=\sum_p H_p+\sum_s H_s,\\
+H_a=n_a h+n h_a,\qquad H_{ab}=n_{ab}h+n_a h_b+n_b h_a+n h_{ab}.
 $$
 
 ## `finite_addition_enthalpy`
@@ -4162,7 +4176,7 @@ $$
 - Status: Exact derivation
 - Source: Gibbs–Helmholtz with the constant-volume pressure correction in `solid_standard_gibbs`; Chase 1998, NIST-JANAF Thermochemical Tables, for halite at 1 bar.
 - Description: The record supplies solid enthalpy, entropy and isobaric heat capacity at its source pressure. The solid's dissolution constant anchors the neutral fluid density-standard Gibbs combination. The extensive solid enthalpy is its amount times its molar enthalpy at system pressure.
-- Change note: The record is evaluated at its source pressure on its owned temperature interval. The fixed source pressure of the dissolution constant sets the completion row, including when the solid amount is zero.
+- Change note: The record is evaluated at its source pressure on its owned temperature interval. The fixed source pressure of the dissolution constant sets the completion row. A zero-pinned solid retains that row. A strictly absent candidate needs no own record for its zero contribution.
 
 $$
 g_s^\circ(T)=h_{\rm rec}(T)-Ts_{\rm rec}(T)+V_s(P^\circ-p_{\rm rec}),\qquad
@@ -4189,10 +4203,25 @@ $$
 - Status: Exact derivation
 - Source: KKT conditions of the Gibbs minimum with the bound n_s ≥ 0 and no stationarity row for n_s
 - Description: Complementarity between the solid amount n_s (mol) and its saturation index; Ipopt's returned bound multiplier of n_s on the extensive objective G/RT is z_s = −A_s/RT, so (n_s/N_feed) z_s is the barrier parameter at an interior-point endpoint.
-- Change note: One endpoint classification makes the declaration square: present (n_s/N_feed > z_s, saturation row) or absent (n_s = 0). The rule replaced A_s/RT ≥ −ε after the barrier left a stable solid at −A_s/RT above ε for small excess feeds.
+- Change note: The provisional endpoint test n_s/N_feed > z_s selects a saturation row, otherwise n_s = 0. S6 reduces dependent supports before polish and repairs the classified system in at most N_s + 1 rounds. Weak activity requires `solid_boundary_complementarity_action`.
 
 $$
 n_s\ge 0,\qquad \mathrm{SI}_s\le 0,\qquad n_s\,\mathrm{SI}_s=0.
+$$
+
+## `solid_boundary_complementarity_action`
+
+- Section: Equilibrium pure stoichiometric solids
+- Status: Exact derivation
+- Source: Directional reduction of `solid_amount_complementarity` using `implicit_sensitivity` and `solid_saturation_index` at a common zero of the indicators in `boundary_event_indicator` ([solids study §3.12](https://github.com/tannerpolley/epcsaft-validation/blob/main/research/2026-12-frontier-eos-program/03b-calorics-brines-ranked-experiments-and-solids.md), Eq. 3.63)
+- Description: For weak solids at u = d = 0, let F(w,u,q) = 0 be the regular rows with nonsingular J = F_w and q the external controls moving at rate v. Amount fractions u use feed moles. Dual slack d is in natural-log units. Orthogonality holds componentwise for the entering direction.
+- Change note: Solve against J for the forcing and each column. Apply the complementarity problem separately to v and −v. A nonunique face can identify totals without determining individual slopes.
+
+$$
+u_s=\frac{n_s}{N_{\rm feed}},\qquad d_s=-\ln(10)\,\mathrm{SI}_s,\qquad
+h=(d_q-d_wJ^{-1}F_q)v,\qquad M=d_u-d_wJ^{-1}F_u,\\
+0\le\dot u\ \perp\ \dot d=h+M\dot u\ge0,\qquad
+J\dot w=-F_qv-F_u\dot u,\qquad \dot n_s=N_{\rm feed}\dot u_s.
 $$
 
 ## `fluid_species_amount_complementarity`

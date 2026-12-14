@@ -4021,6 +4021,66 @@ increment; Taylor factorial conversion is separate and applied once. The
 retained numerical notebook (private research repository)
 owns the tested cases, tolerances, errors and interpretation limits.
 
+### Outlet enthalpies and solid ties
+
+Use EqID `phase_enthalpy_contribution` for both the system sum and each
+selected outlet. Multiply each phase's solved amount series by its total
+molar enthalpy series. For a solid, move the record enthalpy from the
+dissolution reference pressure to system pressure once. Skip the molar
+read only if every amount coefficient through the requested order is
+zero. An entering solid at zero still contributes $h_s\,dn_s$. Missing
+or out-of-range records refuse the affected contributions and system
+sum. Other outlets retain their own availability, subject to neutral
+reference completion. A shift $g_i^\circ\mapsto g_i^\circ+z_i\chi$ changes
+the fluid contribution by $(\chi-T\chi_T)\sum_i z_i n_{pi}=0$ along an
+electroneutral path.
+
+A tied zero slot is distinct from a weakly active switch. Check the omitted
+affinity coefficients for each direction and order against the action
+backward-error criterion, outside the cached center test. Representative
+and invariant actions require preservation of the tie through at least second order, even for a first action. A single-solid
+$\ln K_s$ perturbation or a polymorph crossing with different entropies or
+volumes can break it. Return `PhaseBoundaryNotDifferentiable` for that
+motion. Ordinary smooth callbacks also refuse weakly active switches.
+
+### Coupled solid boundary actions
+
+`solid_boundary_actions` takes a common fixed-T,P solution with the listed
+weak solids pinned to zero in declaration order. Check model identity,
+regular fluid topology, balance and charge rows, zero weak affinities and
+strict slack for other absent solids. Use certified external radii or one
+signed locator per independent saturation equality (Eq. 3.62). Determine
+the rank from the event derivatives in temperature, pressure and neutral
+feed coordinates after solving the inactive liquid response. Polymorphs
+with identical inventories can have independent thermal slopes. Require
+full rank of the bordered locator system. One path direction alone need not locate
+a simultaneous event.
+
+Apply EqID `solid_boundary_complementarity_action` (Eq. 3.63). Restore
+the weak amount columns at zero on the inactive chart. The path response
+of $-A_s/RT$ gives `forcing_h`. Prescribe $dn_s=N_{\rm feed}$ in one
+inactive row at a time to obtain the columns of `reduced_matrix_m`.
+The feed-scale derivative multiplies zero at this center. The dual
+slope is $-\ln(10)$ times the public saturation-index slope in decades.
+
+For both signs of the path, include the empty entering set and examine
+independent subsets $E$. Solve $M_{EE}\dot u_E=-h_E$ for the signed forcing,
+setting all other amount slopes to zero. Check scaled rank, backward
+error, nonnegative slopes and complementarity. Common dual slopes group
+feasible vertices into faces. Vertex differences and compatible recession
+rays span the free directions, whose orthogonal complement identifies
+invariant totals. Retain distinct branches and nonunique families.
+Exhausted enumeration reports an incomplete result.
+
+Reconstruct each branch with its own classified rows at the common
+center. Check the tangent, source domain and projected slope errors.
+Report both sides in forward path orientation by negating the response
+to the reversed direction. Amount slopes refer to feed fractions,
+$\dot n_s=N_{\rm feed}\dot u_s$, with the arclength rate reported
+separately. A stationary physical state has no arclength rate, but its
+external-coordinate slopes remain defined. Unresolved signs, grazing and nonuniqueness preclude a
+unique transverse derivative.
+
 ### Local actions at a simple boundary event
 
 A supplied or driver-located `BoundaryEvent` identifies one switch, the
@@ -6259,46 +6319,63 @@ heteroazeotropes, C > 2 and azeotrope-line continuation are outside it.
 
 ### Pure stoichiometric solids
 
-A free solid's amount n_s is an Ipopt column with lower bound zero, no upper
-bound and no stationarity row: its bound multiplier carries the complementarity
-of EqID `solid_amount_complementarity`. One classification owner acts at the
-Ipopt endpoint by complementarity: present when the feed-relative amount exceeds
-the bound multiplier, n_s/N_feed > z_s (z_s = −A_s/RT with A_s/RT = λ·Bν_s −
-g_s/RT; row g_s/RT − λ·Bν_s = 0), absent otherwise (n_s = 0). This replaced an
-affinity test, present when A_s/RT ≥ −ε against the caller row criterion: the
-barrier leaves a stable solid at −A_s/RT ≈ N_feed μ/n_s, above ε for small excess
-feeds (6.29891–6.5 mol/kg halite), so the stable solid started absent and, with a
-second free solid, both flipped and the round failed. The
-existing polish runs on that square classified declaration. Afterwards a present
-solid must keep n_s > 0 and an absent one A_s/RT ≤ ε; every violating solid
-flips in one round and the declaration is polished once more. Near onset
-(halite feeds up to 1e-4 mol/kg above saturation) the barrier amount is still
-unresolved and the stable solid takes that flip. A later violation is the typed
-failure naming the solids; a singular classified Jacobian (dependent Bν_s among
-present solids, or more present phases than the phase rule allows) is a singular
-failure naming the present solids, as for halite with an identical free copy.
-Admission does not refuse dependent stoichiometries, because polymorphs are
-physical: a free copy of halite with ln K + 0.01 stays absent at SI = −0.01/ln 10.
-An absent solid's row n_s = 0 is a constraint of the reduced-Hessian check. The Newton
-attempts are ineligible (a solid requires a source reference). Solved-state
-actions rebuild the classification from the central amounts (present exactly
-when n_s > 0) and are one-sided at the onset kink; T, P and EOS-parameter
-directions are admitted through order two, feed directions through the general
-order. The solid's ln K^ρ is compiled once at fixed T at the source pressure,
+A free pure solid has one nonnegative amount column in Ipopt. Its bound
+multiplier $z_s$ carries EqID `solid_amount_complementarity`. At the endpoint
+$n_s/N_{\rm feed}>z_s$ provisionally selects the saturation row $-A_s/RT=0$.
+Otherwise use $n_s=0$. This comparison allows for the barrier's residual
+affinity at small excess feeds. The absent amount row also constrains the
+reduced-Hessian test. The Newton attempts remain ineligible.
+
+**S6 selection.** Reduce dependent positive conserved columns $B\nu_s$
+before the first square polish. Preserve their total inventory and select
+an independent minimum-cost vertex with the shared frozen assemblage
+calculation. Project cost errors along each inventory-neutral exchange.
+A resolved proportional cost difference favors the cheaper solid even
+inside the defining-row tolerance. On a
+tied face maximize retained amounts lexicographically in declaration
+order within present fluids, present solids, then entrants. The first
+equivalent copy carries the total in its formula units. Report later
+copies at zero with `tied_with` naming their representatives. A general
+dependent solid may name several representatives.
+
+After polish, allow at most $N_s+1$ support checks for $N_s$ declarations.
+
+1. Remove nonpositive present amounts and polish again. Near zero amount
+   or saturation, project defining-row residuals and arithmetic uncertainty
+   through the equilibrated Jacobian onto amounts and affinities. Remove
+   amounts within that uncertainty. Identify unresolved switches separately
+   from persistent ties. Keep a strict inactive row at exactly zero after
+   checking its residual.
+2. Consider all supersaturated free absentees together. Require positive
+   affinity beyond the row criterion and projected error. The shared
+   inventory program bounds withdrawals by each fluid species' stock and
+   each present solid's amount. It conserves moieties and keeps each fluid
+   withdrawal charge neutral. Competing solids therefore share one inventory.
+   Require predicted Gibbs gain beyond addition uncertainty.
+3. Reduce the selected support and polish from the current fluid composition.
+   Recheck every excluded solid. Between feasible points require a resolved
+   Gibbs decrease. An infeasible provisional point supplies no objective
+   baseline. Repeated supports, exhausted rounds, rank loss and unresolved
+   improvement retain the diagnostic candidate and cause.
+
+Solved-state actions use the classified support. T, P and EOS-parameter
+directions are admitted through order two and feed directions through the
+general order on regular branches. The solid's ln K^ρ is compiled once at fixed T at the source pressure,
 with its first T slope where the reference admits it; a scalar K refuses T
 actions. An action that moves T at order two or an EOS parameter adds, from the
 same `solid_log_k` owner, L'' + C_TT, ∂C_s/∂θ_a, ∂²C_s/∂T∂θ_a and ∂²C_s/∂θ_a∂θ_b
 over the moved coordinates, so the affinity subtracts the second-order Taylor
 term of ln K^ρ in (T, θ); a requested column the reference does not admit
-refuses with its cause. Each declared solid with a caloric record appends its
-dissolution row to the reference caloric completion. The row uses the same
-reference contractions through the order consumed by the action, including
-third Gibbs derivatives for second enthalpy actions in T, P or EOS parameters.
-The system enthalpy adds the extensive solid terms from
-`solid_standard_calorics`, with `MissingThermochemistry` for a present solid
-without a record. A source ln K_s direction shifts affinity at fixed T. It
-supplies amount actions, and system enthalpy returns `ReferenceUnavailable`
-because that direction carries no temperature slope.
+refuses with its cause. Usable present and zero-pinned solid
+records enter the caloric completion. An inactive free solid enters only
+when its record adds independent information for the missing species.
+Prefer interior intervals over endpoint anchors so a redundant record
+cannot suppress a thermal derivative.
+The dissolution rows use the same reference contractions through the
+order consumed, including third Gibbs derivatives for moving second
+enthalpy actions. A source $\ln K_s$ direction can supply amount and
+saturation actions. Its missing temperature slope makes the enthalpy
+action `ReferenceUnavailable`.
 
 ### Cation-mixing coordinates
 

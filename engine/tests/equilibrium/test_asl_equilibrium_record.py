@@ -60,7 +60,8 @@ def fgh(text: str, q: Any, row: int | None, order: int, components: int = 2, pha
     return float(v), np.array(g[:n]) if order else None, hessian
 
 
-def native(model: Mixture, feed: Any, target: eq.Problem | None = None, enthalpy: bool = False, matrix: Any = None) -> list[list[float]]:
+def native(model: Mixture, feed: Any, target: eq.Problem | None = None, enthalpy: bool = False, matrix: Any = None,
+           reads: list[eq.SolvedStateObservable] | None = None) -> list[list[float]]:
     """Per row: value, first actions, second actions (i <= j, packed order) over (T, P, feed, theta), from solve_equilibrium
     and solved_state_actions; the feed controls move the components by `matrix`, else the first len(feed) components. The
     rows are the phase-component amounts then the solid amounts, or the system enthalpy alone."""
@@ -75,6 +76,9 @@ def native(model: Mixture, feed: Any, target: eq.Problem | None = None, enthalpy
     observables = [eq.SolvedStateObservable(eq.SolvedStateObservableKind.SystemEnthalpy)] if enthalpy else [
         eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseComponentAmount, p, c) for p in range(F) for c in range(n)] + [
         eq.SolvedStateObservable(eq.SolvedStateObservableKind.SolidAmount, s) for s in range(S)]
+
+    if reads is not None:
+        observables = reads
 
     def batch(*directions: Any) -> Any:
         return eq.solved_state_actions(compiled, central, eq.SolvedStateActionRequest(observables, list(directions))).results
@@ -456,6 +460,39 @@ def test_reference_temperature_pressure_ipopt_round_trip(tmp_path: Path, monkeyp
 
 
 H_ANCHOR = float.fromhex("-0x1.28afb4ecf2405p+21")  # -2430454.6156964325 J, the direct native SystemEnthalpy at R_Q0
+
+
+def check_outlet(text: str, q: Any, function: str, index: int, expected: list[float]) -> None:
+    name = "epcsaft_equilibrium_" + function
+    args = [*q, text, str(index)]
+    n = len(q)
+    value, _, _ = raw(name + "_value", args, 0)
+    first, gradient, unused = raw(name + "_first_order", args, 2)
+    assert np.isnan(unused[:n * (n + 1) // 2]).all()
+    exact, g, h = raw(name, args, 2)
+    for actual, want in (([value], expected[:1]), ([first, *gradient[:n]], expected[:n + 1]),
+                         ([exact, *g[:n], *h[:n * (n + 1) // 2]], expected)):
+        for i, (a, b) in enumerate(zip(actual, want, strict=True)):
+            # A present solid's SI is zero in decades along the saturated branch.
+            scale = max(abs(a), abs(b), 1.0 if function == "solid_saturation_index" else 0.0)
+            assert np.isfinite([a, b]).all() and abs(a - b) <= max(1e-12 * scale, 1e-10 * scale), (name, i, a, b)
+
+
+def test_reactive_vl_outlets() -> None:
+    model, target = reference_mea()
+    text = reference_record()
+    kind = eq.SolvedStateObservableKind
+    reads = [eq.SolvedStateObservable(kind.PhaseEnthalpy, p) for p in range(2)]
+    reads.append(eq.SolvedStateObservable(kind.SystemEnthalpy))
+    liquid, vapor, system = native(model, R_Q0[2:], target(R_Q0), reads=reads)
+    for i, row in enumerate((liquid, vapor)):
+        check_outlet(text, R_Q0, "phase_enthalpy", i, row)
+    for a, b, total in zip(liquid, vapor, system, strict=True):
+        scale = max(abs(a), abs(b), abs(total))
+        assert np.isfinite([a, b, total]).all() and abs(a+b-total) <= max(1e-12 * scale, 1e-10 * scale)
+    for selector in ("-1", "0.0", "2"):
+        with pytest.raises(RuntimeError, match="selector|dimension mismatch"):
+            raw("epcsaft_equilibrium_phase_enthalpy_value", [*R_Q0, text, selector], 0)
 
 
 def test_reference_enthalpy_equals_direct_engine() -> None:
@@ -843,3 +880,102 @@ def test_pynumero_equilibrium_derivative_orders() -> None:
     default.set_primals(x1)
     default.set_duals(np.array([1.0]))
     equal(deferred.evaluate_hessian_lag().data, default.evaluate_hessian_lag().data)
+
+
+def test_candidate_record_grammar_and_inactive_anchor() -> None:
+    model, legacy = halite()
+
+    def emit(target: eq.Problem, *, warm: bool = False) -> str:
+        return eq.asl_record(model, target, OPTIONS, [0.] * 3, H_MATRIX, list(H_Q0[2:4]), 0, 0.,
+                             candidate_solids=True, warm_start=warm)
+
+    text = emit(halite_problem(H_Q0))
+    assert text.startswith("27:epcsaft.asl.equilibrium.v10,")
+    assert text.split(",", 1)[1] == legacy.split(",", 1)[1]
+    with pytest.raises(ValueError, match="candidate solids"):
+        emit(halite_problem(H_Q0), warm=True)
+    with pytest.raises(ValueError, match="solid amount free"):
+        emit(halite_problem(H_Q0, eq.Pinned(0.)))
+    p = halite_problem(H_Q0)
+    with pytest.raises(ValueError, match="distinct nonempty"):
+        emit(dataclasses.replace(p, solids=[p.solids[0]] * 2))
+    with pytest.raises(ValueError, match="candidate solids"):
+        record(water_isobutanol(), candidate_solids=True)
+    empty = record(water_isobutanol()).replace("26:epcsaft.asl.equilibrium.v9,", "27:epcsaft.asl.equilibrium.v10,", 1)
+    with pytest.raises(RuntimeError, match="candidate solids"):
+        fgh(empty, [*TP0, *G0, *THETA0], 0, 0)
+    with pytest.raises(ValueError, match="1 to 64"):
+        emit(dataclasses.replace(p, solids=[dataclasses.replace(p.solids[0], name=f"s{i}") for i in range(65)]))
+    low = (*H_Q0[:3], 6., *H_Q0[4:])
+    inactive = eq.asl_record(model, halite_problem(low), OPTIONS, [0.] * 3, H_MATRIX, list(low[2:4]), 0, 0.,
+                             candidate_solids=True)
+    assert all(x == 0. for x in callback_row(inactive, low, 3, 3, 1))
+    assert fgh(inactive, H_Q0, 3, 1, 3, 1)[0] > 0.
+    with pytest.raises(RuntimeError, match="outside_interval"):
+        fgh(inactive, (308.16, *low[1:]), 3, 0, 3, 1)
+    assert fgh(inactive, low, 3, 0, 3, 1)[0] == 0.
+
+
+def test_candidate_vapor_liquid() -> None:
+    # A manufactured highly soluble salt leaves the reference VL split intact.
+    model, target = reference_mea()
+    p = target(R_Q0)
+    salt = eq.Solid("test-salt", formula={MEA[3]: 1., MEA[5]: 1.}, molar_volume_m3_per_mol=3e-5,
+                    reference=eq.ReactionReference(eq.ReferenceSourceBasis.CommonMolalityInfiniteDilution, 101325.),
+                    correlation=eq.ReactionLogPolynomial(30., 0., 0., 0., 353.15, 340., 360., "molality-infinite-dilution"))
+    p.solids = [salt]
+    text = eq.asl_record(model, p, OPTIONS, [0.] * C, np.eye(C, 3).tolist(), list(R_Q0[2:]), 1,
+                         R_MEA_IDENTITY_GAP, candidate_solids=True)
+    assert all(x == 0. for x in callback_row(text, R_Q0, 2*C, C, 2))
+    expected = eq.solve_equilibrium(model, target(R_Q0))
+    assert expected.success
+    for phase in range(2):
+        actual = fgh(text, R_Q0, phase*C + 1, 0, C, 2)[0]
+        assert abs(actual - expected.amounts[phase]*expected.mole_fractions[phase*C + 1]) <= 1e-10
+
+
+def test_candidate_salt_traversal() -> None:
+    from tests.equilibrium.test_halite_sylvite import (
+        INVARIANT_FEED, TERNARY, liquid_molalities, mixture, problem,
+    )
+    from tests.native_inputs import HALITE_P, HALITE_T, WATER_MOLAR_MASS
+
+    model = mixture(TERNARY)
+    water = 1./WATER_MOLAR_MASS
+    matrix = [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.], [0., 1., 1.]]
+
+    def target(a: float, b: float) -> eq.Problem:
+        p = problem(HALITE_T, a, b)
+        p.phases = [eq.Phase("L", kind="liquid", support=TERNARY)]
+        p.feed = eq.Amounts(dict(zip(TERNARY, (water, a, b, a+b), strict=True)))
+        return p
+
+    reference = eq.solve_equilibrium(model, target(*INVARIANT_FEED))
+    assert reference.success, reference.message
+    _, na, k, _ = liquid_molalities(reference)
+    text = eq.asl_record(model, target(*INVARIANT_FEED), OPTIONS, [0.] * 4, matrix, [water, *INVARIANT_FEED], 0, 0.,
+                         candidate_solids=True)
+    regular = [(na+x, k+y) for x, y in ((-.5, -.5), (-.2, -.2), (-.2, 1.), (-.1, 1.), (.1, 1.), (.2, 1.),
+                                         (1., .2), (1., .1), (1., -.1), (1., -.2), (.5, .5), (1., 1.))]
+    expected = [native(model, [water, a, b], target(a, b), matrix=matrix) for a, b in regular]
+    for order in (range(12), reversed(range(12)), (1, 9, 3, 8, 7, 4, 6, 11, 0, 10, 5, 2)):
+        for index in order:
+            q = (HALITE_T, HALITE_P, water, *regular[index])
+            for row in (1, 2, 4, 5):
+                got = callback_row(text, q, row, 4, 1)
+                want = expected[index][row]
+                if row >= 4 and want[0] == 0:
+                    assert all(x == 0. for x in got)
+                # One mol and one unit of each caller coordinate set the absolute scales.
+                for x, y in zip(got, want, strict=True):
+                    scale = max(1., abs(y))
+                    assert np.isfinite(x) and np.isfinite(y) and abs(x-y) <= max(1e-12*scale, 1e-10*scale)
+            if index == 6:
+                with pytest.raises(RuntimeError, match="outside_interval"):
+                    fgh(text, (308.16, *q[1:]), 4, 0, 4, 1)
+    for a, b, missing in ((na, k+1., 0), (na+1., k, 1), (na, k, 0)):
+        args = [HALITE_T, HALITE_P, water, a, b, text, str(missing)]
+        assert raw(SOLID + "_value", args, 0)[0] == 0.
+        for suffix, degree in (("", 0), ("_first_order", 0), ("_first_order", 1), ("", 2)):
+            with pytest.raises(RuntimeError, match="phase_boundary_not_differentiable"):
+                raw(SOLID + suffix, args, degree)

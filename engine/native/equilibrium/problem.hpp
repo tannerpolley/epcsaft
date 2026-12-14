@@ -1020,6 +1020,12 @@ struct EquilibriumResult final {
     std::optional<BubbleBranchEnd> branch_end;
     std::optional<CriticalRecord> critical;
     std::optional<SpinodalRecord> spinodal;
+    // S6 support survives refusal. Ties name the positive representatives in declaration order.
+    std::vector<bool> solid_present, solid_weak;
+    std::vector<double> solid_diagnostic_coordinates;
+    // Present amount error (mol), absent affinity error (natural log). Empty when no projection was needed.
+    std::vector<double> solid_classification_errors;
+    std::vector<std::vector<std::string>> tied_with;
     std::vector<double> solid_amounts, solid_affinity_decades;  // per declared solid: mol, and SI_s in decades
     // A numerical failure after the driver began, with its work record; solve_compiled rethrows it, refuse clears it.
     std::exception_ptr failure;
@@ -1366,7 +1372,8 @@ enum class SolvedStateObservableKind {
     PhaseSpeedOfSound,
     PhaseJouleThomsonCoefficient,
     PhaseLogFugacityCoefficient,
-    PhaseFraction  // fluid mole share, distinct from PhaseMoleFraction
+    PhaseFraction,  // fluid mole share, distinct from PhaseMoleFraction
+    PhaseEnthalpy, SolidEnthalpy  // extensive contributions, J
 };
 
 struct SolvedStateObservable final {
@@ -1374,7 +1381,7 @@ struct SolvedStateObservable final {
     // Legacy kinds default to index zero. New phase reads distinguish omission from explicit zero.
     static constexpr std::size_t omitted = std::numeric_limits<std::size_t>::max();
     static constexpr std::size_t default_index(SolvedStateObservableKind k) {
-        return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::PhaseFraction
+        return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::SolidEnthalpy
             ? omitted : 0;
     }
     std::size_t phase = omitted;
@@ -1619,6 +1626,8 @@ EPC_API SolvedStateActionBatch solved_state_actions(
     const EquilibriumResult& central,
     const SolvedStateActionRequest& request
 );
+// A value alone carries no sensitivity rank certificate.
+EPC_API SolvedStateActionResult solved_state_observable_value(const CompiledSystem&, const EquilibriumResult&, SolvedStateObservable);
 inline SolvedStateActionResult solved_state_enthalpy_value(const CompiledSystem& compiled, const EquilibriumResult& central) {
     return central.system_property(compiled, SolvedStateObservableKind::SystemEnthalpy);
 }

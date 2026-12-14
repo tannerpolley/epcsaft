@@ -146,6 +146,34 @@ and the Newton attempts remain excluded for solids. This amendment leaves
 the exclusions for caloric fit observations, critical, envelope and
 azeotrope conditions in place.
 
-The v9 ASL equilibrium record admits declared-present pure solids beside
-one liquid. Native TP system enthalpy uses `solid_standard_calorics` when
-each present solid carries a record. See [#355](https://github.com/tannerpolley/epcsaft/issues/355).
+## Outlet enthalpies and candidate-solid records
+
+Under [#601](https://github.com/tannerpolley/epcsaft/issues/601), a declared
+equilibrium exposes each fluid phase's extensive `PhaseEnthalpy` and each
+pure stoichiometric solid's extensive `SolidEnthalpy`. They use the solved
+amounts, thermal reference completion and system pressure of `SystemEnthalpy`.
+Their sum gives the system enthalpy. A charge-gauge shift cancels in each
+electroneutral fluid phase. Each selector follows its own declaration order.
+
+The ASL callbacks `epcsaft_equilibrium_phase_enthalpy` and
+`epcsaft_equilibrium_solid_enthalpy` include first-order and value-only
+variants. The default `epcsaft.asl.equilibrium.v9` retains its wire format,
+admission conditions and requirement that every declared solid be present.
+See [#355](https://github.com/tannerpolley/epcsaft/issues/355).
+
+At fixed temperature and pressure, `epcsaft.asl.equilibrium.v10` admits an
+ordered set of free candidate pure solids beside one free liquid or two
+free fluids, one liquid and one neutral vapor. The pair retains the v9
+identity-component and minimum-gap checks. S6 selects the solid assemblage.
+Strict absence gives zero amount, enthalpy and actions while the dissolved
+state and negative saturation index retain their smooth actions. Strict
+presence uses the saturation equations. Weak activity requires directional
+analysis. Simultaneous events use `solid_boundary_complementarity_action`.
+Smooth callbacks refuse switching derivatives with
+`PhaseBoundaryNotDifferentiable`. Value-only reads may return an admitted
+limiting state.
+
+The tie, source-domain, thermal, stability, phase-identity and numerical
+requirements still apply. A zero pin remains a constrained observation.
+Candidate records exclude pins, solid solutions, cage hydrates, kinetics,
+discovery searches and solid PH/PS specifications.

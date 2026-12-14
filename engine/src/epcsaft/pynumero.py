@@ -27,6 +27,9 @@ _EQUILIBRIUM_FUNCTIONS = {
     b"epcsaft_equilibrium_phase_component_amount",
     b"epcsaft_equilibrium_solid_amount",
     b"epcsaft_equilibrium_system_enthalpy",
+    b"epcsaft_equilibrium_phase_enthalpy",
+    b"epcsaft_equilibrium_solid_enthalpy",
+    b"epcsaft_equilibrium_solid_saturation_index",
 }
 
 

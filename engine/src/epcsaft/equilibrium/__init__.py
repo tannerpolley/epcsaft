@@ -79,6 +79,7 @@ InventoryBound = _core.InventoryBound
 EquilibriumResult = _core.EquilibriumResult
 CoexistenceEnthalpyGap = _core.CoexistenceEnthalpyGap
 BoundaryActions = _core.BoundaryActions
+SolidBoundaryActions = _core.SolidBoundaryActions
 BoundaryBranch = _core.BoundaryBranch
 BoundaryEvent = _core.BoundaryEvent
 BoundaryIndicator = _core.BoundaryIndicator
@@ -198,6 +199,25 @@ def boundary_actions(
     return _core.boundary_actions(system, event, reads, location)
 
 
+def solid_boundary_actions(
+    model: _Model, boundary: EquilibriumResult, weak_solid_names: Sequence[str], path: BoundaryPath,
+    observables: Sequence[_Observable] | None = None, *, locators: Sequence[BoundaryControls] | None = None,
+    locator_radii: BoundaryControls | None = None, compiled: _core.CompiledSystem | None = None,
+) -> SolidBoundaryActions:
+    """Resolve every incident branch at a pinned-zero TP solid boundary.
+
+    List weak solids in declaration order. Supply one signed locator per independent
+    equality or certified absolute locator radii. Both sides use the forward path
+    coordinate. Multiply amount_slopes by feed_scale to recover molar slopes and
+    multiply actions by path_rate for oriented arclength. Check status, complete,
+    degenerate and nonunique before using a branch.
+    """
+    system, declaration = _action_system(model, boundary, compiled)
+    reads = [_observable(model, declaration, system, of) for of in (() if observables is None else observables)]
+    return _core.solid_boundary_actions(system, boundary, weak_solid_names, path, reads,
+                                        () if locators is None else locators, locator_radii)
+
+
 def derivative(
     model: _Model, result: EquilibriumResult,
     of: _Observable,
@@ -206,8 +226,9 @@ def derivative(
     """Read one exact first action using native observable and direction names.
 
     Observable tuples add a phase name or ordinal and optionally a component
-    id or index. Solid observables take a solid name or ordinal. Direction tuples
-    select a feed component or active parameter index. A native observable
+    id or index. Solid observables take a solid name or ordinal. PhaseEnthalpy and
+    SolidEnthalpy select extensive contributions in J on the system basis.
+    Direction tuples select a feed component or active parameter index. A native observable
     or direction can be passed directly. Named directions use unit increments.
     By default, compile the declaration recorded by the solve.
     """
@@ -327,5 +348,7 @@ __all__ = (
     "solved_state_difference",
     "solved_state_first_actions",
     "boundary_actions",
+    "solid_boundary_actions",
+    "SolidBoundaryActions",
     "derivative",
 )

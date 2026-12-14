@@ -4154,6 +4154,13 @@ class EquilibriumResult:
     critical: Optional[CriticalRecord]
     spinodal: Optional[SpinodalRecord]
     """Critical-equation diagnostics, or None outside a retained critical candidate."""
+    solid_diagnostic_coordinates: list[float]
+    solid_classification_errors: list[float]
+    """Projected amount errors in mol for present solids and log-affinity errors for absent solids. Empty without a projection."""
+    solid_present: list[bool]
+    solid_weak: list[bool]
+    tied_with: list[list[str]]
+    """Positive representatives sharing each inactive solid's conserved inventory and Gibbs cost."""
     solid_amounts: list[float]
     """Amount in mol per declared solid, declaration order; empty without retained solid values."""
     solid_affinity_decades: list[float]
@@ -4580,13 +4587,17 @@ class SolvedStateObservableKind:
     """Natural log of one supported component's fugacity coefficient, dimensionless."""
     PhaseFraction: SolvedStateObservableKind
     """Selected phase moles divided by total fluid moles, dimensionless."""
+    PhaseEnthalpy: SolvedStateObservableKind
+    """Extensive fluid enthalpy contribution in J on the system reference basis."""
+    SolidEnthalpy: SolvedStateObservableKind
+    """Extensive solid enthalpy contribution in J on the system reference basis."""
 
 class SolvedStateObservable:
-    """The seven phase responses and shares require an explicit phase. Only ln(phi) also takes a component."""
+    """The phase responses, shares and outlet enthalpies require an explicit ordinal. Only ln(phi) also takes a component."""
     kind: SolvedStateObservableKind
     """Quantity and unit selected; see SolvedStateObservableKind."""
     phase: int | None
-    """Fluid phase ordinal, or solid ordinal for SolidAmount/SolidSaturationIndex."""
+    """Fluid phase ordinal, or solid ordinal for SolidAmount, SolidSaturationIndex and SolidEnthalpy."""
     component: int | None
     """Model index for component observables. Legacy selectors default to zero."""
     property: PropertyObservable | None
@@ -4930,6 +4941,64 @@ def boundary_actions(compiled: CompiledSystem, event: BoundaryEvent, observables
     """Evaluate one-sided actions per oriented unit arclength using pinned phase ordinals."""
     ...
 
+class SolidBoundaryBranch:
+    """One classified limit. Slopes and actions use the forward external coordinate."""
+    entering: list[int]
+    entering_names: list[str]
+    amount_slopes: list[float]
+    """Derivatives of normalized crystal amounts (mol per mol of feed)."""
+    dual_slopes: list[float]
+    """Derivatives of negative natural-log supersaturation."""
+    slope_errors: list[float]
+    """Absolute projected errors of the entering amount or inactive dual slope."""
+    rank: int
+    backward_error: float
+    degenerate: bool
+    path_rate: float | None
+    actions: SolvedStateActionBatch | None
+    cause: str
+
+class SolidSolutionFamily:
+    """Feasible vertices, null directions and invariant linear totals on a singular face."""
+    vertices: list[int]
+    null_space: list[list[float]]
+    invariants: list[list[float]]
+    totals: list[float]
+
+class SolidBoundarySide:
+    """All incident branches on one side, including singular solution families."""
+    branches: list[SolidBoundaryBranch]
+    families: list[SolidSolutionFamily]
+    complete: bool
+    degenerate: bool
+    nonunique: bool
+    cause: str
+
+class SolidBoundaryActions:
+    """Common center, reduced complementarity system and both sets of limiting actions."""
+    boundary: EquilibriumResult
+    weak_solid_names: list[str]
+    forcing_h: list[float]
+    reduced_matrix_m: list[list[float]]
+    feed_scale: float
+    slope_basis: str
+    center_radii: BoundaryControls | None
+    before: SolidBoundarySide
+    after: SolidBoundarySide
+    status: BoundaryStatus
+    cause: str
+    domain_violations: list[OutsideDomain] | None
+
+def solid_lcp(forcing_h: Sequence[float], reduced_matrix_m: Sequence[Sequence[float]]) -> SolidBoundarySide:
+    """Solve the reduced solid complementarity problem in normalized amount units."""
+    ...
+
+def solid_boundary_actions(compiled: CompiledSystem, boundary: EquilibriumResult, weak_solid_names: Sequence[str],
+                           path: BoundaryPath, observables: Sequence[SolvedStateObservable], locators: Sequence[BoundaryControls],
+                           locator_radii: BoundaryControls | None = None) -> SolidBoundaryActions:
+    """Resolve simultaneous weak-solid events in a pinned TP declaration."""
+    ...
+
 def solved_state_difference(compiled: CompiledSystem, central: EquilibriumResult,
                             observables: Sequence[SolvedStateObservable], direction: SolvedStateActionDirection,
                             step: float, tau: float, kappa: float) -> list[DifferenceCheck]:
@@ -5024,7 +5093,7 @@ def compile_problem(model: HelmholtzModel, problem: EquilibriumProblem, componen
 def equilibrium_asl_record(document: ParameterDocument, model: HelmholtzModel, problem: EquilibriumProblem,
                            continuation: ContinuationOptions, feed_offset: Sequence[float],
                            feed_matrix: Sequence[Sequence[float]], anchor_controls: Sequence[float],
-                           identity_component: int, minimum_gap: float, *, warm_start: bool = False) -> str:
+                           identity_component: int, minimum_gap: float, *, warm_start: bool = False, candidate_solids: bool = False) -> str:
     """Serialize ``document`` with the model's native declarations and the feed map; ``epcsaft.equilibrium.asl_record`` owns the arguments."""
     ...
 def property_asl_record(document: ParameterDocument, model: HelmholtzModel, require_phase_identity: bool,

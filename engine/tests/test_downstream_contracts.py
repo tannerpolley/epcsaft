@@ -205,6 +205,22 @@ def test_solid_calorics_and_installed_lithium_case() -> None:
     assert isinstance(shomate, IdealShomate) and shomate.formation_enthalpy == -10000.
 
 
+def test_lithium_trace_precipitation_at_degenerate_donor_vertex() -> None:
+    from epcsaft.examples.li_bicarbonate.model import C, CL, GAS, K, LI, NA, W, case
+
+    model, problem = case(293.15, 5e5, interaction=0.2872902673678629, nacl=0.025, kcl=0.0002,
+                          extended_temperature=True)
+    li = 2.032214438463
+    problem.feed = eq.Amounts({W: 55.508373438188656, LI: li, C: li/2, GAS: 5-li/2, NA: 0.025, K: 0.0002, CL: 0.0252})
+    result = eq.solve_equilibrium(model, problem)
+    assert result.success, result.message
+    assert max(map(abs, result.classified_residuals)) <= 1e-10
+    # Pinned ln SI = 5e-9. Check the regression value to 1e-12 of a mole.
+    amount, = result.solid_amounts
+    assert amount > result.solid_classification_errors[0]
+    assert abs(amount - 1.1385e-9) <= 1e-12
+
+
 def test_provenance_identifies_the_loaded_engine() -> None:
     origin, identity = provenance()
     if isinstance(identity, bool):

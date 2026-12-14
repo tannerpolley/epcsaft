@@ -27,7 +27,8 @@ struct EquilibriumContext final {
             std::vector<double> values;
             // Each column groups the actions for one direction or packed pair.
             std::vector<double> gradients, hessians;
-        } rows[2];  // 0: phase-component and solid amounts; 1: system enthalpy
+            std::vector<double> value_only;
+        } rows[5];  // amounts, system H, fluid H, solid H, solid SI. Allocate columns on demand.
     };
     std::list<State> states;
 };
@@ -65,6 +66,7 @@ std::optional<EquilibriumFailure> central_failure(const EquilibriumContext& cont
         || result.solid_amounts.size() != context.anchor.solids.size()
         || (result.phase_count == 2 && !(result.mole_fractions[identity] - result.mole_fractions[count + identity] > context.map.minimum_gap)))
         return failure(ActionStatus::PhaseBoundaryNotDifferentiable);
+    if (context.map.candidate_solids) return std::nullopt;  // classified by S6, including strict absence
     for (std::size_t s = 0; s < result.solid_amounts.size(); ++s)  // native classification sets an absent amount to 0
         if (!(result.solid_amounts[s] > 0.0))
             return EquilibriumFailure(ActionStatus::PhaseBoundaryNotDifferentiable, observable,
@@ -175,7 +177,7 @@ EquilibriumContext::State solve_state(EquilibriumContext& context, const std::ve
     auto& central = state.central;
     auto& direct_compiled = state.compiled;
     const bool shifted = state.model != context.model;
-    if (!moved && !shifted) central = context.anchor_result;
+    if (!moved && !shifted && !context.map.candidate_solids) central = context.anchor_result;
     else if (!context.map.warm_start || !solve_from_previous(context, state, target, observable)) {
         std::optional<EquilibriumFailure> refused;
         std::string direct;  // the direct solve's refusal; empty when it succeeds
@@ -215,16 +217,22 @@ EquilibriumContext::State& select_state(EquilibriumContext& context, const std::
     return states.front();
 }
 
-// The same admitted center serves both batches. Keep caloric failures local to
-// enthalpy and keep the native amount-only fast path available.
-eq::SolvedStateActionBatch actions(const EquilibriumContext& context, EquilibriumContext::State& state, std::initializer_list<int> coordinates, bool enthalpy) try {
+// One batch per coordinate and family. A refusal in one outlet does not disqualify its siblings.
+void actions(const EquilibriumContext& context, EquilibriumContext::State& state, std::initializer_list<int> coordinates,
+             std::size_t family, eq::SolvedStateObservableKind kind, std::size_t row, double* column = nullptr) try {
+    using Kind = eq::SolvedStateObservableKind;
     eq::SolvedStateActionRequest request;
-    if (enthalpy) request.observables.push_back({eq::SolvedStateObservableKind::SystemEnthalpy});
-    for (std::size_t phase = 0; !enthalpy && phase < context.anchor.phases.size(); ++phase)
-        for (std::size_t component = 0; component < context.map.offset.size(); ++component)
-            request.observables.push_back({eq::SolvedStateObservableKind::PhaseComponentAmount, phase, component});
-    for (std::size_t s = 0; !enthalpy && s < context.anchor.solids.size(); ++s)
-        request.observables.push_back({eq::SolvedStateObservableKind::SolidAmount, s});
+    if (family == 0) {
+        for (std::size_t phase = 0; phase < context.anchor.phases.size(); ++phase)
+            for (std::size_t component = 0; component < context.map.offset.size(); ++component)
+                request.observables.push_back({Kind::PhaseComponentAmount, phase, component});
+        for (std::size_t s = 0; s < context.anchor.solids.size(); ++s)
+            request.observables.push_back({Kind::SolidAmount, s});
+    } else if (family == 1) request.observables.push_back({Kind::SystemEnthalpy});
+    else {
+        const auto count = kind == Kind::PhaseEnthalpy ? context.anchor.phases.size() : context.anchor.solids.size();
+        for (std::size_t i = 0; i < count; ++i) request.observables.push_back({kind, i});
+    }
     const auto controls = context.map.anchor.size();
     for (const int coordinate : coordinates) {  // a q column (T, P, feed controls, theta); -1 is no direction
         std::vector<double> e(2 + controls + context.model->active_parameters().size(), 0.0);
@@ -238,13 +246,18 @@ eq::SolvedStateActionBatch actions(const EquilibriumContext& context, Equilibriu
         request.directions.push_back(std::move(direction));
     }
     auto batch = eq::solved_state_actions_prepared(*state.compiled, state.central, request, state.action_workspace);
-    for (const auto& item : batch.results) {
+    for (std::size_t i = 0; i < batch.results.size(); ++i) {
+        auto& item = batch.results[i];
         auto status = item.status;
         if (status == ActionStatus::Available && (!item.value || !item.action
             || !std::isfinite(*item.value) || !std::isfinite(*item.action))) status = ActionStatus::Nonfinite;
         const bool floor_value = *coordinates.begin() == -1 && status == ActionStatus::DefiningEquationsNotSatisfied
             && !state.central.requested_tolerance_met.value_or(false) && item.value && std::isfinite(*item.value);
         if (status != ActionStatus::Available && !floor_value) {
+            if (family >= 2 && i != row) {
+                item.value.reset();
+                continue;
+            }
             const auto& d = batch.diagnostics;
             throw EquilibriumFailure(status, eq::solved_state_observable_id(item.observable), item.diagnostic_message.value_or("")
                 + "; power-of-two column-then-row equilibrated defining Jacobian rank "
@@ -255,33 +268,45 @@ eq::SolvedStateActionBatch actions(const EquilibriumContext& context, Equilibriu
                     ? "; " + epcsaft::core::describe(*item.property_diagnostics->first_numerical_failure) : ""));
         }
     }
-    auto& values = state.rows[enthalpy].values;
-    values.resize(batch.results.size());
-    std::transform(batch.results.begin(), batch.results.end(), values.begin(),
-                   [](const auto& item) { return *item.value; });
-    return batch;
+    auto& values = state.rows[family].values;
+    if (values.empty()) values.resize(batch.results.size(), invalid_value);
+    for (std::size_t i = 0; i < batch.results.size(); ++i) {
+        const auto& item = batch.results[i];
+        if (!item.value) continue;
+        values[i] = *item.value;
+        if (column) column[i] = *item.action;
+    }
 } catch (...) {
     if (context.map.warm_start) state.action_refused = true;
     throw;
 }
 
-// kind 0: (q, record, phase, component), mol; kind 1: (q, record), the system enthalpy in J; kind 2: (q, record, solid), mol
-// of the solid's formula unit. Kinds 0 and 2 read one batch; every kind shares one solved state per record and q. Without
-// the exact order, no Hessian pair is computed and its read entries keep the NaN written on entry.
+// Kinds 3 and 4 are pressure callbacks. Only phase-component amounts take two selectors.
 double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, std::string& observable,
                          Prepared<EquilibriumContext>& prepared) {
     using Kind = eq::SolvedStateObservableKind;
-    const Kind kinds[3] = {Kind::PhaseComponentAmount, Kind::SystemEnthalpy, Kind::SolidAmount};
-    const int strings[3] = {3, 1, 2};  // the record, then the selectors
-    const int n = argument_count(arguments, strings[kind], "equilibrium callback requires real q and the record");
+    const int strings = kind == 0 ? 3 : kind == 1 ? 1 : 2;
+    const int n = argument_count(arguments, strings, "equilibrium callback requires real q and the record");
     const auto p = kind != 1 ? selector(arguments, n + 1, kind == 0 ? 2 : 64) : 0, c = kind == 0 ? selector(arguments, n + 2, 64) : 0;
-    observable = eq::solved_state_observable_id({kinds[kind], p, c});
+    const auto read = [&]() -> eq::SolvedStateObservable {
+        switch (kind) {
+        case 0: return {Kind::PhaseComponentAmount, p, c};
+        case 1: return {Kind::SystemEnthalpy};
+        case 2: return {Kind::SolidAmount, p};
+        case 5: return {Kind::PhaseEnthalpy, p};
+        case 6: return {Kind::SolidEnthalpy, p};
+        case 7: return {Kind::SolidSaturationIndex, p};
+        default: reject("invalid equilibrium callback kind");
+        }
+    }();
+    observable = eq::solved_state_observable_id(read);
     const auto record = record_text(string_argument(arguments, n));
     auto& context = prepared.find(record, "equilibrium", [&] { return prepare_equilibrium(record, observable); });
     const auto controls = 2 + context.map.anchor.size();  // T, P and the feed controls
     const auto phases = context.anchor.phases.size(), count = context.map.offset.size();
     if (std::size_t(n) != controls + context.model->active_parameters().size() || c >= count
-        || (kind == 0 && p >= phases) || (kind == 2 && p >= context.anchor.solids.size()))
+        || ((kind == 0 || kind == 5) && p >= phases)
+        || ((kind == 2 || kind == 6 || kind == 7) && p >= context.anchor.solids.size()))
         reject("control/observable dimension mismatch");
     const std::vector<double> q(arguments->ra, arguments->ra + n);  // a parameter may be negative (k_ij)
     for (std::size_t i = 0; i < q.size(); ++i) {
@@ -289,10 +314,19 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
         if (i < controls && (i < 2 ? q[i] <= 0.0 : q[i] < 0.0)) throw EquilibriumFailure(ActionStatus::OutsideInterval, observable);
     }
     auto& state = select_state(context, q, observable);
-    auto& rows = state.rows[kind == 1];  // the amount batch also holds the solid amounts
-    const auto row = kind == 2 ? phases * count + p : p * count + c;
+    if (context.map.candidate_solids && order != EquilibriumOrder::Value)
+        for (std::size_t s = 0; s < state.central.solid_weak.size(); ++s)
+            if (state.central.solid_weak[s])
+                throw EquilibriumFailure(ActionStatus::PhaseBoundaryNotDifferentiable, observable,
+                                         "weakly active solid " + context.anchor.solids[s].name);
+    const std::size_t family = kind >= 5 ? kind - 3 : kind == 1;
+    auto& rows = state.rows[family];
+    const auto row = kind == 2 ? phases * count + p : kind == 0 ? p * count + c : p;
+    const auto width = family == 0 ? phases * count + context.anchor.solids.size() :
+        family == 1 ? 1 : family == 2 ? phases : context.anchor.solids.size();
+    const auto qualified = [&] { return !rows.values.empty() && std::isfinite(rows.values[row]); };
     if (order == EquilibriumOrder::Value) {
-        if (!rows.values.empty()) return rows.values[row];
+        if (qualified()) return rows.values[row];
         const auto& central = state.central;
         if (central.requested_tolerance_met.value_or(false)
             && eq::maximum_abs(central.classified_residuals) > epcsaft::policy::EQUILIBRIUM_ROW_RESIDUAL.value) {
@@ -306,6 +340,18 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
         }
         if (kind == 2) return central.solid_amounts[p];
         // A value carries no sensitivity rank certificate. Only an action batch certifies the values for legacy calls.
+        if (family >= 2) {
+            if (rows.value_only.empty()) rows.value_only.resize(width, invalid_value);
+            auto& value = rows.value_only[row];
+            if (std::isnan(value)) {
+                const auto item = eq::solved_state_observable_value(*state.compiled, central, read);
+                if (item.status != ActionStatus::Available)
+                    throw EquilibriumFailure(item.status, observable, item.diagnostic_message.value_or(""));
+                if (!item.value || !std::isfinite(*item.value)) throw EquilibriumFailure(ActionStatus::Nonfinite, observable);
+                value = *item.value;
+            }
+            return value;
+        }
         if (!state.enthalpy_value) {
             const auto item = eq::solved_state_enthalpy_value(*state.compiled, central);
             if (item.status != ActionStatus::Available)
@@ -316,17 +362,16 @@ double equilibrium_value(arglist* arguments, int kind, EquilibriumOrder order, s
         return *state.enthalpy_value;
     }
     const Derivatives derivatives{arguments};
-    const auto width = kind == 1 ? 1 : phases * count + context.anchor.solids.size();
     derivatives.write(derivatives.order(order), [&](int degree, int i, int j, std::size_t entry) {
         auto& columns = degree == 1 ? rows.gradients : rows.hessians;
         if (columns.empty()) columns.resize(width * (degree == 1 ? n : packed_index(0, n)), invalid_value);
         auto* column = columns.data() + width * entry;
-        if (std::isnan(column[0])) {
-            const auto batch = degree == 1 ? actions(context, state, {i}, kind == 1) : actions(context, state, {i, j}, kind == 1);
-            std::transform(batch.results.begin(), batch.results.end(), column, [](const auto& item) { return *item.action; });
+        if (std::isnan(column[row])) {
+            if (degree == 1) actions(context, state, {i}, family, read.kind, row, column);
+            else actions(context, state, {i, j}, family, read.kind, row, column);
         }
         return column[row];
     });
-    if (rows.values.empty()) actions(context, state, {-1}, kind == 1);
+    if (!qualified()) actions(context, state, {-1}, family, read.kind, row);
     return rows.values[row];
 }

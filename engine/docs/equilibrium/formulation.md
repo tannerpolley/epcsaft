@@ -446,17 +446,44 @@ P° (required) and its molar volume V_s. EqIDs: `solid_standard_gibbs`,
 `solid_saturation_index`, `solid_amount_complementarity`,
 `solid_material_balance`. A free solid adds one amount coordinate n_s ≥ 0 with
 no upper bound and no stationarity row in the optimizer; it is counted as a
-complementarity pair, and one endpoint classification adds either its
+complementarity pair. S6 selects an independent support and adds either its
 saturation row or n_s = 0, so the classified declaration is square. A
 `Pinned(0)` solid adds no coordinate and reports SI_s only. Solids require fixed
 T and P and a neutral reference; PH/PS, critical, envelope, azeotrope, pinned
 free-intensive cells, discovery, stability trials, continuation, and caloric and
-stability fit observations refuse them. The ASL equilibrium record (v9) carries
-declared-present free solids with a ln K(T) law beside one liquid and returns
-their amounts and the system enthalpy when each present solid has a caloric record.
-A solid's onset (n_s = 0 at the solved state) is
-`PhaseBoundaryNotDifferentiable`. The ASL
-property record supplies each declared solid's
+stability fit observations refuse them.
+
+The default ASL equilibrium record `epcsaft.asl.equilibrium.v9` requires
+every declared solid to have positive solved amount, including at the
+anchor. Absence refuses the read with `PhaseBoundaryNotDifferentiable`.
+`candidate_solids=True` selects `epcsaft.asl.equilibrium.v10`. Only the
+tag changes on the wire. The ordered solids block must contain 1–64 free
+pure solids with distinct nonempty names and sourced $\ln K(T)$ laws.
+Use one free liquid (identity component and gap both zero), or one free
+liquid and one free vapor with neutral support. For the pair the first
+phase's identity-component mole fraction must exceed the second's by
+more than the declared positive gap. Both cases use explicit supports,
+an electroneutral affine map to absolute feed amounts, fixed T and P,
+and cold solves. A v10 anchor may contain strictly absent candidates.
+
+In either version the real arguments are T (K), P (Pa), feed controls and
+active EOS parameters. The record string precedes zero-based decimal
+selectors in declaration order. After the `epcsaft_equilibrium_` prefix,
+`phase_enthalpy` takes a fluid ordinal, `solid_amount`, `solid_enthalpy`
+and `solid_saturation_index` take a solid ordinal, and `system_enthalpy`
+takes none. EqID `phase_enthalpy_contribution` gives extensive J for mol
+inputs or J/s on a common mol/s basis. The neutral reference includes
+reaction heat once. Each contributing solid needs its own caloric record.
+
+Strict absence in v10 returns exact zero solid amount and enthalpy through
+second order, with a negative saturation index in decades and its own
+derivatives. At a weakly active switch the exact and `_first_order` names
+refuse smooth derivatives even if called without derivative buffers.
+`_value` can read an admitted limit. Use `solid_boundary_actions` on the
+pinned center for the incident branches (EqID
+`solid_boundary_complementarity_action`).
+
+The ASL property record supplies each declared solid's
 ℓ_s = ln K_s^ρ(T, P°) + V_s(P − P°)/RT − Δν ln(P/(RT ρ°)), ρ° = 1 mol/m³, the right side of
 Σ_i ν_{s,i}(ln x_i + ln φ_i) = ℓ_s for a present solid, with exact (T, P, θ) derivatives. Composition, amount-ratio,
 partial-pressure and phase-density fit observations admit them (ALG-FIT). Solid solutions and kinetics are not

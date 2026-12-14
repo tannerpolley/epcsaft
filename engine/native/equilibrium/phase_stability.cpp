@@ -549,23 +549,16 @@ std::size_t phase_offset(const CompiledSystem& c, std::size_t p) {
         [](auto width, const auto& phase) { return width + phase.support.size() + 2; });
 }
 
-ParentPlane parent_plane(const CompiledSystem& c, const EquilibriumResult& state, StabilityReport& report,
-    const StandardTerm* standard = nullptr) {
-    if (!state.has_state() || state.model_identity != c.model->identity() || !state.declaration)
-        throw std::invalid_argument("stability test requires this model's accepted declared result");
-    if (const auto diff = declared_state_difference(*state.declaration, c.problem); !diff.empty())
-        throw std::invalid_argument("stability result/declaration mismatch: " + diff);
-    ParentPlane parent{c.prepare(state.coordinates), {}};
+ParentPlane repair_inventory(const CompiledSystem& c, ParentPlane parent, StabilityReport& report,
+    const StandardTerm* standard, const std::vector<double>& multipliers, const std::vector<double>& solid_amounts) {
     auto& at = parent.at;
-    const auto raw = state.held_species.empty() ? c.evaluate_at(at) : classify_result(c, state).evaluate_at(at);
-    if (raw.values != state.residuals) throw std::invalid_argument("stability result/input identity mismatch");
     const auto species = c.n_feed.size();
     double correction_total = 0;
     const auto& z = c.model->parameters().charge_number;
     report.standard_over_rt = (standard ? *standard : at.standard).derivative[0];
     report.plane_over_rt.assign(species, 0.0);
     for (std::size_t k = 0; k < c.rank; ++k)
-        for (std::size_t i = 0; i < species; ++i) report.plane_over_rt[i] += c.B[k][i] * state.multipliers[k];
+        for (std::size_t i = 0; i < species; ++i) report.plane_over_rt[i] += c.B[k][i] * multipliers[k];
 
     std::vector<std::pair<std::size_t, std::size_t>> cells;
     for (std::size_t p = 0; p < at.amount.size(); ++p)
@@ -582,7 +575,7 @@ ParentPlane parent_plane(const CompiledSystem& c, const EquilibriumResult& state
     }
     // Fixed solids contribute to the same conserved inventory. They cannot donate fluid.
     for (std::size_t s = 0; s < c.solids.size(); ++s)
-        for (std::size_t k = 0; k < c.rank; ++k) target[k] -= state.solid_amounts[s] * c.solids[s].balance[k];
+        for (std::size_t k = 0; k < c.rank; ++k) target[k] -= solid_amounts[s] * c.solids[s].balance[k];
     Eigen::VectorXd defect = target;
     for (Eigen::Index j = 0; j < n.size(); ++j) defect -= balances.col(j) * n[j];
     Eigen::MatrixXd system = balances * n.asDiagonal();
@@ -659,56 +652,31 @@ ParentPlane parent_plane(const CompiledSystem& c, const EquilibriumResult& state
     return parent;
 }
 
-GibbsDifference integrate_split(const CompiledSystem& c, const ParentPlane& parent, const StabilityReport& plane,
-    const CompiledSystem& split_c, const EquilibriumResult& split, std::size_t donor, const StabilityOptions& options,
-    const std::vector<double>& row_errors) {
-    GibbsDifference out;
-    if (split.model_identity != c.model->identity() || split_c.model->identity() != c.model->identity())
-        throw std::domain_error("Gibbs split endpoints use different models");
-    StabilityReport end;
-    const auto after = parent_plane(split_c, split, end);
-    [[maybe_unused]] const core::ScopedX87Precision precision;
-    const auto& a = parent.at;
-    const auto& b = after.at;
-    if (b.amount.size() != 2 || donor >= a.amount.size() || !(a.amount[donor] > 0 && b.amount[0] > 0 && b.amount[1] > 0)
-        || a.temperature != b.temperature || a.pressure != b.pressure)
-        throw std::domain_error("Gibbs split endpoints require a fixed-T/P donor and two fluid phases");
-    out.coordinates = end.candidate_coordinates;
-    const auto& trial = end.present_phases.back();
-    const auto& remaining = end.present_phases.front();
-    const auto ns = c.n_feed.size();
+ParentPlane parent_plane(const CompiledSystem& c, const EquilibriumResult& state, StabilityReport& report,
+    const StandardTerm* standard = nullptr) {
+    if (!state.has_state() || state.model_identity != c.model->identity() || !state.declaration)
+        throw std::invalid_argument("stability test requires this model's accepted declared result");
+    if (const auto diff = declared_state_difference(*state.declaration, c.problem); !diff.empty())
+        throw std::invalid_argument("stability result/declaration mismatch: " + diff);
+    ParentPlane parent{c.prepare(state.coordinates), {}};
+    auto& at = parent.at;
+    const auto raw = state.held_species.empty() ? c.evaluate_at(at) : classify_result(c, state).evaluate_at(at);
+    if (raw.values != state.residuals) throw std::invalid_argument("stability result/input identity mismatch");
+    return repair_inventory(c, std::move(parent), report, standard, state.multipliers, state.solid_amounts);
+}
+
+struct GibbsIntegral {
+    long double value, floor, quadrature;
+    bool qualified;
+    int panels;
+};
+
+GibbsIntegral integrate_motion(const CompiledSystem& c, const PhasePoint& a, const StabilityReport& plane,
+    long double v0, long double dv, const std::vector<long double>& n0, const std::vector<long double>& dn,
+    const std::vector<double>& direction) {
     using Sample = std::pair<long double, long double>;
+    const auto ns = c.n_feed.size();
     const long double rt = GAS_CONSTANT_J_PER_MOL_K * a.temperature;
-    const long double v0 = static_cast<long double>(a.amount[donor]) * a.volume[donor];
-    const long double dv = static_cast<long double>(b.amount[0]) * b.volume[0] - v0;
-    std::vector<long double> n0(ns), dn(ns), added(ns);
-    std::vector<double> direction(ns);
-    long double plane_work = 0;
-    long double uncertainty = parent.repair_error + after.repair_error + b.amount.back() * energy_estimate(trial);
-    long double standards = 0;
-    long double parent_uncertainty = 0;
-    long double standard_uncertainty = 0;
-    for (std::size_t i = 0; i < ns; ++i) {
-        n0[i] = static_cast<long double>(a.amount[donor]) * a.composition[donor][i];
-        dn[i] = static_cast<long double>(b.amount[0]) * b.composition[0][i] - n0[i];
-        added[i] = static_cast<long double>(b.amount[1]) * b.composition[1][i];
-        if (n0[i] == 0 && dn[i] != 0) throw std::domain_error("Gibbs path changes positive support");
-        direction[i] = dn[i];
-        plane_work += (dn[i] + added[i]) * plane.plane_over_rt[i];
-        const auto motion = std::abs(dn[i]) + added[i];
-        parent_uncertainty += motion * row_errors[i];
-        if (!options.standard_uncertainty_over_rt.empty()) standard_uncertainty += motion * options.standard_uncertainty_over_rt[i];
-        standards += added[i] * std::abs(end.standard_over_rt[i] - plane.standard_over_rt[i]);
-    }
-    for (const auto& balance : c.B) {
-        long double defect = 0;
-        for (std::size_t i = 0; i < ns; ++i) defect += (dn[i] + added[i]) * balance[i];
-        if (std::abs(defect) > material_tolerance(a.amount[donor]))
-            throw std::domain_error("split does not conserve donor inventory");
-    }
-    long double trial_g = trial.at("g_over_rt");
-    for (std::size_t i = 0; i < ns; ++i) trial_g -= static_cast<long double>(b.composition[1][i]) * plane.plane_over_rt[i];
-    uncertainty += standards + std::abs(plane_work) + parent_uncertainty + standard_uncertainty;
     const long double n_total = std::accumulate(n0.begin(), n0.end(), 0.0L);
     const long double dn_total = std::accumulate(dn.begin(), dn.end(), 0.0L);
     const auto sample = [&](long double t) -> Sample {
@@ -751,18 +719,6 @@ GibbsDifference integrate_split(const CompiledSystem& c, const ParentPlane& pare
     long double previous = NAN;
     long double last_floor = NAN;
     bool refined = false;
-    const auto& before = plane.present_phases[donor];
-    const long double g0 = static_cast<long double>(a.amount[donor]) * before.at("g_over_rt");
-    const long double g1 = static_cast<long double>(b.amount[0]) * remaining.at("g_over_rt");
-    const long double g2 = static_cast<long double>(b.amount[1]) * trial.at("g_over_rt");
-    const auto endpoint = g1 + g2 - g0;
-    const double energy = a.amount[donor] * energy_estimate(before) + b.amount[0] * energy_estimate(remaining)
-        + b.amount[1] * energy_estimate(trial);
-    const double gamma = (ns + 3) * std::numeric_limits<double>::epsilon();
-    const double sum_error = gamma / (1 - gamma) * (std::abs(g0) + std::abs(g1) + std::abs(g2));
-    const double feasible = parent.feasibility_error + after.feasibility_error;
-    const auto endpoint_error = energy + sum_error + feasible + parent.repair_error + after.repair_error
-        + std::abs(plane_work) + parent_uncertainty + standard_uncertainty;
     for (int n = 4; n <= cap; n *= 2) {
         long double integral = 0;
         long double floor = 0;
@@ -776,35 +732,139 @@ GibbsDifference integrate_split(const CompiledSystem& c, const ParentPlane& pare
         const auto quadrature = std::abs(integral - previous) / 15;
         const bool next_refined = quadrature <= floor + last_floor;
         const bool qualified = n >= 32 && refined && next_refined;
-        const auto delta = integral + b.amount[1] * trial_g + plane_work;
-        const auto error = uncertainty + floor + quadrature;
-        if (qualified || n == cap) {
-            out.quantities = {{"gibbs_change_over_rt_mol", delta}, {"complete_error_over_rt_mol", error},
-                {"endpoint_gibbs_change_over_rt_mol", endpoint}, {"endpoint_error_over_rt_mol", endpoint_error},
-                {"endpoint_energy_error_over_rt_mol", energy}, {"endpoint_summation_error_over_rt_mol", sum_error},
-                {"endpoint_feasibility_error_over_rt_mol", feasible},
-                {"repair_error_over_rt_mol", parent.repair_error + after.repair_error},
-                {"parent_error_over_rt_mol", parent_uncertainty}, {"standard_error_over_rt_mol", standard_uncertainty},
-                {"inventory_plane_over_rt_mol", plane_work},
-                {"reference_error_over_rt_mol", standards}, {"quadrature_error_over_rt_mol", quadrature},
-                {"integration_floor_over_rt_mol", floor}, {"integral_qualified", qualified}, {"quadrature_panels", n}};
-            if (qualified && std::isfinite(error)) out.status = delta < -error ? GibbsDifferenceStatus::Decrease
-                : delta > error ? GibbsDifferenceStatus::NoDecrease : GibbsDifferenceStatus::Overlap;
-            else {
-                out.cause = "incomplete Gibbs integral refinement";
-                if (capped_gibbs_descent(delta, error, endpoint, endpoint_error, end.standard_over_rt, plane.standard_over_rt)
-                    == CappedGibbsDescent::Resolved) out.status = GibbsDifferenceStatus::Decrease;
-            }
-            break;
-        }
+        if (qualified || n == cap) return {integral, floor, quadrature, qualified, n};
         previous = integral;
         last_floor = floor;
         refined = next_refined;
+    }
+    throw std::logic_error("empty Gibbs integration schedule");
+}
+
+GibbsDifference integrate_split(const CompiledSystem& c, const ParentPlane& parent, const StabilityReport& plane,
+    const CompiledSystem& split_c, const EquilibriumResult& split, std::size_t donor, const StabilityOptions& options,
+    const std::vector<double>& row_errors) {
+    GibbsDifference out;
+    if (split.model_identity != c.model->identity() || split_c.model->identity() != c.model->identity())
+        throw std::domain_error("Gibbs split endpoints use different models");
+    StabilityReport end;
+    const auto after = parent_plane(split_c, split, end);
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    const auto& a = parent.at;
+    const auto& b = after.at;
+    if (b.amount.size() != 2 || donor >= a.amount.size() || !(a.amount[donor] > 0 && b.amount[0] > 0 && b.amount[1] > 0)
+        || a.temperature != b.temperature || a.pressure != b.pressure)
+        throw std::domain_error("Gibbs split endpoints require a fixed-T/P donor and two fluid phases");
+    out.coordinates = end.candidate_coordinates;
+    const auto& trial = end.present_phases.back();
+    const auto& remaining = end.present_phases.front();
+    const auto ns = c.n_feed.size();
+    const long double v0 = static_cast<long double>(a.amount[donor]) * a.volume[donor];
+    const long double dv = static_cast<long double>(b.amount[0]) * b.volume[0] - v0;
+    std::vector<long double> n0(ns), dn(ns), added(ns);
+    std::vector<double> direction(ns);
+    long double plane_work = 0;
+    long double uncertainty = parent.repair_error + after.repair_error + b.amount.back() * energy_estimate(trial);
+    long double standards = 0;
+    long double parent_uncertainty = 0;
+    long double standard_uncertainty = 0;
+    for (std::size_t i = 0; i < ns; ++i) {
+        n0[i] = static_cast<long double>(a.amount[donor]) * a.composition[donor][i];
+        dn[i] = static_cast<long double>(b.amount[0]) * b.composition[0][i] - n0[i];
+        added[i] = static_cast<long double>(b.amount[1]) * b.composition[1][i];
+        if (n0[i] == 0 && dn[i] != 0) throw std::domain_error("Gibbs path changes positive support");
+        direction[i] = dn[i];
+        plane_work += (dn[i] + added[i]) * plane.plane_over_rt[i];
+        const auto motion = std::abs(dn[i]) + added[i];
+        parent_uncertainty += motion * row_errors[i];
+        if (!options.standard_uncertainty_over_rt.empty()) standard_uncertainty += motion * options.standard_uncertainty_over_rt[i];
+        standards += added[i] * std::abs(end.standard_over_rt[i] - plane.standard_over_rt[i]);
+    }
+    for (const auto& balance : c.B) {
+        long double defect = 0;
+        for (std::size_t i = 0; i < ns; ++i) defect += (dn[i] + added[i]) * balance[i];
+        if (std::abs(defect) > material_tolerance(a.amount[donor]))
+            throw std::domain_error("split does not conserve donor inventory");
+    }
+    long double trial_g = trial.at("g_over_rt");
+    for (std::size_t i = 0; i < ns; ++i) trial_g -= static_cast<long double>(b.composition[1][i]) * plane.plane_over_rt[i];
+    uncertainty += standards + std::abs(plane_work) + parent_uncertainty + standard_uncertainty;
+    const auto& before = plane.present_phases[donor];
+    const long double g0 = static_cast<long double>(a.amount[donor]) * before.at("g_over_rt");
+    const long double g1 = static_cast<long double>(b.amount[0]) * remaining.at("g_over_rt");
+    const long double g2 = static_cast<long double>(b.amount[1]) * trial.at("g_over_rt");
+    const auto endpoint = g1 + g2 - g0;
+    const double energy = a.amount[donor] * energy_estimate(before) + b.amount[0] * energy_estimate(remaining)
+        + b.amount[1] * energy_estimate(trial);
+    const double gamma = (ns + 3) * std::numeric_limits<double>::epsilon();
+    const double sum_error = gamma / (1 - gamma) * (std::abs(g0) + std::abs(g1) + std::abs(g2));
+    const double feasible = parent.feasibility_error + after.feasibility_error;
+    const auto endpoint_error = energy + sum_error + feasible + parent.repair_error + after.repair_error
+        + std::abs(plane_work) + parent_uncertainty + standard_uncertainty;
+    const auto [integral, floor, quadrature, qualified, n] = integrate_motion(c, a, plane, v0, dv, n0, dn, direction);
+    const auto delta = integral + b.amount[1] * trial_g + plane_work;
+    const auto error = uncertainty + floor + quadrature;
+    out.quantities = {{"gibbs_change_over_rt_mol", delta}, {"complete_error_over_rt_mol", error},
+        {"endpoint_gibbs_change_over_rt_mol", endpoint}, {"endpoint_error_over_rt_mol", endpoint_error},
+        {"endpoint_energy_error_over_rt_mol", energy}, {"endpoint_summation_error_over_rt_mol", sum_error},
+        {"endpoint_feasibility_error_over_rt_mol", feasible},
+        {"repair_error_over_rt_mol", parent.repair_error + after.repair_error},
+        {"parent_error_over_rt_mol", parent_uncertainty}, {"standard_error_over_rt_mol", standard_uncertainty},
+        {"inventory_plane_over_rt_mol", plane_work},
+        {"reference_error_over_rt_mol", standards}, {"quadrature_error_over_rt_mol", quadrature},
+        {"integration_floor_over_rt_mol", floor}, {"integral_qualified", qualified}, {"quadrature_panels", n}};
+    if (qualified && std::isfinite(error)) out.status = delta < -error ? GibbsDifferenceStatus::Decrease
+        : delta > error ? GibbsDifferenceStatus::NoDecrease : GibbsDifferenceStatus::Overlap;
+    else {
+        out.cause = "incomplete Gibbs integral refinement";
+        if (capped_gibbs_descent(delta, error, endpoint, endpoint_error, end.standard_over_rt, plane.standard_over_rt)
+            == CappedGibbsDescent::Resolved) out.status = GibbsDifferenceStatus::Decrease;
     }
     return out;
 }
 
 } // namespace
+// At fixed T,P the solid Gibbs terms are linear. Subtract the same
+// conserved plane from both phases before summing their small changes.
+// A subtraction of two extensive endpoint objectives loses this decrease
+// near onset, even when the material and stationarity rows are resolved.
+std::pair<double,double> solid_gibbs_change(const CompiledSystem& c, const PhasePoint& before,
+    const PhasePoint& after, const std::vector<double>& cost_errors) {
+    [[maybe_unused]] const core::ScopedX87Precision precision;
+    StabilityReport plane, endpoint;
+    const auto repair = [&](const PhasePoint& at, StabilityReport& report) {
+        std::vector<double> amounts;
+        for (const auto& solid : c.solids) amounts.push_back(solid.column ? at.point[*solid.column] : 0.);
+        return repair_inventory(c, {at, {}}, report, nullptr,
+            {at.point.begin() + c.primal_size, at.point.end()}, amounts);
+    };
+    const auto parent = repair(before, plane), child = repair(after, endpoint);
+    const auto& a = parent.at;
+    const auto& b = child.at;
+    const auto ns = c.n_feed.size();
+    long double delta = 0, error = parent.repair_error + child.repair_error;
+    for (std::size_t p = 0; p < a.amount.size(); ++p) {
+        const long double v0 = static_cast<long double>(a.amount[p]) * a.volume[p];
+        const long double dv = static_cast<long double>(b.amount[p]) * b.volume[p] - v0;
+        std::vector<long double> n0(ns), dn(ns);
+        std::vector<double> direction(ns);
+        for (std::size_t i = 0; i < ns; ++i) {
+            n0[i] = static_cast<long double>(a.amount[p]) * a.composition[p][i];
+            dn[i] = static_cast<long double>(b.amount[p]) * b.composition[p][i] - n0[i];
+            direction[i] = dn[i];
+        }
+        const auto integral = integrate_motion(c, a, plane, v0, dv, n0, dn, direction);
+        if (!integral.qualified) throw std::domain_error("incomplete solid Gibbs integral refinement");
+        delta += integral.value;
+        error += integral.floor + integral.quadrature;
+    }
+    for (std::size_t s = 0; s < c.solids.size(); ++s) if (const auto column = c.solids[s].column) {
+        const double dn = after.point[*column] - before.point[*column];
+        delta -= dn * c.solid_affinity(before,s);
+        error += std::abs(dn) * cost_errors[s];
+    }
+    return {delta, error};
+}
+
 // EqID michelsen_modified_tangent_plane: J_ij = F_ij + 1 + p_i p_j / p_V, p_i = 1/v - F_iV, p_V = -F_VV - 1/v^2.
 std::vector<double> tangent_plane_jacobian(const HelmholtzDerivatives& d, double v, const std::vector<std::size_t>& support) {
     const std::size_t width = d.gradient.size(), n = support.size();

@@ -1387,11 +1387,27 @@ void run() {
     salt.problem.reactions.clear();
     salt.problem.feed.values = {2.5, 0.05, 0.05};
     std::vector<EquilibriumResult> gauge;
+    std::vector<double> outlet;
     for (double shift : {0.0, 1.0}) {
         auto records = salt.records;
         records.component_intervals[1] = {{200.0, 500.0, true, true, {IdealPolynomial{{30.0 + 7.0 * shift}, 298.15, -240000.0 + 900.0 * shift, 59.0 + 4.0 * shift}, 1e5}}};
         records.component_intervals[2] = {{200.0, 500.0, true, true, {IdealPolynomial{{-120.0 - 7.0 * shift}, 298.15, -167000.0 - 900.0 * shift, 56.0 - 4.0 * shift}, 1e5}}};
         const HelmholtzModel m(salt.parameters, salt.active, records);
+        const auto compiled = compile_problem(m, salt.problem);
+        const auto central = solve_compiled(compiled);
+        auto t = blank(compiled), feed = t;
+        t.temperature_k = 1;
+        feed.feed_amounts_mol[1] = feed.feed_amounts_mol[2] = 1;
+        const Observable phase{SolvedStateObservableKind::PhaseEnthalpy, 0};
+        const auto first = read(compiled, central, phase, {t});
+        const std::vector<double> values{*first.value, *first.action, *read(compiled, central, phase, {feed}).action,
+            *read(compiled, central, phase, {t, feed}).action};
+        if (!shift) outlet = values;
+        else for (std::size_t i = 0; i < values.size(); ++i) {
+            const auto scale = std::max(std::abs(outlet[i]), std::abs(values[i]));
+            CHECK(std::isfinite(values[i]) && std::isfinite(outlet[i]) &&
+                  std::abs(values[i] - outlet[i]) <= std::max(1e-12 * scale, 1e-10 * scale));
+        }
         for (double T : {298.15, 318.15}) for (bool h : {true, false}) {
             auto p = salt.problem;
             p.temperature.value = T;
