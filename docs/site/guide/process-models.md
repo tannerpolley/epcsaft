@@ -22,8 +22,9 @@ parameter packets under `data/` are not included in the wheel. The optional
 `epcsaft.idaes` module uses IDAES 2.12.0 and Pyomo 6.10.1. It constructs a
 `GenericParameterBlock` configuration with the existing FTPx state definition,
 LogBubbleDew fugacity equalities and SmoothVLE phase-equilibrium formulation.
-The Engine supplies density, total molar enthalpy and component ln(phi),
-including exact first/second derivatives in T, P and composition weights.
+The Engine supplies density, component ln(phi), total molar enthalpy,
+entropy, heat capacities and Gibbs energy. Exact first and second derivatives
+include T, P, composition weights and active EOS parameters.
 
 Run the short standard-unit example:
 
@@ -47,20 +48,45 @@ quantities retain the supplied thermal record's anchors and standard pressure.
 Enthalpy flows are not comparable with another IDAES package's
 `enth_mol_phase`; mixing or translating between packages is unqualified.
 
-The generic initializer requires additional pure saturation correlations and
-is unavailable here. Supply state starts, as in the example; native Engine
-bubble/dew solves may supply boundary guesses without a Python root loop.
-The example uses distinct phase starts rather than starting from the final
-native TP solution. Native calculations remain the Engine's responsibility;
-IDAES owns the process balances, fugacity equalities and outer solver.
+For an electrolyte flash, pass `phases=("liquid", "vapor")` and explicitly
+list the volatile neutral species in `vapor_components`. For example, use
+`vapor_components=("water",)` with liquid water, sodium and chloride ions.
+Supply an electroneutral feed in true species mole fractions. The vapor
+contains only water, so only water has a fugacity equality. The ions have
+no vapor composition variables or pure saturation calls. A neutral mixture
+defaults to all components volatile and accepts the same subset option.
+When the parent model declares thermochemistry, a reduced vapor model inherits
+the matching species intervals and formation references.
+
+IDAES can initialize bubble and dew temperatures using
+each volatile component's native critical temperature and pure saturation pressure
+and slope. The initializer requires distinct liquid and vapor roots for
+every pure query. If a trial exceeds a component's critical point, supply
+boundary starts as in the example. The final mixture equations still
+equate component fugacities. IDAES owns those equations, the process
+balances and the outer solve.
+
+For a pure model, `epcsaft.idaes.pure_saturation_pressure(model, T)` takes
+K and returns a result with `pressure_pa`. The reciprocal
+`pure_saturation_temperature(model, P)` takes Pa and returns
+`temperature_k`. Check `available` and `message` before using a result.
+Request `derivative_order=1` or `2` for implicit derivatives with respect
+to the fixed intensive followed by the active pure parameters. The Hessian
+stores its upper triangle by column.
+
+The ASL function `epcsaft_pure_saturation` takes the fixed intensive,
+active pure parameters in record order, a pure property v5 record and
+a string selector. Select `"0"` for pressure (Pa), `"1"` for its temperature
+derivative (Pa/K) and `"2"` for boiling temperature (K). The slope supports
+first derivatives only. Its Hessian would require third derivatives.
 
 ### Pressure-property selectors
 
 Use the phase's `equation_of_state_options` from `property_configuration`
 and look up the selector in `options["rows"]`. The ASL arguments are
-temperature (K), pressure (Pa), $C$ nonnegative weights in Engine component
-order, active parameters in model order and native units, then the record,
-row and phase strings (`"0"` liquid, `"1"` vapor). Weights must have a
+temperature (K), pressure (Pa), $C$ nonnegative weights in the phase model's
+component order, active parameters from `options["active_columns"]` in native
+units, then the record, row and phase strings (`"0"` liquid, `"1"` vapor). Weights must have a
 positive sum and satisfy charge balance. The callback differentiates through
 charge projection and normalization. Active inputs always start at $2+C$.
 
@@ -94,6 +120,28 @@ Hessians on supported axes. Only live arguments (absent or zero ASL
 the row unit divided by each differentiated input unit.
 `epcsaft_pressure_property_first_order` returns the same value and gradient
 and leaves live Hessian entries NaN even after an exact call.
+
+### Phase calorics
+
+The IDAES phase expressions below use the selected density branch and the
+same thermochemistry as `enth_mol_phase`. For direct ASL calls, use
+`epcsaft_pressure_caloric` or `epcsaft_pressure_caloric_first_order` with
+the pressure-property arguments and derivative conventions above. These
+callbacks have their own selectors and share the pressure-property density
+root at the same point.
+
+| IDAES expression | Caloric row | Unit |
+|---|---|---|
+| `entr_mol_phase` | 0 | J/(mol K) |
+| `cp_mol_phase` | 1 | J/(mol K) |
+| `cv_mol_phase` | 2 | J/(mol K) |
+| `gibbs_mol_phase` | 3 | J/mol |
+
+The native `PropertyObservable.TotalGibbs` action differentiates $G=H-TS$
+including temperature cross terms. Missing records or temperatures outside
+their intervals leave density and log fugacity available. At an included
+interval endpoint the caloric value remains available, but a derivative
+that moves temperature is refused.
 
 ### Library and external solver setup
 
@@ -134,8 +182,8 @@ endpoint diagnostics and warns if a sole root has no classified phase side.
 
 ### Phase identity and limits
 
-The initial VLE domain is neutral, inactive-parameter, positive-composition,
-steady molar-flow liquid/vapor equilibrium with classified local density roots.
+The steady molar-flow flash requires positive mole fractions for the
+components present in each phase and classified local density roots.
 Each phase's own mixture density root must classify as its requested liquid or
 vapor side on its own (T, P, x) isotherm, or the strict equilibrium call is
 refused. This is mixture-root classification, not a pure-component critical
@@ -146,12 +194,14 @@ Single-phase packages admit a sole unclassified root with an explicit endpoint
 warning. No arbitrary density cutoff selects a phase.
 
 SmoothVLE evaluates fugacity equalities at a smoothed temperature between the
-mixture bubble and dew temperatures. Incipient-phase flow remains small rather
+mixture bubble and dew temperatures. With liquid-only components it uses
+only the bubble temperature as a lower limit. Incipient-phase flow remains small rather
 than exactly zero at phase disappearance. The qualification uses the finest
 smoothing pair (1e-6 K, 5e-8 K) for its absent-fraction criterion; defaults
 (0.01 K, 0.0005 K) and the intermediate pair expose smoothing bias. A small
-phase flow is not evidence of exact coexistence. Critical passage, structural
-zero-component supports, ionic/reacting VLE and global stability are unqualified.
+phase flow is not evidence of exact coexistence. The brine comparison covers
+a nonreactive material flash with water-only vapor. Critical passage,
+reacting VLE and global stability remain unqualified.
 
 Inactive-phase calorics at actual stream T can be unavailable even when its
 incipient fugacity calculation exists at the smoothed temperature. Material-only

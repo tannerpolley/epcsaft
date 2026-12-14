@@ -1,4 +1,5 @@
 #include "equilibrium/problem.hpp"
+#include "equilibrium/one_component_two_density.hpp"
 #include "equilibrium/boundary_event.hpp"
 #include "equilibrium/characteristic.hpp"
 #include "equilibrium/gibbs_minimizer.hpp"
@@ -87,6 +88,14 @@ static auto traced(const char* name, R (C::*method)(Args...) const) {
 }
 
 void register_equilibrium(nb::module_& module) {
+    EPCSAFT_CLASS(module, PureSaturationResult)
+        EPCSAFT_READONLY(PureSaturationResult, status, message, temperature_k, pressure_pa, liquid_density_mol_per_m3,
+            vapor_density_mol_per_m3, first_derivative, second_derivative, gradient, hessian)
+        .def_prop_ro("available", &PureSaturationResult::available);
+    module.def("pure_saturation_pressure", traced("pure_saturation_pressure", &pure_saturation_pressure), "model"_a, "temperature_k"_a, "derivative_order"_a = 0);
+    module.def("pure_saturation_temperature", traced("pure_saturation_temperature", &pure_saturation_temperature), "model"_a, "pressure_pa"_a, "derivative_order"_a = 0);
+    module.def("pure_critical_temperature", traced("pure_critical_temperature", &pure_critical_temperature), "model"_a);
+    module.def("model_active_parameters", traced("model_active_parameters", &HelmholtzModel::active_parameters), "model"_a);
     EPCSAFT_ENUM(module, SuperancillaryStop, RequestedLimit, CriticalLimit, DriverRefusal, UnresolvedReference, UnresolvedInterval);
     EPCSAFT_ENUM(module, SuperancillaryQueryCause, Available, OutsideCertifiedDomain);
     EPCSAFT_RESULT(module, SaturationValues, rho_L, rho_V, P_sat);

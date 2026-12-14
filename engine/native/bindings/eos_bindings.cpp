@@ -1,4 +1,5 @@
 #include "properties/helmholtz_model.hpp"
+#include "asl_calorics.hpp"
 #include "domain_reports.hpp"
 
 #include "equilibrium_record.hpp"
@@ -241,7 +242,13 @@ void register_eos(nb::module_& module) {
             ResidualEntropy, ResidualIsobaricHeatCapacity, ResidualIsochoricHeatCapacity, TotalEnthalpy,
             TotalInternalEnergy, TotalEntropy, TotalIsobaricHeatCapacity, TotalIsochoricHeatCapacity,
             LogFugacityCoefficient, MolarVolumeTemperatureDerivative, MolarVolumePressureDerivative,
-            Pressure, CompressibilityFactor, IsothermalCompressibility, IsobaricExpansivity, SpeedOfSound, JouleThomsonCoefficient);
+            Pressure, CompressibilityFactor, IsothermalCompressibility, IsobaricExpansivity, SpeedOfSound, JouleThomsonCoefficient,
+            TotalGibbs);
+    module.def("caloric_asl_rows", [] {
+        nb::dict rows;
+        for (const auto& [name, observable] : epcsaft::bindings::caloric_rows) rows[name] = nb::len(rows);
+        return rows;
+    });
     EPCSAFT_ENUM(module, PropertyActionStatus, Available, MissingThermochemistry, OutsideInterval,
             ThermalBoundary, SupportChange, IonicInsertion, AssociationSingular, AssociationIllConditioned,
             AssociationResidual, DensityUnavailable, PressureSingular, CentralPropertyUnavailable, Nonfinite,
@@ -406,6 +413,7 @@ void register_eos(nb::module_& module) {
              "thermochemistry"_a = std::nullopt, "solver_options"_a = nb::none(), "domains"_a = nb::none())
         .def_prop_ro("solver_options", [](const HelmholtzModel& v) { return bindings::solver_options_view(v.solver_options(), PROPERTY_SCOPE); })
         .def_prop_ro("active_parameter_values", &HelmholtzModel::active_parameter_values)
+        .def_prop_ro("thermochemistry", [](const HelmholtzModel& v) -> std::optional<ThermochemistryRecord> { return v.thermochemistry(); })
         .def("virial_coefficients", [](const HelmholtzModel& model, double t, const std::vector<double>& x,
             bool fourth, bool parameter_columns) {
             return domain_point(model.virial_coefficients(t, x, fourth, parameter_columns), model, x, t);

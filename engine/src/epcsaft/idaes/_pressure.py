@@ -1,9 +1,3 @@
-"""IDAES pressure properties (neutral, or charged aqueous liquid) and classified-root, neutral smooth VLE.
-
-FTPx, LogBubbleDew and SmoothVLE own the process equations (Burgard et al.,
-PSE 2018). EOS values and exact derivatives come from the native ASL adapter.
-"""
-
 from __future__ import annotations
 
 from ctypes import byref
@@ -11,18 +5,14 @@ from pathlib import Path
 from typing import Any
 import warnings
 
-from idaes.core import Anion, AqueousPhase, Cation, Component, LiquidPhase, Solvent, VaporPhase  # type: ignore[import-untyped]
 from idaes.models.properties.modular_properties.eos.eos_base import EoSBase  # type: ignore[import-untyped]
-from idaes.models.properties.modular_properties.phase_equil import SmoothVLE  # type: ignore[import-untyped]
-from idaes.models.properties.modular_properties.phase_equil.bubble_dew import LogBubbleDew  # type: ignore[import-untyped]
-from idaes.models.properties.modular_properties.phase_equil.forms import log_fugacity  # type: ignore[import-untyped]
-from idaes.models.properties.modular_properties.state_definitions import FTPx  # type: ignore[import-untyped]
 from pyomo.core.base.external import AMPLExternalFunction, _ARGLIST  # type: ignore[import-untyped]
 from pyomo.environ import Var, check_optimal_termination, log, value, units as u  # type: ignore[import-untyped]
 
-from . import _core
-from . import pynumero as _pynumero  # noqa: F401 - initialize PyNumero ASL discovery for IDAES callers
-from .eos import DensityBranch, PressureActionDirection, _branch, property_asl_record
+from .. import _core
+from .. import pynumero as _pynumero  # noqa: F401 - initialize PyNumero ASL discovery for IDAES callers
+from ..eos import DensityBranch, PressureActionDirection, _branch
+from ._calorics import CaloricProperties
 
 
 def _phase_options(block: Any, phase: str) -> Any:
@@ -30,7 +20,7 @@ def _phase_options(block: Any, phase: str) -> Any:
 
 
 def _phase_composition(block: Any, phase: str) -> dict[Any, Any]:
-    return {j: block.mole_frac_phase_comp[phase, j] for j in block.component_list}
+    return {j: block.mole_frac_phase_comp[phase, j] for j in _phase_options(block, phase)["model"].component_ids}
 
 
 class PropertyExternalFunction(AMPLExternalFunction):  # type: ignore[misc]
@@ -72,7 +62,7 @@ def asl_library() -> Path:
     raise FileNotFoundError(f"ASL property library missing beside {_core.__file__}")
 
 
-class PressureProperties(EoSBase):  # type: ignore[misc]
+class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
     """Generic-property EOS methods supplied by native pressure actions; weights and rows follow record order."""
 
     electrolyte_support = True
@@ -86,25 +76,27 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         """
         b = phase.parent_block()
         if b.component("epcsaft_active_parameter") is None:
-            values = phase.config.equation_of_state_options["model"]._model.active_parameter_values
+            values = phase.config.equation_of_state_options["parent_model"].active_parameter_values
             b.epcsaft_active_parameter = Var(range(len(values)), initialize=values, units=u.dimensionless)
             b.epcsaft_active_parameter.fix()
 
     @staticmethod
     def common(b: Any, phase: Any) -> None:
         options = phase.config.equation_of_state_options
-        if b.component("_pressure_property") is None:
-            reals = len(b.component_list) + len(b.params.epcsaft_active_parameter)  # weights, then parameters
-            for name, unit in (
-                ("_pressure_property", u.dimensionless),
-                ("_density_property", u.mol / u.m**3),
-                ("_enthalpy_property", u.J / u.mol),
+        if b.component(f"_pressure_property_{phase.local_name}") is None:
+            reals = len(options["model"].component_ids) + len(options["active_columns"])  # weights, then parameters
+            for name, callback, unit in (
+                ("_pressure_property", "epcsaft_pressure_property", u.dimensionless),
+                ("_density_property", "epcsaft_pressure_property", u.mol / u.m**3),
+                ("_enthalpy_property", "epcsaft_pressure_property", u.J / u.mol),
+                ("_caloric_property", "epcsaft_pressure_caloric", u.J / (u.mol * u.K)),
+                ("_gibbs_property", "epcsaft_pressure_caloric", u.J / u.mol),
             ):
                 b.add_component(
-                    name,
+                    f"{name}_{phase.local_name}",
                     PropertyExternalFunction(
                         library=options["library"],
-                        function="epcsaft_pressure_property",
+                        function=callback,
                         units=unit,
                         arg_units=[u.K, u.Pa, *[u.dimensionless] * reals, None, None, None],
                     ),
@@ -115,36 +107,34 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         """Use generic-state scaling; log-fugacity equations have unit scale."""
 
     @staticmethod
-    def _at(b: Any, p: str, row: int, T: Any, P: Any, x: Any, strict: bool) -> Any:
+    def _at(b: Any, p: str, row: int, T: Any, P: Any, x: Any, strict: bool, function: Any = None) -> Any:
         phase = b.params.get_phase(p)
         options = phase.config.equation_of_state_options
-        rows = options["rows"]
-        function = (
-            b._density_property if row == rows["density"] else
-            b._enthalpy_property if row == rows["molar_enthalpy"] else b._pressure_property
-        )
+        if function is None:
+            rows = options["rows"]
+            name = "density" if row == rows["density"] else "enthalpy" if row == rows["molar_enthalpy"] else "pressure"
+            function = b.component(f"_{name}_property_{p}")
         return function(
             T,
             P,
             *[x[j] for j in options["model"].component_ids],
-            *b.params.epcsaft_active_parameter.values(),
+            *(b.params.epcsaft_active_parameter[k] for k in options["active_columns"]),
             options["equilibrium_record" if strict else "record"],
             str(row),
             "0" if phase.is_liquid_phase() else "1",
         )
 
     @staticmethod
-    def _bulk_row(b: Any, p: str, name: str) -> Any:
-        row = _phase_options(b, p)["rows"][name]
-        return PressureProperties._at(b, p, row, b.temperature, b.pressure, _phase_composition(b, p), False)
+    def _bulk_row(b: Any, p: str, row: int, function: Any = None) -> Any:
+        return PressureProperties._at(b, p, row, b.temperature, b.pressure, _phase_composition(b, p), False, function)
 
     @staticmethod
     def dens_mol_phase(b: Any, p: str) -> Any:
-        return PressureProperties._bulk_row(b, p, "density")
+        return PressureProperties._bulk_row(b, p, _phase_options(b, p)["rows"]["density"])
 
     @staticmethod
     def enth_mol_phase(b: Any, p: str) -> Any:
-        return PressureProperties._bulk_row(b, p, "molar_enthalpy")
+        return PressureProperties._bulk_row(b, p, _phase_options(b, p)["rows"]["molar_enthalpy"])
 
     @staticmethod
     def _log_fugacity(b: Any, p: str, j: str, T: Any, P: Any, x: Any) -> Any:
@@ -162,7 +152,7 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
         bubble = kind.endswith("bub")
         saturated = phase.is_liquid_phase() if bubble else phase.is_vapor_phase()
         composition = b.mole_frac_comp if saturated else b.component("_mole_frac_" + kind)
-        x = {k: composition[k] if saturated else composition[pp, k] for k in b.component_list}
+        x = {k: composition[k] if saturated else composition[pp, k] for k in _phase_options(b, p)["model"].component_ids}
         suffix = "bubble" if bubble else "dew"
         T = b.component(f"temperature_{suffix}")[pp] if kind.startswith("t") else b.temperature
         P = b.component(f"pressure_{suffix}")[pp] if kind.startswith("p") else b.pressure
@@ -183,80 +173,6 @@ class PressureProperties(EoSBase):  # type: ignore[misc]
     @staticmethod
     def log_fug_phase_comp_Pdew(b: Any, p: str, j: str, pp: Any) -> Any:
         return PressureProperties._boundary(b, p, j, pp, "pdew")
-
-
-def property_configuration(
-    model: Any, *, phases: tuple[str, ...], state_bounds: dict[str, Any], temperature_ref: float, pressure_ref: float,
-    solids: tuple[Any, ...] | None = None, neutral_reference: Any = None, solvent: str | None = None,
-) -> dict[str, Any]:
-    """Declare a GenericParameterBlock; starts and state bounds are caller inputs.
-
-    Each declared ``Solid`` (with its ln K(T) law; a scalar K is refused) adds the record row read by
-    ``solid_saturation``; solids require the ``NeutralReference`` of their source basis.
-
-    ``solvent`` optionally names a neutral liquid solvent by Engine component ID.
-    Each phase's ``equation_of_state_options["rows"]`` maps names to native selectors.
-    The map includes reserved rows and does not establish availability at a state.
-
-    A record with charged components admits only phases=("liquid",), declared as an AqueousPhase with
-    Cation/Anion/Solvent components; the adapter refuses non-electroneutral weights.
-
-    Phases are liquid, vapor, or both. Each VLE phase mixture density root must
-    classify as its requested liquid or vapor side on its own (T, P, x) isotherm,
-    or the call is refused. A component above its own critical temperature is
-    admitted when both mixture roots classify; no pure-component critical test
-    is applied. Generic initialization requiring pure saturation correlations
-    is unavailable; supply state starts.
-    """
-    if not phases or len(set(phases)) != len(phases) or set(phases) - {"liquid", "vapor"}:
-        raise ValueError("phases must select liquid, vapor, or both once")
-    charge = dict(zip(model.component_ids, model.parameters.charge_numbers))
-    charged = any(charge.values())
-    if charged and phases != ("liquid",):
-        raise ValueError("a charged record admits only phases=('liquid',); an ion-free vapor record is out of scope")
-    if solvent is not None and "liquid" not in phases:
-        raise ValueError("an ASL solvent requires a liquid phase")
-    solids = tuple(solids or ())
-    native = [s._native(model) for s in solids]
-    reference = neutral_reference._native(model) if neutral_reference else None
-    record = property_asl_record(model, solids=native, neutral_reference=reference, solvent=solvent)
-    equilibrium_record = property_asl_record(model, True, native, reference, solvent) if len(phases) == 2 else record
-    options = {
-        "library": str(asl_library()),
-        "record": record,
-        "equilibrium_record": equilibrium_record,
-        "rows": _core.property_asl_rows(model._model, len(solids)),
-        "model": model,
-        "solids": solids,
-    }
-    pair = ("vapor", "liquid")
-    config = dict(
-        components={
-            j: {"type": Component, **({"phase_equilibrium_form": {pair: log_fugacity}} if len(phases) == 2 else {})}
-            if not charged
-            else {"type": Solvent} if not charge[j]
-            else {"type": Cation if charge[j] > 0 else Anion, "charge": int(charge[j])}
-            for j in model.component_ids
-        },
-        phases={
-            p: {
-                "type": AqueousPhase if charged else LiquidPhase if p == "liquid" else VaporPhase,
-                "equation_of_state": PressureProperties,
-                "equation_of_state_options": options,
-            }
-            for p in phases
-        },
-        base_units={"time": u.s, "length": u.m, "mass": u.kg, "amount": u.mol, "temperature": u.K},
-        state_definition=FTPx,
-        state_bounds=state_bounds,
-        temperature_ref=temperature_ref,
-        pressure_ref=pressure_ref,
-    )
-    if len(phases) == 2:
-        config.update(
-            phases_in_equilibrium=[pair], phase_equilibrium_state={pair: SmoothVLE}, bubble_dew_method=LogBubbleDew
-        )
-    return config
 
 
 def solid_saturation(state: Any, phase: str, s: int) -> Any:
@@ -280,10 +196,11 @@ def solid_saturation(state: Any, phase: str, s: int) -> Any:
 def check_state(state: Any, phase: str) -> Any:
     """Read native endpoint diagnostics; warn when the single root has no classified side."""
     pobj = state.params.get_phase(phase)
-    model = pobj.config.equation_of_state_options["model"]
+    options = pobj.config.equation_of_state_options
+    model = options["model"]
     T, P = value(state.temperature), value(state.pressure)
     x = [value(state.mole_frac_phase_comp[phase, j]) for j in model.component_ids]
-    theta = [value(v) for v in state.params.epcsaft_active_parameter.values()]
+    theta = [value(state.params.epcsaft_active_parameter[k]) for k in options["active_columns"]]
     return check_endpoint(model, phase, T, P, x, theta, _phase=pobj)
 
 

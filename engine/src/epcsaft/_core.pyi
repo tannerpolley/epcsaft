@@ -1189,6 +1189,8 @@ class PropertyObservable:
     """Frozen sound speed, m/s."""
     JouleThomsonCoefficient: PropertyObservable
     """Isenthalpic temperature slope, K/Pa."""
+    TotalGibbs: PropertyObservable
+    """Total molar Gibbs energy, J/mol."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -2135,6 +2137,8 @@ class HelmholtzModel:
     """Effective named numerical settings with values and provenance."""
     active_parameter_values: list[float]
     """Active parameter values in active order, each in its family's native unit."""
+    thermochemistry: Optional[ThermochemistryRecord]
+    """Read-only copy of the model's declared ideal-gas thermochemistry record, if present."""
     def __init__(self, parameters: Parameters, active_parameters: Sequence[ActiveParameter] = (),
                  thermochemistry: Optional[ThermochemistryRecord] = None, solver_options: Mapping[str, float] | None = None, domains: DomainBounds | None = None) -> None:
         """Initialize HelmholtzModel from the declared inputs.
@@ -3563,6 +3567,26 @@ class SuperancillaryStop:
 class SuperancillaryQueryCause:
     Available: SuperancillaryQueryCause
     OutsideCertifiedDomain: SuperancillaryQueryCause
+
+class PureSaturationResult:
+    """Pure equilibrium and implicit derivatives in (fixed T or P, active parameters)."""
+    status: SolvedStateActionStatus
+    available: bool
+    message: str
+    temperature_k: float
+    pressure_pa: float
+    liquid_density_mol_per_m3: float
+    vapor_density_mol_per_m3: float
+    first_derivative: float | None
+    second_derivative: float | None
+    gradient: list[float]
+    hessian: list[float]
+    """Upper triangle packed by column."""
+
+def pure_saturation_pressure(model: HelmholtzModel, temperature_k: float, derivative_order: int = 0) -> PureSaturationResult: ...
+def pure_saturation_temperature(model: HelmholtzModel, pressure_pa: float, derivative_order: int = 0) -> PureSaturationResult: ...
+def pure_critical_temperature(model: HelmholtzModel) -> float | None: ...
+def model_active_parameters(model: HelmholtzModel) -> list[ActiveParameter]: ...
 
 class SaturationValues:
     """Pure-fluid coexistence densities (mol/m³) and pressure (Pa)."""
@@ -5007,6 +5031,9 @@ def property_asl_record(document: ParameterDocument, model: HelmholtzModel, requ
                         solids: Sequence[SolidSpec], neutral_reference: NeutralReferenceDeclaration | None,
                         solvent: str | None = None) -> str:
     """Serialize ``document`` with the model's native declarations; ``epcsaft.eos.property_asl_record`` owns the arguments."""
+    ...
+def caloric_asl_rows() -> dict[str, int]:
+    """Return the independent pressure-caloric callback selectors."""
     ...
 def property_asl_rows(model: HelmholtzModel, solid_count: int) -> dict[str, int]:
     """Return the native property selectors, including reserved rows."""

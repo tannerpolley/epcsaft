@@ -545,7 +545,7 @@ def test_held_ion_free_mixed_observables(evidence: Any) -> None:
         return model.pressure_actions(298.15, 1e5, x=[1.0 - 2.0 * h, h, h], phase="liquid",
                                       observables=observables, directions=list(directions)).results
 
-    entropy = (PropertyObservable.IdealEntropy, PropertyObservable.TotalEntropy)
+    entropy = (PropertyObservable.IdealEntropy, PropertyObservable.TotalEntropy, PropertyObservable.TotalGibbs)
     regular_ideal = (PropertyObservable.IdealEnthalpy, PropertyObservable.IdealInternalEnergy,
                      PropertyObservable.IdealIsobaricHeatCapacity, PropertyObservable.IdealIsochoricHeatCapacity)
     for directions in ((salt,), (temperature, salt), (pressure, salt), (salt, salt)):
@@ -561,7 +561,9 @@ def test_held_ion_free_mixed_observables(evidence: Any) -> None:
             elif row.observable == PropertyObservable.SpeedOfSound:
                 # The water center has a mass, but the inserted ions have none.
                 expected = status.MissingMolarMass
-            elif directions == (salt,) and row.observable in entropy:
+            elif (directions == (salt,) and row.observable in entropy) or (
+                directions == (temperature, salt) and row.observable == PropertyObservable.TotalGibbs
+            ):
                 expected = status.SupportChange
             assert row.status == expected and np.isfinite(row.value), (directions, row.observable, row.component)
             assert (row.action is not None and np.isfinite(row.action)) == (expected == status.Available)

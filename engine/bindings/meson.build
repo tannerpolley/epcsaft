@@ -26,7 +26,9 @@ install_subdir(
   meson.project_source_root() / 'src/epcsaft',
   exclude_directories: [
     '__pycache__',
+    'ad/__pycache__',
     'equilibrium/__pycache__',
+    'idaes/__pycache__',
     'data',
   ],
   install_dir: py.get_install_dir(),

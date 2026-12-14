@@ -141,7 +141,7 @@ enum class PropertyObservable {
     MolarVolumePressureDerivative,
     LogFugacityCoefficient,  // one result per component, tagged by `component`
     Pressure, CompressibilityFactor, IsothermalCompressibility, IsobaricExpansivity,
-    SpeedOfSound, JouleThomsonCoefficient
+    SpeedOfSound, JouleThomsonCoefficient, TotalGibbs
 };
 // The first CALORIC_PROPERTY_COUNT members are three families (ideal 0, residual 1, total 2) of
 // five kinds (enthalpy 0, internal energy 1, entropy 2, Cp 3, Cv 4), in that order.

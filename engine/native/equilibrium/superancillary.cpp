@@ -1,7 +1,7 @@
 #include "equilibrium/superancillary.hpp"
 
 #include "core/x87_precision.hpp"
-#include "equilibrium/problem.hpp"
+#include "equilibrium/one_component_two_density.hpp"
 
 #include <chrono>
 #include <map>
@@ -19,19 +19,6 @@ constexpr double eps = std::numeric_limits<double>::epsilon();
 double interpolate(double a, double b, double w) { return a + w * (b - a); }
 
 bool positive(double x) { return x > 0 && std::isfinite(x); }
-
-EquilibriumProblem saturation_request(double temperature) {
-    EquilibriumProblem request;
-    request.temperature = FreeValue::fixed(temperature);
-    request.pressure = FreeValue::variable();
-    request.feed.values = {1.0};
-    request.phases.resize(2);
-    request.phases[0].name = "L";
-    request.phases[1].name = "V";
-    request.phases[1].kind = PhaseKind::Vapor;
-    request.phases[1].amount = AmountSpec::pinned(0);
-    return request;
-}
 
 using FitNodes = std::array<double, degree + 1>;
 cheb::Series fit(const FitNodes& values) {
