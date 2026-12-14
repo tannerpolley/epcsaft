@@ -475,13 +475,24 @@ def rule_surface_defaults() -> list[str]:
         except SyntaxError as error:
             bad.append(f"{path.relative_to(ROOT)}:{error.lineno}: syntax error")
             continue
+        top_level = {id(item) for item in tree.body}
         for node in ast.walk(tree):
             if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
-            defaults = [*node.args.defaults, *[item for item in node.args.kw_defaults if item is not None]]
-            for default in defaults:
-                if not isinstance(default, ast.Constant) or default.value is not None:
-                    bad.append(f"{path.relative_to(ROOT)}:{node.lineno}: default is not None")
+            # The module-level flash API declares an empty reaction/solid set and Full
+            # search explicitly. These choices supply no physical input (ADR 0017).
+            flash = path == surface / "equilibrium/problem.py" and id(node) in top_level and node.name == "flash"
+            defaults = [(None, value) for value in node.args.defaults]
+            defaults.extend((arg.arg, value) for arg, value in zip(node.args.kwonlyargs, node.args.kw_defaults)
+                            if value is not None)
+            for name, default in defaults:
+                if isinstance(default, ast.Constant) and default.value is None:
+                    continue
+                if flash and name in ("reactions", "solids") and isinstance(default, ast.Tuple) and not default.elts:
+                    continue
+                if flash and name == "mode" and isinstance(default, ast.Constant) and default.value == "full":
+                    continue
+                bad.append(f"{path.relative_to(ROOT)}:{node.lineno}: unexpected physical default for {name or 'positional argument'}")
     return bad
 
 
