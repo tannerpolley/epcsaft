@@ -46,6 +46,24 @@ std::vector<std::vector<double>> balance_basis(
     std::size_t components, const std::vector<ReactionSpec>& reactions, CompiledSystem* observations = nullptr
 );
 
+enum class InventoryStatus { Optimal, DependentPresent, Infeasible, Unbounded, NumericalFailure };
+const char* inventory_cause(InventoryStatus);
+
+struct Assemblage {
+    InventoryStatus status;
+    std::vector<double> amounts;
+};
+// Moiety columns in declaration order, present first. Costs are supplied for already admitted entrants only.
+Assemblage frozen_assemblage(const std::vector<double>& balance,
+    const std::vector<std::vector<double>>& columns, const std::vector<double>& entering_cost);
+
+struct DonorTransfer {
+    InventoryStatus status;
+    double capacity;
+    std::vector<std::vector<double>> per_mole;  // t_p / epsilon, empty for unchanged phases
+};
+DonorTransfer donor_transfer(const CompiledSystem&, const PhasePoint&, const std::vector<double>& trial);
+
 // series[k][i] is d^k g_i / dT^k of the minimum-norm standard state (one gauge for every
 // order) or of a supplied constant vector; order <= 3. A supplied vector must satisfy the
 // reaction targets at this temperature by the inferred-vector criterion.
@@ -88,6 +106,9 @@ bool conserves_total_moles(const std::vector<std::vector<double>>& basis);
 // participant[i]: species i has a nonzero coefficient in a declared reaction. With the fed species
 // it forms ALG-STABILITY's U.
 std::vector<bool> reaction_participants(std::size_t components, const std::vector<ReactionSpec>& reactions);
+
+bool admit_phase_supports(const std::vector<PhaseSpec>& phases, const std::vector<int>& z,
+    const std::vector<bool>& required, std::vector<bool>& covered);
 
 // ALG-EQUILIBRIUM phase support: an omitted support is the candidates, zero-charge only in a vapor;
 // a declared support is sorted and refused (core::DeclarationError) if empty, repeated, out of range,

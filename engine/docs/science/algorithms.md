@@ -3286,7 +3286,7 @@ it does not establish physical infeasibility.
 
 Use the full present-phase chemical/pressure identity (EqID:
 `present_phase_tangent_plane_identity`), not a chemical-residual-only threshold.
-A donor must contain the entire trial support, have positive amount and finite
+A single donor must contain the entire trial support, have positive amount and finite
 positive capacity (EqID: `tangent_plane_donor_descent`). Choose greatest capacity,
 ties by phase index. Compute its actual slope directly from physical gradients,
 recording plane value, chemical correction and pressure row separately.
@@ -3298,7 +3298,25 @@ contributes to the subsequent finite-split estimate.
 A maximum native floor can conservatively replace individual column estimates;
 it remains a local estimate. Final-sum rounding alone does not bound the EOS.
 
-Negative plane and slope beyond the complete estimate require a finite split
+When no single donor can supply a negative optimized trial, solve
+EqID: `conserved_donor_transfer` on the repaired inventories. A neutral
+species alone in its only balance limits the trial amount to its available
+inventory divided by its positive trial fraction. Withdraw that species in
+proportion to each donor's inventory. Use HiGHS only for the coupled balances
+and donor charges, subject to the same capacity limits. A failed transfer
+leaves discovery incomplete with the candidate and the cause retained.
+Contract the physical gradients
+with each withdrawal per mole of trial, including each pressure correction.
+Try half capacity and up to eight halvings as below, keeping each donor at
+its original molar volume. Evaluate the extensive change on common frozen
+standards, summing donor endpoint errors, trial error, repair, standard and
+arithmetic estimates. Require positive remaining supports, closed phase and
+total charge, and the original balances within `ADDITION_MATERIAL_BALANCE`
+times the larger of one mol and feed amount. Reactions conserve moieties.
+Only the nonreacting case must conserve each component. Keep the finite
+split as an addition seed. Supplied points remain evaluation only.
+
+For one donor, negative plane and slope beyond the complete estimate require a finite split
 (EqID: `conserved_finite_phase_split`). Try half the donor capacity, then at most
 eight halvings. Preserve every component, hence every moiety and phase charge;
 reconstruct arithmetic composition/charge, reclose the withdrawn donor at the
@@ -3484,6 +3502,21 @@ components and moieties within `ADDITION_MATERIAL_BALANCE` times the larger of
 1 mol and the feed amount. If the reduced seed fails or the reduced declaration
 is refused or rank-deficient at compilation, use the original support and seed.
 
+At the balance-rank limit use EqID: `frozen_plane_assemblage` for each
+distinct witness. Check the present columns with the stoichiometric SVD
+rank rule. Complete the HiGHS basis with independent amount columns in
+declaration order, starting again from the present columns if necessary.
+Polish the amounts by revised simplex with full-pivot LU and Bland's rule.
+Check nonnegativity and the compensated defect in the original balances.
+On exchanges with zero reduced cost within roundoff, maximize amounts
+lexicographically in declaration order. Drop zero amounts
+and keep the frozen compositions and molar volumes of the survivors and
+the entering phase. Check balances and charge as for a finite transfer.
+Require the predicted decrease in G/RT to exceed the same extensive margin
+as an addition. Solve the replacement through the same driver, with the
+same row, actual Gibbs decrease, support, branch and removal checks.
+Each declaration solve spends the same budget as an addition.
+
 Reuse shared density-branch admission. A unique unlabelled root takes the side
 established by ALG-DENSITY, keeping the
 split and its Gibbs decrease: water(0.87)/1-pentanol at 150 K and 101,300 Pa with
@@ -3544,14 +3577,14 @@ without a recipient, report unresolved removal.
 
 For r=rank B, simultaneous phases cannot exceed r. The caller declaration-solve
 budget defaults to **2r** and counts every initial invocation, seeded fallback,
-failed addition/retry and reduced removal solve. Trial minimizations are counted
+failed addition, replacement, retry and reduced removal solve. Trial minimizations are counted
 separately: for pair h with n_h neutral species and m_h removed-phase seeds,
 there are at most **1+n_h+1_(neutral Vapor)+m_h** starts per round, summed over
 admitted pairs before deduplication. Singleton handling can reduce this bound.
 Each distinct start runs once per candidate; no hidden retry is permitted and
 any shared-driver fallback counts. Caller trial-call limits further bound this
 set. There are at most **2r+1 trial rounds**, including final testing; at most
-**2r−I attempted additions** under the default budget, with I initial declaration
+**2r−I attempted additions or replacements** under the default budget, with I initial declaration
 invocations and removals consuming the same remainder. A caller declaration
 budget replaces 2r in that addition bound. Check limits before every driver
 call. Total driver work is declaration plus trial invocations; retain roots,
@@ -3559,10 +3592,9 @@ reconstruction, finite-split evaluations, iterations/evaluations and Hessian cal
 Discovery option defaults belong to Equilibrium, not Core policy.
 
 Partial enumeration is search-incomplete. Remaining resolved descent without
-an admitted next declaration, exhausted budgets or descent at the balance-rank
-phase limit makes discovery unsuccessful, retaining its candidate separately
-for diagnosis. Rank-limit replacement and generalized multi-donor/reactive
-withdrawal remain outside this algorithm. Completed enumeration without resolved
+an admitted next declaration makes discovery unsuccessful. Retain the candidate
+and report the reason, including dependent present columns, infeasible or
+unbounded assemblage, unresolved replacement or exhausted budget. Completed enumeration without resolved
 descent returns the declaration with the finite-search statement and unresolved
 limits. A failed, refused or indeterminate result reports its cause; a typed
 refusal is final only under the conditions of ALG-TERMINATION.

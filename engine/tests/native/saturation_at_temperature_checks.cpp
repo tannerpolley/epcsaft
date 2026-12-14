@@ -1,5 +1,6 @@
 #include "equilibrium_support.hpp"
 #include "equilibrium/stoichiometry.hpp"
+#include "equilibrium/one_component_two_density.hpp"
 #include "one_component_two_density_inputs.hpp"
 
 #include <cstring>
@@ -19,6 +20,70 @@ void check_saturation_at_temperature() {
     constexpr double rank_loss_temperature = 330.0089567467356;
     const auto propane = caloric_specification_checks::propane_parameters();  // gross-2001-propane/4
     const HelmholtzModel model(propane);
+    // Water uses the same two-site declaration as the low-pressure density witness.
+    auto water = properties_support::parameters(1);
+    water.segment_count = {1.2047}; water.sigma_constant = {2.7927}; water.dispersion_energy_over_k = {353.95};
+    water.molar_mass_kg_per_mol = {0.0180153}; water.site_component = {0, 0}; water.site_multiplicity = {1, 1};
+    water.association_active = {0, 1, 1, 0}; water.association_energy_over_k = {0, 2425.7, 2425.7, 0};
+    water.association_volume = {0, 0.04509, 0.04509, 0};
+    struct Case {
+        std::string name;
+        const Parameters& parameters;
+        double t;
+    };
+    const Case cases[] = {{"propane", propane, 300.}, {"water", water, 400.}};
+    for (const auto& item : cases) {
+        const HelmholtzModel fluid(item.parameters);
+        const auto compare = [&](const char* quantity, const char* unit, double got, double expected, double rel = 1e-10) {
+            recording_support::compare(item.name + "/" + quantity, quantity, unit, got, expected,
+                recording_support::Rule::SymmetricClose, 0, rel, "pure saturation");
+        };
+        const auto at = pure_saturation_pressure(fluid, item.t, 2);
+        if (!at.available()) throw std::runtime_error(item.name + ": " + at.message);
+        const auto direct = solve_equilibrium(fluid, saturation(item.t));
+        CHECK(direct.has_state());
+        compare("pressure", "Pa", at.pressure_pa, *direct.pressure);
+        const double l = at.liquid_density_mol_per_m3, v = at.vapor_density_mol_per_m3;
+        const auto enthalpy = [&](double rho) {
+            return fluid.state(item.t, rho, {1}).caloric(PropertyObservable::ResidualEnthalpy).value();
+        };
+        compare("Clapeyron", "Pa/K", at.first_derivative.value(), (enthalpy(v) - enthalpy(l)) / (item.t * (1/v - 1/l)));
+        const auto inverse = pure_saturation_temperature(fluid, at.pressure_pa, 2);
+        if (!inverse.available()) throw std::runtime_error(item.name + " inverse: " + inverse.message);
+        compare("temperature", "K", inverse.temperature_k, item.t);
+        compare("round-trip", "Pa", pure_saturation_pressure(fluid, inverse.temperature_k).pressure_pa, at.pressure_pa);
+        compare("inverse-slope", "K/Pa", inverse.first_derivative.value(), 1 / *at.first_derivative);
+        compare("inverse-curvature", "K/Pa^2", inverse.second_derivative.value(),
+                -*at.second_derivative / std::pow(*at.first_derivative, 3));
+        constexpr double h = 0.001;
+        const auto slope = [&](double x) { return pure_saturation_pressure(fluid, x, 1).first_derivative.value(); };
+        compare("curvature", "Pa/K^2", *at.second_derivative, (slope(item.t+h) - slope(item.t-h)) / (2*h), 1e-7);
+    }
+    const HelmholtzModel active(propane, {{ParameterFamily::DispersionEnergyOverK, {0}}});
+    const auto derivatives = pure_saturation_pressure(active, 300, 2);
+    CHECK(derivatives.available() && derivatives.gradient.size() == 2 && derivatives.hessian.size() == 3);
+    const auto shift = [&](double step) {
+        auto p = propane;
+        p.dispersion_energy_over_k[0] += step;
+        return pure_saturation_pressure(HelmholtzModel(p), 300, 1);
+    };
+    const auto plus = shift(0.001), minus = shift(-0.001);
+    recording_support::compare("propane/energy", "parameter derivative", "Pa/K", derivatives.gradient[1],
+        (plus.pressure_pa - minus.pressure_pa) / 0.002, recording_support::Rule::SymmetricClose, 0, 1e-7, "centered");
+    recording_support::compare("propane/mixed", "mixed derivative", "Pa/K^2", derivatives.hessian[1],
+        (plus.first_derivative.value() - minus.first_derivative.value()) / 0.002,
+        recording_support::Rule::SymmetricClose, 0, 1e-7, "centered");
+    const auto critical = pure_critical_temperature(model);
+    CHECK(critical && *critical > 360 && *critical < 400);
+    CHECK(!pure_saturation_pressure(model, 400).available());
+    CHECK(!pure_saturation_pressure(model, *critical).available());
+    try {
+        const HelmholtzModel brine(properties_support::aqueous_electrolyte());
+        (void)pure_saturation_pressure(brine, 300);
+        throw std::runtime_error("charged saturation was accepted");
+    } catch (const std::invalid_argument& e) {
+        CHECK(std::string_view(e.what()).find("neutral component") != std::string_view::npos);
+    }
     const auto bit_equal = [](double a, double b) { return std::memcmp(&a, &b, sizeof(double)) == 0; };
     const auto same_rows = [](const auto& a, const auto& b) {
         const auto fields = [](const Row& row) { return std::tie(row.kind, row.phase, row.index, row.held_column); };

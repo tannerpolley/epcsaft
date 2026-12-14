@@ -456,7 +456,7 @@ struct ActionDirection {
 bool is_caloric(PropertyObservable o) { return static_cast<std::size_t>(o) < CALORIC_PROPERTY_COUNT; }
 bool is_fugacity(PropertyObservable o) { return o == PropertyObservable::LogFugacityCoefficient; }
 bool is_ideal(PropertyObservable o) { return is_caloric(o) && property_family(o) == 0; }
-bool is_total(PropertyObservable o) { return is_caloric(o) && property_family(o) == 2; }
+bool is_total(PropertyObservable o) { return o == PropertyObservable::TotalGibbs || (is_caloric(o) && property_family(o) == 2); }
 void pressure_control(PropertyActionResult& row, double pressure, std::size_t order, double increment) {
     row.status = PropertyActionStatus::Available;
     row.value = pressure;
@@ -467,6 +467,7 @@ bool thermal_response(PropertyObservable o) {
     return o == PropertyObservable::SpeedOfSound || o == PropertyObservable::JouleThomsonCoefficient;
 }
 std::size_t property_index(PropertyObservable o) {
+    if (o == PropertyObservable::TotalGibbs) return 2;  // entropy dependency, including mixing at zero support
     if (is_caloric(o)) return property_kind(o);
     return is_fugacity(o) || o == PropertyObservable::Pressure || o == PropertyObservable::CompressibilityFactor ? 0 : 3;
 }
@@ -780,7 +781,7 @@ void validate_action_request(
     const std::vector<DensityActionDirection>& directions
 ) {
     require(directions.size() <= 3, "action order");
-    std::vector<bool> seen(static_cast<std::size_t>(PropertyObservable::JouleThomsonCoefficient) + 1, false);
+    std::vector<bool> seen(static_cast<std::size_t>(PropertyObservable::TotalGibbs) + 1, false);
     for (const auto observable : observables) {
         const auto index = static_cast<std::size_t>(observable);
         require(index < seen.size() && !seen[index], "observables");
@@ -2520,6 +2521,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         const auto kind = property_index(observable);
         if (is_ideal(observable) || is_total(observable) || thermal_response(observable)) ideal[kind] = true;
         if (is_caloric(observable) && !is_ideal(observable)) residual[kind] = true;
+        if (observable == O::TotalGibbs) ideal[0] = residual[0] = residual[2] = true;
         if (thermal_response(observable)) residual[3] = true;
         if (observable == O::SpeedOfSound) need_mass = ideal[4] = residual[4] = true;
         if ((!root && observable == O::Pressure) || observable == O::CompressibilityFactor) need_pressure = true;
@@ -2792,6 +2794,9 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
                         value = o == O::Pressure ? GAS_CONSTANT_J_PER_MOL_K * temperature * density * z : z;
                         if (o == O::Pressure && center.replayed_pressure) value->c[0] = *center.replayed_pressure;
                     }
+                } else if (o == O::TotalGibbs) {
+                    if (need[0] && need[2] && !intervals.empty())
+                        value = (thermal[0] + ideal_values[0]) - temperature * (thermal[2] + ideal_values[2]);
                 } else if (thermal_response(o)) {
                     if (stable && !intervals.empty()) {
                         const auto cp = thermal[3] + ideal_values[3];
@@ -2865,10 +2870,16 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         if (close_density) out.density_status = smooth_support;
     }
     const bool thermal_motion = std::any_of(directions.begin(), directions.end(), [](const auto& d) { return d.temperature != 0; });
-    bool singular_entropy = false;
-    for (std::size_t i = 0; count && ideal[2] && i < x.size() && !singular_entropy; ++i)
-        singular_entropy = x[i] == 0.0 && std::all_of(directions.begin(), directions.end(),
-            [i](const auto& d) { return d.composition[i] != 0.0; });
+    bool singular_entropy = false, singular_product = false;
+    for (std::size_t i = 0; count && ideal[2] && i < x.size() && !singular_entropy; ++i) {
+        if (x[i] != 0.0) continue;
+        const auto tangent = [i](const auto& d) { return d.composition[i] == 0.0; };
+        const auto first = std::find_if(directions.begin(), directions.end(), tangent);
+        singular_entropy = first == directions.end();
+        // In T x ln(x), one label can differentiate T while every other label inserts x.
+        if (count > 1 && !singular_entropy && first->temperature != 0.0 &&
+            std::none_of(first + 1, directions.end(), tangent)) singular_product = true;
+    }
     const bool defect = work.association_residual > policy::ASSOCIATION_ACTION_RESIDUAL.value;
     const double product = std::accumulate(scale.begin(), scale.end(), 1.0, std::multiplies<>());
     for (std::size_t i = 0; i < rows.size(); ++i) {
@@ -2887,7 +2898,8 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         else if (thermal && endpoint && thermal_motion) row.status = Status::ThermalBoundary;
         else if ((!only_ideal || (root && kind == 2)) &&
             (singular_density || (ion_row && singular_ion_fugacity))) row.status = Status::IonicInsertion;
-        else if (thermal && kind == 2 && singular_entropy && mixing == AbsentIdealMixing::Include)
+        else if (thermal && kind == 2 && mixing == AbsentIdealMixing::Include &&
+                 (singular_entropy || (row.observable == O::TotalGibbs && singular_product)))
             row.status = Status::SupportChange;
         else if (row.component && !x[*row.component] && ((single && *row.component != insertions.front())
             || std::any_of(moving_chains.begin(), moving_chains.end(),
@@ -2961,6 +2973,7 @@ const char* action_unit(PropertyObservable o) {
         case O::IsobaricExpansivity: return "1/K";
         case O::SpeedOfSound: return "m/s";
         case O::JouleThomsonCoefficient: return "K/Pa";
+        case O::TotalGibbs: return "J/mol";
         default: return "1";
     }
 }
@@ -3256,9 +3269,9 @@ void HelmholtzModel::pressure_actions(double T, double P, const std::vector<doub
         root = &slot->root;
     }
     apply([&](const auto& directions) {
-        // Retain the first action's branch selection and the subsequent anchored closure separately.
+        // A keyed slot already owns the solved root for every direction at this point.
         auto batch = pressure_action(workspace, T, P, x, branch, observables, directions, anchor, root, &center);
-        if (!anchor && batch.molar_density) {
+        if (!slot && !anchor && batch.molar_density) {
             anchor = batch.molar_density;
             anchored_root.reset();
             root = &anchored_root;
