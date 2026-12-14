@@ -54,20 +54,27 @@ policy::SolverOptions point_options(const nb::object& options) {
     return bindings::solver_options(options, PROPERTY_SCOPE).resolved({});
 }
 
+using ChartInput = std::variant<CoordinateSet, std::vector<Coordinate>>;
+
+CoordinateSet chart(ChartInput input) {
+    if (auto* set = std::get_if<CoordinateSet>(&input)) return std::move(*set);
+    return {std::get<std::vector<Coordinate>>(std::move(input))};
+}
+
 // The point readers' request: fit's model inputs at a declared point, without optimizer controls.
-FitRequest point_request(const Parameters& parameters, std::vector<Coordinate> coordinates, std::vector<HydrationHold> holds,
+FitRequest point_request(const Parameters& parameters, ChartInput coordinates, std::vector<HydrationHold> holds,
                          std::vector<Observation> observations, std::optional<ThermochemistryRecord> thermochemistry, const nb::object& solver_options, CalibrationLaws calibration_laws) {
-    FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations), {},
+    FitRequest request{parameters, std::move(thermochemistry), chart(std::move(coordinates)), std::move(observations), {},
         {point_options(solver_options)}, std::move(holds)};
     request.calibration_laws = std::move(calibration_laws);
     return request;
 }
 
 FitRequest objective_request(const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
-    std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+    ChartInput coordinates, std::vector<Observation> observations, std::vector<double> weights,
     const FitControls& controls, std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
     std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
-    FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations), std::move(weights),
+    FitRequest request{parameters, std::move(thermochemistry), chart(std::move(coordinates)), std::move(observations), std::move(weights),
         controls, std::move(holds), {}, {}, false, std::move(minimax), std::move(uncertainty)};
     request.priors = std::move(priors);
     request.calibration_laws = std::move(calibration_laws);
@@ -144,9 +151,16 @@ void register_regression(nb::module_& module) {
     EPCSAFT_RECORD(module, ReactionCoordinate, name, coefficient, pivot_temperature, log_shifts);
     EPCSAFT_RECORD(module, CoordinateTarget, family, indices, coefficient);
     EPCSAFT_RECORD(module, Coordinate, reaction, origin, scale, lower, upper) EPCSAFT_COPIED(Coordinate, targets);
+    EPCSAFT_RECORD(module, DenseAffineBlock, offset, matrix) EPCSAFT_COPIED(DenseAffineBlock, targets)
+        .def(nb::init<std::vector<CoordinateTarget>, std::vector<double>, std::vector<double>>(),
+             "targets"_a, "offset"_a, "matrix"_a);
+    module.def("chebyshev_reciprocal_map", &chebyshev_reciprocal_map,
+        "targets"_a, "center"_a, "half_width"_a, "reference"_a, "terms"_a);
     EPCSAFT_CLASS(module, CoordinateSet)
         .def(nb::init<>())
-        EPCSAFT_COPIED(CoordinateSet, coordinates)
+        .def(nb::init<std::vector<Coordinate>, std::optional<DenseAffineBlock>>(), "coordinates"_a, "dense"_a = std::nullopt)
+        EPCSAFT_COPIED(CoordinateSet, coordinates, dense)
+        .def("physical", &CoordinateSet::physical)
         .def("active", [](const CoordinateSet& set) { return set.active_parameters(); })
         .def("tie", [](const CoordinateSet& set) { return set.tie(); })
         .def("start", &CoordinateSet::start, "parameters"_a, "observations"_a = std::vector<Observation>{},
@@ -176,9 +190,15 @@ void register_regression(nb::module_& module) {
             bindings::solver_option(c.solver_options, policy::SOLVER_POLICIES[i]->name, v, ALL_SCOPE, true);
         }, nb::for_setter("v"_a.none()));
     EPCSAFT_RESULT(module, TrialFailure, trial, observation, optimizer, status, message, jacobian, parameter_actions, first_numerical_failure, central_value, convergence, virial_columns);
+    EPCSAFT_RESULT(module, ProjectedInformation, interest, nuisance, scales, singular_values,
+        right_vectors, information, nuisance_rank, rank, rank_floor)
+        .def_prop_ro("status", &ProjectedInformation::status);
+    EPCSAFT_RESULT(module, ConditionalInformation, data, tangent, augmented, augmented_tangent);
+    module.def("project_information", &project_information, "jacobian"_a, "column_scales"_a, "interest"_a,
+        "nuisance"_a, "scales"_a, "active_bounds"_a = std::vector<std::size_t>{}, "prior_jacobian"_a = std::vector<double>{});
     EPCSAFT_RESULT(module, FitCovariance, assumption, rank, data_rank, singular_values, left_vectors, right_vectors,
             information_singular_values, information_margin, prior_variance_ratio, prior_contrast_variance_ratio,
-            projected_gradient_norm, objective_rows, active_bounds, optimizer, physical, variance_factor,
+            projected_gradient_norm, objective_rows, active_bounds, optimizer, base, physical, variance_factor,
             sandwich_optimizer, sandwich_physical, sandwich_se_ratio)
         .def_prop_ro("status", &covariance_status<FitCovariance>) EPCSAFT_REPR(FitCovariance, "status", "assumption", "rank", "projected_gradient_norm", "variance_factor");
     EPCSAFT_ENUM(module, MeasuredInputKind, Temperature, Pressure, MoleFraction, Molality);
@@ -206,6 +226,7 @@ void register_regression(nb::module_& module) {
             failures, iterations, residual_evaluations, jacobian_evaluations, trial_failures, iteration_seconds,
             iteration_costs, initial_cost, final_cost, covariance, prediction_uncertainty, reconciliation, rank_records, first_numerical_failure)
         EPCSAFT_REPR(FitResult, "status", "usable", "final_cost", "iterations", "physical");
+    module.def("conditional_information", &conditional_information, "result"_a, "interest"_a, "nuisance"_a, "scales"_a);
     EPCSAFT_RESULT(module, RefitStart, status, termination, message, usable, cost, seconds, projected_gradient_norm, rank,
             iterations, residual_evaluations, jacobian_evaluations, optimizer, physical, active_lower,
             active_upper, first_failure, stability_weighted_residuals, information_margin, negative_curvature)
@@ -241,7 +262,7 @@ void register_regression(nb::module_& module) {
         return differentiate(model, observation, predict_validated(model, observation, {}, nullptr, nullptr, {}, calibration_laws), calibration_laws);
     }, "model"_a, "observation"_a, "calibration_laws"_a = CalibrationLaws{});
     module.def("fit", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
-                         std::vector<Coordinate> coordinates, std::vector<Observation> observations,
+                         ChartInput coordinates, std::vector<Observation> observations,
                          std::vector<double> weights, const FitControls& controls, std::vector<HydrationHold> holds,
                          std::vector<CheckGroup> checks, std::optional<Parameters> baseline, bool singular_vectors,
                          const std::optional<std::vector<std::vector<double>>>& starts, std::optional<int> iterations, std::optional<double> seconds,
@@ -250,7 +271,7 @@ void register_regression(nb::module_& module) {
                          const std::optional<std::tuple<const FitResult*, Multiplicities, std::vector<double>>>& bootstrap,
                          std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
         core::Scope scope("fit");
-        FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
+        FitRequest request{parameters, std::move(thermochemistry), chart(std::move(coordinates)), std::move(observations),
                     std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), singular_vectors,
                     std::move(minimax), std::move(uncertainty)};
         request.groups = std::move(groups);
@@ -307,7 +328,7 @@ void register_regression(nb::module_& module) {
         })
         .def_prop_ro("reproducible", [](const GlobalFitResult& result) { return result.budget_stop != GlobalBudgetStop::Time; });
     module.def("global_fit", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
-        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        ChartInput coordinates, std::vector<Observation> observations, std::vector<double> weights,
         const FitControls& fit_controls, const GlobalFitControls& controls, std::vector<HydrationHold> holds,
         std::vector<CheckGroup> checks, std::optional<Parameters> baseline, bool singular_vectors,
         std::optional<MinimaxRequest> minimax, std::optional<MeasurementUncertainty> uncertainty,
@@ -339,7 +360,7 @@ void register_regression(nb::module_& module) {
         })
         .def_prop_ro("lower_minimum_found", [](const ProfileResult& result) { return result.lower_minimum_point.has_value(); });
     module.def("profile_likelihood", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
-        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        ChartInput coordinates, std::vector<Observation> observations, std::vector<double> weights,
         const FitControls& controls, const FitResult& base, std::size_t coordinate, const std::vector<double>& grid,
         const std::vector<double>& thresholds, ProfileNoiseScale noise_scale, double seconds,
         const std::vector<int>& point_iterations, std::vector<HydrationHold> holds, std::vector<CheckGroup> checks,
@@ -347,7 +368,7 @@ void register_regression(nb::module_& module) {
         std::optional<MeasurementUncertainty> uncertainty, std::vector<std::size_t> groups,
         std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
         core::Scope scope("profile_likelihood");
-        FitRequest request{parameters, std::move(thermochemistry), {std::move(coordinates)}, std::move(observations),
+        FitRequest request{parameters, std::move(thermochemistry), chart(std::move(coordinates)), std::move(observations),
             std::move(weights), controls, std::move(holds), std::move(checks), std::move(baseline), false,
             std::move(minimax), std::move(uncertainty)};
         request.groups = std::move(groups);
@@ -377,7 +398,7 @@ void register_regression(nb::module_& module) {
             return std::array{"none", "time", "iterations", "anchor_failure", "no_tradeoff"}[std::size_t(r.stop)];
         });
     module.def("pareto", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
-        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        ChartInput coordinates, std::vector<Observation> observations, std::vector<double> weights,
         const FitControls& controls, std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
         std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws,
         const ObjectiveGroups& objectives, const ParetoMethod& method, double tolerance, int shared_iterations, double shared_seconds) {
@@ -396,7 +417,7 @@ void register_regression(nb::module_& module) {
         .def_prop_ro("status", [status](const LogTargetResult& result) { return status(result); });
     EPCSAFT_CLASS(module, LogTargetEvaluator)
         .def("__init__", [](LogTargetEvaluator* self, const Parameters& parameters,
-            std::optional<ThermochemistryRecord> thermochemistry, std::vector<Coordinate> coordinates,
+            std::optional<ThermochemistryRecord> thermochemistry, ChartInput coordinates,
             std::vector<Observation> observations, std::vector<double> weights, const FitControls& controls,
             std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
             std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws) {
@@ -418,7 +439,7 @@ void register_regression(nb::module_& module) {
     EPCSAFT_RESULT(module, DesignResult, outcome, failure, rank, log_determinant, lambda_min, g, candidates, predictions, greedy)
         .def_prop_ro("status", [status](const DesignResult& result) { return status(result); });
     module.def("score_design", [](const Parameters& parameters, std::optional<ThermochemistryRecord> thermochemistry,
-        std::vector<Coordinate> coordinates, std::vector<Observation> observations, std::vector<double> weights,
+        ChartInput coordinates, std::vector<Observation> observations, std::vector<double> weights,
         const FitControls& controls, std::vector<HydrationHold> holds, std::optional<MinimaxRequest> minimax,
         std::optional<MeasurementUncertainty> uncertainty, std::vector<GaussianPrior> priors, CalibrationLaws calibration_laws,
         const std::vector<double>& point, const std::vector<DesignCandidate>& candidates,
@@ -430,7 +451,7 @@ void register_regression(nb::module_& module) {
     }, "parameters"_a, "thermochemistry"_a.none(), "coordinates"_a, "observations"_a, "weights"_a, "controls"_a,
         "holds"_a, "minimax"_a.none(), "uncertainty"_a.none(), "priors"_a, "calibration_laws"_a,
         "point"_a, "candidates"_a, "prediction_set"_a.none(), "greedy_count"_a);
-    module.def("observations_at", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
+    module.def("observations_at", [](const Parameters& parameters, ChartInput coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         const std::vector<double>& errors, std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options, CalibrationLaws calibration_laws) {
         return observations_at(point_request(parameters, std::move(coordinates), std::move(holds), std::move(observations),
@@ -441,7 +462,7 @@ void register_regression(nb::module_& module) {
         EPCSAFT_SOLVER_OPTIONS(ObservationEvaluation, ALL_SCOPE)
         EPCSAFT_READONLY(ObservationEvaluation, data_cost, stability_cost, stability_predictions, saturation_predictions, predictions, gradient, optimizer_gradient, chart,
             residual_optimizer_gradient, statuses, reconciliation, state_densities, reference_values, first_numerical_failure, first_numerical_failure_observation);
-    module.def("evaluate_observations", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
+    module.def("evaluate_observations", [](const Parameters& parameters, ChartInput coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         std::optional<ThermochemistryRecord> thermochemistry, std::optional<MeasurementUncertainty> uncertainty, nb::object solver_options, CalibrationLaws calibration_laws) {
         core::Scope scope("evaluate_observations");
@@ -454,7 +475,7 @@ void register_regression(nb::module_& module) {
         return out;
     }, "parameters"_a, "coordinates"_a, "optimizer"_a, "holds"_a, "observations"_a,
        "thermochemistry"_a = std::nullopt, "uncertainty"_a = std::nullopt, "solver_options"_a = nb::none(), "calibration_laws"_a = CalibrationLaws{});
-    module.def("evaluate_minimax", [](const Parameters& parameters, std::vector<Coordinate> coordinates,
+    module.def("evaluate_minimax", [](const Parameters& parameters, ChartInput coordinates,
         const std::vector<double>& optimizer, std::vector<HydrationHold> holds, std::vector<Observation> observations,
         std::vector<CheckGroup> checks, std::optional<Parameters> baseline, const MinimaxRequest& minimax,
         std::optional<ThermochemistryRecord> thermochemistry, nb::object solver_options, CalibrationLaws calibration_laws) {

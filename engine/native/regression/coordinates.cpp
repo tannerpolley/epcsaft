@@ -3,6 +3,7 @@
 #include "equilibrium/stoichiometry.hpp"
 #include "core/trace.hpp"
 
+#include <Eigen/QR>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -30,20 +31,103 @@ double physical_value(const Coordinate& coordinate, double optimizer) {
     return std::clamp(coordinate.affine().decode(optimizer), coordinate.lower, coordinate.upper);
 }
 
-template <typename Visit>
-void visit_rows(const CoordinateSet& set, Visit visit) {
-    for (std::size_t column = 0; column < set.coordinates.size(); ++column)
-        for (const auto& target : set.coordinates[column].targets) visit(column, &target, target.coefficient);
-    for (std::size_t column = 0; column < set.coordinates.size(); ++column)
-        if (set.coordinates[column].reaction) visit(column, nullptr, 1.0);
-}
-
 template <typename Record, typename Target>
 auto checked_family(Record& parameters, const Target& target) {
     detail::validate_active_support(parameters, target.family, target.indices);
     const auto values = family_values(parameters, target.family);
     for (const auto index : target.indices) require(index < values.second, "slot index");
     return values.first;
+}
+
+std::vector<std::size_t> dense_columns(const CoordinateSet& set) {
+    std::vector<std::size_t> columns;
+    for (std::size_t j = 0; j < set.coordinates.size(); ++j)
+        if (!set.coordinates[j].reaction && set.coordinates[j].targets.empty()) columns.push_back(j);
+    return columns;
+}
+
+// Normalize each equation in its own physical units before pivoting. A zero
+// row fixes the target to its offset and contributes no rank.
+void dense_chart(const CoordinateSet& set, const Parameters* parameters = nullptr,
+                 std::vector<double>* start = nullptr) {
+    const auto& block = *set.dense;
+    const auto columns = dense_columns(set);
+    const auto n = columns.size(), m = block.targets.size();
+    require(n && m >= n && block.offset.size() == m && block.matrix.size() == m * n, "dense dimensions");
+    std::set<std::pair<ParameterFamily, std::size_t>> slots;
+    for (const auto& c : set.coordinates)
+        for (const auto& t : c.targets)
+            for (auto index : t.indices) slots.emplace(t.family, index);
+    Eigen::MatrixXd matrix(m, n);
+    Eigen::VectorXd rhs(m), stored(m);
+    for (std::size_t i = 0; i < m; ++i) {
+        const auto& target = block.targets[i];
+        require(target.coefficient == 1.0 && !target.indices.empty(), "dense target");
+        for (auto index : target.indices)
+            require(slots.emplace(target.family, index).second, "duplicate dense target");
+        double minimum = block.offset[i];
+        require(std::isfinite(minimum), "dense offset");
+        for (std::size_t j = 0; j < n; ++j) {
+            const auto& c = set.coordinates[columns[j]];
+            const double value = block.matrix[i * n + j];
+            require(std::isfinite(value) && std::isfinite(value * c.scale), "dense coefficient");
+            matrix(i, j) = value;
+            if (value != 0.0) minimum += value * (value > 0.0 ? c.lower : c.upper);
+        }
+        if (detail::moment_family(target.family)) require(minimum > 0.0, "mapped polar moment lower bound must be positive");
+        const double norm = matrix.row(i).cwiseAbs().maxCoeff();
+        if (norm > 0) matrix.row(i) /= norm;
+        if (parameters) {
+            const auto* values = checked_family(*parameters, target);
+            stored[i] = values[target.indices.front()];
+            for (auto index : target.indices) require(values[index] == stored[i], "dense mirrored values disagree");
+            rhs[i] = stored[i] - block.offset[i];
+            if (norm > 0) rhs[i] /= norm;
+            require(std::isfinite(rhs[i]), "nonfinite dense start");
+        }
+    }
+    const Eigen::ColPivHouseholderQR<Eigen::MatrixXd> qr(matrix);
+    require(qr.rank() == static_cast<Eigen::Index>(n), "dense map lacks full column rank");
+    if (!parameters) return;
+    Eigen::VectorXd base = qr.solve(rhs);
+    require(base.allFinite(), "nonfinite dense start");
+    for (std::size_t j = 0; j < n; ++j) {
+        const auto& c = set.coordinates[columns[j]];
+        // Recover starts on a bound (including a profile equality) exactly.
+        // The componentwise residual below still rejects out-of-box starts.
+        base[j] = std::clamp(base[j], c.lower, c.upper);
+        (*start)[columns[j]] = c.affine().encode(base[j]);
+        base[j] = physical_value(c, (*start)[columns[j]]);
+    }
+    for (std::size_t i = 0; i < m; ++i) {
+        double value = block.offset[i], magnitude = std::abs(value) + std::abs(stored[i]);
+        for (std::size_t j = 0; j < n; ++j) {
+            const double term = block.matrix[i * n + j] * base[j];
+            value += term;
+            magnitude += std::abs(term);
+        }
+        // QR backward error is normwise in the equilibrated system. Transform
+        // its scale back one row at a time, including cancellation at zero.
+        const Eigen::Map<const Eigen::VectorXd> row(block.matrix.data() + i * n, n);
+        const double allowance = 8 * m * std::numeric_limits<double>::epsilon()
+            * (magnitude + row.cwiseAbs().maxCoeff() * base.norm());
+        require(std::isfinite(value) && std::isfinite(allowance) && std::abs(value - stored[i]) <= allowance,
+            "dense start not representable within bounds");
+    }
+}
+
+template <typename Visit>
+void visit_dense(const CoordinateSet& set, const std::vector<double>& point, Visit visit) {
+    const auto& block = *set.dense;
+    const auto columns = dense_columns(set);
+    for (std::size_t i = 0; i < block.targets.size(); ++i) {
+        double value = block.offset[i];
+        const auto* row = block.matrix.data() + i * columns.size();
+        for (std::size_t j = 0; j < columns.size(); ++j)
+            value += row[j] * physical_value(set.coordinates[columns[j]], point[columns[j]]);
+        require(std::isfinite(value), "nonfinite dense value");
+        visit(block.targets[i], value, columns, row);
+    }
 }
 
 bool within_bounds(const std::vector<double>& optimizer,
@@ -87,16 +171,55 @@ std::array<double, 3> reaction_log10_reciprocal(const ReactionLogPolynomial& law
     return {-law.b / std::log(10.0), -law.a / std::log(10.0), -law.d / std::log(10.0)};
 }
 
+DenseAffineBlock chebyshev_reciprocal_map(std::vector<CoordinateTarget> targets,
+    double center, double half_width, double reference, const std::vector<std::size_t>& terms) {
+    core::Scope scope("chebyshev_reciprocal_map");
+    require(targets.size() == 5 && !terms.empty() && terms.size() <= 5, "temperature law dimensions");
+    for (double t : {center, half_width, reference}) require(std::isfinite(t) && t > 0, "temperature law scale");
+    DenseAffineBlock block{std::move(targets), std::vector<double>(5), std::vector<double>(5 * terms.size())};
+    const long double t = center, delta = half_width, d = reference - t;
+    std::set<std::size_t> seen;
+    for (std::size_t k = 0; k < terms.size(); ++k) {
+        require(terms[k] < 5 && seen.insert(terms[k]).second, "temperature law term");
+        std::array<long double, 5> u{};
+        u[terms[k]] = 1;
+        // Eq. (3.24): divide x^4 T0/T into a cubic and a reciprocal,
+        // then translate the cubic to the pair law's reference temperature.
+        const long double r = u[4] / std::pow(delta, 4);
+        const long double slope = r * std::pow(t, 5);
+        const long double h0 = u[0] - u[2] - r * std::pow(t, 4);
+        const long double h1 = (u[1] - 3*u[3]) / delta + r * std::pow(t, 3);
+        const long double h2 = 2*u[2] / (delta * delta) - r * t * t;
+        const long double h3 = 4*u[3] / std::pow(delta, 3) + r * t;
+        const std::array<long double, 5> a = {h0 + d*(h1 + d*(h2 + d*h3)) + slope/reference,
+            h1 + d*(2*h2 + 3*d*h3), h2 + 3*d*h3, h3, slope};
+        for (std::size_t i = 0; i < a.size(); ++i) {
+            block.matrix[i * terms.size() + k] = static_cast<double>(a[i]);
+            require(std::isfinite(block.matrix[i * terms.size() + k]), "temperature law coefficient");
+        }
+    }
+    return block;
+}
+
+std::size_t CoordinateSet::physical_count() const {
+    std::size_t count = dense ? dense->targets.size() : 0;
+    for (const auto& c : coordinates) count += c.targets.size() + c.reaction.has_value();
+    return count;
+}
+
 std::vector<ActiveParameter> CoordinateSet::active_parameters() const {
     std::vector<ActiveParameter> result;
     for (const auto& coordinate : coordinates)
         if (!coordinate.reaction) for (const auto& target : coordinate.targets) result.push_back({target.family, target.indices});
+    if (dense) for (const auto& target : dense->targets) result.push_back({target.family, target.indices});
     return result;
 }
 
 std::vector<std::size_t> CoordinateSet::tie() const {
+    require(!dense, "dense rows have no single column tie");
     std::vector<std::size_t> result;
-    visit_rows(*this, [&](std::size_t column, const CoordinateTarget*, double) { result.push_back(column); });
+    for (std::size_t j = 0; j < coordinates.size(); ++j) result.insert(result.end(), coordinates[j].targets.size(), j);
+    for (std::size_t j = 0; j < coordinates.size(); ++j) if (coordinates[j].reaction) result.push_back(j);
     return result;
 }
 
@@ -234,7 +357,7 @@ std::vector<double> CoordinateSet::start(const Parameters& parameters, const std
             } else unique(target.name);
             first = admit_reaction_law(target, parameters.component_count(), observations, thermochemistry, calibration_laws);
             if (target.shift() && coordinate.lower == coordinate.upper) first = coordinate.lower;
-        } else {
+        } else if (!coordinate.targets.empty()) {
             const auto& initial = coordinate.targets.front();
             const double stored_first = checked_family(parameters, initial)[initial.indices.front()];
             first = stored_first / initial.coefficient;
@@ -257,17 +380,21 @@ std::vector<double> CoordinateSet::start(const Parameters& parameters, const std
         }
         result.push_back(coordinate.affine().encode(first));
     }
+    if (dense) dense_chart(*this, &parameters, &result);
     require(regression::within_bounds(result, bounds), "start outside bounds");
     return result;
 }
 
 std::vector<double> CoordinateSet::physical(const std::vector<double>& optimizer) const {
+    core::Scope scope("coordinate_physical");
     (void)optimizer_bounds();
     require(optimizer.size() == coordinates.size(), "optimizer width");
     std::vector<double> result;
-    visit_rows(*this, [&](std::size_t column, const CoordinateTarget*, double weight) {
-        result.push_back(weight * physical_value(coordinates[column], optimizer[column]));
-    });
+    for (std::size_t j = 0; j < coordinates.size(); ++j)
+        for (const auto& t : coordinates[j].targets) result.push_back(t.coefficient * physical_value(coordinates[j], optimizer[j]));
+    if (dense) visit_dense(*this, optimizer, [&](const auto&, double value, const auto&, const auto*) { result.push_back(value); });
+    for (std::size_t j = 0; j < coordinates.size(); ++j)
+        if (coordinates[j].reaction) result.push_back(physical_value(coordinates[j], optimizer[j]));
     return result;
 }
 
@@ -281,7 +408,7 @@ bool CoordinateSet::within_bounds(const std::vector<double>& optimizer) const {
 std::pair<std::vector<double>, std::vector<double>> CoordinateSet::optimizer_bounds() const {
     std::vector<double> lower, upper;
     for (const auto& c : coordinates) {
-        require(c.reaction ? c.targets.empty() : !c.targets.empty(), "targets");
+        require(c.reaction ? c.targets.empty() : dense || !c.targets.empty(), "targets");
         for (const auto& target : c.targets) {
             require(std::isfinite(target.coefficient) && target.coefficient != 0.0, "target coefficient");
             require(!target.indices.empty(), "slot is empty");
@@ -296,6 +423,7 @@ std::pair<std::vector<double>, std::vector<double>> CoordinateSet::optimizer_bou
         lower.push_back(c.affine().encode(c.lower));
         upper.push_back(c.affine().encode(c.upper));
     }
+    if (dense) dense_chart(*this);
     return {lower, upper};
 }
 
@@ -321,6 +449,17 @@ static EvaluatedCoordinates prepare_targets(Parameters parameters, const Coordin
             if (with_map) append(column, mapped, target.coefficient);
         }
     }
+    if (set.dense) visit_dense(set, point, [&](const auto& target, double value, const auto& columns, const double* row) {
+        auto* destination = checked_family(out.parameters, target);
+        for (auto index : target.indices) destination[index] = value;
+        out.active.push_back({target.family, target.indices});
+        if (!with_map) return;
+        const auto offset = out.map.size();
+        out.physical.push_back(value);
+        out.map.resize(offset + point.size());
+        for (std::size_t j = 0; j < columns.size(); ++j)
+            out.map[offset + columns[j]] = row[j] * set.coordinates[columns[j]].scale;
+    });
     out.physical.resize(out.physical.size() + held_rows);
     out.map.resize(out.physical.size() * point.size());
     for (auto column : reactions) append(column, physical_value(set.coordinates[column], point[column]), 1.0);

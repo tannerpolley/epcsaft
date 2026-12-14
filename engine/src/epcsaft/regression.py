@@ -20,6 +20,7 @@ from ._log import logged
 from ._units import parameter_unit, si, values
 from ._core import (
     MinimaxRequest, MinimaxResult, MinimaxRow, ObservationEvaluation, HydrationHold, HoldResult, EvaluatedCoordinates, CheckMetric, CheckGroup, CheckResult,
+    DenseAffineBlock, ConditionalInformation, ProjectedInformation, project_information,
     CoordinateTarget, Coordinate, CoordinateSet, FitControls, FitCovariance, FitLoss, FitResult, GaussianPrior, LossKind,
     Observation, PredictionUncertainty, ObservationKind,
     ObservationStatus, Prediction, PredictionGradient, RefusedOperation, ResidualForm, TrialFailure, reaction_log10_reciprocal,
@@ -78,6 +79,8 @@ _KINDS = {
 }
 __all__ = ("stability", "MinimaxRequest", "MinimaxResult", "MinimaxRow", "ObservationEvaluation", "CoordinateTarget", "Coordinate", "CoordinateSet", "FitControls", "FitCovariance", "FitLoss", "FitResult", "GaussianPrior", "LossKind", "PredictionUncertainty", "Observation", "ObservationKind",
            "ObservationStatus", "Prediction", "PredictionGradient", "RefusedOperation", "ResidualForm", "TrialFailure", "addition_enthalpy", "saturation_capped_addition_enthalpy",
+           "DenseAffineBlock", "chebyshev_reciprocal_map", "ConditionalInformation", "ProjectedInformation",
+           "project_information", "conditional_information",
            "active_parameter", "coordinate", "density", "isobaric_heat_capacity", "isochoric_heat_capacity",
            "speed_of_sound", "isothermal_compressibility", "thermal_expansivity", "joule_thomson", "second_virial", "third_virial",
            "excess_enthalpy", "excess_volume", "infinite_dilution_activity_coefficient", "henry_constant",
@@ -275,6 +278,36 @@ def active_parameter(parameters: Parameters, family: str, target: object) -> _co
     return _core.ActiveParameter(_FAMILIES[family], slots)
 
 
+def chebyshev_reciprocal_map(parameters: Parameters, identities: Sequence[str], *,
+                             center: float, half_width: float, reference: float,
+                             terms: Sequence[int]) -> DenseAffineBlock:
+    """Map selected Chebyshev orders 0–3 and term 4 (x⁴ center/T) to a pair law.
+
+    Supply coefficient identities in a0, a1, a2, a3, reciprocal-slope order.
+    The native map uses x = (T - center)/half_width and the law's reference
+    temperature, all in kelvin. Pass the block to CoordinateSet with one
+    targetless coordinate per selected term, in the same order. Sparse targets
+    may coexist and precede dense targets in the physical result.
+    """
+    targets = [_set_fields(CoordinateTarget(), family=_FAMILIES["temperature_law_coefficient"],
+                           indices=_slot(parameters, "temperature_law_coefficient", name)) for name in identities]
+    return _core.chebyshev_reciprocal_map(targets, si(center, "K", "center"),
+        si(half_width, "K", "half_width", increment=True), si(reference, "K", "reference"), terms)
+
+
+def conditional_information(result: FitResult, interest: Sequence[int], nuisance: Sequence[int],
+                            scales: Sequence[float]) -> ConditionalInformation:
+    """Project the whitened fit Jacobian onto the complement of the nuisance span.
+
+    Indices refer to declared model coordinates. Reconciled inputs and their
+    penalty rows enter automatically. Supply positive physical increments in
+    interest order. Data and active-bound tangent spectra exclude prior rows.
+    With priors, augmented and augmented_tangent include them. Matrices are
+    row-major, with right singular vectors in columns including null directions.
+    """
+    return _core.conditional_information(result, interest, nuisance, scales)
+
+
 def coordinate(parameters: Parameters, targets: Sequence[tuple[str, object, float]], *, origin: float, scale: float,
                bounds: tuple[float, float] | None = None) -> Coordinate:
     """Declare an affine optimizer coordinate tied to named physical parameters.
@@ -307,6 +340,7 @@ def coordinate(parameters: Parameters, targets: Sequence[tuple[str, object, floa
 
     Notes
     -----
+    An empty target sequence declares a column of a CoordinateSet dense block.
     Native chart admission checks scales, bounds and conflicting targets.
     A fitted polar moment requires a positive moment and count and strictly
     positive mapped bounds. It is an effective parameter of a documented refit.
@@ -1107,7 +1141,7 @@ def predict(
                          calibration_laws=dict(calibration_laws or {}))
 
 
-def differentiate(model: Mixture | Pure | Parameters, item: Observation | Sequence[Coordinate],
+def differentiate(model: Mixture | Pure | Parameters, item: Observation | Sequence[Coordinate] | CoordinateSet,
                   observations: Sequence[Observation] | None = None, *, optimizer: Sequence[float] | None = None,
                   thermochemistry: ThermochemistryRecord | None = None,
                   holds: Sequence[HydrationHold] | None = None,
@@ -1166,7 +1200,7 @@ def differentiate(model: Mixture | Pure | Parameters, item: Observation | Sequen
     if isinstance(model, Parameters):
         if isinstance(item, Observation) or observations is None or optimizer is None:
             raise ParameterError("coordinate differentiation needs coordinates and observations")
-        return _core.evaluate_observations(model._native, list(item), list(optimizer), list(holds or ()),
+        return _core.evaluate_observations(model._native, item, list(optimizer), list(holds or ()),
                                            list(observations), thermochemistry, solver_options=solver_options,
                                            calibration_laws=dict(calibration_laws or {}))
     if not isinstance(item, Observation):
@@ -1175,7 +1209,7 @@ def differentiate(model: Mixture | Pure | Parameters, item: Observation | Sequen
 
 
 @overload
-def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+def fit(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         weights: Sequence[float] | None = None, controls: FitControls,
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
@@ -1186,7 +1220,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
 
 
 @overload
-def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+def fit(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         weights: Sequence[float] | None = None, controls: FitControls,
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
@@ -1199,7 +1233,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
 
 
 @overload
-def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+def fit(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         weights: Sequence[float] | None = None, controls: FitControls,
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None,
@@ -1209,7 +1243,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         calibration_laws: Mapping[str, ReactionLogPolynomial] | None = None) -> BootstrapResult: ...
 
 
-def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+def fit(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         weights: Sequence[float] | None = None, controls: FitControls | None = None,
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
@@ -1310,7 +1344,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
         raise ParameterError("bootstrap starts use the individual fit controls")
     return logged(
         _core.fit,
-        parameters._native, thermochemistry, list(coordinates), list(observations), list(weights or ()), controls,
+        parameters._native, thermochemistry, coordinates, list(observations), list(weights or ()), controls,
         list(holds or ()), list(checks or ()), None if baseline is None else baseline._native, bool(singular_vectors),
         None if starts is None else [list(start) for start in starts], shared_iterations, shared_seconds, minimax, uncertainty,
         () if prediction_rows is None else prediction_rows, () if groups is None else groups, bootstrap,
@@ -1318,7 +1352,7 @@ def fit(parameters: Parameters, coordinates: Sequence[Coordinate], observations:
 
 
 def global_fit(
-        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         controls: GlobalFitControls, fit_controls: FitControls, weights: Sequence[float] | None = None,
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         checks: Sequence[CheckGroup] | None = None, baseline: Parameters | None = None, singular_vectors: bool | None = None,
@@ -1360,7 +1394,7 @@ def global_fit(
 
 
 def pareto(
-        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         objectives: Sequence[Sequence[int]], method: EpsilonConstraint | AugmentedChebyshev,
         controls: FitControls, tolerance: float, shared_iterations: int, shared_seconds: float,
         weights: Sequence[float] | None = None, thermochemistry: ThermochemistryRecord | None = None,
@@ -1397,7 +1431,7 @@ def pareto(
 
 
 def profile_likelihood(
-        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         base: FitResult, coordinate: int, grid: Sequence[float], thresholds: Sequence[float],
         noise_scale: Literal["known", "estimated"], controls: FitControls, seconds: float,
         point_iterations: Sequence[int] | None = None, weights: Sequence[float] | None = None,
@@ -1451,7 +1485,7 @@ def profile_likelihood(
 
 
 def log_target_evaluator(
-        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         controls: FitControls, weights: Sequence[float] | None = None,
         thermochemistry: ThermochemistryRecord | None = None, holds: Sequence[HydrationHold] | None = None,
         minimax: MinimaxRequest | None = None, uncertainty: MeasurementUncertainty | None = None,
@@ -1472,7 +1506,7 @@ def log_target_evaluator(
 
 
 def score_design(
-        parameters: Parameters, coordinates: Sequence[Coordinate], observations: Sequence[Observation], *,
+        parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, observations: Sequence[Observation], *,
         point: Sequence[float], candidates: Sequence[DesignCandidate], controls: FitControls,
         prediction_set: Sequence[DesignCandidate] | None = None, greedy_count: int | None = None,
         weights: Sequence[float] | None = None, thermochemistry: ThermochemistryRecord | None = None,
@@ -1694,7 +1728,7 @@ def hydration_hold(reference: Observation, *, bracket: tuple[float, float], ener
     return result
 
 
-def evaluate_coordinates(parameters: Parameters, coordinates: Sequence[Coordinate], optimizer: Sequence[float],
+def evaluate_coordinates(parameters: Parameters, coordinates: Sequence[Coordinate] | CoordinateSet, optimizer: Sequence[float],
                          holds: Sequence[HydrationHold], thermochemistry: ThermochemistryRecord | None = None,
                          solver_options: Mapping[str, float] | None = None) -> EvaluatedCoordinates:
     """Evaluate the physical parameter chart and its exact native derivative.
@@ -1728,7 +1762,7 @@ def evaluate_coordinates(parameters: Parameters, coordinates: Sequence[Coordinat
         or a hold reference/action is unavailable, its root is not bracketed,
         its derivative is singular, or its iteration budget is exhausted (ALG-FIT).
     """
-    chart = _set_fields(CoordinateSet(), coordinates=list(coordinates))
+    chart = coordinates if isinstance(coordinates, CoordinateSet) else CoordinateSet(list(coordinates))
     return _core.evaluate_coordinates(parameters._native, chart, list(optimizer), list(holds), thermochemistry, solver_options)
 
 

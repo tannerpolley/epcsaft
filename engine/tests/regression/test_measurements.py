@@ -1,6 +1,8 @@
 """Measurement declarations, with or without a joint correlation, and the native worker transport preserve the same numerical problem."""
 from typing import Any
 
+import pytest
+
 from epcsaft import regression as reg
 from epcsaft.equilibrium import Amounts, EOS_STANDARD_STATE_ID, Phase, Problem, Reaction, ReactionLogPolynomial
 from tests.native_inputs import ETHANE, parameters
@@ -34,6 +36,11 @@ def test_shared_measurement_transport_and_worker_equivalence(evidence: Any) -> N
     assert a.reconciliation.column_groups == b.reconciliation.column_groups == [0, 1, 2]
     assert a.reconciliation.column_inputs == b.reconciliation.column_inputs == [0, 0, 0]
     assert a.covariance.optimizer == b.covariance.optimizer and a.covariance.variance_factor is None
+    # With a single model coordinate, the inverse of the Schur complement is
+    # its marginal covariance from the full joint SVD, including input penalties.
+    projected = reg.conditional_information(a, [0], [], [0.002]).data
+    assert projected.nuisance == [1, 2, 3] and projected.nuisance_rank == 3
+    assert projected.information == pytest.approx([4 / a.covariance.optimizer[0]], rel=1e-10)
     evidence.observe("measurement-workers", physical=a.physical, reconciled=a.reconciliation.values,
         output_cost=a.reconciliation.output_cost, input_cost=a.reconciliation.input_cost, workers=(1, 2))
     named = reg.measured_input(p, "mole_fraction", species="s1", sigma=0.001, bounds=(0.1, 0.9), unit="mol/mol")

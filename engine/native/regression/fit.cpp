@@ -531,7 +531,7 @@ struct ObservationEvaluator::Impl final {
     std::vector<double> weights;
     const bool compiled_admission;
     const std::size_t n = request.observations.size(), parameters = request.coordinates.coordinates.size();
-    const std::size_t raw = request.coordinates.tie().size() + request.holds.size(), latent = measurement.width();
+    const std::size_t raw = request.coordinates.physical_count() + request.holds.size(), latent = measurement.width();
     const std::unique_ptr<ceres::LossFunction> loss = make_loss(request.controls.loss);
     const PriorRows prior{request, width()};
     const bool capped = contains(ObservationKind::SaturationCappedAdditionEnthalpy), stability = contains(ObservationKind::Stability);
@@ -550,6 +550,12 @@ struct ObservationEvaluator::Impl final {
     }
     RowLayout layout(bool columns) const { return {columns ? raw : 0, columns ? latent : 0, bool(request.uncertainty), stability, capped}; }
     std::size_t width() const { return parameters + latent; }
+    std::vector<double> scales() const {
+        std::vector<double> values;
+        for (const auto& c : request.coordinates.coordinates) values.push_back(c.scale);
+        for (const auto& c : measurement.columns) values.push_back(c.affine.scale);
+        return values;
+    }
     bool robust_row(std::size_t i) const {
         return i < n && weights[i] > 0.0 && request.observations[i].kind != ObservationKind::Stability;
     }
@@ -1422,6 +1428,9 @@ FitCovarianceStatus covariance(FitResult& result, const ObservationEvaluator::Im
     const auto& values = result.reconciliation ? result.reconciliation->jacobian : result.optimizer_jacobian;
     const auto observed_count = static_cast<Eigen::Index>(cov.objective_rows.size());
     const auto& prior_jacobian = evaluator.prior.jacobian;
+    cov.column_scales = evaluator.scales();
+    cov.data_rows = objective_rows(request, latent, false);
+    if (has_prior) cov.prior_jacobian.assign(prior_jacobian.data(), prior_jacobian.data() + prior_jacobian.size());
     Eigen::MatrixXd jacobian(observed_count + prior_jacobian.rows(), width);
     jacobian.topRows(observed_count) = Eigen::Map<const RowMatrix>(values.data(), n + latent, width)(cov.objective_rows, Eigen::all);
     if (has_prior) {
@@ -1441,7 +1450,7 @@ FitCovarianceStatus covariance(FitResult& result, const ObservationEvaluator::Im
     cov.rank = static_cast<std::size_t>(jacobian_rank(singular));
     cov.data_rank = cov.rank;
     if (has_prior || (!robust && evaluator.stability)) {
-        const auto data = objective_rows(request, latent, false);
+        const auto& data = cov.data_rows;
         cov.data_rank = data.empty() ? 0 : jacobian_rank(Eigen::JacobiSVD<Eigen::MatrixXd>(
             Eigen::Map<const RowMatrix>(values.data(), n + latent, width)(data, Eigen::all)).singularValues());
     }
@@ -1495,10 +1504,13 @@ FitCovarianceStatus covariance(FitResult& result, const ObservationEvaluator::Im
     const Eigen::Map<const RowMatrix> map(
         result.chart.map.data(), static_cast<Eigen::Index>(result.physical.size()), static_cast<Eigen::Index>(set.coordinates.size()));
     const Eigen::MatrixXd physical = map * optimizer * map.transpose();
+    const Eigen::Map<const Eigen::VectorXd> scales(cov.column_scales.data(), optimizer.rows());
+    const Eigen::MatrixXd base = scales.asDiagonal() * optimizer * scales.asDiagonal();
+    cov.base.assign(base.data(), base.data() + base.size());
     cov.optimizer.assign(optimizer.data(), optimizer.data() + optimizer.size());
     cov.physical.assign(physical.data(), physical.data() + physical.size());
-    if (!optimizer.allFinite() || !physical.allFinite()) {
-        cov.optimizer.clear(); cov.physical.clear();
+    if (!optimizer.allFinite() || !physical.allFinite() || !base.allFinite()) {
+        cov.base.clear(); cov.optimizer.clear(); cov.physical.clear();
         return FitCovarianceStatus::Unavailable;
     }
     if (has_prior) prior_ratios(request, evaluator.prior, optimizer, cov);
@@ -1783,6 +1795,99 @@ std::size_t fit_jacobian_rank(const double* singular_values, std::size_t count) 
     return std::count_if(singular_values, singular_values + count, [floor](double value) { return value > floor; });
 }
 
+ConditionalInformation project_information(const std::vector<double>& jacobian,
+    const std::vector<double>& column_scales, const RowIndices& interest, const RowIndices& nuisance,
+    const std::vector<double>& scales, const RowIndices& active_bounds, const std::vector<double>& prior_jacobian) {
+    core::Scope scope("project_information");
+    const auto width = column_scales.size();
+    require(width && jacobian.size() % width == 0 && prior_jacobian.size() % width == 0
+        && !interest.empty() && scales.size() == interest.size(), "conditional information dimensions");
+    const auto positive = [](double x) { return std::isfinite(x) && x > 0; };
+    require(std::all_of(column_scales.begin(), column_scales.end(), positive)
+        && std::all_of(scales.begin(), scales.end(), positive), "conditional information scales");
+    std::set<std::size_t> selected;
+    for (const auto& columns : {interest, nuisance})
+        for (auto j : columns) require(j < width && selected.insert(j).second, "conditional information columns");
+    for (auto j : active_bounds) require(j < width, "conditional information active bound");
+    const auto count = jacobian.size() / width, prior = prior_jacobian.size() / width;
+    Eigen::MatrixXd joint(count + prior, width);
+    if (count) joint.topRows(count) = Eigen::Map<const RowMatrix>(jacobian.data(), count, width);
+    if (prior) joint.bottomRows(prior) = Eigen::Map<const RowMatrix>(prior_jacobian.data(), prior, width);
+    for (std::size_t j = 0; j < width; ++j) joint.col(j) /= column_scales[j];
+    require(joint.allFinite(), "nonfinite conditional Jacobian");
+    const auto project = [&](std::size_t rows, bool tangent) {
+        ProjectedInformation out;
+        const auto free = [&](std::size_t j) {
+            return !tangent || std::find(active_bounds.begin(), active_bounds.end(), j) == active_bounds.end();
+        };
+        for (std::size_t k = 0; k < interest.size(); ++k) if (free(interest[k])) {
+            out.interest.push_back(interest[k]);
+            out.scales.push_back(scales[k]);
+        }
+        for (auto j : nuisance) if (free(j)) out.nuisance.push_back(j);
+        if (!rows || out.interest.empty()) {
+            out.outcome = !rows ? InformationStatus::EmptyData : InformationStatus::NoFreeInterest;
+            return out;
+        }
+        const auto data = joint.topRows(rows);
+        Eigen::MatrixXd projected = data(Eigen::all, out.interest);
+        for (std::size_t k = 0; k < out.scales.size(); ++k) projected.col(k) *= out.scales[k];
+        require(projected.allFinite(), "nonfinite scaled conditional Jacobian");
+        const Eigen::MatrixXd eta = data(Eigen::all, out.nuisance);
+        double largest = 0.0;
+        if (eta.cols()) {
+            Eigen::MatrixXd parent(rows, projected.cols() + eta.cols());
+            parent.leftCols(projected.cols()) = projected;
+            parent.rightCols(eta.cols()) = eta;
+            largest = spectral_norm(parent);
+            const Eigen::JacobiSVD<Eigen::MatrixXd> svd(eta, Eigen::ComputeThinU);
+            out.nuisance_rank = jacobian_rank(svd.singularValues());
+            const auto span = svd.matrixU().leftCols(out.nuisance_rank);
+            const Eigen::MatrixXd component = span.transpose() * projected;
+            projected.noalias() -= span * component;
+        }
+        const Eigen::JacobiSVD<Eigen::MatrixXd> svd(projected, Eigen::ComputeFullV);
+        const auto& singular = svd.singularValues();
+        // A relative test on a roundoff-only residual would credit confounded directions.
+        out.rank_floor = policy::FIT_RANK_RECIPROCAL_CONDITION.value * std::max(largest, singular[0]);
+        out.rank = (singular.array() > out.rank_floor).count();
+        out.singular_values.assign(singular.data(), singular.data() + singular.size());
+        const RowMatrix right = svd.matrixV(), information = projected.transpose() * projected;
+        require(information.allFinite() && singular.allFinite() && std::isfinite(largest), "nonfinite conditional information");
+        out.right_vectors.assign(right.data(), right.data() + right.size());
+        out.information.assign(information.data(), information.data() + information.size());
+        out.outcome = out.rank == out.interest.size() ? InformationStatus::FullRank : InformationStatus::RankDeficient;
+        return out;
+    };
+    ConditionalInformation out;
+    out.data = project(count, false);
+    out.tangent = active_bounds.empty() ? out.data : project(count, true);
+    if (prior) {
+        out.augmented = project(count + prior, false);
+        out.augmented_tangent = active_bounds.empty() ? *out.augmented : project(count + prior, true);
+    }
+    return out;
+}
+
+ConditionalInformation conditional_information(const FitResult& result, const RowIndices& interest,
+    RowIndices nuisance, const std::vector<double>& scales) {
+    core::Scope scope("conditional_information");
+    const auto& cov = result.covariance;
+    const auto width = cov.column_scales.size();
+    require(width && width >= result.optimizer.size(), "conditional information needs a fitted Jacobian");
+    for (auto j : interest) require(j < result.optimizer.size(), "conditional interest must be a model coordinate");
+    for (auto j : nuisance) require(j < result.optimizer.size(), "measured inputs are already nuisance columns");
+    for (auto j = result.optimizer.size(); j < width; ++j) nuisance.push_back(j);
+    const auto& values = result.reconciliation ? result.reconciliation->jacobian : result.optimizer_jacobian;
+    std::vector<double> data;
+    for (auto i : cov.data_rows) {
+        require(i < values.size() / width, "conditional information missing data row");
+        const auto first = values.begin() + i * width;
+        data.insert(data.end(), first, first + width);
+    }
+    return project_information(data, cov.column_scales, interest, nuisance, scales, cov.active_bounds, cov.prior_jacobian);
+}
+
 static void validate_request(const FitRequest& request, bool optimizing, const std::vector<Observation>* point_sources) {
     const auto& set = request.coordinates;
     const auto n = request.observations.size();
@@ -1892,10 +1997,7 @@ FitPoint FitPointEvaluator::evaluate(const std::vector<double>& point, bool grad
 std::string FitPointEvaluator::target_kind() const { return regression::target_kind(evaluator_->request); }
 
 std::vector<double> FitPointEvaluator::scales() const {
-    std::vector<double> scales;
-    for (const auto& coordinate : evaluator_->request.coordinates.coordinates) scales.push_back(coordinate.scale);
-    for (const auto& column : evaluator_->measurement.columns) scales.push_back(column.affine.scale);
-    return scales;
+    return evaluator_->scales();
 }
 
 std::pair<std::size_t, std::vector<double>> FitPointEvaluator::information_rows() const {
@@ -1966,7 +2068,8 @@ std::vector<double> fit_start(const FitRequest& request) {
     require(request.start->size() >= point.size(), "fit start width");
     for (std::size_t c = 0; c < point.size(); ++c) {
         const auto& reaction = request.coordinates.coordinates[c].reaction;
-        if (reaction && reaction->shift()) point[c] = (*request.start)[c];
+        if ((reaction && reaction->shift()) || (!reaction && request.coordinates.dense
+            && request.coordinates.coordinates[c].targets.empty())) point[c] = (*request.start)[c];
     }
     require(request.coordinates.within_bounds(point), "start outside bounds");
     return point;
@@ -2428,7 +2531,7 @@ BootstrapResult bootstrap_fit(FitRequest request, const FitResult& base, const M
     require(base.usable && base.status == "converged" && request.coordinates.within_bounds(base.optimizer),
         "bootstrap needs a usable fitted base point");
     const auto independent = request.coordinates.active_parameters().size();
-    require(base.physical.size() == request.coordinates.tie().size() + request.holds.size(), "bootstrap base physical coordinate count");
+    require(base.physical.size() == request.coordinates.physical_count() + request.holds.size(), "bootstrap base physical coordinate count");
     auto seed = request.parameters;
     for (std::size_t i = 0; i < request.holds.size(); ++i) {
         const auto& hold = request.holds[i];
