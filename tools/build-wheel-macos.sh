@@ -58,7 +58,9 @@ python -m pip wheel ./engine --no-deps --no-build-isolation -w "$work/raw" \
 python "$RECIPE_DIR/licenses.py"
 
 # Preserve the patched sources and build recipe for the actual Fortran runtime.
-brew unpack --patch --destdir="$work" gcc@15
+# The formula's local patch lives in the core checkout, absent on API-only runners.
+[[ -d "$(brew --repository homebrew/core)" ]] || HOMEBREW_NO_AUTO_UPDATE=1 brew tap --force homebrew/core
+HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew unpack --patch --destdir="$work" gcc@15
 gcc_source="$work/gcc@15-$("$FC" -dumpfullversion)"
 cp "$GCC_PREFIX/.brew/gcc@15.rb" "$gcc_source/"
 gtar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \

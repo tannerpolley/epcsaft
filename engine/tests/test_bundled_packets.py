@@ -5,9 +5,11 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Iterator
 from importlib.util import module_from_spec, spec_from_file_location
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePath, PureWindowsPath
 from types import ModuleType
+from typing import Self
 
 import pytest
 
@@ -64,12 +66,12 @@ def stager(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
 
 
 def test_packet_fingerprint_uses_posix_order(stager: ModuleType) -> None:
-    class WindowsOrderPath(type(REPO)):
-        def __lt__(self, other):
+    class WindowsOrderPath(Path):
+        def __lt__(self, other: PurePath) -> bool:
             return PureWindowsPath(self) < PureWindowsPath(other)
 
-        def rglob(self, pattern):
-            return iter(sorted(super().rglob(pattern)))
+        def rglob(self, pattern: str, *, case_sensitive: bool | None = None, **kwargs: bool) -> Iterator[Self]:
+            return iter(sorted(super().rglob(pattern, case_sensitive=case_sensitive, **kwargs)))
 
     ref = "feos-gross-sadowski-2002-binary/1"
     packet = WindowsOrderPath(stager.DATA / "packets" / ref)

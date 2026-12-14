@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
 from wheel_compliance import ROOT, identity
-from wheel_native import engine_members
+from wheel_native import MSVC_CPP_RUNTIME, engine_members
 from wheel_windows_sources import IPOPT, builder, provenance
 
 replace_once = import_module("render_recipe").replace_once
@@ -78,7 +78,8 @@ def repair(stage: Path, output: Path, abi: str) -> Path:
     # literal openblas target of the BLAS/LAPACK PE export forwarders.
     subprocess.run([sys.executable, "-m", "delvewheel", "repair", "--ignore-existing",
                     "--analyze-existing", "--with-mangle", "--no-mangle", "openblas.dll",
-                    "--exclude", "msvcp140.dll", "--add-path", stage, "-w", output, raw], check=True)
+                    "--exclude", os.pathsep.join(MSVC_CPP_RUNTIME),
+                    "--add-path", stage, "-w", output, raw], check=True)
     wheel, = output.glob("*.whl")
     return wheel
 

@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <limits>
+#include <locale>
 #include <sstream>
 #include <type_traits>
 
@@ -89,7 +90,20 @@ public:
     void text(const std::string& value) { put(value); }
     void number(double value) {
         if (!std::isfinite(value)) throw std::invalid_argument("nonfinite ASL record value");
-        std::ostringstream out; out << std::hexfloat << value; put(out.str());
+        std::ostringstream out;
+        out.imbue(std::locale::classic());
+        out << std::hexfloat << std::nouppercase << value;
+        auto hex = out.str();
+        // MSVC pads the fraction to 13 digits. Keep the wire form independent of the CRT.
+        const auto point = hex.find('.');
+        if (point != std::string::npos) {
+            const auto exponent = hex.find('p');
+            auto end = exponent;
+            while (end > point + 1 && hex[end - 1] == '0') --end;
+            if (end == point + 1) --end;
+            hex.erase(end, exponent - end);
+        }
+        put(hex);
     }
     template<class T> void whole(T value, std::size_t = 0) {
         if constexpr (std::is_enum_v<T>) put(std::to_string(static_cast<std::size_t>(value)));

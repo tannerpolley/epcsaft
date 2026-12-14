@@ -352,30 +352,38 @@ void run_fit_partitions(std::size_t count, std::size_t workers, const Body& body
     std::atomic<bool> cancelled{false};
     std::vector<std::future<bool>> helpers;
     helpers.reserve(threads - 1);
-    try {
-        for (std::size_t chunk = 1; chunk < threads; ++chunk) {
-            helpers.emplace_back(std::async(std::launch::async, [&, chunk] {
-                // An unrelated property caller can take a slot after the capacity check.
-                if (!epcsaft::detail::try_acquire_cppad_thread_slot()) return false;
-                fit_cancellation = &cancelled;
-                run(chunk);
-                return true;
-            }));
+    // Dedicated threads release their CppAD slots and OS resources at partition exit.
+    struct JoinWorkers {
+        std::atomic<bool>& cancelled;
+        std::vector<std::thread> threads;
+        ~JoinWorkers() {
+            cancelled.store(true, std::memory_order_relaxed);
+            for (auto& thread : threads)
+                if (thread.joinable()) thread.join();
         }
-        run(0);
-        // Only the caller polls the host, including while waiting for a helper's last row.
-        for (std::size_t i = 0; i < helpers.size(); ++i) {
-            auto& helper = helpers[i];
-            while (helper.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
-                check_fit_interrupt();
-            check_fit_interrupt();
-            if (!helper.get()) run(i + 1);
-        }
-        check_fit_interrupt();
-    } catch (...) {
-        cancelled.store(true, std::memory_order_relaxed);
-        throw;  // Async futures join before the cancellation flag leaves scope.
+    } workers_guard{cancelled, {}};
+    workers_guard.threads.reserve(threads - 1);
+    for (std::size_t chunk = 1; chunk < threads; ++chunk) {
+        std::packaged_task<bool()> task([&, chunk] {
+            // An unrelated property caller can take a slot after the capacity check.
+            if (!epcsaft::detail::try_acquire_cppad_thread_slot()) return false;
+            fit_cancellation = &cancelled;
+            run(chunk);
+            return true;
+        });
+        helpers.emplace_back(task.get_future());
+        workers_guard.threads.emplace_back(std::move(task));
     }
+    run(0);
+    // Only the caller polls the host, including while waiting for a helper's last row.
+    for (std::size_t i = 0; i < helpers.size(); ++i) {
+        auto& helper = helpers[i];
+        while (helper.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready)
+            check_fit_interrupt();
+        check_fit_interrupt();
+        if (!helper.get()) run(i + 1);
+    }
+    check_fit_interrupt();
 }
 
 unsigned long process_id() {
