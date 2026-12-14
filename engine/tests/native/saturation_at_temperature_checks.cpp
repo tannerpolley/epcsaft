@@ -26,33 +26,38 @@ void check_saturation_at_temperature() {
     water.molar_mass_kg_per_mol = {0.0180153}; water.site_component = {0, 0}; water.site_multiplicity = {1, 1};
     water.association_active = {0, 1, 1, 0}; water.association_energy_over_k = {0, 2425.7, 2425.7, 0};
     water.association_volume = {0, 0.04509, 0.04509, 0};
-    for (const auto& [name, parameters, t] : std::vector<std::tuple<std::string, Parameters, double>>{
-             {"propane", propane, 300.}, {"water", water, 400.}}) {
-        const HelmholtzModel fluid(parameters);
+    struct Case {
+        std::string name;
+        const Parameters& parameters;
+        double t;
+    };
+    const Case cases[] = {{"propane", propane, 300.}, {"water", water, 400.}};
+    for (const auto& item : cases) {
+        const HelmholtzModel fluid(item.parameters);
         const auto compare = [&](const char* quantity, const char* unit, double got, double expected, double rel = 1e-10) {
-            recording_support::compare(name + "/" + quantity, quantity, unit, got, expected,
+            recording_support::compare(item.name + "/" + quantity, quantity, unit, got, expected,
                 recording_support::Rule::SymmetricClose, 0, rel, "pure saturation");
         };
-        const auto at = pure_saturation_pressure(fluid, t, 2);
-        if (!at.available()) throw std::runtime_error(name + ": " + at.message);
-        const auto direct = solve_equilibrium(fluid, saturation(t));
+        const auto at = pure_saturation_pressure(fluid, item.t, 2);
+        if (!at.available()) throw std::runtime_error(item.name + ": " + at.message);
+        const auto direct = solve_equilibrium(fluid, saturation(item.t));
         CHECK(direct.has_state());
         compare("pressure", "Pa", at.pressure_pa, *direct.pressure);
         const double l = at.liquid_density_mol_per_m3, v = at.vapor_density_mol_per_m3;
         const auto enthalpy = [&](double rho) {
-            return fluid.state(t, rho, {1}).caloric(PropertyObservable::ResidualEnthalpy).value();
+            return fluid.state(item.t, rho, {1}).caloric(PropertyObservable::ResidualEnthalpy).value();
         };
-        compare("Clapeyron", "Pa/K", at.first_derivative.value(), (enthalpy(v) - enthalpy(l)) / (t * (1/v - 1/l)));
+        compare("Clapeyron", "Pa/K", at.first_derivative.value(), (enthalpy(v) - enthalpy(l)) / (item.t * (1/v - 1/l)));
         const auto inverse = pure_saturation_temperature(fluid, at.pressure_pa, 2);
-        if (!inverse.available()) throw std::runtime_error(name + " inverse: " + inverse.message);
-        compare("temperature", "K", inverse.temperature_k, t);
+        if (!inverse.available()) throw std::runtime_error(item.name + " inverse: " + inverse.message);
+        compare("temperature", "K", inverse.temperature_k, item.t);
         compare("round-trip", "Pa", pure_saturation_pressure(fluid, inverse.temperature_k).pressure_pa, at.pressure_pa);
         compare("inverse-slope", "K/Pa", inverse.first_derivative.value(), 1 / *at.first_derivative);
         compare("inverse-curvature", "K/Pa^2", inverse.second_derivative.value(),
                 -*at.second_derivative / std::pow(*at.first_derivative, 3));
         constexpr double h = 0.001;
         const auto slope = [&](double x) { return pure_saturation_pressure(fluid, x, 1).first_derivative.value(); };
-        compare("curvature", "Pa/K^2", *at.second_derivative, (slope(t+h) - slope(t-h)) / (2*h), 1e-7);
+        compare("curvature", "Pa/K^2", *at.second_derivative, (slope(item.t+h) - slope(item.t-h)) / (2*h), 1e-7);
     }
     const HelmholtzModel active(propane, {{ParameterFamily::DispersionEnergyOverK, {0}}});
     const auto derivatives = pure_saturation_pressure(active, 300, 2);
