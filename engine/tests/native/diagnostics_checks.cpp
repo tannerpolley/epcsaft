@@ -30,10 +30,12 @@ void decimal_inputs() {
     using epcsaft::core::parse_decimal_double;
     double value = 0;
     CHECK(parse_decimal_double("1.23456e5", value, true) && value == 123456);
+    CHECK(parse_decimal_double("1e-310", value, true) && value == 1e-310);
+    CHECK(parse_decimal_double("5e-324", value, true) && value == 5e-324);
     const std::string_view summary = "1.23e-12 <= 1e-10";
     CHECK(parse_decimal_double(summary, value) && value == 1.23e-12);
     CHECK(!parse_decimal_double(summary, value, true));
-    for (auto token : {"", " 1", "+1", "- 1", "0x1p2", "-0X1", "1e999", "nan", "inf", "."})
+    for (auto token : {"", " 1", "+1", "- 1", "0x1p2", "-0X1", "1e999", "1e-400", "nan", "inf", "."})
         CHECK(!parse_decimal_double(token, value));
     CHECK(!parse_decimal_double(std::string_view("1\0x", 3), value));
     CHECK(!parse_decimal_double(std::string(1024, '0'), value));

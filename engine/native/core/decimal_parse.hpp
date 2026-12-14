@@ -2,6 +2,7 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <string_view>
 #ifdef __APPLE__
 #include <cerrno>
@@ -20,13 +21,14 @@ inline bool parse_decimal_double(std::string_view text, double& out, bool requir
         magnitude.substr(0, 2) == "0x" || magnitude.substr(0, 2) == "0X") return false;
 #ifdef __APPLE__
     // Apple libc++ can format doubles on targets where it cannot parse them.
+    // Pass null locale_t (Darwin's C locale across all SDKs, including macOS 11 where LC_C_LOCALE is absent).
     char buffer[capacity];
     text.copy(buffer, text.size());
     buffer[text.size()] = '\0';
     char* end = nullptr;
     errno = 0;
-    const double value = strtod_l(buffer, &end, LC_C_LOCALE);
-    if (errno == ERANGE || end == buffer || (require_full && end != buffer + text.size())) return false;
+    const double value = strtod_l(buffer, &end, static_cast<locale_t>(nullptr));
+    if ((errno == ERANGE && value == 0.0) || end == buffer || (require_full && end != buffer + text.size())) return false;
 #else
     double value;
     const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), value);
