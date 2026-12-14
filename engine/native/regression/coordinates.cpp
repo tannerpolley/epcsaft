@@ -106,11 +106,9 @@ void dense_chart(const CoordinateSet& set, const Parameters* parameters = nullpt
             value += term;
             magnitude += std::abs(term);
         }
-        // QR backward error is normwise in the equilibrated system. Transform
-        // its scale back one row at a time, including cancellation at zero.
-        const Eigen::Map<const Eigen::VectorXd> row(block.matrix.data() + i * n, n);
-        const double allowance = 8 * m * std::numeric_limits<double>::epsilon()
-            * (magnitude + row.cwiseAbs().maxCoeff() * base.norm());
+        // Componentwise backward-error allowance using only participating terms in row i,
+        // invariant to column rescaling and excluding unrelated coordinates where M[i,j] == 0.
+        const double allowance = 1024 * m * std::numeric_limits<double>::epsilon() * magnitude;
         require(std::isfinite(value) && std::isfinite(allowance) && std::abs(value - stored[i]) <= allowance,
             "dense start not representable within bounds");
     }
@@ -171,11 +169,30 @@ std::array<double, 3> reaction_log10_reciprocal(const ReactionLogPolynomial& law
     return {-law.b / std::log(10.0), -law.a / std::log(10.0), -law.d / std::log(10.0)};
 }
 
-DenseAffineBlock chebyshev_reciprocal_map(std::vector<CoordinateTarget> targets,
+DenseAffineBlock chebyshev_reciprocal_map(const Parameters& parameters, std::vector<CoordinateTarget> targets,
     double center, double half_width, double reference, const std::vector<std::size_t>& terms) {
     core::Scope scope("chebyshev_reciprocal_map");
     require(targets.size() == 5 && !terms.empty() && terms.size() <= 5, "temperature law dimensions");
     for (double t : {center, half_width, reference}) require(std::isfinite(t) && t > 0, "temperature law scale");
+    constexpr std::array<int, 5> expected_powers = {0, 1, 2, 3, -1};
+    int law = -1;
+    for (std::size_t i = 0; i < targets.size(); ++i) {
+        require(targets[i].family == ParameterFamily::TemperatureLawCoefficient && targets[i].indices.size() == 1,
+            "temperature law target must be a single temperature_law_coefficient");
+        const std::size_t idx = targets[i].indices[0];
+        require(idx < parameters.temperature_law_term_law.size() && idx < parameters.temperature_law_term_power.size(),
+            "temperature law target out of range");
+        const int target_law = parameters.temperature_law_term_law[idx];
+        require(target_law >= 0 && static_cast<std::size_t>(target_law) < parameters.temperature_law_reference_k.size(),
+            "temperature law reference missing");
+        if (i == 0) law = target_law;
+        else require(target_law == law, "temperature law targets belong to different laws");
+        require(parameters.temperature_law_term_power[idx] == expected_powers[i],
+            "temperature law coefficient roles must be a0, a1, a2, a3, reciprocal slope");
+    }
+    const double law_reference = parameters.temperature_law_reference_k[static_cast<std::size_t>(law)];
+    require(std::abs(law_reference - reference) <= 1e-12 * std::max(1.0, std::abs(reference)),
+        "temperature law reference temperature mismatch");
     DenseAffineBlock block{std::move(targets), std::vector<double>(5), std::vector<double>(5 * terms.size())};
     const long double t = center, delta = half_width, d = reference - t;
     std::set<std::size_t> seen;

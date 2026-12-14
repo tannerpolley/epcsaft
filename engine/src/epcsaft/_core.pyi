@@ -6047,7 +6047,7 @@ class DenseAffineBlock:
     def __init__(self, targets: Sequence[CoordinateTarget] = ..., offset: Sequence[float] = ...,
                  matrix: Sequence[float] = ...) -> None: ...
 
-def chebyshev_reciprocal_map(targets: Sequence[CoordinateTarget], center: float, half_width: float,
+def chebyshev_reciprocal_map(parameters: Parameters, targets: Sequence[CoordinateTarget], center: float, half_width: float,
                              reference: float, terms: Sequence[int]) -> DenseAffineBlock: ...
 
 class CoordinateSet:

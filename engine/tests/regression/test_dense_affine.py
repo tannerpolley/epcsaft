@@ -221,3 +221,37 @@ def test_dense_thermal_observables() -> None:
             assert yp is not None and ym is not None
             fd = (yp - ym)/(2*step)
             assert exact.optimizer_gradient[i*len(point) + j] == pytest.approx(fd, rel=1e-6, abs=0), (i, j)
+
+
+def test_dense_start_rejects_bound_violation_under_unrelated_rescaling() -> None:
+    p = neutral_binary()
+    sparse = coordinates(p)
+    targets = [c.targets[0] for c in sparse[:2]]
+    stored = reg.evaluate_coordinates(p, sparse[:2], [0.0, 0.0], [])
+    k_shift = reg.coordinate(p, [("k_ij", (p.component_ids[0], p.component_ids[1]), 1)], origin=0.001, scale=1.0)
+    shifted = reg.evaluate_coordinates(Parameters(stored.parameters, p.component_ids, p.site_ids), [k_shift], [0.0], [])
+    params = Parameters(shifted.parameters, p.component_ids, p.site_ids)
+    # Two equivalent charts with identical MD = diag(150, 1); the second rescales an unrelated coordinate by 1e-12.
+    unscaled = reg.CoordinateSet(
+        [reg.coordinate(params, [], origin=0.0, scale=1.0, bounds=(-1.0, 0.0)),
+         reg.coordinate(params, [], origin=0.0, scale=1.0)],
+        reg.DenseAffineBlock(targets, [0.0, 0.0], [150.0, 0.0, 0.0, 1.0]),
+    )
+    rescaled = reg.CoordinateSet(
+        [reg.coordinate(params, [], origin=0.0, scale=1.0, bounds=(-1.0, 0.0)),
+         reg.coordinate(params, [], origin=0.0, scale=1e12)],
+        reg.DenseAffineBlock(targets, [0.0, 0.0], [150.0, 0.0, 0.0, 1e-12]),
+    )
+    for chart in (unscaled, rescaled):
+        with pytest.raises(ValueError, match="not representable"):
+            chart.start(params._native)
+
+
+def test_chebyshev_reciprocal_map_validates_law_metadata() -> None:
+    doc: dict[str, Any] = _document()  # fixture reference_temperature is 300 K
+    p = Parameters.from_mapping(doc)
+    with pytest.raises(ValueError, match="reference temperature mismatch"):
+        reg.chebyshev_reciprocal_map(p, IDENTITIES, center=CENTER, half_width=HALF, reference=REFERENCE, terms=(0, 1))
+    swapped = [IDENTITIES[1], IDENTITIES[0], IDENTITIES[2], IDENTITIES[3], IDENTITIES[4]]
+    with pytest.raises(ValueError, match="coefficient roles"):
+        reg.chebyshev_reciprocal_map(p, swapped, center=CENTER, half_width=HALF, reference=300.0, terms=(0, 1))

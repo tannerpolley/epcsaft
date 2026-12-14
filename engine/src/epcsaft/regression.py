@@ -291,7 +291,7 @@ def chebyshev_reciprocal_map(parameters: Parameters, identities: Sequence[str], 
     """
     targets = [_set_fields(CoordinateTarget(), family=_FAMILIES["temperature_law_coefficient"],
                            indices=_slot(parameters, "temperature_law_coefficient", name)) for name in identities]
-    return _core.chebyshev_reciprocal_map(targets, si(center, "K", "center"),
+    return _core.chebyshev_reciprocal_map(parameters._native, targets, si(center, "K", "center"),
         si(half_width, "K", "half_width", increment=True), si(reference, "K", "reference"), terms)
 
 

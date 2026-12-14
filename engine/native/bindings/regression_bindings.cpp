@@ -155,7 +155,7 @@ void register_regression(nb::module_& module) {
         .def(nb::init<std::vector<CoordinateTarget>, std::vector<double>, std::vector<double>>(),
              "targets"_a, "offset"_a, "matrix"_a);
     module.def("chebyshev_reciprocal_map", &chebyshev_reciprocal_map,
-        "targets"_a, "center"_a, "half_width"_a, "reference"_a, "terms"_a);
+        "parameters"_a, "targets"_a, "center"_a, "half_width"_a, "reference"_a, "terms"_a);
     EPCSAFT_CLASS(module, CoordinateSet)
         .def(nb::init<>())
         .def(nb::init<std::vector<Coordinate>, std::optional<DenseAffineBlock>>(), "coordinates"_a, "dense"_a = std::nullopt)

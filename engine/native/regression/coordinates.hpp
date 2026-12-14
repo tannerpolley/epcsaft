@@ -64,7 +64,7 @@ struct DenseAffineBlock final {
     std::vector<double> offset, matrix;  // a = offset + matrix * b, row major
 };
 
-EPC_API DenseAffineBlock chebyshev_reciprocal_map(std::vector<CoordinateTarget> targets,
+EPC_API DenseAffineBlock chebyshev_reciprocal_map(const Parameters& parameters, std::vector<CoordinateTarget> targets,
     double center, double half_width, double reference, const std::vector<std::size_t>& terms);
 
 struct CoordinateSet final {
