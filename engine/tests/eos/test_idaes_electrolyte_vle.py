@@ -261,6 +261,9 @@ def test_vapor_only_rejects_solids_and_reference() -> None:
     _, _, solid, reference = halite()
     model = methane_ethane()
     with pytest.raises(ValueError, match="liquid phase"):
+        property_configuration(model, phases=("vapor",), solids=(solid,),
+                               temperature_ref=250., pressure_ref=1.e5, state_bounds={})
+    with pytest.raises(ValueError, match="liquid phase"):
         property_configuration(model, phases=("vapor",), solids=(solid,), neutral_reference=reference,
                                temperature_ref=250., pressure_ref=1.e5, state_bounds={})
     with pytest.raises(ValueError, match="liquid phase"):
