@@ -203,7 +203,9 @@ class Discover:
     mode : {"full", "fast", "fast-tested"}
         Full searches all default starts. Fast stops at the first resolved
         split and attempts one two-phase declaration, without a final search.
-        "fast-tested" then runs Full's endpoint trial set once and only flags.
+        "fast-tested" checks the Fast candidate once with Full trials, even
+        without a split. An incomplete check or descent prevents success
+        and leaves the candidate in the discovery record.
     trials : sequence of Phase or None
         Trial phase declarations. ``None`` selects native defaults;
         a supplied sequence is copied and retains its support/branch choices.
@@ -1369,6 +1371,33 @@ def solve_equilibrium_starts(model: _Model, problem: Problem, starts: Sequence[_
     causes rather than silently retrying without a bound (ALG-EQUILIBRIUM).
     """
     return _call(model, _core.solve_equilibrium_starts, problem._native(model), list(starts), limits, report=True)
+
+
+def flash(
+    model: _Model, *, feed: Feed, T: float | Free, P: float | Free,
+    enthalpy_j: float | None = None, entropy_j_per_k: float | None = None,
+    volume_m3: float | None = None, internal_energy_j: float | None = None,
+    reactions: Sequence[Reaction] = (), solids: Sequence[Solid] = (),
+    neutral_reference: NeutralReference | None = None, mode: str = "full",
+) -> _core.EquilibriumResult:
+    """Discover fluid phases on the feed basis at T (K) and P (Pa).
+
+    The default "full" follows resolved splits. "fast" checks the Fast
+    candidate once with the Full trial set, even for a single phase.
+    Inspect the native result's success and discovery record. An incomplete
+    endpoint check retains the candidate for diagnosis. A finite trial set
+    cannot certify global stability. Native discovery currently refuses
+    free intensives and solids.
+    """
+    if mode not in ("full", "fast"):
+        raise ValueError("flash mode must be full or fast")
+    problem = Problem(
+        phases=Discover(mode="fast-tested" if mode == "fast" else "full"),
+        feed=feed, T=T, P=P, enthalpy_j=enthalpy_j, entropy_j_per_k=entropy_j_per_k,
+        volume_m3=volume_m3, internal_energy_j=internal_energy_j,
+        reactions=reactions, solids=solids, neutral_reference=neutral_reference,
+    )
+    return solve_equilibrium(model, problem)
 
 
 def tp_flash(model: _Model, *, T: float, P: float, feed: Feed) -> _core.EquilibriumResult:
