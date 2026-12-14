@@ -3017,8 +3017,10 @@ EquilibriumResult discover_from(const HelmholtzModel& model, EquilibriumProblem 
                     }
                     c = compile_problem(model, next);
                 } catch (const std::invalid_argument& error) {
-                    if (omitted.empty()) throw;
-                    trial.message += "; reduced support refused: " + std::string(error.what());
+                    if (!replace && omitted.empty()) throw;
+                    if (replace) cause = "unresolved replacement: " + std::string(error.what());
+                    trial.message += (omitted.empty() ? "; replacement support refused: " : "; reduced support refused: ")
+                        + std::string(error.what());
                     continue;
                 }
                 EquilibriumAttemptReporting reporting;

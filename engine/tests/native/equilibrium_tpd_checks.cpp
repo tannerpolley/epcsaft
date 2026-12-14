@@ -2197,6 +2197,37 @@ static void check_reduced_replacement() {
     CHECK(record.declaration.phases.front().kind == PhaseKind::Vapor && result.mole_fractions[1] > 0);
     std::printf("reduced retry,gain=%.17g,solves=%zu,x_B=%.17g,rows=%.17g\n",
         parent.objective - result.objective, record.declarations.size(), result.mole_fractions[1], result.convergence.residual);
+
+    // Caller-supplied restricted trial support on a rank-one reactive feed must be
+    // refused locally as an unresolved replacement, retaining the candidate and trying
+    // any subsequent witness instead of throwing out of discover_phases.
+    auto twin = properties_support::neutral_binary();
+    for (auto* v : {&twin.segment_count, &twin.sigma_constant, &twin.dispersion_energy_over_k, &twin.molar_mass_kg_per_mol})
+        (*v)[0] = (*v)[1];
+    twin.k_ij[1] = twin.k_ij[2] = 1.0;
+    const HelmholtzModel twin_model(twin);
+    auto restricted = equilibrium_support::flash(2);
+    restricted.phases.clear();
+    restricted.topology_declared = false;
+    restricted.temperature = FreeValue::fixed(140);
+    restricted.pressure = FreeValue::fixed(1e6);
+    restricted.feed.values = {1, 0};
+    restricted.reactions = {{"A=B", {-1, 1}, 1.0}};
+    PhaseSpec only_a;
+    only_a.name = "A_only";
+    only_a.kind = PhaseKind::Liquid;
+    only_a.support = {0};
+    for (std::size_t budget : {3u, 4u}) {
+        restricted.discovery = StabilityOptions{};
+        restricted.discovery->trials = std::vector<PhaseSpec>{only_a};
+        restricted.discovery->declaration_budget = budget;
+        const auto refused = discover_phases(twin_model, restricted);
+        CHECK(!refused.success && refused.amounts.empty() && refused.discovery);
+        CHECK(refused.discovery->termination == "incomplete");
+        CHECK(refused.discovery->candidate.success && refused.discovery->candidate.convergence.residual <= 1e-10);
+        CHECK(refused.message.find("species 1 has no support") != std::string::npos);
+        CHECK(refused.discovery->rounds.front().trials.front().message.find("species 1 has no support") != std::string::npos);
+    }
 }
 
 // #472 S2: at 372 K the Gross water/pentanol liquid pair is metastable to vapor.
