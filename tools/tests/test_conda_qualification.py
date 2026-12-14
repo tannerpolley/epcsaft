@@ -109,3 +109,21 @@ def test_package_bytes_and_inventory(tmp_path, monkeypatch):
     notice.write_bytes(b"altered")
     with pytest.raises(ValueError, match="altered packet notice"):
         check_package(info, archive.name, directory.name, recipe)
+
+
+@pytest.mark.parametrize("platform", ["osx-arm64", "osx-64", "linux-64"])
+def test_ipopt_link_flags_after_relocation(tmp_path, platform):
+    script = (RECIPE.parent / "build-native.sh").read_text()
+    rewrite = script.split("<<'PYTHON'\n", 1)[1].split("\nPYTHON", 1)[0]
+    pc = tmp_path / "ipopt.pc"
+    pc.write_text("prefix=/old\nLibs: -L${libdir} -lipopt\nLibs.private: -lmumps\n")
+    subprocess.run([sys.executable, "-", pc, platform], input=rewrite, text=True, check=True)
+    flags = "-L${libdir} -lipopt"
+    if platform.startswith("osx-"):
+        flags += " -llapack -lblas -Wl,-rpath,${libdir}"
+    assert pc.read_text().splitlines() == ["prefix=${pcfiledir}/../..", f"Libs: {flags}", "Libs.private: -lmumps"]
+
+
+def test_ipopt_import_library_links_openblas():
+    script = (RECIPE.parent / "build-ipopt-win.sh").read_text()
+    assert r"Libs: -L\${libdir} -lepcsaft_ipopt_31420 -lopenblas" in script.splitlines()

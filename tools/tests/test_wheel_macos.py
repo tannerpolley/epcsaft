@@ -9,6 +9,14 @@ from packaging.version import Version
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from repair_macos import check_loader, check_target, dependencies
+from wheel_macos import DECIMAL_PROBE
+
+
+def test_deployment_probe_uses_engine_decimal_parser():
+    assert 'include "core/decimal_parse.hpp"' in DECIMAL_PROBE
+    assert "std::chars_format::fixed" in DECIMAL_PROBE
+    assert "core::parse_decimal_double(" in DECIMAL_PROBE
+    assert "std::from_chars" not in DECIMAL_PROBE
 
 
 @pytest.mark.parametrize("arch", ["arm64", "x86_64"])

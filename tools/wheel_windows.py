@@ -41,10 +41,6 @@ def recipe(directory: Path, archive: Path, commit: str, python: str, source: Pat
     text = text.replace("          EPCSAFT_BUILD_JOBS:",
                         '          SOURCE_DATE_EPOCH: ${{ env.get("SOURCE_DATE_EPOCH") }}\n          EPCSAFT_BUILD_JOBS:')
     template.write_text("".join(line for line in text.splitlines(True) if "- ceres-solver " not in line))
-    # The dense KKT probe links the provider directly on Windows. An import
-    # library for private Ipopt does not export its LAPACK dependencies.
-    with (directory / "build-env.bat").open("a") as env:
-        env.write('\nset "LINK=%LINK% /DEFAULTLIB:openblas.lib"\n')
     bindings = directory / "build.bat"
     script = replace_once(bindings.read_text(), "pip install ./engine", 'pip wheel -w "%WHEEL_STAGE%" ./engine')
     script = replace_once(script, '"%PYTHON%" -B engine/tools/stage_bundled_packets.py',

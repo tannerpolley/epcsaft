@@ -605,6 +605,12 @@ void actions() {
 }
 } // namespace
 void multipole() {
+    using Series = Taylor<2, WiderScalar>;
+    Series support[] = {Series(0), Series(1)};
+    support[0].c[1] = 1;
+    CHECK(support[0] == 0.0 && support[1] > 0.0);
+    const PolarGuard guard{"DD", std::nullopt};
+    CHECK(guard.diagnostic(T, rho, support, support + 2, 1, 1).find(" support=01 ") != std::string::npos);
     legacy();
     dq_rows();
     faces();

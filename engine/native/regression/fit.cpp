@@ -2,6 +2,7 @@
 #include "regression/bootstrap.hpp"
 
 #include "core/bitwise_equal.hpp"
+#include "core/decimal_parse.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
 #include "equilibrium/stoichiometry.hpp"
@@ -25,7 +26,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <charconv>
 #include <cmath>
 #include <chrono>
 #include <cstring>
@@ -1166,8 +1166,7 @@ bool cost_roundoff_stop(std::string_view message, double relative_roundoff) {
     if (message.substr(0, prefix.size()) != prefix) return false;
     message.remove_prefix(prefix.size());
     double change = 0.0;
-    const auto parsed = std::from_chars(message.data(), message.data() + message.size(), change);
-    return parsed.ec == std::errc{} && change <= relative_roundoff;
+    return core::parse_decimal_double(message, change) && change <= relative_roundoff;
 }
 
 Eigen::VectorXd stationarity_step(const ObservationEvaluator::Impl& evaluator, const std::vector<int>& free,

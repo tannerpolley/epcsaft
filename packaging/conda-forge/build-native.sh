@@ -26,11 +26,15 @@ jobs=$("$python" "$RECIPE_DIR/build-jobs.py" ipopt)
 make -j"$jobs"
 make install
 # The native cache can be restored under a different work directory.
-"$python" - "$IPOPT_PREFIX/lib/pkgconfig/ipopt.pc" <<'PYTHON'
+"$python" - "$IPOPT_PREFIX/lib/pkgconfig/ipopt.pc" "$target_platform" <<'PYTHON'
 from pathlib import Path
 import re, sys
 pc = Path(sys.argv[1])
-pc.write_text(re.sub(r"(?m)^prefix=.*$", r"prefix=${pcfiledir}/../..", pc.read_text()))
+text = re.sub(r"(?m)^prefix=.*$", r"prefix=${pcfiledir}/../..", pc.read_text())
+if sys.argv[2].startswith("osx-"):
+    # Meson's LP64 probe calls LAPACK directly and loads staged shared Ipopt.
+    text = re.sub(r"(?m)^Libs:.*$", r"\g<0> -llapack -lblas -Wl,-rpath,${libdir}", text)
+pc.write_text(text)
 PYTHON
 if [[ $target_platform == osx-* ]]; then
     ipopt_library=$(basename "$(otool -D "$IPOPT_PREFIX/lib/libipopt.dylib" | tail -n 1)")

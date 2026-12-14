@@ -162,7 +162,7 @@ struct PolarGuard {
         if (entrant) message << " insertion " << *entrant;
         message << (density == 0 ? " zero polar pair coefficient: virial limit unresolved"
             : a2 == 0 ? " unresolved simultaneous zero" : " Pade pole") << " support=";
-        for (; begin != end; ++begin) message << (*begin > 0.0);
+        for (; begin != end; ++begin) message << (scalar_lead(*begin) > 0.0);
         message << " T=" << t << " rho_m=" << density << " A_2=" << a2 << " A_3=" << a3 << " denominator=" << a2 - a3;
         return message.str();
     }

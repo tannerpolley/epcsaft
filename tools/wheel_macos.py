@@ -47,6 +47,17 @@ def prepare(src: Path, cache: Path, archive: Path, commit: str) -> None:
             subprocess.run(["tar", "-xzf", path, "--strip-components=1", "-C", destination], check=True)
 
 
+DECIMAL_PROBE = """#include "core/decimal_parse.hpp"
+    int main() {
+        char text[32];
+        double x = 1.;
+        auto out = std::to_chars(text, text + 32, x, std::chars_format::fixed);
+        double parsed;
+        return out.ec != std::errc{} ||
+            !epcsaft::core::parse_decimal_double({text, std::size_t(out.ptr - text)}, parsed, true) || parsed != x;
+    }"""
+
+
 def minimum(src: Path) -> str:
     """Probe the libc++ operations used in the Engine before disabling availability diagnostics."""
     from delocate.delocating import _get_macos_min_version
@@ -56,20 +67,13 @@ def minimum(src: Path) -> str:
     print(f"Python and Fortran runtime minima: {dict(zip(inputs, map(str, minima), strict=True))}", file=sys.stderr)
     variants = src / "packaging/conda-forge" / f"variants-{os.environ['target_platform']}.yaml"
     base = variants.read_text().split("c_stdlib_version:\n  - '")[1].split(".")[0]
-    probe = """#include <charconv>
-    int main() {
-        char text[32];
-        double x = 1.;
-        auto out = std::to_chars(text, text + 32, x, std::chars_format::fixed);
-        return static_cast<int>(std::from_chars(text, out.ptr, x).ec);
-    }"""
     first = max(int(base), *(v.major + bool(v.minor) for v in minima))
     for major in range(first, int(platform.mac_ver()[0].split(".")[0]) + 1):
         target = f"{major}.0"
         result = subprocess.run(
             ["clang++", "-std=c++17", "-Werror=unguarded-availability", f"-mmacosx-version-min={target}",
-             "-x", "c++", "-", "-o", src.parent / "charconv"],
-            check=False, text=True, input=probe, stderr=subprocess.PIPE,
+             "-I", src / "engine/native", "-x", "c++", "-", "-o", src.parent / "charconv"],
+            check=False, text=True, input=DECIMAL_PROBE, stderr=subprocess.PIPE,
         )
         if result.returncode == 0:
             subprocess.run([src.parent / "charconv"], check=True)

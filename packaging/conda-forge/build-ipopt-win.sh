@@ -89,7 +89,7 @@ includedir=\${prefix}/include/coin-or
 Name: Ipopt
 Description: Private Ipopt 3.14.20 with MUMPS
 Version: 3.14.20
-Libs: -L\${libdir} -lepcsaft_ipopt_31420
+Libs: -L\${libdir} -lepcsaft_ipopt_31420 -lopenblas
 Cflags: -I\${includedir}
 PC
 sha256sum "$private_prefix/bin/epcsaft_ipopt_31420.dll" \

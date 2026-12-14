@@ -1,4 +1,5 @@
 #include "surface/parameter_builder.hpp"
+#include "core/decimal_parse.hpp"
 #include "core/numerical_policy.hpp"
 #include "core/trace.hpp"
 #include "properties/parameter_families.hpp"
@@ -727,7 +728,7 @@ DomainBounds admit_domains(const Parameters &p, std::vector<DomainBound> bounds)
             char digits[std::numeric_limits<double>::max_digits10 - std::numeric_limits<double>::min_exponent10 + 8];
             const auto [end, error] = std::to_chars(digits, std::end(digits) - 2, b.bound, std::chars_format::fixed);
             std::memcpy(end, b.unit == "bar" ? "e5" : "e6", 2);
-            if (error != std::errc{} || std::from_chars(digits, end + 2, b.bound).ec != std::errc{})
+            if (error != std::errc{} || !core::parse_decimal_double({digits, std::size_t(end + 2 - digits)}, b.bound, true))
                 reject("invalid parameter domain bound or unit");
             b.unit = "pascal";
         }

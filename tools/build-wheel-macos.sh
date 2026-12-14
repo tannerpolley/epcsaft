@@ -49,9 +49,6 @@ Version: $(basename "$mumps" | cut -d- -f2)
 Libs: -L$mumps/lib -ldmumps -lmumps_common -lpord -lmpiseq -L$fortran_lib -lgfortran
 PC
 
-# Darwin's shared Ipopt .pc omits private LAPACK flags. Meson's LP64
-# solve calls LAPACK directly and must also be able to load staged Ipopt.
-export LDFLAGS="$LDFLAGS -llapack -lblas -Wl,-rpath,$SRC_DIR/ipopt-prefix/lib"
 bash "$RECIPE_DIR/build-native.sh"
 # shellcheck source=packaging/conda-forge/build-env.sh
 source "$RECIPE_DIR/build-env.sh"
