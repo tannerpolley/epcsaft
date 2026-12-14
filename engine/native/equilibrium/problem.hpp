@@ -1366,7 +1366,8 @@ enum class SolvedStateObservableKind {
     PhaseSpeedOfSound,
     PhaseJouleThomsonCoefficient,
     PhaseLogFugacityCoefficient,
-    PhaseFraction  // fluid mole share, distinct from PhaseMoleFraction
+    PhaseFraction,  // fluid mole share, distinct from PhaseMoleFraction
+    PhaseEnthalpy, SolidEnthalpy  // extensive contributions, J
 };
 
 struct SolvedStateObservable final {
@@ -1374,7 +1375,7 @@ struct SolvedStateObservable final {
     // Legacy kinds default to index zero. New phase reads distinguish omission from explicit zero.
     static constexpr std::size_t omitted = std::numeric_limits<std::size_t>::max();
     static constexpr std::size_t default_index(SolvedStateObservableKind k) {
-        return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::PhaseFraction
+        return k >= SolvedStateObservableKind::PhaseCompressibilityFactor && k <= SolvedStateObservableKind::SolidEnthalpy
             ? omitted : 0;
     }
     std::size_t phase = omitted;
@@ -1619,6 +1620,8 @@ EPC_API SolvedStateActionBatch solved_state_actions(
     const EquilibriumResult& central,
     const SolvedStateActionRequest& request
 );
+// A value alone carries no sensitivity rank certificate.
+EPC_API SolvedStateActionResult solved_state_observable_value(const CompiledSystem&, const EquilibriumResult&, SolvedStateObservable);
 inline SolvedStateActionResult solved_state_enthalpy_value(const CompiledSystem& compiled, const EquilibriumResult& central) {
     return central.system_property(compiled, SolvedStateObservableKind::SystemEnthalpy);
 }

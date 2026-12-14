@@ -2,6 +2,7 @@
 #include "equilibrium/action_detail.hpp"
 
 #include "contributions/electrolyte.hpp"
+#include "contributions/ideal.hpp"
 #include "core/bitwise_equal.hpp"
 #include "core/linear_error.hpp"
 #include "core/numerical_policy.hpp"
@@ -157,8 +158,9 @@ bool caloric_property(PropertyObservable o) {
     return static_cast<std::size_t>(o) < CALORIC_PROPERTY_COUNT && property_family(o) != 1;
 }
 bool system_caloric(Kind k) { return k == Kind::SystemEnthalpy || k == Kind::SystemEntropy || k == Kind::SystemInternalEnergy; }
+bool outlet_enthalpy(Kind k) { return k == Kind::PhaseEnthalpy || k == Kind::SolidEnthalpy; }
 bool caloric_observable(const SolvedStateObservable& o) {
-    return system_caloric(o.kind) || o.kind == Kind::PhaseGibbsMolarVolume ||
+    return system_caloric(o.kind) || outlet_enthalpy(o.kind) || o.kind == Kind::PhaseGibbsMolarVolume ||
            (o.kind == Kind::PhaseProperty && caloric_property(*o.property));
 }
 
@@ -212,6 +214,13 @@ struct Projection {
     }
 
     Polynomial property(std::size_t ph, PropertyObservable property, SolvedStateActionResult& item);
+    bool contributes(const Polynomial& amount) const {
+        // At an entering limit the constant vanishes, but h dn still contributes.
+        return std::any_of(amount.c.begin(), amount.c.begin() + order + 1, [](double v) { return v != 0.0; });
+    }
+    Polynomial fluid(std::size_t ph, Kind kind, SolvedStateActionResult& item);
+    void require_solid_record(std::size_t s) const;
+    Polynomial solid(std::size_t s, Kind kind) const;
     Polynomial system(Kind kind, SolvedStateActionResult& item);
     Polynomial get(SolvedStateActionResult& item);
 };
@@ -314,40 +323,51 @@ Polynomial Projection::property(std::size_t ph, PropertyObservable o, SolvedStat
     return property_family(o) == 0 ? ideal : value[0] + ideal;
 }
 
-Polynomial Projection::system(Kind kind, SolvedStateActionResult& item) {
+Polynomial Projection::fluid(std::size_t ph, Kind kind, SolvedStateActionResult& item) {
+    const auto& m = phase[ph];
+    if (!contributes(m.amount)) return {};
     const auto property_kind = kind == Kind::SystemEntropy ? PropertyObservable::TotalEntropy :
         kind == Kind::SystemInternalEnergy ? PropertyObservable::TotalInternalEnergy : PropertyObservable::TotalEnthalpy;
-    Polynomial total;
-    const auto nonzero = [this](const Polynomial& x) {
-        return std::any_of(x.c.begin(), x.c.begin() + order + 1, [](double v) { return v != 0.0; });
-    };
-    if (kind != Kind::SystemVolume)
+    return m.amount * (kind == Kind::SystemVolume ? m.volume : property(ph, property_kind, item));
+}
+
+void Projection::require_solid_record(std::size_t s) const {
+    const auto& spec = c.problem.solids[s];
+    if (spec.calorics.empty())
+        throw Unavailable(Status::MissingThermochemistry, "solid " + spec.name + " has no enthalpy record");
+    const auto* interval = ideal_interval(spec.calorics, t.c[0]);
+    if (!interval) throw Unavailable(Status::OutsideInterval, "record excludes temperature for solid " + spec.name);
+    if ((t.c[0] == interval->lower || t.c[0] == interval->upper) && moves(Series(t.c.begin() + 1, t.c.end())))
+        throw Unavailable(Status::ThermalBoundary, "solid " + spec.name + " derivative crosses an interval endpoint");
+}
+
+Polynomial Projection::solid(std::size_t s, Kind kind) const {
+    const auto amount = polynomial(path.solid_amount[s]);
+    const auto& spec = c.problem.solids[s];
+    const double volume = spec.molar_volume_m3_per_mol;
+    if (kind == Kind::SystemVolume) return amount * volume;
+    if (!contributes(amount)) return {};
+    require_solid_record(s);
+    if (!ref) throw Unavailable(Status::MissingThermochemistry);
+    if (ref->status != Status::Available) throw Unavailable(ref->status, ref->message);
+    const auto& data = ref->solid_calorics[s];
+    const auto& [value, first, second] = kind == Kind::SystemEntropy ? data.entropy : data.enthalpy;
+    auto dt = t;
+    dt.c[0] = 0.0;
+    Polynomial quantity = value + first * dt + (second / 2.0) * dt * dt;
+    if (kind != Kind::SystemEntropy) quantity -= *spec.reference->reference_pressure_pa * volume;
+    if (kind == Kind::SystemEnthalpy || kind == Kind::SolidEnthalpy) quantity += p * volume;
+    return amount * quantity;
+}
+
+Polynomial Projection::system(Kind kind, SolvedStateActionResult& item) {
+    // Name the unavailable solid before any resulting loss of fluid reference rank.
+    if (kind != Kind::SystemVolume && (!ref || ref->status != Status::Available))
         for (std::size_t s = 0; s < c.solids.size(); ++s)
-            if (c.solids[s].present && c.problem.solids[s].calorics.empty())
-                throw Unavailable(Status::MissingThermochemistry, "solid " + c.problem.solids[s].name + " has no enthalpy record");
-    for (std::size_t p = 0; p < phase.size(); ++p)
-        if (nonzero(phase[p].amount))
-            total += phase[p].amount * (kind == Kind::SystemVolume ? phase[p].volume : property(p, property_kind, item));
-    for (std::size_t s = 0; s < c.solids.size(); ++s) {
-        const auto& solid = c.problem.solids[s];
-        const auto amount = polynomial(path.solid_amount[s]);
-        const double volume = solid.molar_volume_m3_per_mol;
-        if (kind == Kind::SystemVolume) {
-            total += amount * volume;
-            continue;
-        }
-        if (!nonzero(amount)) continue;
-        if (!ref) throw Unavailable(Status::MissingThermochemistry);
-        if (ref->status != Status::Available) throw Unavailable(ref->status, ref->message);
-        const auto& data = ref->solid_calorics[s];
-        const auto& [value, first, second] = kind == Kind::SystemEntropy ? data.entropy : data.enthalpy;
-        auto dt = t;
-        dt.c[0] = 0.0;
-        Polynomial quantity = value + first * dt + (second / 2.0) * dt * dt;
-        if (kind != Kind::SystemEntropy) quantity -= *solid.reference->reference_pressure_pa * volume;
-        if (kind == Kind::SystemEnthalpy) quantity += p * volume;
-        total += amount * quantity;
-    }
+            if (c.solids[s].present) require_solid_record(s);
+    Polynomial total;
+    for (std::size_t ph = 0; ph < phase.size(); ++ph) total += fluid(ph, kind, item);
+    for (std::size_t s = 0; s < c.solids.size(); ++s) total += solid(s, kind);
     return total;
 }
 
@@ -451,9 +471,11 @@ const auto& observables() {
             Polynomial total;
             for (const auto& phase : p.phase) total += phase.amount;
             return phase_scalar<&PhaseMap::amount>(p, r) / total;
-        }}
+        }},
+        {"enthalpy", "J", P, false, [](Projection& p, auto& r) { return p.fluid(r.observable.phase, r.observable.kind, r); }},
+        {"enthalpy", "J", D, false, [](Projection& p, auto& r) { return p.solid(r.observable.phase, r.observable.kind); }}
     };
-    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::PhaseFraction) + 1);
+    static_assert(std::size(entries) == static_cast<std::size_t>(Kind::SolidEnthalpy) + 1);
     return entries;
 }
 
@@ -462,7 +484,8 @@ const Observable& field(Kind k) { const auto i = static_cast<std::size_t>(k);
     return observables()[i]; }
 
 Polynomial Projection::get(SolvedStateActionResult& item) {
-    if (caloric_observable(item.observable) && ref && ref->status != Status::Available)
+    if (ref && ref->status != Status::Available && caloric_observable(item.observable) &&
+        !system_caloric(item.observable.kind) && item.observable.kind != Kind::SolidEnthalpy)
         throw Unavailable(ref->status, ref->message);
     return field(item.observable.kind).get(*this, item);
 }
@@ -613,7 +636,9 @@ void Context::reference(const std::vector<SolvedStateObservable>& os, const std:
                         std::size_t order) {
     const auto& p = c.problem;
     const bool apparent = std::any_of(os.begin(), os.end(), [](const auto& o) { return o.kind == Kind::EquilibriumIsobaricHeatCapacity; });
-    const bool needed = apparent || std::any_of(os.begin(), os.end(), caloric_observable);
+    const bool needed = apparent || std::any_of(os.begin(), os.end(), [&](const auto& o) {
+        return o.kind == Kind::SolidEnthalpy ? c.solids[o.phase].present : caloric_observable(o);
+    });
     ReferenceJets jets;
     std::size_t extra = 1;
     bool moving = apparent || p.temperature.free || p.pressure.free, pressure = p.pressure.free;
@@ -957,8 +982,8 @@ SolvedStateActionBatch Context::evaluate(const std::vector<SolvedStateObservable
                                 return trace.first == os[i].component && control[2 + trace.first] != 0.0;
                             }))
                             throw Unavailable(Status::SupportChange, "the trace species' supporting potential contains its ideal log fraction");
-                        if (system_caloric(os[i].kind) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
-                            throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; system calorics need d(delta ln K_s)/dT");
+                        if ((system_caloric(os[i].kind) || outlet_enthalpy(os[i].kind)) && std::any_of(ds.begin(), ds.end(), [](const auto& d) { return moves(d.solid_log_k); }))
+                            throw Unavailable(Status::ReferenceUnavailable, "solid ln K direction carries no temperature slope; calorics need d(delta ln K_s)/dT");
                         if (fifth && os[i].kind == Kind::PhaseProperty && caloric_property(*os[i].property)
                             && property_kind(*os[i].property) >= 3)
                             throw Unavailable(Status::EnergyOrderUnavailable, "frozen heat capacity needs a fifth-order Gibbs reference");
@@ -1200,9 +1225,9 @@ std::vector<SolvedStateActionBatch> run_actions(const CompiledSystem& c, const E
 }  // namespace
 
 bool action_detail::intensive_phase_read(Kind k) {
-    // The absent phase contributes zero moles to both its amount and its share of the fluid.
+    // An absent phase contributes no material, volume or enthalpy.
     return field(k).domain == Domain::Phase && k != Kind::PhaseAmount && k != Kind::PhaseFraction &&
-           k != Kind::PhaseComponentAmount && k != Kind::PhaseVolume;
+           k != Kind::PhaseComponentAmount && k != Kind::PhaseVolume && k != Kind::PhaseEnthalpy;
 }
 
 action_detail::LimitAction action_detail::limit_action(const CompiledSystem& c, Center& center, const SolvedStateActionRequest& request) {
@@ -1275,6 +1300,7 @@ struct SolvedStateActionWorkspace {
     std::shared_ptr<const char> model;
     std::shared_ptr<const EquilibriumProblem> declaration;
     std::shared_ptr<Center> center;
+    std::vector<double> solid_amounts;
 };
 
 SolvedStateActionBatch solved_state_actions_prepared(const CompiledSystem& c, const EquilibriumResult& central,
@@ -1285,12 +1311,24 @@ SolvedStateActionBatch solved_state_actions_prepared(const CompiledSystem& c, co
         std::all_of(r.directions.begin(), r.directions.end(), [](const auto& d) {
             return d.temperature_k == 0 && d.pressure_pa == 0 && d.reaction_coefficients.empty();
         }) && std::all_of(r.observables.begin(), r.observables.end(), [](const auto& o) { return o.kind == Kind::PhaseComponentAmount; });
-    if (!reusable) return solved_state_actions(c, central, r);
+    const bool outlets = !reusable && central.held_species.empty() && !p.temperature.free && !p.pressure.free &&
+        !c.has_caloric_condition() && r.directions.size() <= 2 &&
+        std::all_of(r.observables.begin(), r.observables.end(), [](const auto& o) {
+            return outlet_enthalpy(o.kind) || o.kind == Kind::SolidSaturationIndex;
+        });
+    if (!reusable && !outlets) return solved_state_actions(c, central, r);
     core::Scope scope("solved_state_actions");
     const auto os = validate(c, central, r.observables, r.directions);
     if (!workspace || workspace->model != central.model_identity || workspace->declaration != central.declaration ||
+        (outlets && !core::bitwise_equal(workspace->solid_amounts, central.solid_amounts)) ||
         (workspace->center && !core::bitwise_equal(workspace->center->at.point, central.coordinates)))
-        workspace = std::make_shared<SolvedStateActionWorkspace>(SolvedStateActionWorkspace{central.model_identity, central.declaration, {}});
+        workspace = std::make_shared<SolvedStateActionWorkspace>(SolvedStateActionWorkspace{
+            central.model_identity, central.declaration, {}, central.solid_amounts});
+    else if (outlets && workspace->center) {
+        // Retain the defining Jacobian and tangents, never a previous reference jet's admission.
+        workspace->center->values.clear();
+        workspace->center->geometry.recorded.reset();
+    }
     return run_actions(c, central, os, r.directions, false, scope, workspace->center, true).front();
 }
 
@@ -1323,16 +1361,30 @@ std::vector<SolvedStateActionBatch> solved_state_first_actions(const CompiledSys
     return out;
 }
 
+static SolvedStateActionResult project_value(const CompiledSystem& c, const EquilibriumResult& central,
+    SolvedStateObservable observable, core::Scope& scope) {
+    validate_center(c, central);
+    std::vector<SolvedStateObservable> os{observable};
+    validate_selectors(c, os);
+    validate_observable_chart(c, os, 0);
+    std::shared_ptr<Center> center;
+    return run_actions(c, central, os, {}, false, scope, center).front().results.front();
+}
+
+SolvedStateActionResult solved_state_observable_value(const CompiledSystem& c, const EquilibriumResult& central,
+    SolvedStateObservable observable) {
+    core::Scope scope("solved_state_observable_value");
+    return project_value(c, central, observable, scope);
+}
+
 SolvedStateActionResult EquilibriumResult::system_property(const CompiledSystem& c, Kind kind, bool molar) const {
     core::Scope scope("system_property");
-    validate_center(c, *this);
     if (!system_caloric(kind) && kind != Kind::SystemVolume)
         throw std::invalid_argument("system enthalpy, entropy, internal energy or volume required");
     if (molar && has_state() && !solid_amounts.empty())
         for (const auto activity : solid_activities(*this))
             if (activity) throw std::invalid_argument("the Mole basis counts fluid phases");
-    std::shared_ptr<Center> center;
-    auto out = run_actions(c, *this, {resolved({kind})}, {}, false, scope, center).front().results.front();
+    auto out = project_value(c, *this, {kind}, scope);
     if (molar) {
         out.unit = kind == Kind::SystemEntropy ? "J/(mol K)" : out.unit + "/mol";
         if (out.value) *out.value /= fluid_amount_mol().value();

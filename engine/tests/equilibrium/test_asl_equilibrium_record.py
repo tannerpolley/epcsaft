@@ -60,7 +60,8 @@ def fgh(text: str, q: Any, row: int | None, order: int, components: int = 2, pha
     return float(v), np.array(g[:n]) if order else None, hessian
 
 
-def native(model: Mixture, feed: Any, target: eq.Problem | None = None, enthalpy: bool = False, matrix: Any = None) -> list[list[float]]:
+def native(model: Mixture, feed: Any, target: eq.Problem | None = None, enthalpy: bool = False, matrix: Any = None,
+           reads: list[eq.SolvedStateObservable] | None = None) -> list[list[float]]:
     """Per row: value, first actions, second actions (i <= j, packed order) over (T, P, feed, theta), from solve_equilibrium
     and solved_state_actions; the feed controls move the components by `matrix`, else the first len(feed) components. The
     rows are the phase-component amounts then the solid amounts, or the system enthalpy alone."""
@@ -75,6 +76,9 @@ def native(model: Mixture, feed: Any, target: eq.Problem | None = None, enthalpy
     observables = [eq.SolvedStateObservable(eq.SolvedStateObservableKind.SystemEnthalpy)] if enthalpy else [
         eq.SolvedStateObservable(eq.SolvedStateObservableKind.PhaseComponentAmount, p, c) for p in range(F) for c in range(n)] + [
         eq.SolvedStateObservable(eq.SolvedStateObservableKind.SolidAmount, s) for s in range(S)]
+
+    if reads is not None:
+        observables = reads
 
     def batch(*directions: Any) -> Any:
         return eq.solved_state_actions(compiled, central, eq.SolvedStateActionRequest(observables, list(directions))).results
@@ -456,6 +460,39 @@ def test_reference_temperature_pressure_ipopt_round_trip(tmp_path: Path, monkeyp
 
 
 H_ANCHOR = float.fromhex("-0x1.28afb4ecf2405p+21")  # -2430454.6156964325 J, the direct native SystemEnthalpy at R_Q0
+
+
+def check_outlet(text: str, q: Any, function: str, index: int, expected: list[float]) -> None:
+    name = "epcsaft_equilibrium_" + function
+    args = [*q, text, str(index)]
+    n = len(q)
+    value, _, _ = raw(name + "_value", args, 0)
+    first, gradient, unused = raw(name + "_first_order", args, 2)
+    assert np.isnan(unused[:n * (n + 1) // 2]).all()
+    exact, g, h = raw(name, args, 2)
+    for actual, want in (([value], expected[:1]), ([first, *gradient[:n]], expected[:n + 1]),
+                         ([exact, *g[:n], *h[:n * (n + 1) // 2]], expected)):
+        for i, (a, b) in enumerate(zip(actual, want, strict=True)):
+            # A present solid's SI is zero in decades along the saturated branch.
+            scale = max(abs(a), abs(b), 1.0 if function == "solid_saturation_index" else 0.0)
+            assert np.isfinite([a, b]).all() and abs(a - b) <= max(1e-12 * scale, 1e-10 * scale), (name, i, a, b)
+
+
+def test_reactive_vl_outlets() -> None:
+    model, target = reference_mea()
+    text = reference_record()
+    kind = eq.SolvedStateObservableKind
+    reads = [eq.SolvedStateObservable(kind.PhaseEnthalpy, p) for p in range(2)]
+    reads.append(eq.SolvedStateObservable(kind.SystemEnthalpy))
+    liquid, vapor, system = native(model, R_Q0[2:], target(R_Q0), reads=reads)
+    for i, row in enumerate((liquid, vapor)):
+        check_outlet(text, R_Q0, "phase_enthalpy", i, row)
+    for a, b, total in zip(liquid, vapor, system, strict=True):
+        scale = max(abs(a), abs(b), abs(total))
+        assert np.isfinite([a, b, total]).all() and abs(a+b-total) <= max(1e-12 * scale, 1e-10 * scale)
+    for selector in ("-1", "0.0", "2"):
+        with pytest.raises(RuntimeError, match="selector|dimension mismatch"):
+            raw("epcsaft_equilibrium_phase_enthalpy_value", [*R_Q0, text, selector], 0)
 
 
 def test_reference_enthalpy_equals_direct_engine() -> None:

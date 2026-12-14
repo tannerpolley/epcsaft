@@ -4580,13 +4580,17 @@ class SolvedStateObservableKind:
     """Natural log of one supported component's fugacity coefficient, dimensionless."""
     PhaseFraction: SolvedStateObservableKind
     """Selected phase moles divided by total fluid moles, dimensionless."""
+    PhaseEnthalpy: SolvedStateObservableKind
+    """Extensive fluid enthalpy contribution in J on the system reference basis."""
+    SolidEnthalpy: SolvedStateObservableKind
+    """Extensive solid enthalpy contribution in J on the system reference basis."""
 
 class SolvedStateObservable:
-    """The seven phase responses and shares require an explicit phase. Only ln(phi) also takes a component."""
+    """The phase responses, shares and outlet enthalpies require an explicit ordinal. Only ln(phi) also takes a component."""
     kind: SolvedStateObservableKind
     """Quantity and unit selected; see SolvedStateObservableKind."""
     phase: int | None
-    """Fluid phase ordinal, or solid ordinal for SolidAmount/SolidSaturationIndex."""
+    """Fluid phase ordinal, or solid ordinal for SolidAmount, SolidSaturationIndex and SolidEnthalpy."""
     component: int | None
     """Model index for component observables. Legacy selectors default to zero."""
     property: PropertyObservable | None

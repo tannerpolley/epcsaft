@@ -3,7 +3,7 @@
 
 namespace {
 
-std::string reactive_record(bool warm_start = false, std::optional<double> row_tolerance = {}) {
+std::string reactive_record(bool warm_start = false, std::optional<double> row_tolerance = {}, bool caloric = false) {
     // The same manufactured reactive LLE as e5-3, expressed in the ASL record's declared coordinates.
     const auto p = equilibrium_support::synthetic_reactive_ternary();
     epcsaft::ParameterDocument doc;
@@ -36,6 +36,23 @@ std::string reactive_record(bool warm_start = false, std::optional<double> row_t
         phase.support = {0, 1, 2};
         phase.support_declared = true;
     }
+    if (caloric) {
+        // K(Tr) = 1. For A+B=C on the density basis, delta(h) = -R(b+T), delta(cp) = -R.
+        constexpr double b = 1500., tr = 298.15, R = epcsaft::GAS_CONSTANT_J_PER_MOL_K;
+        problem.standard_gibbs_j_per_mol.clear();
+        auto& reaction = problem.reactions.front();
+        reaction.equilibrium_constant.reset();
+        reaction.correlation = epcsaft::ReactionLogPolynomial{-b/tr, b, 0, 0, tr, 250, 350, eq::EOS_STANDARD_STATE_ID};
+        const auto interval = [](double cp, double h, double entropy) {
+            return epcsaft::IdealInterval{250, 350, true, true, {epcsaft::IdealPolynomial{{cp}, 298.15, h, entropy}, 1e5}};
+        };
+        epcsaft::ThermochemistryRecord records;
+        records.standard_pressure = 1e5;
+        records.component_intervals = {{interval(30, 1000, 40)}, {interval(40, 2000, 60)},
+            {interval(70-R, 3000-R*(b+tr), 100-R*(1+b/tr+std::log(R*tr/1e5)))}};
+        return eq::asl_record(doc, {{epcsaft::ParameterFamily::Kij, {1, 3}}}, records, problem, {},
+            {{0, 0, 0.475}, {0.05, 0.475}, {{1, 0}, {0, 1}, {0, 0}}, 1, 0.1}, {});
+    }
     return eq::asl_record(doc, {}, {}, problem, {}, {{0, 0, 0}, problem.feed.values, {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
                                                     1, 0.1, warm_start}, {});
 }
@@ -47,16 +64,16 @@ struct Callback final {
     std::array<double, 15> hessian{};
     std::array<char, 5> fixed{0, 1, 0, 0, 0};  // live T: at fixed T and P the reactive LLE has no degree of freedom, so the feed Hessian is zero
 
-    std::pair<double, std::string> call(int order, EquilibriumOrder registered, int row = 0, bool enthalpy = false) {
+    std::pair<double, std::string> call(int order, EquilibriumOrder registered, int row = 0, int kind = 0) {
         int map[]{0, 1, 2, 3, 4, -1, -2, -3};
         const char* ordinals[]{"0", "1", "2"};
         const char* strings[]{record.c_str(), ordinals[row / 3], ordinals[row % 3]};
         arglist args{};
-        args.n = enthalpy ? 6 : 8; args.nr = 5; args.at = map; args.ra = q.data(); args.sa = strings;
+        args.n = kind == 5 ? 7 : kind == 1 ? 6 : 8; args.nr = 5; args.at = map; args.ra = q.data(); args.sa = strings;
         args.dig = fixed.data();
         if (order >= 1) args.derivs = gradient.data();
         if (order >= 2) args.hes = hessian.data();
-        const double result = equilibrium_observable(&args, enthalpy ? 1 : 0, registered);
+        const double result = equilibrium_observable(&args, kind, registered);
         return {result, args.Errmsg == nullptr ? "" : args.Errmsg};
     }
 
@@ -181,7 +198,124 @@ void check_refused_action_seed() {
     CHECK(spans(trace, "equilibrium_warm_attempt") == 1);
 }
 
+void check_outlet_enthalpies() {
+    Callback cb{reactive_record(false, {}, true)};
+    cb.q.back() = -0.045;
+    cb.fixed.fill(0);
+    const auto outlet = [&](int ph, EquilibriumOrder order) {
+        const auto [value, error] = cb.call(2, order, 3 * ph, 5);
+        if (!error.empty()) throw std::runtime_error(error);
+        CHECK(std::isfinite(value));
+        return value;
+    };
+    const auto close = [](double a, double b) {
+        const auto scale = std::max(std::abs(a), std::abs(b));
+        CHECK(std::isfinite(a) && std::isfinite(b) && std::abs(a - b) <= std::max(1e-12 * scale, 1e-10 * scale));
+    };
+    {
+        epcsaft::core::Capture trace(true);
+        cb(1);
+        CHECK(spans(trace, "system_property") == 0 && spans(trace, "solved_state_observable_value") == 0);
+        auto& state = equilibrium_contexts.contexts.at(cb.record)->states.front();
+        for (int i = 1; i < 5; ++i)
+            CHECK(state.rows[i].values.empty() && state.rows[i].gradients.empty() && state.rows[i].hessians.empty());
+    }
+    for (const double t : {298.15, 303.15}) {
+        cb.q[0] = t;
+        std::array<double, 2> values;
+        {
+            epcsaft::core::Capture trace(true);
+            for (int ph : {0, 1}) {
+                values[ph] = outlet(ph, EquilibriumOrder::Value);
+                CHECK(values[ph] == outlet(ph, EquilibriumOrder::Value));
+            }
+            CHECK(spans(trace, "solved_state_observable_value") == 2 && spans(trace, "solved_state_actions") == 0);
+        }
+        {
+            epcsaft::core::Capture trace(true);
+            for (int ph : {0, 1}) {
+                close(outlet(ph, EquilibriumOrder::First), values[ph]);
+                CHECK(std::isnan(cb.hessian[0]));
+            }
+            CHECK(spans(trace, "solved_state_actions") == 5);
+        }
+        const auto q = cb.q;
+        const auto& context = *equilibrium_contexts.contexts.at(cb.record);
+        const auto& r = context.states.front().central;
+        CHECK(r.amounts[0] > 0 && r.amounts[1] > 0 && r.mole_fractions[1] - r.mole_fractions[4] > 0.1);
+        for (int i : {0, 1}) { // A+C and B+C conserved, regardless of extent.
+            double sum = 0;
+            for (int ph : {0, 1}) sum += r.amounts[ph] * (r.mole_fractions[3*ph+i] + r.mole_fractions[3*ph+2]);
+            close(sum, q[2+i]+0.475);
+        }
+        close(values[0]+values[1], cb.call(0, EquilibriumOrder::Value, 0, 1).first);
+        std::array<double, 5> gradients[2];
+        std::array<double, 15> hessians[2];
+        {
+            epcsaft::core::Capture trace(true);
+            for (int ph : {0, 1}) {
+                const double exact = outlet(ph, EquilibriumOrder::Exact);
+                close(exact, values[ph]);
+                gradients[ph] = cb.gradient;
+                hessians[ph] = cb.hessian;
+                CHECK(outlet(ph, EquilibriumOrder::Exact) == exact);
+            }
+            CHECK(spans(trace, "solved_state_actions") == 15);
+        }
+        // Independently request both outlets from the native API, without ASL's
+        // prepared center, mapping, packed columns or per-family caches.
+        using Kind = eq::SolvedStateObservableKind;
+        eq::SolvedStateActionRequest request;
+        request.observables = {{Kind::PhaseEnthalpy, 0}, {Kind::PhaseEnthalpy, 1}, {Kind::SystemEnthalpy}};
+        const auto direction = [](int i) {
+            eq::SolvedStateActionDirection d;
+            d.temperature_k = i == 0;
+            d.pressure_pa = i == 1;
+            d.feed_amounts_mol = {double(i == 2), double(i == 3), 0.};
+            d.active_parameters = {double(i == 4)};
+            return d;
+        };
+        for (int j = 0; j < 5; ++j) for (int i = -1; i <= j; ++i) {
+            request.directions = {direction(j)};
+            if (i >= 0) request.directions.insert(request.directions.begin(), direction(i));
+            const auto rows = eq::solved_state_actions(*context.states.front().compiled, r, request).results;
+            for (const auto& row : rows) CHECK(row.status == ActionStatus::Available && row.value && row.action);
+            for (int ph : {0, 1}) {
+                close(values[ph], *rows[ph].value);
+                close(i < 0 ? gradients[ph][j] : hessians[ph][j*(j+1)/2+i], *rows[ph].action);
+            }
+            close(*rows[0].action + *rows[1].action, *rows[2].action);
+        }
+        // Compare changes in H and dH/dT on re-solved branches. Two centered
+        // steps remove the leading O(h^2) truncation error in each slope.
+        constexpr double steps[] = {0.01, 1000, 1e-5, 1e-5, 1e-5};
+        for (int j = 0; j < 5; ++j) {
+            double difference[2][2][2]{};
+            for (int rung : {0, 1}) {
+                for (int sign : {-1, 1}) {
+                    cb.q = q;
+                    cb.q[j] += sign * steps[j] / (rung + 1);
+                    for (int ph : {0, 1}) {
+                        difference[ph][0][rung] += sign * outlet(ph, EquilibriumOrder::First);
+                        difference[ph][1][rung] += sign * cb.gradient[0];
+                    }
+                }
+            }
+            for (int ph : {0, 1}) {
+                const auto change = [&](int k) {
+                    const auto& d = difference[ph][k];
+                    return (8*d[1] - d[0])/3;
+                };
+                close(values[ph] + change(0), values[ph] + 2*steps[j]*gradients[ph][j]);
+                close(gradients[ph][0] + change(1), gradients[ph][0] + 2*steps[j]*hessians[ph][j*(j+1)/2]);
+            }
+        }
+        cb.q = q;
+    }
+}
+
 void check_value_order() {
+    check_outlet_enthalpies();
     Callback callback;
     callback.q[2] += 0.0047;
     std::array<double, 6> values;

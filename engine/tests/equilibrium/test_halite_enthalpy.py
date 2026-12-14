@@ -12,11 +12,11 @@ import numpy as np
 import pytest
 
 from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R
-from epcsaft import Mixture, ParameterError, Parameters, Pure, ThermochemistryRecord, equilibrium as eq
+from epcsaft import IdealInterval, Mixture, ParameterError, Parameters, Pure, ThermochemistryRecord, equilibrium as eq
 from epcsaft.eos import property_asl_record
 from tests.eos.test_asl_property_record import halite as property_halite
 from tests.equilibrium.test_asl_equilibrium_record import (
-    H_MATRIX, H_Q0, OPTIONS, callback_row, check_equilibrium_row, fgh, halite_problem, native,
+    H_MATRIX, H_Q0, OPTIONS, callback_row, check_equilibrium_row, check_outlet, fgh, halite_problem, native, raw,
 )
 from tests.native_inputs import (
     HALITE_LAW, HALITE_P as P, HALITE_PARAMETERS, HALITE_T as T, WATER_MOLAR_MASS,
@@ -228,6 +228,87 @@ def test_halite_enthalpy_callback_matches_engine(evidence: Any) -> None:
         check_equilibrium_row(got, expected, q)
 
 
+def test_halite_outlet_callbacks() -> None:
+    q = Q.copy()
+    q[1] = 1e6
+    mixture, target = active_model(q), problem_at(q, True)
+    text = eq.asl_record(mixture, target, OPTIONS, [0.0] * 3, H_MATRIX, list(q[2:4]), 0, 0.0)
+    reads = [eq.SolvedStateObservable(kind, 0) for kind in (Kind.PhaseEnthalpy, Kind.SolidEnthalpy, Kind.SolidSaturationIndex)]
+    rows = native(mixture, q[2:4], target, matrix=H_MATRIX, reads=reads)
+    for name, expected in zip(("phase_enthalpy", "solid_enthalpy", "solid_saturation_index"), rows, strict=True):
+        check_outlet(text, q, name, 0, expected)
+
+
+def test_unavailable_solid_outlet_keeps_independent_asl_rows() -> None:
+    # Manufactured independent anchors for all three species isolate the missing solid record.
+    water = halite_water_record()
+    mixture = held(thermochemistry=ThermochemistryRecord(water.standard_pressure, [water.component_intervals[0]] * 3))
+    q = Q[:4]
+    target = halite_problem(q)
+    text = eq.asl_record(mixture, target, OPTIONS, [0.0] * 3, H_MATRIX, list(q[2:]), 0, 0.0)
+    reads = [eq.SolvedStateObservable(kind, 0) for kind in (Kind.PhaseEnthalpy, Kind.SolidSaturationIndex, Kind.SolidAmount)]
+    rows = native(mixture, q[2:], target, matrix=H_MATRIX, reads=reads)
+    for suffix, order in (("_value", 0), ("_first_order", 1), ("", 2)):
+        with pytest.raises(RuntimeError, match="missing_thermochemistry:solid"):
+            raw("epcsaft_equilibrium_solid_enthalpy" + suffix, [*q, text, "0"], order)
+        with pytest.raises(RuntimeError, match="missing_thermochemistry:system"):
+            raw("epcsaft_equilibrium_system_enthalpy" + suffix, [*q, text], order)
+    for name, expected in zip(("phase_enthalpy", "solid_saturation_index", "solid_amount"), rows, strict=True):
+        check_outlet(text, q, name, 0, expected)
+
+
+def test_solid_outlet_pressure_and_entering_limit(evidence: Any) -> None:
+    target = brine(7.0, True, p=1e6)
+    state = solve(model(), target)
+    pressure = eq.SolvedStateActionDirection(0., 1., [0.] * 3, [])
+    energy = eq.SolvedStateObservable(Kind.SolidEnthalpy, 0)
+    mixed, = actions(model(), target, state, [energy], SALT, pressure)
+    volume = target.solids[0].molar_volume_m3_per_mol
+    same(evidence, "outlet/d2H_dsalt_dP", read(mixed, True), volume, rtol=1e-10, atol=1e-12 * volume)
+    molar = read(eq.derivative(model(), state, ("SolidEnthalpy", "halite"), SALT), True)
+    same(evidence, "outlet/solid-H", read(mixed), state.solid_amounts[0] * molar, rtol=1e-10, atol=0.)
+    saturation = 7.0 - state.solid_amounts[0]
+    center = solve(model(), brine(saturation, False, p=1e6))
+    water = eq.BoundaryPath(eq.SolvedStateActionDirection(0., 0., [1. / WATER_MOLAR_MASS, 0., 0.], []))
+    event = eq.BoundaryEvent(eq.BoundaryKind.SolidExhausted, "halite", center, water, status=eq.BoundaryStatus.Located,
+                             locator=eq.BoundaryControls(0., 0., [0., 1., 1.]))
+    result = eq.boundary_actions(model(), event, [SOLID, energy]).event
+    assert result.status == eq.BoundaryStatus.Transverse, result.cause
+    assert result.before.actions and result.after.actions
+    amount, entering = result.before.actions.results
+    assert read(entering) == 0. and read(amount, True) != 0.
+    same(evidence, "outlet/entering-H", read(entering, True), molar * read(amount, True), rtol=1e-10, atol=0.)
+    assert read(result.after.actions.results[1], True) == 0.
+
+
+@pytest.mark.parametrize("outside", [False, True])
+def test_unusable_candidate_calorics(outside: bool) -> None:
+    # A less stable polymorph is strictly absent. Halite alone completes the aqueous salt anchor.
+    target = brine(7.0, True)
+    law = eq.ReactionLogPolynomial(HALITE_LAW.a + 0.1, HALITE_LAW.b, HALITE_LAW.c, HALITE_LAW.d,
+                                   T, HALITE_LAW.temperature_min, HALITE_LAW.temperature_max, HALITE_LAW.standard_state_id)
+    interval = HALITE_CALORICS[0]
+    excluded = [IdealInterval(T + 1., interval.upper, True, True, interval.correlation)] if outside else []
+    target.solids = [target.solids[0], replace(target.solids[0], name="other", correlation=law, calorics=excluded)]
+    state = solve(model(), target)
+    assert state.solid_amounts[0] > 0. and state.solid_amounts[1] == 0. and state.solid_affinity_decades[1] < 0.
+    fluid = eq.SolvedStateObservable(Kind.PhaseEnthalpy, 0)
+    crystal, absent = [eq.SolvedStateObservable(Kind.SolidEnthalpy, i) for i in range(2)]
+    for ds in ([SALT], [SALT, THERMAL]):
+        total, liquid, present, zero = actions(model(), target, state, [H, fluid, crystal, absent], *ds)
+        for action in (False, True):
+            assert read(zero, action) == 0.
+            a, b, h = (read(x, action) for x in (liquid, present, total))
+            scale = max(abs(a), abs(b), abs(h))
+            assert np.isfinite([a, b, h]).all() and abs(a+b-h) <= max(1e-12 * scale, 1e-10 * scale)
+    # Reverse the availability: the inactive record is now indispensable for the fluid alone.
+    target.solids = [replace(target.solids[0], calorics=excluded), replace(target.solids[1], calorics=HALITE_CALORICS)]
+    state = solve(model(), target)
+    total, liquid, present, zero, amount, index = actions(model(), target, state, [H, fluid, crystal, absent, SOLID, SI], SALT)
+    assert total.status == present.status == (Status.OutsideInterval if outside else Status.MissingThermochemistry)
+    assert liquid.status == amount.status == index.status == Status.Available and read(zero, True) == 0.
+
+
 def test_solid_enthalpy_refusals_and_amounts(evidence: Any) -> None:
     """G6. The row consistency rule and caloric admission leave the equilibrium amounts available."""
     target = brine(7.0, True)
@@ -256,9 +337,12 @@ def test_solid_enthalpy_refusals_and_amounts(evidence: Any) -> None:
     target = brine(7.0, True)
     law_direction = eq.SolvedStateActionDirection(0.0, 0.0, [0.0] * 3, [])
     law_direction.solid_log_k = [1.0]
-    enthalpy, solid = actions(model(), target, state, [H, SOLID], law_direction)
-    assert enthalpy.status == Status.ReferenceUnavailable and "carries no temperature slope" in enthalpy.diagnostic_message
-    assert enthalpy.value == baseline[0].value and enthalpy.action is None
+    outlets = [eq.SolvedStateObservable(kind, 0) for kind in (Kind.PhaseEnthalpy, Kind.SolidEnthalpy)]
+    enthalpy, liquid, crystal, solid = actions(model(), target, state, [H, *outlets, SOLID], law_direction)
+    for item in (enthalpy, liquid, crystal):
+        assert item.status == Status.ReferenceUnavailable and "carries no temperature slope" in item.diagnostic_message
+        assert item.value is not None and item.action is None
+    assert enthalpy.value == baseline[0].value
     assert read(solid, action=True) < 0.0
 
     mixture = active_model(Q)

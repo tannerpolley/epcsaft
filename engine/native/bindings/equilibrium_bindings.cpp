@@ -536,7 +536,7 @@ void register_equilibrium(nb::module_& module) {
             PhaseResidualChemicalPotentialOverRt, PhaseProperty, PhaseLogActivity, PhaseGibbsMolarVolume, SystemEnthalpy, SystemEntropy, SystemInternalEnergy, SystemVolume,
             EquilibriumIsobaricHeatCapacity, SolidAmount, SolidSaturationIndex, PhaseCompressibilityFactor,
             PhaseIsothermalCompressibility, PhaseIsobaricExpansivity, PhaseSpeedOfSound, PhaseJouleThomsonCoefficient,
-            PhaseLogFugacityCoefficient, PhaseFraction);
+            PhaseLogFugacityCoefficient, PhaseFraction, PhaseEnthalpy, SolidEnthalpy);
     const auto selector = [](std::size_t SolvedStateObservable::*member) {
         return [member](const SolvedStateObservable& o) -> std::optional<std::size_t> {
             if (o.*member == SolvedStateObservable::omitted) return std::nullopt;

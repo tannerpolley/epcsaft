@@ -365,17 +365,41 @@ ReferenceCalorics reference_calorics(const CompiledSystem& c, double T, double P
             return refuse(SolvedStateActionStatus::ReferenceUnavailable,
                 caloric_basis_context(i, basis, quantity) + "incompatible reacting anchor reference state or temperature");
     }
+    const auto add_solid = [&](std::size_t s) {
+        const auto& solid = problem.solids[s];
+        solid_rows.push_back(s);
+        intervals.push_back(select(solid.calorics));
+        laws.push_back(solid_law(solid));
+        labels.push_back("solid " + solid.name);
+    };
+    std::vector<std::size_t> candidates;
     for (std::size_t s = 0; s < problem.solids.size(); ++s) {
         const auto& solid = problem.solids[s];
         if (solid.calorics.empty()) continue;
         if (explicit_basis) return refuse(SolvedStateActionStatus::ReferenceUnavailable,
             "solid " + solid.name + " has no reacting anchor on " + caloric_basis_name(basis) + " basis");
-        const auto* interval = select(solid.calorics);
-        if (!interval) return refuse(SolvedStateActionStatus::OutsideInterval, "record excludes temperature for solid " + solid.name);
-        solid_rows.push_back(s);
-        intervals.push_back(interval);
-        laws.push_back(solid_law(solid));
-        labels.push_back("solid " + solid.name);
+        // The outlet checks its own interval. An unusable record supplies no fluid anchor.
+        if (!ideal_interval(solid.calorics, T)) continue;
+        if (s < c.solids.size() && c.solids[s].column && !c.solids[s].present)
+            candidates.push_back(s);
+        else add_solid(s);  // Pinned reference rows retain their consistency checks.
+    }
+    // A strictly absent candidate enters the fluid reference only if it closes a missing freedom.
+    if (!candidates.empty() && !derived.empty()) {
+        Eigen::MatrixXd anchors(laws.size() + candidates.size(), derived.size());
+        const auto append = [&](std::size_t r, const auto& law) {
+            for (std::size_t j = 0; j < derived.size(); ++j) anchors(r, j) = law.stoichiometry[derived[j]];
+        };
+        for (std::size_t r = 0; r < laws.size(); ++r) append(r, laws[r]);
+        Eigen::Index rank = laws.empty() ? 0 : anchors.topRows(laws.size()).completeOrthogonalDecomposition().rank();
+        for (const auto s : candidates) {
+            append(laws.size(), problem.solids[s]);
+            const auto next = anchors.topRows(laws.size() + 1).completeOrthogonalDecomposition().rank();
+            if (next > rank) {
+                add_solid(s);
+                rank = next;
+            }
+        }
     }
     const auto rows = laws.size();
     Eigen::MatrixXd nu(rows, m), missing(rows, derived.size());

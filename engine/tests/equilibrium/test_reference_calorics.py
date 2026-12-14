@@ -614,3 +614,53 @@ def test_anchored_free_temperature_third_actions(evidence: Any, target: str, qua
         same(evidence, f"dimer/{target}/P-{label}/closure", closure, 0.0, 1e-12 * scale, 1e-10)
         points = [(u[0], error) for u, error in (_checked(_action(case, [_TSYS], *lower)) for case in near)]
         _refine(evidence, f"dimer/{target}/P-{label}/T", exact, steps, list(zip(points[::2], points[1::2])), abs(exact))
+
+
+def test_reactive_vl_outlet_actions(evidence: Any) -> None:
+    """Re-solve the MEA split and read each N h independently on its declared caloric basis."""
+    from epcsaft import CaloricBasis, CaloricQuantity, equilibrium as eq
+    from tests.equilibrium.test_asl_equilibrium_record import C, R_Q0, reference_mea
+
+    model, target = reference_mea()
+    center = solve_equilibrium(model, target(R_Q0))
+    compiled = compile_problem(model, target(R_Q0))
+    assert center.success and center.mole_fractions[1] > center.mole_fractions[C + 1]
+    thermal = Direction(1., 0., [0.] * C, [])
+    outlet = [SolvedStateObservable(Kind.PhaseEnthalpy, i) for i in range(2)]
+    molar = [SolvedStateObservable(Kind.PhaseProperty, i, 0, Property.TotalEnthalpy) for i in range(2)]
+    amounts = [SolvedStateObservable(Kind.PhaseAmount, i) for i in range(2)]
+    for i, name in enumerate(("L", "V")):
+        value = eq.derivative(model, center, ("PhaseEnthalpy", name), thermal)
+        assert value.unit == "J" and value.status == Status.Available
+        molar_h = center.phase_caloric(compiled, i, CaloricQuantity.Enthalpy, CaloricBasis.Declared)
+        same(evidence, "outlet/MEA/" + name, value.value, center.amounts[i] * molar_h, atol=0., rtol=1e-10)
+    for of in ("PhaseEnthalpy", ("PhaseEnthalpy", "L", 0)):
+        with pytest.raises(ValueError, match="ordinal|selector"):
+            eq.derivative(model, center, of, thermal)
+    for j, step in enumerate((0.005, 5., 0.00002)):
+        d = Direction(float(j == 0), float(j == 1), [float(j == 2)] + [0.] * (C-1), [])
+        first = solved_state_actions(compiled, center, SolvedStateActionRequest(outlet, [d])).results
+        mixed = solved_state_actions(compiled, center, SolvedStateActionRequest(outlet, [thermal, d])).results
+        samples = []
+        for sign in (1, -1, 2, -2):
+            q = list(R_Q0)
+            q[j] += sign * step
+            system = compile_problem(model, target(q))
+            result = system.solve()
+            assert result.success and result.mole_fractions[1] > result.mole_fractions[C + 1]
+            rows = solved_state_actions(system, result, SolvedStateActionRequest(molar + amounts, [thermal])).results
+            assert all(r.status == Status.Available for r in rows)
+            sample = []
+            for h, n in zip(rows[:2], rows[2:], strict=True):
+                assert h.value is not None and n.value is not None and h.action is not None and n.action is not None
+                sample.append((n.value * h.value, n.action * h.value + n.value * h.action))
+            samples.append(sample)
+        for i in range(2):
+            for k, item in enumerate((first[i], mixed[i])):
+                assert item.status == Status.Available and item.action is not None
+                plus, minus, wide_plus, wide_minus = (sample[i][k] for sample in samples)
+                # Richardson cancels the cubic term in the change over 2h. Compare on the
+                # solved J or J/K scale before division amplifies cancellation.
+                correction = ((plus - minus) - (wide_plus - wide_minus) / 2) / 3
+                same(evidence, f"outlet/MEA/{i}/column-{j}/order-{k+1}", plus + correction,
+                     minus + 2 * step * item.action, atol=0., rtol=1e-10, step=step, correction=correction)

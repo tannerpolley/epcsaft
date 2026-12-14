@@ -562,7 +562,8 @@ class Solid:
     correlation : ReactionLogPolynomial or None
         Source natural-log K(T) law with temperature in K and valid interval.
     calorics : sequence of IdealInterval
-        Pure solid caloric intervals at their source pressures.
+        Pure solid caloric intervals at their source pressures. SolidEnthalpy
+        includes the pressure correction and the solved solid amount.
     amount : Free or Pinned
         Free solid amount solved in mol of formula units, or ``Pinned(0.0)``
         for the absent-solid condition; other pins are refused natively.

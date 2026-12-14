@@ -206,8 +206,9 @@ def derivative(
     """Read one exact first action using native observable and direction names.
 
     Observable tuples add a phase name or ordinal and optionally a component
-    id or index. Solid observables take a solid name or ordinal. Direction tuples
-    select a feed component or active parameter index. A native observable
+    id or index. Solid observables take a solid name or ordinal. PhaseEnthalpy and
+    SolidEnthalpy select extensive contributions in J on the system basis.
+    Direction tuples select a feed component or active parameter index. A native observable
     or direction can be passed directly. Named directions use unit increments.
     By default, compile the declaration recorded by the solve.
     """
