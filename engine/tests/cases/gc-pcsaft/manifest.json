@@ -1,0 +1,219 @@
+{
+  "feos": "0.10.3",
+  "commit": "af84e3f9da2fac2d102d449cd07cbbb48237617b",
+  "wheel_extension_sha256": "b72b4db6c2d53fc4c981c002f1e63bbacbeae384a51343bae315e806b134eb46",
+  "generator_sha256": "bec1e07209f1a111fbdc4e44512548a116564be7bf8bc616b23959acf94e39c8",
+  "packet": "feos-rehner2023-hetero/1",
+  "packet_hashes": {
+    "packet.toml": "6face1be8bbfb6bf52f4327ad2dbe8a552553eecd94d073ad69bab44977f6c7f",
+    "parameters/binary.json": "37801e31f825f13e78145fa3bc2768e9038f4596283a39ed1937017e7412dc21",
+    "parameters/groups.json": "d2211b5b905050f75bd9cf4f78c3e6ddd2faa9d3b01ebb9377a76c4a587470d4"
+  },
+  "temperature_K": 300,
+  "phi": 1,
+  "gas_constant": 8.31446261815324,
+  "units": {
+    "rho": "mol/m^3",
+    "energy": "J/mol",
+    "pressure": "Pa",
+    "ln_phi": "natural logarithm",
+    "Z": "dimensionless"
+  },
+  "declarations": {
+    "hexane": [
+      [
+        "CH3",
+        "CH2",
+        "CH2",
+        "CH2",
+        "CH2",
+        "CH3"
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ],
+        [
+          3,
+          4
+        ],
+        [
+          4,
+          5
+        ]
+      ]
+    ],
+    "isobutane": [
+      [
+        "CH3",
+        ">CH",
+        "CH3",
+        "CH3"
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          1,
+          3
+        ]
+      ]
+    ],
+    "acetone": [
+      [
+        "CH3",
+        ">C=O",
+        "CH3"
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    ],
+    "ethyl-acetate": [
+      [
+        "CH3",
+        "COO",
+        "CH2",
+        "CH3"
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ]
+    ],
+    "dimethyl-ether": [
+      [
+        "CH3",
+        "OCH3"
+      ],
+      [
+        [
+          0,
+          1
+        ]
+      ]
+    ],
+    "1-propanol": [
+      [
+        "CH3",
+        "CH2",
+        "CH2",
+        "OH"
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ],
+        [
+          2,
+          3
+        ]
+      ]
+    ],
+    "propane": [
+      [
+        "CH3",
+        "CH2",
+        "CH3"
+      ],
+      [
+        [
+          0,
+          1
+        ],
+        [
+          1,
+          2
+        ]
+      ]
+    ]
+  },
+  "cap_rows": [
+    {
+      "identifier": "short",
+      "molarweight": 50.0,
+      "m": 1.0,
+      "sigma": 3.4,
+      "epsilon_k": 210.0,
+      "mu": 1.2
+    },
+    {
+      "identifier": "long",
+      "molarweight": 50.0,
+      "m": 4.0,
+      "sigma": 3.8,
+      "epsilon_k": 240.0,
+      "mu": 1.6
+    }
+  ],
+  "method": "ChemicalRecord with explicit zero-based bonds. SegmentRecord.from_json_str and BinarySegmentRecord from locked records, GcParameters.from_segments, EquationOfState.gc_pcsaft defaults. State at 100 mol/m^3 or 1 bar liquid initialization. Replay liquid at returned density. Pure pressure sentinels at 1.5 mol/m^3. Dipolar cap diagnostic at 1000 mol/m^3 with no bonds. PhaseEquilibrium.bubble_point at specified x, default convergence and initialization. Retain successful returns and list exceptions separately.",
+  "failures": [],
+  "packet_fingerprint": "58f70026dd915bd191eb22a97a7639ea39b74a5da918503409f01ac19a9b06e3",
+  "implementation": "Cached feos 0.10.3 abi3 extension with si-units 0.11.5. All rows use the same pin. The graph lists contain group occurrences followed by zero-based bonds. Aggregate occurrences by first appearance and sum unordered bond counts.",
+  "observables": "State.residual_molar_helmholtz_energy_contributions(), compressibility(), ln_phi(), pressure_contributions(). Vapor pressure and mole fractions from PhaseEquilibrium.vapor. The density columns are molar. Hard Chain is the bond contribution alone.",
+  "coefficient_control": {
+    "basis": "Fixed FeOs T, rho and x. Engine derivatives of dispersion and DD from first-order native Taylor series in density and mole numbers, keeping the other contributions fixed. long substitutes only FeOs gc_pcsaft/eos/dispersion.rs A0..B2 and polar.rs AD, BD, CD. matched also substitutes parameter.rs 1e-19 J angstrom^3 per debye squared. Add the changes in Z and residual chemical potentials, including the change in -ln Z for ln phi.",
+    "source": "a12443c18 plus the grouped kernel. These are diagnostic changes only. Engine retains the Gross tables and SI conversion.",
+    "failed_raw_1e_6": {
+      "acetone": [
+        "Z",
+        "ln_phi_1"
+      ],
+      "ethyl-acetate": [
+        "Z",
+        "ln_phi_1"
+      ],
+      "1-propanol": [
+        "Z"
+      ],
+      "acetone|hexane": [
+        "Z",
+        "ln_phi_1",
+        "ln_phi_2"
+      ],
+      "ethyl-acetate|1-propanol": [
+        "Z",
+        "ln_phi_1",
+        "ln_phi_2"
+      ]
+    },
+    "domain": "All raw misses are 1 bar liquid states. The small positive Z amplifies the pressure derivative difference."
+  }
+}

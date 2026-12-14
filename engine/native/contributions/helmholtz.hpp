@@ -111,12 +111,51 @@ Scalar polynomial(const std::array<Fixed, 7>& coefficients, const Scalar& eta) {
     return value;
 }
 
+// Select the index space outside the numerical loops. Ordinary segment counts
+// and energies retain their active scalar type and their original operation order.
+template<bool Grouped, class P>
+struct SegmentView {
+    const P& p;
+    static constexpr bool grouped = Grouped;
+    std::size_t size() const {
+        if constexpr (Grouped) return p.groups->rows.size();
+        else return p.segment_count.size();
+    }
+    std::size_t owner(std::size_t i) const {
+        if constexpr (Grouped) return p.groups->rows[i].component;
+        else return i;
+    }
+    const auto& count(std::size_t i) const {
+        if constexpr (Grouped) return p.groups->rows[i].m;
+        else return p.segment_count[i];
+    }
+    const auto& energy(std::size_t i) const {
+        if constexpr (Grouped) return p.groups->rows[i].epsilon;
+        else return p.dispersion_energy_over_k[i];
+    }
+    std::size_t site(std::size_t a) const {
+        if constexpr (Grouped) return p.groups->site_rows[a];
+        else return p.site_component[a];
+    }
+};
+
+template<class P, class F>
+decltype(auto) with_segments(const P& p, F apply) {
+    if (p.groups) return apply(SegmentView<true, P>{p});
+    return apply(SegmentView<false, P>{p});
+}
+
 template <typename Scalar, typename ParameterSet>
 // EqID: segment_sigma_correlation
 std::vector<Scalar> segment_sigma(
     const Scalar& temperature,
     const ParameterSet& parameters, std::vector<Scalar> sigma = {}
 ) {
+    if (parameters.groups) {
+        sigma.resize(parameters.groups->rows.size());
+        for (std::size_t i = 0; i < sigma.size(); ++i) sigma[i] = Scalar(parameters.groups->rows[i].sigma);
+        return sigma;
+    }
     sigma.assign(parameters.sigma_constant.begin(), parameters.sigma_constant.end());
     for (std::size_t term = 0; term < parameters.sigma_term_component.size(); ++term) {
         const std::size_t component =
@@ -142,16 +181,13 @@ std::vector<Scalar> segment_diameter(
     const std::vector<Scalar>& sigma, std::vector<Scalar> diameter = {}
 ) {
     diameter.resize(sigma.size());
-    for (std::size_t component = 0; component < sigma.size(); ++component) {
-        diameter[component] = gross_diameter(parameters, component)
-            ? sigma[component] *
-                (Scalar(1.0) - Scalar(0.12) * scalar_exp(
-                    Scalar(-3.0)
-                        * Scalar(parameters.dispersion_energy_over_k[component])
-                        / temperature
-                ))
-            : Scalar(parameters.packing_diameter_angstrom[component]);
-    }
+    with_segments(parameters, [&](auto rows) {
+        for (std::size_t i = 0; i < sigma.size(); ++i) {
+            diameter[i] = rows.grouped || gross_diameter(parameters, i)
+                ? sigma[i] * (Scalar(1.0) - Scalar(0.12) * scalar_exp(Scalar(-3.0) * Scalar(rows.energy(i)) / temperature))
+                : Scalar(parameters.packing_diameter_angstrom[i]);
+        }
+    });
     return diameter;
 }
 
@@ -162,16 +198,30 @@ std::array<Fixed, Count> composition_moments(const std::vector<Fixed>& x,
     const ParameterSet& parameters, const std::vector<Fixed>& diameter) {
     std::array<Fixed, Count> moments{};
     if constexpr (Count == 0) return moments;
-    for (std::size_t i = 0; i < x.size(); ++i) {
-        const Fixed segments = x[i] * parameters.segment_count[i];
-        // EqID: mean_segment_count
-        moments[0] += segments;
-        Fixed power(1.0);
-        for (std::size_t order = 1; order < Count; ++order) {
-            power *= diameter[i];
-            moments[order] += segments * power;
+    with_segments(parameters, [&](auto rows) {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const Fixed segments = x[rows.owner(i)] * rows.count(i);
+            // EqID: mean_segment_count
+            moments[0] += segments;
+            Fixed power(1.0);
+            for (std::size_t order = 1; order < Count; ++order) {
+                power *= diameter[i];
+                moments[order] += segments * power;
+            }
         }
-    }
+        // Signed row contributions need not give a positive thermal volume.
+        // Test the density-independent moments so the analytic vacuum remains valid.
+        if constexpr (rows.grouped && Count >= 4) {
+            using Lead = decltype(scalar_lead(moments[0]));
+            if constexpr (std::is_floating_point_v<Lead> || std::is_same_v<Lead, WiderScalar>) {
+                for (const auto index : {0, 3}) {
+                    const auto value = scalar_lead(moments[index]);
+                    if (!(wide_math::isfinite(value) && value > 0.0))
+                        throw core::FluidDomainError("invalid grouped packing moment M0 or M3");
+                }
+            }
+        }
+    });
     return moments;
 }
 
@@ -515,38 +565,52 @@ inline bool dispersion_excluded(const FixedParameters& p, std::size_t i, std::si
         && !(molecular_ion(p, i) && molecular_ion(p, j));
 }
 
+// EqID: cross_dispersion_energy
+// Rehner Eq. 26 scales both orientations, including intramolecular pairs.
+inline double group_dispersion_energy(const SegmentGroups& g, std::size_t i, std::size_t j, double k) {
+    const auto& a = g.rows[i];
+    const auto& b = g.rows[j];
+    const auto energy = geometric_energy(a.epsilon, b.epsilon, i == j, true) * (1.0 - k);
+    if (g.phi.empty() || (g.phi[a.component] == 1.0 && g.phi[b.component] == 1.0)) return energy;
+    return energy * std::sqrt(g.phi[a.component] * g.phi[b.component]);
+}
+
 // Energy-weighted composition-pair moments for dispersion.
 template <typename Fixed, typename ParameterSet>
 std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::vector<Fixed>& mole_fractions,
     const ParameterSet& parameters, const std::vector<Fixed>& sigma, bool checked_roots = false) {
-    const std::size_t size = parameters.segment_count.size();
     Fixed first_moment = Fixed(0.0);
     Fixed second_moment = Fixed(0.0);
-    const auto laws = temperature_law_values(temperature, parameters);
-    const bool weighted = !parameters.pathway_weight.empty();
-    const auto weights = weighted ? pathway_weights(temperature, mole_fractions, parameters) : std::array<Fixed, 2>{};
-    for (std::size_t i = 0; i < size; ++i) {
-        for (std::size_t j = 0; j < size; ++j) {
-            // EqID: cross_segment_diameter
-            const Fixed sigma_ij = Fixed(0.5) * (sigma[i] + sigma[j])
-                * (Fixed(1.0) - pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j));
-            const Fixed k_ij = dispersion_correction(temperature, parameters, laws, weights, i, j);
-            // EqID: cross_dispersion_energy
-            const Fixed epsilon_i = Fixed(parameters.dispersion_energy_over_k[i]);
-            const Fixed epsilon_j = Fixed(parameters.dispersion_energy_over_k[j]);
-            const Fixed epsilon_ij = dispersion_excluded(parameters, i, j)
-                ? Fixed(0.0)
-                : geometric_energy(epsilon_i, epsilon_j, i == j, checked_roots) * (Fixed(1.0) - k_ij);
-            const Fixed weight = mole_fractions[i] * mole_fractions[j] *
-                parameters.segment_count[i] * parameters.segment_count[j] *
-                sigma_ij * sigma_ij * sigma_ij;
-            // EqID: dispersion_first_moment
-            first_moment += weight * epsilon_ij / temperature;
-            // EqID: dispersion_second_moment
-            second_moment += weight * epsilon_ij * epsilon_ij /
-                (temperature * temperature);
+    with_segments(parameters, [&](auto rows) {
+        const auto laws = temperature_law_values(temperature, parameters);
+        const auto weights = !parameters.pathway_weight.empty()
+            ? pathway_weights(temperature, mole_fractions, parameters) : std::array<Fixed, 2>{};
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            for (std::size_t j = 0; j < rows.size(); ++j) {
+                Fixed sigma_ij, epsilon_ij;
+                // EqID: cross_segment_diameter
+                // EqID: cross_dispersion_energy
+                if constexpr (rows.grouped) {
+                    const auto pair = parameters.groups->pair(i, j);
+                    sigma_ij = Fixed(0.5) * (sigma[i] + sigma[j]) * (Fixed(1.0) - Fixed(pair.l));
+                    epsilon_ij = Fixed(group_dispersion_energy(*parameters.groups, i, j, pair.k));
+                } else {
+                    sigma_ij = Fixed(0.5) * (sigma[i] + sigma[j])
+                        * (Fixed(1.0) - pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j));
+                    const auto kij = dispersion_correction(temperature, parameters, laws, weights, i, j);
+                    epsilon_ij = dispersion_excluded(parameters, i, j) ? Fixed(0.0)
+                        : geometric_energy(Fixed(rows.energy(i)), Fixed(rows.energy(j)), i == j, checked_roots)
+                            * (Fixed(1.0) - kij);
+                }
+                const Fixed weight = mole_fractions[rows.owner(i)] * mole_fractions[rows.owner(j)] *
+                    rows.count(i) * rows.count(j) * sigma_ij * sigma_ij * sigma_ij;
+                // EqID: dispersion_first_moment
+                first_moment += weight * epsilon_ij / temperature;
+                // EqID: dispersion_second_moment
+                second_moment += weight * epsilon_ij * epsilon_ij / (temperature * temperature);
+            }
         }
-    }
+    });
     return {first_moment, second_moment};
 }
 
@@ -626,10 +690,20 @@ HelmholtzResult<Scalar> residual_helmholtz(
 
     // EqID: hard_chain_helmholtz
     Scalar hard_chain = mean_segment_count * hard_sphere;
-    for (std::size_t i = 0; i < size; ++i) {
-        hard_chain -= mole_fractions[i] * (parameters.segment_count[i] - 1.0) *
-            scalar_log1p(hard_sphere_contact_departure(diameter[i] / Fixed(2.0), zeta_2, eta));
-    }
+    with_segments(parameters, [&](auto rows) {
+        const auto subtract = [&](std::size_t i, const auto& count, const Fixed& reduced) {
+            hard_chain -= mole_fractions[rows.owner(i)] * count *
+                scalar_log1p(hard_sphere_contact_departure(reduced, zeta_2, eta));
+        };
+        if constexpr (rows.grouped) {
+            for (const auto& [i, j, count] : parameters.groups->bonds)
+                subtract(i, count, i == j ? diameter[i] / Fixed(2.0)
+                    : diameter[i] * diameter[j] / (diameter[i] + diameter[j]));
+        } else {
+            for (std::size_t i = 0; i < size; ++i)
+                subtract(i, rows.count(i) - 1.0, diameter[i] / Fixed(2.0));
+        }
+    });
 
     const auto coefficients = prepared ? prepared->coefficients : dispersion_coefficients(mean_segment_count);
     const auto& [a, b] = coefficients;
@@ -657,8 +731,12 @@ HelmholtzResult<Scalar> residual_helmholtz(
         -2.0 * Scalar(PI) * number_density * integral_1 * first_moment -
         PI * number_density * mean_segment_count * c1 * integral_2 * second_moment;
 
-    const Scalar dipolar = multipole_helmholtz(
-        temperature, number_density, eta, mole_fractions, parameters, sigma, checked_roots, polar_checks).total();
+    const auto polar = [&](const std::vector<Fixed>& molecular_sigma) {
+        return multipole_helmholtz(temperature, number_density, eta, mole_fractions, parameters,
+            molecular_sigma, checked_roots, polar_checks).total();
+    };
+    const Scalar dipolar = parameters.groups && !parameters.dipole_moment_debye.empty()
+        ? polar(std::vector<Fixed>(parameters.sigma_constant.begin(), parameters.sigma_constant.end())) : polar(sigma);
 
     // EqID: association_helmholtz
     // EqID: pathway_weighted_association_helmholtz

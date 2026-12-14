@@ -59,103 +59,108 @@ void association_edges(const Fixed& temperature, const ParameterSet& parameters,
     const std::vector<Fixed>& diameter, Emit emit, AssociationStrengthWorkspace<Fixed>* scratch = nullptr) {
     const std::size_t sites = parameters.site_component.size();
     if (!sites) return;
-    // Declared laws, then thermal combining rules over their explicit self edges, give energy and
-    // volume at this temperature; without them the stored values are read unchanged.
-    AssociationStrengthWorkspace<Fixed> local;
-    auto& workspace = scratch ? *scratch : local;
-    auto& laws = workspace.laws;
-    auto& law_energy = workspace.law_energy;
-    auto& law_volume = workspace.law_volume;
-    laws = temperature_law_values(temperature, parameters, std::move(laws));
-    const bool thermal = !parameters.temperature_law_slot.empty() || !parameters.association_thermal_rule.empty();
-    if (thermal) {
-        law_energy.assign(parameters.association_energy_over_k.begin(), parameters.association_energy_over_k.end());
-        law_volume.assign(parameters.association_volume.begin(), parameters.association_volume.end());
-        for (std::size_t a = 0; a < sites; ++a)
-            for (std::size_t b = a; b < sites; ++b) {
-                const std::size_t slot = a * sites + b, mirror = b * sites + a;
-                if (auto value = temperature_law_value(temperature, parameters, laws, TemperatureLaw::AssociationEnergyOverK, slot, sites))
-                    law_energy[slot] = law_energy[mirror] = *value;
-                if (auto value = temperature_law_value(temperature, parameters, laws, TemperatureLaw::AssociationVolume, slot, sites))
-                    law_volume[slot] = law_volume[mirror] = *value;
+    with_segments(parameters, [&](auto rows) {
+        // Declared laws, then thermal combining rules over their explicit self edges, give energy and
+        // volume at this temperature; without them the stored values are read unchanged.
+        AssociationStrengthWorkspace<Fixed> local;
+        auto& workspace = scratch ? *scratch : local;
+        auto& laws = workspace.laws;
+        auto& law_energy = workspace.law_energy;
+        auto& law_volume = workspace.law_volume;
+        laws = temperature_law_values(temperature, parameters, std::move(laws));
+        const bool thermal = !parameters.temperature_law_slot.empty() || !parameters.association_thermal_rule.empty();
+        if (thermal) {
+            law_energy.assign(parameters.association_energy_over_k.begin(), parameters.association_energy_over_k.end());
+            law_volume.assign(parameters.association_volume.begin(), parameters.association_volume.end());
+            for (std::size_t a = 0; a < sites; ++a)
+                for (std::size_t b = a; b < sites; ++b) {
+                    const std::size_t slot = a * sites + b, mirror = b * sites + a;
+                    if (auto value = temperature_law_value(temperature, parameters, laws, TemperatureLaw::AssociationEnergyOverK, slot, sites))
+                        law_energy[slot] = law_energy[mirror] = *value;
+                    if (auto value = temperature_law_value(temperature, parameters, laws, TemperatureLaw::AssociationVolume, slot, sites))
+                        law_volume[slot] = law_volume[mirror] = *value;
+                }
+            using Rule = AssociationRuleKind;
+            const bool diameter_scale = parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed;
+            const auto require_domain = [&](const Fixed& value, const char* quantity, std::size_t slot, bool strict = false) {
+                using Lead = decltype(scalar_lead(value));
+                if constexpr (std::is_same_v<Lead, double> || std::is_same_v<Lead, WiderScalar>) {
+                    const auto v = scalar_lead(value);
+                    if (!wide_math::isfinite(v) || (strict ? !(v > 0.0) : !(v >= 0.0)))
+                        throw core::FluidDomainError(law_domain_failure(quantity, slot, sites, double(scalar_lead(temperature))));
+                }
+            };
+            const auto component = [&](int self) { return rows.site(self / sites); };
+            for (const auto& [kind, edge, reverse, self_1, self_2, volume_correction, energy_correction, volume_source]
+                : parameters.association_thermal_rule) {
+                const auto slot = static_cast<std::size_t>(edge), mirror = static_cast<std::size_t>(reverse);
+                if (kind == Rule::GeometricMeanStrength) {
+                    const auto self_factor = [&](int self) {
+                        require_domain(law_energy[self], "geometric-mean-strength self association_energy_over_k", self, true);
+                        require_domain(law_volume[self], "geometric-mean-strength self association_volume", self, true);
+                        const auto i = component(self);
+                        const Fixed& size = diameter_scale ? diameter[i] : sigma[i];
+                        return law_volume[self] * size * size * size * scalar_expm1(law_energy[self] / temperature);
+                    };
+                    // EqID: geometric_mean_association_strength
+                    const Fixed factor = scalar_sqrt(self_factor(self_1)) * scalar_sqrt(self_factor(self_2));
+                    const Fixed first = diameter[component(self_1)] * Fixed(0.5);
+                    const Fixed second = diameter[component(self_2)] * Fixed(0.5);
+                    emit(AssociationEdge<Fixed>{slot, first, factor, Fixed(1.0), Fixed(1.0), second});
+                    emit(AssociationEdge<Fixed>{mirror, first, factor, Fixed(1.0), Fixed(1.0), second});
+                    continue;
+                }
+                const bool induced = kind == Rule::Induced;
+                // EqID: induced_association_rule
+                Fixed energy = Fixed(0.5) * (induced ? law_energy[self_1] : law_energy[self_1] + law_energy[self_2]);
+                const int volume_self = induced ? volume_source : self_2;
+                Fixed volume = induced && self_1 == volume_self ? law_volume[self_1]
+                                                                : scalar_sqrt(law_volume[self_1] * law_volume[volume_self]);
+                // For sigma-cubed, emission applies the size factor through the geometric-mean sigma.
+                if (induced && diameter_scale) {
+                    const auto i = rows.site(slot / sites), j = rows.site(slot % sites);
+                    const Fixed ratio = scalar_sqrt(sigma[i] * sigma[j]) / (Fixed(0.5) * (sigma[i] + sigma[j]));
+                    volume *= ratio * ratio * ratio;
+                }
+                // EqID: association_energy_correction
+                if (energy_correction >= 0) energy *= Fixed(1.0) - laws[energy_correction];
+                // EqID: association_volume_correction
+                if (volume_correction >= 0) volume *= Fixed(1.0) - laws[volume_correction];
+                require_domain(energy, "association_energy_over_k", slot);
+                require_domain(volume, "association_volume", slot);
+                law_energy[slot] = law_energy[mirror] = energy;
+                law_volume[slot] = law_volume[mirror] = volume;
             }
-        using Rule = AssociationRuleKind;
-        const bool diameter_scale = parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed;
-        const auto require_domain = [&](const Fixed& value, const char* quantity, std::size_t slot, bool strict = false) {
-            using Lead = decltype(scalar_lead(value));
-            if constexpr (std::is_same_v<Lead, double> || std::is_same_v<Lead, WiderScalar>) {
-                const auto v = scalar_lead(value);
-                if (!wide_math::isfinite(v) || (strict ? !(v > 0.0) : !(v >= 0.0)))
-                    throw core::FluidDomainError(law_domain_failure(quantity, slot, sites, double(scalar_lead(temperature))));
-            }
-        };
-        const auto component = [&](int self) { return parameters.site_component[self / sites]; };
-        for (const auto& [kind, edge, reverse, self_1, self_2, volume_correction, energy_correction, volume_source]
-            : parameters.association_thermal_rule) {
-            const auto slot = static_cast<std::size_t>(edge), mirror = static_cast<std::size_t>(reverse);
-            if (kind == Rule::GeometricMeanStrength) {
-                const auto self_factor = [&](int self) {
-                    require_domain(law_energy[self], "geometric-mean-strength self association_energy_over_k", self, true);
-                    require_domain(law_volume[self], "geometric-mean-strength self association_volume", self, true);
-                    const auto i = component(self);
-                    const Fixed& size = diameter_scale ? diameter[i] : sigma[i];
-                    return law_volume[self] * size * size * size * scalar_expm1(law_energy[self] / temperature);
-                };
-                // EqID: geometric_mean_association_strength
-                const Fixed factor = scalar_sqrt(self_factor(self_1)) * scalar_sqrt(self_factor(self_2));
-                const Fixed first = diameter[component(self_1)] * Fixed(0.5);
-                const Fixed second = diameter[component(self_2)] * Fixed(0.5);
-                emit(AssociationEdge<Fixed>{slot, first, factor, Fixed(1.0), Fixed(1.0), second});
-                emit(AssociationEdge<Fixed>{mirror, first, factor, Fixed(1.0), Fixed(1.0), second});
-                continue;
-            }
-            const bool induced = kind == Rule::Induced;
-            // EqID: induced_association_rule
-            Fixed energy = Fixed(0.5) * (induced ? law_energy[self_1] : law_energy[self_1] + law_energy[self_2]);
-            const int volume_self = induced ? volume_source : self_2;
-            Fixed volume = induced && self_1 == volume_self ? law_volume[self_1]
-                                                            : scalar_sqrt(law_volume[self_1] * law_volume[volume_self]);
-            // For sigma-cubed, emission applies the size factor through the geometric-mean sigma.
-            if (induced && diameter_scale) {
-                const auto i = parameters.site_component[slot / sites], j = parameters.site_component[slot % sites];
-                const Fixed ratio = scalar_sqrt(sigma[i] * sigma[j]) / (Fixed(0.5) * (sigma[i] + sigma[j]));
-                volume *= ratio * ratio * ratio;
-            }
-            // EqID: association_energy_correction
-            if (energy_correction >= 0) energy *= Fixed(1.0) - laws[energy_correction];
-            // EqID: association_volume_correction
-            if (volume_correction >= 0) volume *= Fixed(1.0) - laws[volume_correction];
-            require_domain(energy, "association_energy_over_k", slot);
-            require_domain(volume, "association_volume", slot);
-            law_energy[slot] = law_energy[mirror] = energy;
-            law_volume[slot] = law_volume[mirror] = volume;
         }
-    }
-    for (std::size_t a = 0; a < sites; ++a) {
-        const auto i = static_cast<std::size_t>(parameters.site_component[a]);
-        for (std::size_t b = 0; b < sites; ++b) {
-            const std::size_t pair = a * sites + b;
-            if (!parameters.association_active[pair] || parameters.association_active[pair] == ASSOCIATION_GEOMETRIC_MEAN_EDGE)
-                continue;
-            const auto j = static_cast<std::size_t>(parameters.site_component[b]);
-            if (parameters.association_active[pair] == ASSOCIATION_ION_PAIR_EDGE) {
-                emit(AssociationEdge<Fixed>{pair, diameter[i] * diameter[j] / (diameter[i] + diameter[j]), {}, {}, {}});
-                continue;
+        for (std::size_t a = 0; a < sites; ++a) {
+            const auto i = rows.site(a);
+            for (std::size_t b = 0; b < sites; ++b) {
+                const std::size_t pair = a * sites + b;
+                if (!parameters.association_active[pair] || parameters.association_active[pair] == ASSOCIATION_GEOMETRIC_MEAN_EDGE)
+                    continue;
+                const auto j = rows.site(b);
+                if (parameters.association_active[pair] == ASSOCIATION_ION_PAIR_EDGE) {
+                    emit(AssociationEdge<Fixed>{pair, diameter[i] * diameter[j] / (diameter[i] + diameter[j]), {}, {}, {}});
+                    continue;
+                }
+                // Wolbach--Sandler pairs (active == 2): the Gross2002 Eq. 3 size
+                // factor times sigma_ij^3 is the geometric-mean diameter cubed.
+                const Fixed size_ij = parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed
+                    ? Fixed(0.5) * (diameter[i] + diameter[j])
+                    : (parameters.association_active[pair] == 2
+                        ? scalar_sqrt(sigma[i] * sigma[j]) : Fixed(0.5) * (sigma[i] + sigma[j]))
+                    * (Fixed(1.0) - [&] {
+                        if constexpr (rows.grouped) return Fixed(parameters.groups->pair(i, j).l);
+                        else return pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j);
+                    }());
+                // EqID: association_strength
+                const Fixed energy = thermal ? law_energy[pair] : Fixed(parameters.association_energy_over_k[pair]);
+                const Fixed volume = thermal ? law_volume[pair] : Fixed(parameters.association_volume[pair]);
+                emit(AssociationEdge<Fixed>{pair, diameter[i] * diameter[j] / (diameter[i] + diameter[j]),
+                    scalar_exp(energy / temperature) - Fixed(1.0), size_ij, volume});
             }
-            // Wolbach--Sandler pairs (active == 2): the Gross2002 Eq. 3 size
-            // factor times sigma_ij^3 is the geometric-mean diameter cubed.
-            const Fixed size_ij = parameters.association_volume_scale == AssociationVolumeScale::DiameterCubed
-                ? Fixed(0.5) * (diameter[i] + diameter[j])
-                : (parameters.association_active[pair] == 2
-                    ? scalar_sqrt(sigma[i] * sigma[j]) : Fixed(0.5) * (sigma[i] + sigma[j]))
-                * (Fixed(1.0) - pair_correction(temperature, parameters, laws, TemperatureLaw::Lij, i, j));
-            // EqID: association_strength
-            const Fixed energy = thermal ? law_energy[pair] : Fixed(parameters.association_energy_over_k[pair]);
-            const Fixed volume = thermal ? law_volume[pair] : Fixed(parameters.association_volume[pair]);
-            emit(AssociationEdge<Fixed>{pair, diameter[i] * diameter[j] / (diameter[i] + diameter[j]),
-                scalar_exp(energy / temperature) - Fixed(1.0), size_ij, volume});
         }
-    }
+    });
 }
 
 template <typename Scalar, typename ParameterSet, typename Fixed>

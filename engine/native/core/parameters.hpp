@@ -3,6 +3,8 @@
 #include "core/declared.hpp"
 
 #include <array>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -135,7 +137,30 @@ struct IonMixing {
     }
 };
 
+// Fixed group rows, in declaration order. m includes the occurrence count.
+struct SegmentGroups {
+    struct Row {
+        std::size_t component;
+        double m, sigma, epsilon;
+        double dipole = 0.0;
+        std::size_t occurrences = 1;
+    };
+    struct Bond { std::size_t first, second; double count; };
+    struct Pair { double k, l; };
+    std::vector<Row> rows;
+    std::vector<Bond> bonds;
+    std::map<std::pair<std::size_t, std::size_t>, Pair> pairs;
+    std::vector<double> phi;
+    std::vector<std::size_t> site_rows;
+
+    Pair pair(std::size_t a, std::size_t b) const {
+        if (rows[a].component == rows[b].component) return {};
+        return pairs.at(a < b ? std::pair{a, b} : std::pair{b, a});
+    }
+};
+
 struct FixedParameters {
+    std::shared_ptr<const SegmentGroups> groups;
     bool ideal_gas = false;
     // Chain and segment geometry
     std::vector<int> sigma_term_component;
@@ -233,6 +258,12 @@ struct FixedParameters {
         if (!born_solvation_membership.empty()) {
             result.push_back(-1);
             result.insert(result.end(), born_solvation_membership.begin(), born_solvation_membership.end());
+        }
+        if (groups) {
+            result.insert(result.end(), {-9, int(groups->rows.size()), int(groups->bonds.size())});
+            for (const auto& row : groups->rows) result.push_back(int(row.component));
+            for (const auto& bond : groups->bonds) result.insert(result.end(), {int(bond.first), int(bond.second)});
+            result.insert(result.end(), groups->site_rows.begin(), groups->site_rows.end());
         }
         // A distinct tag for diameter-cubed preserves existing optimizer identities.
         if (association_volume_scale == AssociationVolumeScale::DiameterCubed) result.push_back(-2);

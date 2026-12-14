@@ -188,7 +188,7 @@ $$
 - Status: Source equation
 - Source: [Gross2001], hard-sphere contact rule used by association
 - Description: Unlike-site hard-sphere contact function.
-- Change note: Mirrors the reduced-diameter association contact expression.
+- Change note: The diameter indices i and j denote the rows owning the two sites. Mole fractions in mass action remain molecular.
 
 $$
 g_{ij}^{hs}=
@@ -285,7 +285,7 @@ $$
 - Status: Source equation
 - Source: [Gross2002], cross-association rule; [Chapman1990], Eq.~(18)
 - Description: Site-pair association strength using explicit or rule-resolved parameters. Under `sigma-cubed` (default), the scale is the arithmetic mean segment size with its unlike correction, or the geometric mean with the same correction on Wolbach–Sandler and induced edges. Under `diameter-cubed`, the scale is the arithmetic mean of the effective hard-sphere diameters at the state temperature and the unlike size correction is zero.
-- Change note: Keeps association energy and volume distinct from k_ij and l_ij.
+- Change note: For grouped chains use the site rows i and j for sizes, contacts and l_ij. The correction vanishes within one component.
 
 $$
 \Delta_{AB}^{ij}=g_{ij}^{hs}
@@ -878,7 +878,7 @@ $$
 - Section: Parameter setup
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.15)
-- Description: Unlike-pair dispersion energy for an applicable pair.
+- Description: Unlike-pair dispersion energy for an applicable pair. Grouped neutral rows use the second relation with symmetric molecular scaling (Rehner et al. 2023, Eq. 26) and zero intramolecular k.
 - Change note: Keeps k_ij semantically distinct from l_ij and association data. A pair with a declared reference temperature $T_{\mathrm{ref},ij}>0$ takes the record's linear-in-$1/T$ law; its slope $b_{ij}$ (K) is an active-parameter family like $k_{ij}$. The applicable pairs are the first case of `same_sign_ionic_dispersion`, with C the declared charged molecules.
 
 $$
@@ -886,6 +886,9 @@ $$
 =\sqrt{\frac{\epsilon_i}{k_B}\frac{\epsilon_j}{k_B}}\,\bigl(1-k_{ij}(T)\bigr),
 \qquad k_{ij}(T)=k_{ij}+b_{ij}\Bigl(\frac{1}{T}-\frac{1}{T_{\mathrm{ref},ij}}\Bigr),
 \qquad z_iz_j\le0,\ \text{all-ion-pair dispersion, or } i,j\in C.
+\qquad
+\epsilon_{\alpha\beta}=\sqrt{\epsilon_\alpha\epsilon_\beta}
+(1-k_{\alpha\beta})\sqrt{\phi_{c(\alpha)}\phi_{c(\beta)}}.
 $$
 
 ## `cross_segment_diameter`
@@ -894,7 +897,7 @@ $$
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.14), with source-resulted l_ij extension
 - Description: Unlike-pair segment diameter including the distinct l_ij family.
-- Change note: Makes the current l_ij semantics explicit.
+- Change note: Use row indices for grouped chains. Each unlike-component pair requires explicit k and l, with l less than one. Both corrections vanish within one component.
 
 $$
 \sigma_{ij}=\frac{\sigma_i+\sigma_j}{2}(1-l_{ij}).
@@ -1262,11 +1265,11 @@ $$
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.12)
 - Description: First unlike-pair dispersion mixture moment.
-- Change note: Includes current segment counts and cross diameter.
+- Change note: Sum over all ordered row pairs, including pairs belonging to one component.
 
 $$
-M_1=\sum_i\sum_j x_ix_jm_im_j\sigma_{ij}^3
-\frac{\epsilon_{ij}/k_B}{T}.
+M_1=\sum_{\alpha,\beta}x_{c(\alpha)}x_{c(\beta)}m_\alpha m_\beta\sigma_{\alpha\beta}^3
+\left(\frac{\epsilon_{\alpha\beta}/k_B}{T}\right)^1.
 $$
 
 ## `dispersion_helmholtz`
@@ -1324,11 +1327,11 @@ $$
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.13)
 - Description: Second unlike-pair dispersion mixture moment.
-- Change note: Includes the squared reduced pair energy.
+- Change note: Sum over all ordered row pairs, including pairs belonging to one component.
 
 $$
-M_2=\sum_i\sum_j x_ix_jm_im_j\sigma_{ij}^3
-\left(\frac{\epsilon_{ij}/k_B}{T}\right)^2.
+M_2=\sum_{\alpha,\beta}x_{c(\alpha)}x_{c(\beta)}m_\alpha m_\beta\sigma_{\alpha\beta}^3
+\left(\frac{\epsilon_{\alpha\beta}/k_B}{T}\right)^2.
 $$
 
 ## `dual_inner_problem`
@@ -1477,28 +1480,27 @@ $$
 
 - Section: Contribution intermediates / Hard chain
 - Status: Source equation
-- Source: [Gross2001], Eq.~(A.4)
+- Source: [Gross2001], Eq.~(A.4) and Sauer et al. (2014), Eq. 14
 - Description: PC-SAFT hard-chain residual Helmholtz contribution.
-- Change note: Mirrors the site-independent chain term.
+- Change note: Count each declared intramolecular bond once. Ordinary chains use one row i with self-bond count m_i minus one.
 
 $$
 a^{hc}=\overline{m}\,a^{hs}
--\sum_i x_i(m_i-1)\ln g_{ii}^{hs}.
+-\sum_{\alpha\le\beta}x_{c(\alpha)}b_{\alpha\beta}\ln g_{\alpha\beta}^{hs}.
 $$
 
 ## `hard_sphere_contact`
 
 - Section: Contribution intermediates / Hard chain
 - Status: Source equation
-- Source: [Gross2001], Eq.~(A.7) at i=j
+- Source: [Gross2001], Eq.~(A.7)
 - Description: Hard-sphere radial distribution function at segment contact.
-- Change note: Uses the current pure-component contact diameter d_i/2.
+- Change note: The reduced diameter of a self bond is half the row diameter.
 
 $$
-g_{ii}^{hs}=
-\frac{1}{1-\eta}
-+\frac{3(d_i/2)\zeta_2}{(1-\eta)^2}
-+\frac{2(d_i/2)^2\zeta_2^2}{(1-\eta)^3}.
+h_{ij}=\frac{d_id_j}{d_i+d_j},\quad h_{ii}=d_i/2,\qquad
+g_{ij}^{hs}=\frac{1}{1-\eta}+\frac{3h_{ij}\zeta_2}{(1-\eta)^2}
++\frac{2 h_{ij}^2\zeta_2^2}{(1-\eta)^3}.
 $$
 
 ## `hard_sphere_helmholtz`
@@ -1972,10 +1974,25 @@ $$
 - Status: Source equation
 - Source: [Gross2001], Appendix A mixture definition
 - Description: Composition-averaged segment count.
-- Change note: Reconciled to the current residual Helmholtz owner.
+- Change note: For ordinary chains each component owns one row. Group rows carry occurrence-weighted segment counts and parent component c.
 
 $$
-\overline{m}=\sum_i x_i m_i.
+\overline{m}=\sum_\alpha x_{c(\alpha)}m_\alpha=\sum_i x_i m_i.
+$$
+
+## `molecular_segment_projection`
+
+- Section: Parameter setup
+- Status: Source equation
+- Source: Sauer et al. (2014) group contributions and FeOs 0.10.3 gc_pcsaft/eos/parameter.rs, ADR 0016
+- Description: Molecular dipole inputs from segment rows with at most one functional occurrence f per component.
+- Change note: The dispersion scaling factor does not enter the projection. A component without a dipole contributes zero.
+
+$$
+m_i=\sum_{c(\alpha)=i}m_\alpha,\quad
+\sigma_i^3=\frac{\sum_{c(\alpha)=i} m_\alpha\sigma_\alpha^3}{m_i},\quad
+\epsilon_i=\frac{\sum_{c(\alpha)=i}m_\alpha\epsilon_\alpha}{m_i},\quad
+\mu_i=\mu_f.
 $$
 
 ## `mechanical_stability`
@@ -2058,7 +2075,7 @@ $$
 - Section: Parameter setup
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.9); for i in C, [Held2014] Eqs.~(21)--(22) and the text after them, [Uyan2015] Eqs.~(10)--(11)
-- Description: Temperature-dependent hard-chain diameter for neutral components and declared charged molecules.
+- Description: Temperature-dependent hard-chain diameter for neutral segment rows and declared charged molecules. Grouped rows have constant sigma.
 - Change note: Reconciled to the current neutral diameter branch. C is the set of ions declaring `fixed.charged_molecule_ion`. Held2014 and Uyan2015 obtain the fixed ion diameter 0.88 sigma from this equation with the like-ion dispersion energy set to zero; an ion that keeps its own like-pair well depth takes this equation with its own u_i (an inference from that derivation; the sources state only the zero-dispersion direction). Its u_i derivative is `packing_coefficient_parameter_derivative`'s neutral rule.
 
 $$
@@ -2099,8 +2116,7 @@ $$
 - Change note: Shared by Helmholtz evaluation and EOS domain owners.
 
 $$
-\eta=\zeta_3
-=\frac{\pi}{6}\rho_mN_A10^{-30}\sum_i x_i m_i d_i^3.
+\eta=\zeta_3=\frac{\pi}{6}\rho_m N_A10^{-30}\sum_\alpha x_{c(\alpha)} m_\alpha d_\alpha^3.
 $$
 
 ## `packing_fraction_coefficient`
@@ -2109,12 +2125,11 @@ $$
 - Status: Exact derivation
 - Source: Exact specialization of Eq.~`packing_fraction`
 - Description: Composition and temperature coefficient satisfying eta=rho_m c_eta.
-- Change note: Mirrors the value-only volume-domain helper.
+- Change note: Accumulate rows by component for equilibrium volume coordinates and differentiate each row at fixed composition.
 
 $$
-c_\eta(T,\boldsymbol{x})=
-\frac{\pi}{6}N_A10^{-30}\sum_i x_i m_i d_i(T)^3,
-\qquad \eta=\rho_m c_\eta.
+c_\eta=\sum_i C_i,\qquad C_i=\frac{\pi}{6}N_A10^{-30}x_i\sum_{c(\alpha)=i}m_\alpha d_\alpha^3,
+\qquad \partial_T c_\eta=\frac{\pi}{6}N_A10^{-30}\sum_\alpha x_{c(\alpha)}m_\alpha 3d_\alpha^2d'_\alpha.
 $$
 
 ## `packing_moments`
@@ -2123,10 +2138,10 @@ $$
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.8)
 - Description: Segment-density moments used by hard-chain and association terms.
-- Change note: Uses the current angstrom number-density basis.
+- Change note: Require finite positive density-independent moments of orders zero and three for signed group rows, including at the analytic vacuum.
 
 $$
-\zeta_n=\frac{\pi}{6}\widehat{\rho}\sum_i x_i m_i d_i^n,
+\zeta_n=\frac{\pi}{6}\widehat{\rho}\sum_\alpha x_{c(\alpha)} m_\alpha d_\alpha^n,
 \qquad n=0,1,2,3.
 $$
 

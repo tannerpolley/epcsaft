@@ -200,6 +200,12 @@ def _index(ids: Sequence[object], name: object, what: str) -> int:
 
 def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
     """Native slot indices of one parameter target."""
+    if family.startswith(("group_", "groups.", "groups/")) or (
+        parameters._source and "groups" in parameters._source[0]
+        and family in {"segment_count", "segment_diameter", "dispersion_energy_over_k", "dipole_moment",
+                       "k_ij", "l_ij", "k_ij_reciprocal_temperature_slope", "sigma_term_amplitude"}
+    ):
+        raise ParameterError("group-row and group-derived parameters are fixed (#475)")
     if family not in _FAMILIES:
         raise ParameterError(f"unknown parameter family {family}; expected one of {', '.join(_FAMILIES)}")
     if family.startswith("cation_"):

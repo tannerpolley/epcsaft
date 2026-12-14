@@ -34,7 +34,7 @@ def _warn_domains(violations: list[OutsideDomain]) -> None:
 
 
 # Top-level keys: those read below, record metadata, and records the caller reads (reaction sets come from the caller).
-_KEYS = {*"schema schema_version components correlations pairs model_families model_coefficients topology".split(),
+_KEYS = {*"schema schema_version components correlations pairs groups model_families model_coefficients topology".split(),
          *"document_id document_version purpose sources domains materialization".split(),
          *"reaction_correlations empirical_density_correction cation_mixing ion_mixing pathway_weight".split()}
 
@@ -387,6 +387,68 @@ def _correlations(document: Mapping[str, Any], entries: _Entries, positions: Map
             permittivity_term += 1
 
 
+def _groups(value: object, entries: _Entries, positions: Mapping[str, int],
+            sites: Mapping[tuple[str, str], tuple[int, Any]]) -> None:
+    """Resolve stable document row IDs without interpreting chemical names."""
+    block = _mapping(value, "groups")
+    entries.cite(block)
+    rows: dict[str, int] = {}
+
+    def fields(item: Mapping[str, Any], allowed: str) -> None:
+        if extra := set(item) - set(allowed.split()):
+            raise ParameterError(f"unconsumed group fields {sorted(extra)} (group sigma(T) is unsupported)")
+
+    def add(field: str, index: tuple[int, ...], number: Any, unit: str | None = None) -> None:
+        if type(number) not in (int, float):
+            raise ParameterError(f"group {field} requires a fixed number")
+        name = f"group/{field}/{index}"
+        entries.add(name, f"group_{field}", index, {"magnitude": number, "unit": unit or "dimensionless"}, name, None)
+
+    def lookup(item: Mapping[str, Any], name: str, ids: Mapping[str, int]) -> int:
+        key = _text(item, name, "groups")
+        if key not in ids:
+            raise ParameterError(f"unknown group {name} {key}")
+        return ids[key]
+
+    fields(block, "rows bonds pairs phi site_rows")
+    for row in _records(block.get("rows"), "group rows"):
+        fields(row, "row_id component_id m sigma_angstrom epsilon_over_k dipole_debye occurrences provenance")
+        name = _text(row, "row_id", "groups")
+        if name in rows:
+            raise ParameterError(f"duplicate group row {name}")
+        rows[name] = len(rows)
+        ix = (rows[name], lookup(row, "component_id", positions))
+        add("m", ix, row.get("m"))
+        add("sigma", ix, row.get("sigma_angstrom"), "angstrom")
+        add("epsilon", ix, row.get("epsilon_over_k"), "kelvin")
+        add("dipole", ix, row.get("dipole_debye", 0), "debye")
+        add("occurrences", ix, row.get("occurrences", 1))
+    bonds = list(_records(block.get("bonds"), "group bonds"))
+    add("bond_count", (), len(bonds))
+    for bond in bonds:
+        fields(bond, "row_a row_b count provenance")
+        add("bond", (lookup(bond, "row_a", rows), lookup(bond, "row_b", rows)), bond.get("count"))
+    for pair in _records(block.get("pairs", ()), "group pairs"):
+        fields(pair, "row_a row_b k_ij l_ij provenance")
+        if pair.get("k_ij") == 0 or pair.get("l_ij") == 0:
+            origin = _mapping(pair.get("provenance"), "group pair provenance")
+            _text(origin, "source_id", "group pair provenance")
+            _text(origin, "locator", "group pair provenance")
+        ij = (lookup(pair, "row_a", rows), lookup(pair, "row_b", rows))
+        add("k", ij, pair.get("k_ij"))
+        add("l", ij, pair.get("l_ij"))
+    for component, phi in _mapping(block.get("phi", {}), "group phi").items():
+        if component not in positions:
+            raise ParameterError(f"unknown group phi component {component}")
+        add("phi", (positions[component],), phi)
+    for site in _records(block.get("site_rows", ()), "group site_rows"):
+        fields(site, "row_id component_id site_id")
+        key = (_text(site, "component_id", "groups"), _text(site, "site_id", "groups"))
+        if key not in sites:
+            raise ParameterError(f"unknown group site {key}")
+        add("site", (sites[key][0], lookup(site, "row_id", rows)), 1)
+
+
 def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
                  laws: dict[str, tuple[int, Mapping[str, object]]], admission_roles: _Entries
                  ) -> tuple[Mapping[str, Any], dict[tuple[str, str], tuple[int, Any]]]:
@@ -667,6 +729,8 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         document = json.loads(path.read_text(encoding="utf-8"))
         if document.get("schema") != "epcsaft.parameters" or document.get("schema_version") != 1 or set(document) - _KEYS:
             raise _core.ParameterError(f"{packet} is not a schema 1 parameter document the Engine reads")
+        if "groups" in document:
+            raise ParameterError("grouped packets require the complete document via Parameters.from_mapping")
         chosen = set(names)
         for mixing in _ion_mixing(document, all_selected):
             key, record = mixing["key"], mixing["record"]
@@ -1068,6 +1132,10 @@ class Parameters:
         choices = _model_families(document, entries, positions, component_records)
         admission_roles = _Entries()
         topology, sites = _association(document, entries, positions, laws, admission_roles)
+        if "groups" in document:
+            if set(positions) != set(component_records):
+                raise ParameterError("grouped models require the complete component selection")
+            _groups(document["groups"], entries, positions, sites)
         declared: set[frozenset[str]] = set()
         for index, item in enumerate(_records(topology.get("no_cross_association", ()), "no_cross_association")):
             a, b = str(item.get("component_id_a")), str(item.get("component_id_b"))
