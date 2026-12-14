@@ -1133,6 +1133,7 @@ SolventActivity solvent_activity(const HelmholtzModel &model, double t, double p
         out.parameter_status.assign(width, ActionStatus::Available);
         out.solvent_activity_parameter_derivative.assign(width, 0);
         out.osmotic_cause = "OsmoticUndefinedPureSolvent";
+        out.mole_fraction_osmotic_coefficient = core::Stop::converged_to_floor;
         out.osmotic_coefficient = core::Stop::converged_to_floor;
         return out;
     }
@@ -1170,9 +1171,12 @@ SolventActivity solvent_activity(const HelmholtzModel &model, double t, double p
     out.parameter_status.assign(width, ActionStatus::Available);
     const bool admitted = D >= model.parameters().molar_mass_kg_per_mol[s] * policy::OSMOTIC_MOLALITY_FLOOR.value;
     out.osmotic_coefficient = core::Stop::converged_to_floor;
-    if (admitted)
+    out.mole_fraction_osmotic_coefficient = core::Stop::converged_to_floor;
+    if (admitted) {
         out.osmotic_coefficient = -log_activity / D;
-    else
+        // EqID: mole_fraction_osmotic_coefficient
+        out.mole_fraction_osmotic_coefficient = -log_activity / std::log1p(solute / x[s]);
+    } else
         out.osmotic_cause = "OsmoticMolalityFloor";
     for (std::size_t a = 0; a < width; ++a) {
         const auto i = s * width + a;

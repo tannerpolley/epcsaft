@@ -403,6 +403,7 @@ void register_eos(nb::module_& module) {
             high_density_spinodals, loop_pairs, screening_cause)
         .def_prop_ro("spinodal_sentinel", &DensityDiagnostics::spinodal_sentinel);
     EPCSAFT_RESULT(module, SweepCounters, forward, reverse, hessian_calls, recordings, directional_paths, maximum_energy_order);
+    EPCSAFT_RESULT(module, ChargeFormFactor, omega, Q, omega_derivatives, Q_derivatives);
     EPCSAFT_CLASS(module, HelmholtzModel)
         .def("__init__", [](HelmholtzModel* self, Parameters p, std::vector<ActiveParameter> a,
                          std::optional<ThermochemistryRecord> t, nb::object options, std::shared_ptr<const DomainBounds> domains) {
@@ -414,6 +415,7 @@ void register_eos(nb::module_& module) {
         .def_prop_ro("solver_options", [](const HelmholtzModel& v) { return bindings::solver_options_view(v.solver_options(), PROPERTY_SCOPE); })
         .def_prop_ro("active_parameter_values", &HelmholtzModel::active_parameter_values)
         .def_prop_ro("thermochemistry", [](const HelmholtzModel& v) -> std::optional<ThermochemistryRecord> { return v.thermochemistry(); })
+        .def("charge_form_factor", &HelmholtzModel::charge_form_factor, "k"_a, "rho"_a, "x"_a, "order"_a)
         .def("virial_coefficients", [](const HelmholtzModel& model, double t, const std::vector<double>& x,
             bool fourth, bool parameter_columns) {
             return domain_point(model.virial_coefficients(t, x, fourth, parameter_columns), model, x, t);
@@ -569,7 +571,7 @@ void register_eos(nb::module_& module) {
             parameter_derivative, pure_solvent_log_fugacity, pure_solvent_state, solvent_state, diagnostics,
             solvent_status, solvent_cause, solvent_convergence);
     EPCSAFT_DOMAIN_CLASS(module, SolventActivity)
-        EPCSAFT_READONLY(SolventActivity, solvent_activity, osmotic_coefficient,
+        EPCSAFT_READONLY(SolventActivity, solvent_activity, osmotic_coefficient, mole_fraction_osmotic_coefficient,
             solvent_activity_parameter_derivative, osmotic_parameter_derivative, parameter_status, parameter_cause,
             status, cause, osmotic_cause, state);
     EPCSAFT_RESULT(module, HenryParameterColumn, log_henry, henry_constant_px, log_gamma_infinity,

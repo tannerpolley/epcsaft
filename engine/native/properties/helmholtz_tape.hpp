@@ -70,12 +70,15 @@ struct HelmholtzTape final {
             p.contact_distance_angstrom.empty() ? nullptr : &electro);
         auto products = association_products(density, x, mapped, fractions, strength);
         const auto terms = residual_helmholtz<S, ParameterRecord<S>, S>(temperature, density, x, mapped,
-            sigma, diameter, fractions, products, nullptr, checked_roots, polar);
+            sigma, diameter, fractions, products, nullptr, checked_roots, polar, &electro.bjerrum_length, &electro.inverse_length);
         return Outputs{extensive_residual_helmholtz(total, terms, electro.screening, born, p),
             {terms.hard_chain, terms.dispersion, terms.association, electro.screening, born, terms.dipolar,
                 terms.cation_mixing, electro.bulk_relative_permittivity}, std::move(strength), std::move(products)};
     }
 
+    // Unrestricted callers may contract every amount column. Model paths
+    // restricting the tape to admitted actions check their actual directions.
+    enum class Domain { Unrestricted, Projected };
     static std::unique_ptr<HelmholtzTape> record(
         const HelmholtzModel& model,
         const std::vector<double>& point,
@@ -86,7 +89,7 @@ struct HelmholtzTape final {
         bool include_residual = true,
         bool reference_insertion = false,
         bool ion_free_insertion = false,
-        bool checked_roots = false
+        bool checked_roots = false, Domain domain = Domain::Unrestricted
     ) {
         const auto& p = model.parameters();
         const auto components = p.component_count(), width = point.size();
@@ -98,6 +101,7 @@ struct HelmholtzTape final {
         const double amount = composition_total(reference, p);
         for (auto& x : reference) x /= amount;
 
+        if (include_residual && domain == Domain::Unrestricted) require_charge_derivatives(p, reference, 2);
         if (include_residual && p.groups) {
             const auto geometry = admitted_segment_geometry(point[0], p);
             (void)packing_fraction_from_geometry(amount / point[1], reference, p, geometry.diameter);

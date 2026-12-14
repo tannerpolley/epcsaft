@@ -178,8 +178,10 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
                 policy::ASSOCIATION_RESIDUAL.category, policy::ASSOCIATION_RESIDUAL.source});
             const auto budget = static_cast<std::size_t>(policy::ASSOCIATION_MAX_ITERATIONS.value);
             // At stationary sites the omitted O(q²) site displacement changes
-            // the energy only at O(q⁴). The pressure lane needs X₀ and X₁.
-            const auto last = volume_error && !blocks ? 1 : order;
+            // the energy only at O(q⁴). The pressure lane and the charged-chain
+            // Hessian therefore need only X₀ and X₁. The latter avoids solving
+            // an unused X₂ with cancelling O(1) mass-action products.
+            const auto last = !blocks && (volume_error || p.charged_chain()) ? 1 : order;
             for (std::size_t k = 0; k <= last; ++k) {
                 Base previous = std::numeric_limits<Base>::infinity();
                 bool moved = true;
@@ -262,7 +264,8 @@ S residual(const HelmholtzModel &model, Fixed t, S volume, S total, const std::v
                 floor = volume_site_error(sites, delta, products, rho, volume, total, t, x, p, *prepared);
     }
     const auto energy = extensive_residual_helmholtz(
-        total, residual_helmholtz(t, rho, x, p, sigma, diameter, sites, products, moments), electro.screening, born, p);
+        total, residual_helmholtz(t, rho, x, p, sigma, diameter, sites, products, moments, false,
+            static_cast<PolarChecks<S>*>(nullptr), &electro.bjerrum_length, &electro.inverse_length), electro.screening, born, p);
     if (fractions) *fractions = std::move(sites);
     return energy;
 }
@@ -300,7 +303,8 @@ struct PressureSeries {
         if (p.ideal_gas) return;
         for (auto &fraction : x) fraction /= total;
         const auto packing = composition_moments(x, p, geometry.diameter);
-        moments = {packing, dispersion_coefficients(packing[0]), composition_moments(t, x, p, geometry.sigma)};
+        moments = {packing, dispersion_coefficients(packing[0]), composition_moments(t, x, p, geometry.sigma),
+                   charged_contacts(p, x, geometry.diameter)};
         association_edges(t, p, geometry.sigma, geometry.diameter, [&](auto edge) { edges.push_back(edge); });
     }
 
@@ -350,7 +354,7 @@ WideVolume wider_volume(const HelmholtzModel& model, WiderScalar t, WiderScalar 
     const auto geometry = detail::admitted_segment_geometry(t, p);
     const auto packing = composition_moments(x, p, geometry.diameter);
     const IsothermMoments<WiderScalar> moments{packing, dispersion_coefficients(packing[0]),
-        composition_moments(t, x, p, geometry.sigma)};
+        composition_moments(t, x, p, geometry.sigma), charged_contacts(p, x, geometry.diameter)};
     std::vector<AssociationEdge<WiderScalar>> edges;
     association_edges(t, p, geometry.sigma, geometry.diameter, [&](auto edge) { edges.push_back(edge); });
     AssociationWorkspace workspace;
@@ -2292,7 +2296,9 @@ HelmholtzModel::isothermal(Base t, Base v, const std::vector<Base> &n, const std
                            const AssociationAction *association) const {
     [[maybe_unused]] const std::conditional_t<std::is_same_v<Base, WiderScalar>,
                                                core::ScopedX87Precision, std::monostate> precision;
-    validate_point(double(t), double(v), central(n));
+    const auto amounts = central(n);
+    validate_point(double(t), double(v), amounts);
+    detail::require_charge_derivatives(parameters_, amounts, 2);
     using S = Taylor<2, Base>;
     const auto p = detail::make_tape_parameters<Base>(parameters_, {}, {});
     const auto geometry = detail::admitted_segment_geometry(t, p);
@@ -2497,7 +2503,7 @@ std::optional<std::array<double, 2>> superancillary_densities(const HelmholtzMod
     const auto zero = [](const auto &v) {
         return std::all_of(v.begin(), v.end(), [](auto x) { return x == 0; });
     };
-    if (p.groups || p.component_count() != 1 || !zero(p.charge_number) || !zero(p.molecular_ion) || !p.site_component.empty() ||
+    if (p.charge_graph || p.groups || p.component_count() != 1 || !zero(p.charge_number) || !zero(p.molecular_ion) || !p.site_component.empty() ||
         !zero(p.dipole_moment_debye) || !zero(p.quadrupole_moment_debye_angstrom) || !p.sigma_term_component.empty())
         return std::nullopt;
     const double m = p.segment_count[0], reduced = temperature / p.dispersion_energy_over_k[0];

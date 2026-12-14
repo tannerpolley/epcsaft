@@ -3,6 +3,8 @@
 #include "core/declared.hpp"
 
 #include <array>
+#include <cstring>
+#include <optional>
 #include <map>
 #include <memory>
 #include <string>
@@ -155,11 +157,39 @@ struct SegmentGroups {
 
     Pair pair(std::size_t a, std::size_t b) const {
         if (rows[a].component == rows[b].component) return {};
-        return pairs.at(a < b ? std::pair{a, b} : std::pair{b, a});
+        // Only same-sign excluded parent pairs may omit a cross record.
+        const auto it = pairs.find(a < b ? std::pair{a, b} : std::pair{b, a});
+        return it == pairs.end() ? Pair{} : it->second;
     }
 };
 
+// Charge centers are physical sites, independent of the weighted packing counts.
+struct ChargeGraph {
+    enum class Energy { FormFactorOnly, ChargedHardChain };
+    struct Center {
+        std::size_t row;
+        double numerator;
+        std::optional<double> gaussian_width;
+    };
+    struct Link {
+        double length;
+        std::optional<SegmentGroups::Bond> charged_bond;
+    };
+    struct Chain {
+        std::size_t component;
+        double denominator;
+        std::vector<Center> centers;
+        std::vector<Link> links;
+    };
+    Energy energy;
+    std::vector<Chain> chains;
+};
+
 struct FixedParameters {
+    std::shared_ptr<const ChargeGraph> charge_graph;
+    bool charged_chain() const {
+        return charge_graph && charge_graph->energy == ChargeGraph::Energy::ChargedHardChain;
+    }
     std::shared_ptr<const SegmentGroups> groups;
     bool ideal_gas = false;
     // Chain and segment geometry
@@ -258,6 +288,27 @@ struct FixedParameters {
         if (!born_solvation_membership.empty()) {
             result.push_back(-1);
             result.insert(result.end(), born_solvation_membership.begin(), born_solvation_membership.end());
+        }
+        if (charge_graph) {
+            const auto append = [&](double value) {
+                std::array<int, sizeof(double) / sizeof(int)> words;
+                std::memcpy(words.data(), &value, sizeof(value));
+                result.insert(result.end(), words.begin(), words.end());
+            };
+            result.insert(result.end(), {-10, int(charge_graph->energy), int(charge_graph->chains.size())});
+            for (const auto& chain : charge_graph->chains) {
+                result.insert(result.end(), {int(chain.component), int(chain.centers.size())});
+                append(chain.denominator);
+                for (const auto& center : chain.centers) {
+                    result.push_back(int(center.row));
+                    append(center.numerator);
+                    append(center.gaussian_width.value_or(0));
+                }
+                for (const auto& link : chain.links) {
+                    append(link.length);
+                    append(link.charged_bond ? link.charged_bond->count : 0);
+                }
+            }
         }
         if (groups) {
             result.insert(result.end(), {-9, int(groups->rows.size()), int(groups->bonds.size())});

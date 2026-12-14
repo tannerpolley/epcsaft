@@ -977,7 +977,7 @@ $$
 - Section: Electrolyte dielectric and Debye--Huckel relations
 - Status: Source equation
 - Source: [Bulow2019], Debye screening definition associated with Eq.~(2)
-- Description: SI Debye screening parameter for the resolved bulk dielectric.
+- Description: SI Debye screening parameter for the resolved bulk dielectric and molecular charge squares, independent of charge placement.
 - Change note: Uses molar density and the current EOS physical constants.
 
 $$
@@ -1476,17 +1476,92 @@ n_{\mathrm{tot}}&=n_s^{(0)}+m(\nu_++\nu_-),
 \end{aligned}
 $$
 
+## `localized_charge_balance`
+
+- Section: Localized charge and solvent activity
+- Status: Exact derivation
+- Source: ADR 0016, D8
+- Description: Charge conservation in elementary-charge units.
+- Change note: Use a common positive integer denominator and exactly representable integer prefixes.
+
+$$
+q_{ia}=p_{ia}/s_i,\qquad \sum_a p_{ia}=s_i Z_i.
+$$
+
+## `charge_form_factor_recurrence`
+
+- Section: Localized charge and solvent activity
+- Status: Exact derivation
+- Source: ADR 0016, #603, freely jointed isotropic links
+- Description: Intramolecular mean square charge amplitude at wave number k in inverse angstroms.
+- Change note: Point profiles have W=1. Gaussian profiles of width s have W=exp(-(ks)^2/2). Evaluate in numerator units before division by the squared charge denominator.
+
+$$
+h_j=\operatorname{sinc}(k\ell_j),\quad w_j=q_j W_j,\quad A_1=w_1,\quad D_1=0,\qquad
+A_j=w_j+h_j A_{j-1},\quad D_j=D_{j-1}+(1-h_j^2)A_{j-1}^2,\quad
+\omega_i=A_N^2+D_N.
+$$
+
+## `charge_form_factor_mixture`
+
+- Section: Localized charge and solvent activity
+- Status: Exact derivation
+- Source: ADR 0016, #603, freely jointed isotropic links
+- Description: Charge response in elementary-charge squared per cubic angstrom.
+- Change note: Unspecified molecules have a single point charge. The diagnostic supplies no finite-k energy.
+
+$$
+Q(k)=\rho_m N_A 10^{-30}\sum_i x_i\omega_i(k),\qquad \omega_i(0)=Z_i^2.
+$$
+
+## `neutral_charge_form_factor_curvature`
+
+- Section: Localized charge and solvent activity
+- Status: Exact derivation
+- Source: ADR 0016, #603, freely jointed isotropic links
+- Description: Second wave-number derivative for a neutral chain, in charge squared times square angstroms.
+- Change note: Even symmetry gives vanishing first and third derivatives at zero.
+
+$$
+\omega_i''(0)=\frac23\sum_{j=2}^N \ell_j^2\left(\sum_{a<j}q_{ia}\right)^2,\qquad Z_i=0.
+$$
+
+## `charged_bond_cavity_ratio`
+
+- Section: Localized charge and solvent activity
+- Status: Exact derivation
+- Source: Derived from Ascani Part I (2024), doi:10.1016/j.fluid.2024.114304, Eqs. 3–11 and A.24–27
+- Description: Dimensionless cavity contact relative to the hard-sphere contact.
+- Change note: Use signed charges and the same dielectric in screened and bare potentials. The contact diameter and contour length are independent.
+
+$$
+\ln(y_{ab}/g^{hs}_{ab})=\frac{q_aq_b\ell_B}{d_{ab}}(1-S),\quad
+d_{ab}=(d_\alpha+d_\beta)/2,\quad S_{\rm DH}=e^{-\kappa d_{ab}},\quad S_{\rm MSA}=(1+\Gamma d_{ab})^{-2}.
+$$
+
+## `charged_hard_chain_correction`
+
+- Section: Localized charge and solvent activity
+- Status: Implementation convention
+- Source: Derived from Ascani Part I (2024), doi:10.1016/j.fluid.2024.114304, Eqs. 3–11 and A.24–27
+- Description: Experimental reduced Helmholtz bonding perturbation on molecular DH or MSA.
+- Change note: Subtract the neutral contact already in the chain term. The leading square-root term changes the Debye coefficient.
+
+$$
+\Delta a^{ch,hc}=-\sum_i x_i\sum_{b\in i} c_b \ln(y_{ab}/g^{hs}_{ab}).
+$$
+
 ## `hard_chain_helmholtz`
 
 - Section: Contribution intermediates / Hard chain
 - Status: Source equation
 - Source: [Gross2001], Eq.~(A.4) and Sauer et al. (2014), Eq. 14
 - Description: PC-SAFT hard-chain residual Helmholtz contribution.
-- Change note: Count each declared intramolecular bond once. Ordinary chains use one row i with self-bond count m_i minus one.
+- Change note: Count each declared intramolecular bond once. Ordinary chains use one row i with self-bond count m_i minus one. The charged correction vanishes unless explicitly selected.
 
 $$
 a^{hc}=\overline{m}\,a^{hs}
--\sum_{\alpha\le\beta}x_{c(\alpha)}b_{\alpha\beta}\ln g_{\alpha\beta}^{hs}.
+-\sum_{\alpha\le\beta}x_{c(\alpha)}b_{\alpha\beta}\ln g_{\alpha\beta}^{hs}+\Delta a^{ch,hc}.
 $$
 
 ## `hard_sphere_contact`
@@ -2393,6 +2468,18 @@ G(d)&=F(P-d), & G_d&=-v^*(P-d)/(RT),\\
 |\Pi-\Pi_{\mathrm{cv}}|&\le
 \frac{\Pi^2}{2v^*(P)}\sup_{p\text{ between }p^*\text{ and }P}|\partial_p v^*(p)|.
 \end{aligned}
+$$
+
+## `mole_fraction_osmotic_coefficient`
+
+- Section: Localized charge and solvent activity
+- Status: Exact derivation
+- Source: Ascani Part I (2024), Eq. 16 and practical_osmotic_coefficient
+- Description: Dimensionless solvent activity coefficient quotient on the mole-fraction basis.
+- Change note: Use the validated pure reference solvent w and log1p(D). Both quotients are unavailable for pure solvent and below the molality floor.
+
+$$
+D=\frac{\sum_{i\ne w}x_i}{x_w},\qquad OC_x=\frac{\ln a_w}{\ln x_w}=\Phi_m\frac{D}{\ln(1+D)}.
 $$
 
 ## `practical_osmotic_coefficient`

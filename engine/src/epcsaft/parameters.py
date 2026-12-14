@@ -34,7 +34,7 @@ def _warn_domains(violations: list[OutsideDomain]) -> None:
 
 
 # Top-level keys: those read below, record metadata, and records the caller reads (reaction sets come from the caller).
-_KEYS = {*"schema schema_version components correlations pairs groups model_families model_coefficients topology".split(),
+_KEYS = {*"schema schema_version components correlations pairs groups charge_graph model_families model_coefficients topology".split(),
          *"document_id document_version purpose sources domains materialization".split(),
          *"reaction_correlations empirical_density_correction cation_mixing ion_mixing pathway_weight".split()}
 
@@ -449,6 +449,73 @@ def _groups(value: object, entries: _Entries, positions: Mapping[str, int],
         add("site", (sites[key][0], lookup(site, "row_id", rows)), 1)
 
 
+def _charge_graph(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int]) -> None:
+    """Map physical IDs to ordinals. Native admission owns charge and capacity arithmetic."""
+    block = _mapping(document["charge_graph"], "charge_graph")
+    entries.cite(block)
+    rows = dict(positions)
+    if "groups" in document:
+        rows = {row["row_id"]: j for j, row in enumerate(document["groups"]["rows"])}
+
+    def fields(record: Mapping[str, Any], keys: str) -> None:
+        if extra := set(record) - {"provenance", *keys.split()}:
+            raise ParameterError(f"unsupported charge graph fields or finite-k overlap {sorted(extra)}")
+
+    def lookup(record: Mapping[str, Any], key: str, names: Mapping[str, int]) -> int:
+        name = _text(record, key, "charge graph")
+        if name not in names:
+            raise ParameterError(f"unknown charge graph {key} {name}")
+        return names[name]
+
+    def add(field: str, ix: tuple[int, ...], number: Any, unit: str | None = None) -> None:
+        if type(number) not in (float, int):
+            raise ParameterError(f"charge graph {field} requires a fixed number")
+        if field in {"numerator", "denominator"} and (type(number) is not int or abs(number) > 2**53):
+            raise ParameterError(f"charge_{field} requires an exact integer")
+        name = f"charge_graph/{field}/{ix}"
+        entries.add(name, f"charge_graph_{field}", ix, {"magnitude": number, "unit": unit or "dimensionless"}, name, None)
+
+    fields(block, "energy polarization self_energy chains")
+    for mode in ("polarization", "self_energy"):
+        if block.get(mode) != "none":
+            raise ParameterError(f"unsupported or overlapping charge graph {mode}")
+        add(mode, (), 0)
+    add("energy", (), lookup(block, "energy", {"form-factor-only": 0, "charged-hard-chain": 1}))
+    for i, chain in enumerate(_records(block.get("chains"), "charge graph chains")):
+        fields(chain, "component_id charge_denominator centers links")
+        component = lookup(chain, "component_id", positions)
+        add("denominator", (i, component), chain.get("charge_denominator"))
+        centers: dict[str, int] = {}
+        for j, center in enumerate(_records(chain.get("centers"), "charge graph centers")):
+            fields(center, "center_id row_id charge_numerator profile")
+            name = _text(center, "center_id", "charge graph")
+            if name in centers:
+                raise ParameterError(f"duplicate charge center {name}")
+            centers[name] = j
+            ix = (i, j, lookup(center, "row_id", rows))
+            add("numerator", ix, center.get("charge_numerator"))
+            profile = center.get("profile", "point")
+            if profile == "point":
+                continue
+            profile = _mapping(profile, "charge profile")
+            if profile.get("kind") == "point":
+                fields(profile, "kind")
+            elif profile.get("kind") == "gaussian":
+                fields(profile, "kind s")
+                add("width", ix, profile.get("s"), "angstrom")
+            else:
+                raise ParameterError("unknown charge profile")
+        for j, link in enumerate(_records(chain.get("links"), "charge graph links")):
+            fields(link, "from to length charged_bond")
+            if lookup(link, "from", centers) != j or lookup(link, "to", centers) != j + 1:
+                raise ParameterError("charge graph links must be consecutive and ordered")
+            add("length", (i, j, j + 1), link.get("length"), "angstrom")
+            if "charged_bond" in link:
+                bond = _mapping(link["charged_bond"], "charged bond")
+                fields(bond, "row_a row_b count")
+                add("bond", (i, j, lookup(bond, "row_a", rows), lookup(bond, "row_b", rows)), bond.get("count"))
+
+
 def _association(document: Mapping[str, Any], entries: _Entries, positions: Mapping[str, int],
                  laws: dict[str, tuple[int, Mapping[str, object]]], admission_roles: _Entries
                  ) -> tuple[Mapping[str, Any], dict[tuple[str, str], tuple[int, Any]]]:
@@ -732,6 +799,18 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         if "groups" in document:
             raise ParameterError("grouped packets require the complete document via Parameters.from_mapping")
         chosen = set(names)
+        if "charge_graph" in document:
+            if chosen != {c["component_id"] for c in document["components"]}:
+                raise ParameterError("charge graph packets require a complete component selection")
+            graph = _mapping(document["charge_graph"], "charge_graph")
+            settings = {key: value for key, value in graph.items() if key != "chains"}
+            combined = merged.setdefault("charge_graph", {**settings, "chains": []})
+            if settings != {key: value for key, value in combined.items() if key != "chains"}:
+                raise ParameterError("conflicting charge graph declarations")
+            chains = list(_records(graph.get("chains"), "charge graph chains"))
+            if not chains:
+                raise ParameterError("charge graph requires at least one chain")
+            combined["chains"].extend(chains)  # native ordinals are assigned after the component merge
         for mixing in _ion_mixing(document, all_selected):
             key, record = mixing["key"], mixing["record"]
             if not {*mixing["solvents"], *mixing["ions"], mixing["counter"]} <= chosen:
@@ -1136,6 +1215,10 @@ class Parameters:
             if set(positions) != set(component_records):
                 raise ParameterError("grouped models require the complete component selection")
             _groups(document["groups"], entries, positions, sites)
+        if "charge_graph" in document:
+            if set(positions) != set(component_records):
+                raise ParameterError("charge graph requires the complete component selection")
+            _charge_graph(document, entries, positions)
         declared: set[frozenset[str]] = set()
         for index, item in enumerate(_records(topology.get("no_cross_association", ()), "no_cross_association")):
             a, b = str(item.get("component_id_a")), str(item.get("component_id_b"))

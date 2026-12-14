@@ -37,6 +37,7 @@ constexpr Tolerance derived(const Tolerance& upstream, double factor,
 
 // Registry order is part of the diagnostics catalog.
 #define EPC_TOLERANCES(A, C, D, E) \
+    A(CHARGE_FORM_FACTOR_SERIES_SWITCH, 0.5, "charge_form_factor_recurrence: sinc and variance through degree 20") \
     A(EQUILIBRIUM_WARM_PUSH, 1.0e-6, "Ipopt 3.11.9 manual, Warm-Starting Capabilities via AMPL; #505") \
     A(EQUILIBRIUM_WARM_MU, 1.0e-6, "Ipopt 3.11.9 manual, monotone initial barrier for similar active sets; #505") \
     C(CLOSE_PACKING_FRACTION, PI / (3.0 * 1.4142135623730951), "equal-sphere face-centred-cubic admission bound; eta >= value is a domain failure") \

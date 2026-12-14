@@ -170,7 +170,7 @@ explicit source-backed `k_ij`. These ionic rules are part of the common scalar
 kernel, so Helmholtz values and CppAD composition derivatives consume the same
 definition.
 
-**Neutral chains with distinct segment types.** Under [ADR 0016](../../../docs/scientific/decisions/0016-segment-indexed-chain-kernel.md)
+**Chains with distinct segment types.** Under [ADR 0016](../../../docs/scientific/decisions/0016-segment-indexed-chain-kernel.md)
 each row $\alpha$ belongs to component $c(\alpha)$ and carries a weighted count
 $m_\alpha=n_\alpha m_{\alpha,\mathrm{group}}$. Use its diameter and the parent's
 mole fraction in every packing moment. The signed quaternary-carbon contribution
@@ -179,7 +179,7 @@ The [hard chain](../equations.md#hard_chain_helmholtz) sums the declared
 unordered bonds once, including self bonds. A bond-free declaration is explicit.
 For an ordinary chain the implicit self-bond count remains $m_i-1$.
 
-Both dispersion sums run over ordered row pairs. Each unlike-component pair
+Both dispersion sums run over ordered row pairs. Each eligible unlike-component pair
 declares $k_{\alpha\beta}$ and $l_{\alpha\beta}$, including source zeros.
 Both corrections vanish within one component. Rehner et al. (2023), Eq. 26
 multiplies each pair energy by $\sqrt{\phi_{c(\alpha)}\phi_{c(\beta)}}$
@@ -190,7 +190,10 @@ corrections and combining rules use the functional row. Mass action uses
 the molecular fraction and site multiplicity. A molecule may carry several
 sites and a dipole on one functional occurrence.
 
-The grouped model excludes ions, cation mixing, quadrupoles, pathway weights,
+Use the parent molecular-ion marker for Gross packing and the parent's explicit
+packing diameter for simple ions. Apply same-sign dispersion exclusions by
+parent and omit excluded corrections. Grouped MSA needs explicit molecular
+diameters. The grouped model excludes cation mixing, quadrupoles, pathway weights,
 group size correlations, group fitting and pure-fluid superancillary starts.
 The FeOs 0.10.3 comparisons in the [reference corpus](../../tests/cases/gc-pcsaft/manifest.json)
 use unit scaling. At fixed liquid density a small $Z$ amplifies the difference
@@ -270,6 +273,10 @@ from unsupported changes of support. A zero denominator on occupied support
 requires a diagnostic. Pressure searches cannot cross a Padé pole.
 
 ## 5. Association
+
+Covalent charged links use a cavity ratio. They leave site association unchanged.
+Neither an ordinary contact nor an Ebeling edge represents Ascani's charged-site
+counterion association. That model remains outside this admission.
 
 The version-1 parameter document declares exactly one choice for each
 base, association, electrolyte, and permittivity family. Unknown or duplicate
@@ -814,6 +821,40 @@ are verified independently. The root's implicit coefficients feed the
 existing Taylor and CppAD derivatives. On ion-free support the screening value
 and first ionic insertion are zero.
 
+### 6.7 Localized charge centers
+
+In schema 1, §4 packing rows and the optional `charge_graph` serve different
+purposes. Each chain declares a `component_id`, positive `charge_denominator`,
+ordered `centers` and `links`. Each `center_id` names one `row_id` (the component
+ID for implicit rows), an integer `charge_numerator` and optionally a `profile`
+with `kind` point or gaussian. Gaussian `s` and link `length` are in Å. Each
+link names consecutive centers with `from` and `to`. Its optional `charged_bond`
+names `row_a`, `row_b` and positive `count`. Distinct links may share capacity.
+The [charge balance](../equations.md#localized_charge_balance) retains molecular
+screening, Born work and molecular mixing. Both `polarization` and `self_energy`
+must be `none`.
+
+With `energy` set to `form-factor-only`, the [linear recurrence](../equations.md#charge_form_factor_recurrence)
+leaves the EOS and its molecular Debye law unchanged. The diagnostic uses
+$k$ in Å$^{-1}$ and $\rho_m$ in mol/m³. For $|t|=|k\ell|<0.5$, use even
+polynomials through degree 20 for sinc and its variance. For derivative
+orders $m=0,\ldots,3$ the first omitted terms bound the alternating tails by
+$(22)_m (1/2)^{22-m}/23!$ and $2^{23}(22)_m(1/2)^{22-m}/24!$, respectively,
+where $(22)_m$ is the falling factorial. The variance retains neutral curvature
+when sinc rounds to one.
+
+`charged-hard-chain` adds a [derived experimental pePC-SAFT bonding perturbation](../equations.md#charged_hard_chain_correction)
+on the molecular DH/MSA reference. Ascani Part I (doi:10.1016/j.fluid.2024.114304,
+pp. 4–6) uses disconnected monomers. The printed sign in Eqs. 10–11 and
+dielectric in Eq. 7 do not unambiguously reproduce Fig. 3. Signed products and
+one bulk dielectric in both potentials give unit cavity normalization at zero
+screening. Evaluate $1-S$ by negative expm1 of $-\kappa d$ or by
+$u(2+u)/(1+u)^2$ with $u=\Gamma d$. The leading increment is
+$-\ell_B\kappa\sum_i x_i\sum_b c_b q_a q_b$ with $2\Gamma\sim\kappa$.
+The molecular Debye coefficient can therefore change, by $3(55)/(56^2+56)$
+for an unsalted 56-unit polyion with unit counterions. Full finite-$k$ RPA
+remains with Candidate 11.
+
 ## 7. Canonical Born source reconciliation
 
 Charged-slot Born diameters belong to the same scalar active record; the corrected
@@ -990,6 +1031,11 @@ globally stable reacting minimum.
 
 ## 10. Electrolyte reference states
 
+The [mole-fraction osmotic coefficient](../equations.md#mole_fraction_osmotic_coefficient)
+uses every occupied solute on the molecular basis and the validated solvent
+index at common temperature and pressure. It shares the practical coefficient's
+availability and tends to it as the solute-to-solvent ratio vanishes.
+
 Figiel2025 Eqs. (17), (19), (20)–(22) define solvation, transfer, single-ion
 reference activities and stoichiometric mean ionic activity. Hamer–Wu1972
 Eqs. (3.4′), (3.5) define the practical molal osmotic coefficient. The
@@ -1111,6 +1157,11 @@ establishes global equilibrium.
 
 ## 12. Domain and rejection rules
 
+Reject graph polarization, self-energy and finite-wave-number energy.
+Adding them without an overlap subtraction could duplicate fitted dielectric,
+orientation, dipolar, Born or shell work. Explicit graphs exclude superancillary
+selection and fitting of graph coordinates or allocated bond capacities.
+
 The optional `ion_mixing` declaration is one record or an array of records.
 Each record names a nonempty list of neutral `solvents`, two distinct same-sign
 `ions`, one `counter_ion` of opposite sign, two constant `coefficients` and
@@ -1205,6 +1256,11 @@ Construction or evaluation fails on:
 - a requested derivative or property whose defining Jacobian is singular.
 
 ## 13. Scope and derivative boundaries
+
+At zero ionic strength the bonding term vanishes along the ion-free face.
+Its $x_b\sqrt I$ dependence precludes ionic insertion when a bonded component
+is present, and mixed ionic and bond-component derivatives of order two or
+higher even if that component is absent. Tangential derivatives are regular.
 
 EOS supplies residual thermodynamics. Equilibrium, reaction standard states,
 reference thermochemistry and fitting have separate responsibilities inside
