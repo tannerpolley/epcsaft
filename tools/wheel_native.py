@@ -16,6 +16,7 @@ ELF_SYSTEM = {
     "libc.so.6", "libm.so.6", "libstdc++.so.6", "libgcc_s.so.1", "libdl.so.2",
     "libpthread.so.0", "librt.so.1", "libutil.so.1", "libresolv.so.2", "libz.so.1",
 }
+# Provided by the Microsoft Visual C++ 2015-2022 Redistributable (proprietary; not bundled).
 MSVC_CPP_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")
 PE_SYSTEM = {
     "kernel32.dll", "kernelbase.dll", "advapi32.dll", "user32.dll", "shell32.dll", "ole32.dll",

@@ -4,9 +4,9 @@
 #include "surface/parameter_builder.hpp"
 #include <algorithm>
 #include <array>
+#include <cstdint>
+#include <cstring>
 #include <limits>
-#include <locale>
-#include <sstream>
 #include <type_traits>
 
 namespace epcsaft::equilibrium {
@@ -78,6 +78,31 @@ struct AslFeedMap {
     }
 };
 
+inline std::string canonical_hexfloat(double value) {
+    static_assert(std::numeric_limits<double>::is_iec559 && sizeof(double) == sizeof(std::uint64_t));
+    if (!std::isfinite(value)) throw std::invalid_argument("nonfinite ASL record value");
+    std::uint64_t bits = 0;
+    std::memcpy(&bits, &value, sizeof(bits));
+    const bool negative = (bits >> 63) != 0;
+    const auto biased = static_cast<int>((bits >> 52) & 0x7ffu);
+    const std::uint64_t fraction = bits & ((std::uint64_t{1} << 52) - 1);
+    std::string out = negative ? "-0x" : "0x";
+    if (biased == 0 && fraction == 0) return out + "0p+0";
+    out.push_back(biased == 0 ? '0' : '1');
+    if (fraction != 0) {
+        out.push_back('.');
+        static constexpr char digits[] = "0123456789abcdef";
+        for (int shift = 48; shift >= 0; shift -= 4)
+            out.push_back(digits[(fraction >> shift) & 0xfu]);
+        while (out.back() == '0') out.pop_back();
+    }
+    const int exponent = biased == 0 ? -1022 : biased - 1023;
+    out.push_back('p');
+    if (exponent >= 0) out.push_back('+');
+    out += std::to_string(exponent);
+    return out;
+}
+
 // The writing archive; the adapter's RecordReader is the reading one. Both offer tag, text, number, whole and count.
 class AslRecordWriter {
     std::string text_;
@@ -88,23 +113,7 @@ class AslRecordWriter {
 public:
     void tag(const char* name) { put(name); }
     void text(const std::string& value) { put(value); }
-    void number(double value) {
-        if (!std::isfinite(value)) throw std::invalid_argument("nonfinite ASL record value");
-        std::ostringstream out;
-        out.imbue(std::locale::classic());
-        out << std::hexfloat << std::nouppercase << value;
-        auto hex = out.str();
-        // MSVC pads the fraction to 13 digits. Keep the wire form independent of the CRT.
-        const auto point = hex.find('.');
-        if (point != std::string::npos) {
-            const auto exponent = hex.find('p');
-            auto end = exponent;
-            while (end > point + 1 && hex[end - 1] == '0') --end;
-            if (end == point + 1) --end;
-            hex.erase(end, exponent - end);
-        }
-        put(hex);
-    }
+    void number(double value) { put(canonical_hexfloat(value)); }
     template<class T> void whole(T value, std::size_t = 0) {
         if constexpr (std::is_enum_v<T>) put(std::to_string(static_cast<std::size_t>(value)));
         else put(std::to_string(value));

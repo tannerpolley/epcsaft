@@ -1609,3 +1609,25 @@ def test_combined_polar_fitted_record_and_asl() -> None:
             assert value.hex() == direct.molar_density.hex()
             assert grad[4+i] != 0. and grad[4+i].hex() == direct.density_action[0].hex()
             assert hess[4+i, 4+j] != 0. and hess[4+i, 4+j].hex() == direct.density_mixed_action.hex()
+
+
+def test_asl_record_canonical_hexfloat() -> None:
+    """ASL hexfloat encoding is CRT-independent across zeros, normals, and subnormals."""
+    base = charged("NaCl")
+    assert base.parameters._document is not None
+    subnormal_min = math.nextafter(0.0, 1.0)
+    subnormal_max = math.nextafter(2.0**-1022, 0.0)
+    for k_ij, expected in (
+        (0.0, "6:0x0p+0,"),
+        (-0.0, "7:-0x0p+0,"),
+        (1.0, "6:0x1p+0,"),
+        (subnormal_min, "23:0x0.0000000000001p-1022,"),
+        (-subnormal_min, "24:-0x0.0000000000001p-1022,"),
+        (subnormal_max, "23:0x0.fffffffffffffp-1022,"),
+    ):
+        doc = changed(base.parameters._document, {"pair/sodium-cation/water/k_ij": k_ij})
+        fitted = regression.fitted_parameters(
+            base.parameters, cast(regression.FitResult, SimpleNamespace(parameters=_core.build_parameters(doc)))
+        )
+        wire = property_asl_record(Mixture(fitted))
+        assert f"29:pair/sodium-cation/water/k_ij,4:k_ij,1:2,1:1,1:0,{expected}" in wire

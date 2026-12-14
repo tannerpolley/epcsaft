@@ -58,8 +58,23 @@ python -m pip wheel ./engine --no-deps --no-build-isolation -w "$work/raw" \
 python "$RECIPE_DIR/licenses.py"
 
 # Preserve the patched sources and build recipe for the actual Fortran runtime.
-# The formula's local patch lives in the core checkout, absent on API-only runners.
-[[ -d "$(brew --repository homebrew/core)" ]] || HOMEBREW_NO_AUTO_UPDATE=1 brew tap --force homebrew/core
+# Bind the core tap to the installed bottle's revision so its local patch matches.
+core_repo=$(brew --repository homebrew/core)
+[[ -d "$core_repo" ]] || HOMEBREW_NO_AUTO_UPDATE=1 brew tap --force homebrew/core
+gcc_tap_head=$(python - "$GCC_PREFIX/INSTALL_RECEIPT.json" <<'PY'
+import json, sys
+from pathlib import Path
+head = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))["source"]["tap_git_head"]
+if not isinstance(head, str) or len(head) != 40 or any(c not in "0123456789abcdef" for c in head):
+    raise SystemExit(f"invalid gcc@15 tap_git_head: {head!r}")
+print(head)
+PY
+)
+if [[ "$(git -C "$core_repo" rev-parse HEAD)" != "$gcc_tap_head" ]]; then
+    git -C "$core_repo" fetch --depth=1 origin "$gcc_tap_head"
+    git -C "$core_repo" checkout --detach "$gcc_tap_head"
+fi
+cmp -s "$GCC_PREFIX/.brew/gcc@15.rb" "$core_repo/Formula/g/gcc@15.rb"
 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew unpack --patch --destdir="$work" gcc@15
 gcc_source="$work/gcc@15-$("$FC" -dumpfullversion)"
 cp "$GCC_PREFIX/.brew/gcc@15.rb" "$gcc_source/"
