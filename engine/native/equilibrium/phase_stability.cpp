@@ -150,6 +150,7 @@ template <bool TrialStart>
 void tangent_plane_trial(const HelmholtzModel& model, double T, double P, const PhaseSpec& phase,
     TrialPoint& point, double seed_density, const std::vector<double>& shift, StabilityTrial& trial, Quantities& work,
     const DriverLimits* limits = nullptr) {
+    core::Scope scope("tangent_plane_trial");
     // DriverLimits::spend reads no clock: the deadline is checked first.
     const auto charge = [limits](std::size_t& used, std::size_t cap) {
         if (limits->check(); !limits->spend(used, cap)) limits->check();
@@ -1605,6 +1606,19 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
         const auto seeds = trial_seeds(phase, parent, c, options, evaluator.standard_minus_plane(), removed, reservoir);
         for (const auto& seed : seeds) {
             if ((seed.name == "dominant-charge-pair-midpoint") != (visit >= supports.size())) continue;
+            if (outside.count(k)) {
+                auto& trial = report.trials.emplace_back();
+                trial.phase = phase;
+                trial.seed = seed.name;
+                trial.evidence = "not_applicable";
+                trial.message = "stability support outside fed/reaction union";
+                continue;
+            }
+            if (!options.evaluate_supplied_trials) {
+                if (!seen[k].insert(reconstruct_trial_composition(seed.x, phase.support,
+                        c.model->parameters().charge_number, phase.kind)).second)
+                    continue;
+            }
             if (trials_spent() || (limits && limits->expired())) {
                 exhausted();
                 break;
@@ -1612,18 +1626,6 @@ StabilityReport test_stability(const CompiledSystem& c, const EquilibriumResult&
             auto& trial = report.trials.emplace_back();
             trial.phase = phase;
             trial.seed = seed.name;
-            if (outside.count(k)) {
-                trial.evidence = "not_applicable";
-                trial.message = "stability support outside fed/reaction union";
-                continue;
-            }
-            if (!options.evaluate_supplied_trials) {
-                if (!seen[k].insert(reconstruct_trial_composition(seed.x, phase.support,
-                        c.model->parameters().charge_number, phase.kind)).second) {
-                    report.trials.pop_back();
-                    continue;
-                }
-            }
             const auto* cached = options.prepared_trials ? &options.prepared_trials->points->entries.at(k) : nullptr;
             evaluator.evaluate_trial(trial, seed.x, options.evaluate_supplied_trials ? TrialMode::Supplied : TrialMode::Optimize,
                 limits, options.evaluate_supplied_trials ? phase.packing_guess : std::nullopt, explicit_search, fitting, cached);
@@ -2750,11 +2752,18 @@ EquilibriumResult discover_phases(const HelmholtzModel& model, const Equilibrium
                     t.quantities.at("descent_error_estimate_over_rt"));
         });
         if (check_only) {
-            if (!witnesses.empty() || indeterminate) return finish(false, "descent_after_split", "descent at the fast admitted split");
-            if (report.completed) record->unsearched.erase(std::remove(record->unsearched.begin(), record->unsearched.end(),
+            if (!report.completed) return finish(false, "incomplete", report.message);
+            if (!witnesses.empty() || indeterminate)
+                return finish(false, "descent_after_split", best.phase_count > 1
+                    ? "descent at the fast admitted split" : "descent at the fast single-phase candidate");
+            record->unsearched.erase(std::remove(record->unsearched.begin(), record->unsearched.end(),
                 "post-flash stability"), record->unsearched.end());
-            return finish(true, "admitted_two_phase", report.completed ? "no witness in the Full endpoint trial set"
-                : "post-flash check incomplete");
+            return finish(true, best.phase_count > 1 ? "admitted_two_phase" : "no_admitted_split",
+                "no witness in the Full endpoint trial set");
+        }
+        if (witnesses.empty() && options.mode == DiscoveryMode::FastTested) {
+            check_only = true;
+            continue;
         }
         if ((!fast && !report.completed) || (witnesses.empty() && (indeterminate || !report.completed)))
             return finish(false, "incomplete", report.message);
