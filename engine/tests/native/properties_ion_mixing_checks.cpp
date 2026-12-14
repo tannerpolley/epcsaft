@@ -196,6 +196,17 @@ void thermodynamics() {
     const auto theta = [&](double I, int k) {
         return .5*(term(2,I,k) - .5*(term(1,I,k)+term(4,I,k)));
     };
+    // One kg of solvent at I=.09 puts the 1:1 and 1:2 arguments inside
+    // the legacy degree-seven blend. Differentiate the quadrature in molality.
+    const std::vector<double> blend{amounts[0],.01,.02,.01,.02};
+    const double pair = 2*.01*.02*(-.2+theta(.09,0)), triple = .02*.01*.02*.01;
+    const double slope = .01*.02*theta(.09,1)/.09;
+    const std::vector<double> gradient{
+        -p.molar_mass_kg_per_mol[0]*(pair+2*triple+.09*slope),
+        (pair+triple)/.01+.5*slope, (pair+triple)/.02+2*slope, triple/.01+.5*slope, 2*slope};
+    CHECK(std::abs(isolated.Forward(0,blend)[0]/(pair+triple)-1) <= 1e-12);
+    const auto actual = isolated.Jacobian(blend);
+    for (std::size_t i = 0; i < gradient.size(); ++i) CHECK(std::abs(actual[i]/gradient[i]-1) <= 1e-12);
     const auto mu = isolated.Jacobian(amounts);
     CHECK(close(mu[4], 2*.1*.2*theta(strength,1)/strength, 1e-12));
     amounts[1] = 0;
@@ -324,7 +335,7 @@ void kernel_limits() {
                 for (int p = 0; p < 2; ++p) CHECK(close(y[p]*factorial,integer[p][k],1e-10));
             // Differentiating the overlap four times amplifies cancellation between the two approximants.
             const double oracle = reference(x,k);
-            CHECK(std::abs(y[3]*factorial*std::pow(x,k)/oracle - 1) < 1e-9);
+            CHECK(std::abs(y[3]*factorial*std::pow(x,k)/oracle - 1) <= (k == 3 ? 8e-12 : 1e-12));
         }
     }
     const double t = 298.15, length = 7e-10;
@@ -373,6 +384,18 @@ void join_availability() {
     using O = PropertyObservable;
     const Vector x{.875,.025,.025,.075};
     const double t = 298.15;
+    // The tape recovers 103.00000000000001 from the supplied density's reciprocal.
+    auto liquid = brine(IonMixingKernel::L);
+    liquid.molar_mass_kg_per_mol[0] = .0180153;
+    liquid.cation_mixing[0].reference_density_kg_per_m3 = 1.6236289125000003;
+    const HelmholtzModel rounded(liquid);
+    const DensityActionDirection radial{0,103,Vector(4),{}};
+    for (int order : {1,2,3}) {
+        const auto row = rounded.density_actions(t,103,x,{O::ResidualIsobaricHeatCapacity},
+            std::vector<DensityActionDirection>(order,radial)).results.front();
+        CHECK(row.status == (order == 3 ? Status::EnergyOrderUnavailable : Status::Available));
+        CHECK(row.action.has_value() == (order < 3));
+    }
     for (double target : {0.,-1.,.5,2.}) {
         auto p = brine(target ? IonMixingKernel::X : IonMixingKernel::L, target != 0);
         double rho = 128;
@@ -407,6 +430,56 @@ void join_availability() {
             const auto ref = model.reference_taylor(t,v,x,{1,0,0,0},heat,4);
             CHECK(ref.status == expected);
             CHECK(model.reference_taylor(t,v,x,{1,0,0,0},heat,3).status == Status::Available);
+        }
+    }
+}
+
+// On the L plateau use the molality representation with the responsive
+// bulk dielectric. Expand j about each argument using independent quadrature.
+void local_derivatives(const Parameters& p, const HelmholtzModel& model, double t, double rho, const Vector& x) {
+    using Series = Taylor<3>;
+    auto plain = p;
+    plain.cation_mixing[0].form = ElectrostaticMixing::None;
+    const HelmholtzModel off(plain);
+    const auto check = [](double actual, double expected) {
+        CHECK(std::abs(actual-expected) <= std::max(1e-12,1e-10*std::abs(expected)));
+    };
+    for (const Vector& d : {Vector{t,0,0,0,0,0}, Vector{0,0,-.05,.01,.01,.03}}) {
+        Series temperature(t);
+        temperature.c[1] = d[0];
+        std::vector<Series> n(x.begin(),x.end());
+        for (int i = 0; i < 4; ++i) n[i].c[1] = d[i+2];
+        const auto eps = local_field_response(temperature,Series(rho),n,p).epsilon;
+        const auto l = bjerrum_length_angstrom(temperature,eps)*ANGSTROM_M;
+        const auto mass = n[0]*p.molar_mass_kg_per_mol[0];
+        const auto strength = (n[1]+4*n[2]+n[3])/(2*mass);
+        const auto term = [&](double z) {
+            const auto b = 2*z*sqrt(2*PI*AVOGADRO_PER_MOL*rho*mass*l*l*l);
+            const auto y = b*sqrt(strength);
+            const auto delta = (y-y.c[0])/y.c[0];
+            const auto j = [&](int k) { return double(reference(y.c[0],k)); };
+            return b*b*(j(0)+delta*(j(1)+delta*(j(2)/2+delta*(j(3)/6))));
+        };
+        const auto a = n[1]*n[2]/mass*(term(2)-.5*(term(1)+term(4)));
+        const auto derivatives = [&](const HelmholtzModel& m) {
+            const auto e = m.evaluate(t,1/rho,x,DerivativeOrder::Hessian);
+            double first = 0, second = 0;
+            for (int i = 0; i < 6; ++i) {
+                first += d[i]*e.gradient[i];
+                for (int j = 0; j < 6; ++j) second += d[i]*e.hessian[6*i+j]*d[j];
+            }
+            return Vector{first,second,m.residual_energy_action(t,1/rho,x,{d,d,d}).action.value()};
+        };
+        const auto on = derivatives(model), base = derivatives(off);
+        check(on[0]-base[0],a.c[1]);
+        check(on[1]-base[1],2*a.c[2]);
+        check(on[2]-base[2],6*a.c[3]);
+        if (d[0]) {
+            const auto cv = [&](const HelmholtzModel& m) {
+                return m.density_actions(t,rho,x,{PropertyObservable::ResidualIsochoricHeatCapacity},
+                    {{t,0,Vector(4),{}}}).results.front().action.value();
+            };
+            check((cv(model)-cv(off))/GAS_CONSTANT_J_PER_MOL_K,-2*a.c[1]-8*a.c[2]-6*a.c[3]);
         }
     }
 }
@@ -451,6 +524,7 @@ void local_response() {
         };
         const double expected = x[1]*x[2]/mass*(term(2)-.5*(term(1)+term(4)));
         CHECK(std::abs(state.cation_mixing/expected-1) < 1e-11);
+        if (!msa && form == 3) local_derivatives(p,model,t,rho,x);
         const auto series = properties::wider_pressure(model,t,rho,x);
         const auto tape = model.evaluate(t,1/rho,x,DerivativeOrder::Gradient);
         CHECK(close(series.pressure,GAS_CONSTANT_J_PER_MOL_K*t*(rho-tape.gradient[1]),1e-10));
@@ -608,11 +682,14 @@ void contact_actions() {
     for (int i = 0; i < 7; ++i) {
         const double exact = center[i]*(i == 0 ? rho*mu(0) : i <= 4 ? mu(i+1) : rho*mu(i+1));
         CHECK(std::abs(exact) > 1e-6);
-        ladder("contact-"+std::to_string(i),"mol/m3",exact,{.004,.002,.001,.0005,.00025,.000125},[&](double step) {
-            auto q = center;
-            q[i] *= 1+step;
-            return f(q);
-        },model_inputs(p,t,v,x));
+        const auto central = [&](double step) {
+            auto up = center, down = center;
+            up[i] *= 1+step;
+            down[i] *= 1-step;
+            return (f(up)-f(down))/(2*step);
+        };
+        const double richardson = (4*central(.001)-central(.002))/3;
+        CHECK(std::abs(richardson/exact-1) <= 1e-10);
     }
     const auto state = model.state(t,rho,x), base = off.state(t,rho,x);
     const double rt = GAS_CONSTANT_J_PER_MOL_K*t;
@@ -630,7 +707,7 @@ void contact_actions() {
         return m.density_actions(t,rho,x,{O::ResidualIsochoricHeatCapacity},{direction}).results.front().action.value();
     };
     const auto third = [&](const HelmholtzModel& m) { return m.residual_energy_action(t,v,x,{heat,heat,heat}).action.value(); };
-    CHECK(close((cv(model)-cv(off))/GAS_CONSTANT_J_PER_MOL_K,-2*t*mu(0)-4*t*t*h(0,0)-third(model)+third(off),1e-9));
+    CHECK(close((cv(model)-cv(off))/GAS_CONSTANT_J_PER_MOL_K,-2*t*mu(0)-4*t*t*h(0,0)-third(model)+third(off),1e-10));
 }
 }  // namespace
 

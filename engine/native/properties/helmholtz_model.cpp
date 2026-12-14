@@ -512,7 +512,11 @@ constexpr std::size_t maximum_energy_order = 5;
 // EqID: vapor_safe_ion_mixing
 // EqID: local_electrostatic_mixing
 // Test the same floating-point arguments as the tape. Only the exact joins are C4.
-std::size_t mixing_energy_order(const Parameters& p, double t, double rho, const std::vector<double>& x) {
+std::size_t mixing_energy_order(const Parameters& p, const std::vector<double>& point) {
+    if (p.cation_mixing.empty()) return maximum_energy_order;
+    std::vector<double> x(point.begin() + 2, point.begin() + 2 + p.component_count());
+    const double total = composition_total(x, p), t = point[0], rho = total / point[1];
+    for (double& fraction : x) fraction /= total;
     for (const auto& record : p.cation_mixing) {
         if (record.kernel == IonMixingKernel::Legacy) continue;
         const auto [s, i, j, k] = record.participants;
@@ -2098,13 +2102,9 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
             && !workspace.tape->unresolved(i)) out.status = Status::Available;
         if (out.status != Status::Available) return out;
     }
-    if (order == maximum_energy_order && !parameters_.cation_mixing.empty()) {
-        auto x = amounts;
-        for (double& amount : x) amount /= total;
-        if (order > mixing_energy_order(parameters_, t, total / v, x)) {
-            out.status = Status::EnergyOrderUnavailable;
-            return out;
-        }
+    if (order == maximum_energy_order && order > mixing_energy_order(parameters_, point)) {
+        out.status = Status::EnergyOrderUnavailable;
+        return out;
     }
     if (std::find(scales.begin(), scales.end(), 0.0) != scales.end()) {
         if (gradient) gradient->assign(coordinates->size(), 0.0);
@@ -2439,7 +2439,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
                 ++work.recordings;
             }
         }
-        if (order == 4 && order + 1 > mixing_energy_order(parameters_, t, rho, x)) {
+        if (order == 4 && order + 1 > mixing_energy_order(parameters_, point)) {
             out.status = PropertyActionStatus::EnergyOrderUnavailable;
             for (auto i : tape->unresolved_insertions) if (nu[i] != 0) out.status = PropertyActionStatus::SupportChange;
             out.diagnostics = work;
@@ -2792,7 +2792,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         out.density_status = association_status;
         out.density_convergence = center.refusal;
     }
-    const auto energy_limit = tape_residual && count >= 3 ? mixing_energy_order(parameters_, t, rho, x) : maximum_energy_order;
+    const auto energy_limit = tape_residual && count >= 3 ? mixing_energy_order(parameters_, point) : maximum_energy_order;
     if (tape_residual || !intervals.empty()) {
         const auto* factor = available ? center.factorization.get() : nullptr;
         TaylorProjection series{*workspace.tape, point, motion, rho, factor,
