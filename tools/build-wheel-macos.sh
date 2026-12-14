@@ -64,9 +64,13 @@ core_repo=$(brew --repository homebrew/core)
 python tools/wheel_macos.py verify-gcc-tap "$GCC_PREFIX" "$core_repo"
 HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_FROM_API=1 brew unpack --patch --destdir="$work" gcc@15
 gcc_source="$work/gcc@15-$("$FC" -dumpfullversion)"
+# `brew unpack --patch` copies Homebrew's temporary `.brew_home/` (whose `.bazelrc` embeds
+# a per-run temp path) into the unpacked tree; strip it so every runner hashes identically.
+rm -rf "$gcc_source/.brew_home"
 cp "$GCC_PREFIX/.brew/gcc@15.rb" "$gcc_source/"
-gtar --sort=name --mtime="@$SOURCE_DATE_EPOCH" --owner=0 --group=0 --numeric-owner \
-    -C "$gcc_source" -cf - . | gzip -n > "$root/wheel-sources/gcc-darwin-${gcc_source##*-}.tar.gz"
+COPYFILE_DISABLE=1 LC_ALL=C gtar --format=gnu --sort=name --mtime="@$SOURCE_DATE_EPOCH" \
+    --owner=0 --group=0 --numeric-owner -C "$gcc_source" -cf - . | gzip -n \
+    > "$root/wheel-sources/gcc-darwin-${gcc_source##*-}.tar.gz"
 cd "$root"
 python tools/wheel_macos.py notices "$ceres" "$mumps" "$gcc_source"
 DYLD_FALLBACK_LIBRARY_PATH="$fortran_lib" python tools/repair_macos.py

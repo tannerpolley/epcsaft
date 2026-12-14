@@ -213,3 +213,11 @@ def test_verify_gcc_tap_handles_pinned_and_null_receipts(tmp_path):
     )
     with pytest.raises(ValueError, match="differs from homebrew/core tap"):
         verify_gcc_tap(gcc_prefix, tap)
+
+
+def test_build_wheel_macos_strips_brew_home_before_archiving():
+    script = (Path(__file__).resolve().parents[1] / "build-wheel-macos.sh").read_text(encoding="utf-8")
+    strip_pos = script.index('rm -rf "$gcc_source/.brew_home"')
+    tar_pos = script.index("gtar --format=gnu --sort=name")
+    assert strip_pos < tar_pos
+    assert "COPYFILE_DISABLE=1 LC_ALL=C gtar" in script

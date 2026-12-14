@@ -106,6 +106,10 @@ def test_package_bytes_and_inventory(tmp_path, monkeypatch):
     (info / "index.json").write_text(json.dumps(index))
     with pytest.raises(ValueError, match="source mismatch"):
         check_package(info, archive.name, directory.name, recipe | {"context": dict(version=version, source_sha256="f" * 64)})
+    notice_text = (ROOT / "data/packets" / ref / name).read_text(encoding="utf-8")
+    assert "\n" in notice_text
+    notice.write_bytes(notice_text.replace("\n", "\r\n").encode("utf-8"))
+    check_package(info, archive.name, directory.name, recipe)
     notice.write_bytes(b"altered")
     with pytest.raises(ValueError, match="altered packet notice"):
         check_package(info, archive.name, directory.name, recipe)
