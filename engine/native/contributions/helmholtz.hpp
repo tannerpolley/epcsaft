@@ -6,6 +6,7 @@
 #include "core/scalar.hpp"
 #include "core/convergence.hpp"
 #include "contributions/multipole.hpp"
+#include "contributions/charge_graph.hpp"
 
 #include <array>
 #include <algorithm>
@@ -183,9 +184,9 @@ std::vector<Scalar> segment_diameter(
     diameter.resize(sigma.size());
     with_segments(parameters, [&](auto rows) {
         for (std::size_t i = 0; i < sigma.size(); ++i) {
-            diameter[i] = rows.grouped || gross_diameter(parameters, i)
+            diameter[i] = gross_diameter(parameters, rows.owner(i))
                 ? sigma[i] * (Scalar(1.0) - Scalar(0.12) * scalar_exp(Scalar(-3.0) * Scalar(rows.energy(i)) / temperature))
-                : Scalar(parameters.packing_diameter_angstrom[i]);
+                : Scalar(parameters.packing_diameter_angstrom[rows.owner(i)]);
         }
     });
     return diameter;
@@ -636,7 +637,7 @@ Fixed dispersion_correction(const Fixed& temperature, const ParameterSet& parame
 
 // EqID: same_sign_ionic_dispersion
 inline bool dispersion_excluded(const FixedParameters& p, std::size_t i, std::size_t j) {
-    return p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) && p.charge_number[i] * p.charge_number[j] > 0
+    return p.ionic_dispersion.is(IonicDispersion::ExcludeSameSign) && static_cast<long long>(p.charge_number[i]) * p.charge_number[j] > 0
         && !(molecular_ion(p, i) && molecular_ion(p, j));
 }
 
@@ -666,6 +667,7 @@ std::array<Fixed, 2> composition_moments(const Fixed& temperature, const std::ve
                 // EqID: cross_segment_diameter
                 // EqID: cross_dispersion_energy
                 if constexpr (rows.grouped) {
+                    if (dispersion_excluded(parameters, rows.owner(i), rows.owner(j))) continue;
                     const auto pair = parameters.groups->pair(i, j);
                     sigma_ij = Fixed(0.5) * (sigma[i] + sigma[j]) * (Fixed(1.0) - Fixed(pair.l));
                     epsilon_ij = Fixed(group_dispersion_energy(*parameters.groups, i, j, pair.k));
@@ -694,6 +696,7 @@ struct IsothermMoments final {
     std::array<Fixed, 4> packing;
     std::pair<std::array<Fixed, 7>, std::array<Fixed, 7>> coefficients;
     std::array<Fixed, 2> pair;
+    std::vector<ChargedContact<Fixed>> contacts{};
 };
 
 // B_a = sum_b x_c(b) n_b X_b Delta_ab, the bonded density of every site a.
@@ -744,7 +747,8 @@ HelmholtzResult<Scalar> residual_helmholtz(
     const std::vector<Scalar>& site_fraction,
     const std::pair<std::vector<Scalar>, std::vector<Scalar>>& products,
     const IsothermMoments<Fixed>* prepared = nullptr, bool checked_roots = false,
-    PolarChecks<Scalar>* polar_checks = nullptr, const Scalar& local_bjerrum_m = Scalar(0)
+    PolarChecks<Scalar>* polar_checks = nullptr, const Scalar& local_bjerrum_m = Scalar(0),
+    const Scalar* bjerrum = nullptr, const Scalar* inverse_length = nullptr
 ) {
     if (parameters.ideal_gas) return {Scalar(0), Scalar(0), Scalar(0), Scalar(0), Scalar(0)};
     const std::size_t size = parameters.segment_count.size();
@@ -780,6 +784,13 @@ HelmholtzResult<Scalar> residual_helmholtz(
         }
     });
 
+    if (parameters.charged_chain() && bjerrum) {
+        const auto add = [&](const auto& contacts) {
+            hard_chain += charged_bond_energy(contacts, *bjerrum, *inverse_length, msa_screening(parameters.electrolyte_form));
+        };
+        if (prepared) add(prepared->contacts);
+        else add(charged_contacts(parameters, mole_fractions, diameter));
+    }
     const auto coefficients = prepared ? prepared->coefficients : dispersion_coefficients(mean_segment_count);
     const auto& [a, b] = coefficients;
     // EqID: dispersion_integral_one

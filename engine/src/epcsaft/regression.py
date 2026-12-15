@@ -200,6 +200,13 @@ def _index(ids: Sequence[object], name: object, what: str) -> int:
 
 def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
     """Native slot indices of one parameter target."""
+    if family.startswith(("charge_graph", "charge_numerator", "charge_denominator", "charged_bond")):
+        raise ParameterError("charge graph coordinates are fixed (#475)")
+    if family == "segment_count" and parameters._source:
+        graph = parameters._source[0].get("charge_graph")
+        for chain in graph["chains"] if isinstance(graph, Mapping) else ():
+            if chain["component_id"] == target and any("charged_bond" in link for link in chain["links"]):
+                raise ParameterError("charge graph bond capacity is fixed (#475)")
     if family.startswith(("group_", "groups.", "groups/")) or (
         parameters._source and "groups" in parameters._source[0]
         and family in {"segment_count", "segment_diameter", "dispersion_energy_over_k", "dipole_moment",

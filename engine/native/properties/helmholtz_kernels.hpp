@@ -27,6 +27,34 @@ bool charged_support(const std::vector<double>& composition, const ParameterSet&
     return false;
 }
 
+// At I=0 the correction contains x_b sqrt(I). Only transverse actions
+// involving a present bond or a moving bond at second or higher order fail.
+template<class Touches>
+bool charged_bond_derivative_admissible(const Parameters& p, const std::vector<double>& x,
+                                        std::size_t order, Touches touches) {
+    if (!order || !p.charged_chain() || charged_support(x, p)) return true;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        if (!p.charge_number[i] || !touches(i)) continue;
+        for (const auto& chain : p.charge_graph->chains) {
+            if (!x[chain.component] && (order < 2 || !touches(chain.component))) continue;
+            for (std::size_t j = 0; j < chain.links.size(); ++j)
+                if (chain.links[j].charged_bond && chain.centers[j].numerator && chain.centers[j + 1].numerator)
+                    return false;
+        }
+        break;
+    }
+    return true;
+}
+
+inline void require_charge_derivatives(const Parameters& p, const std::vector<double>& x, std::size_t order,
+                                       const std::vector<std::size_t>* support = nullptr) {
+    const auto touches = [support](std::size_t i) {
+        return !support || std::find(support->begin(), support->end(), i) != support->end();
+    };
+    if (!charged_bond_derivative_admissible(p, x, order, touches))
+        throw core::FluidDomainError("charged bond ionic insertion is singular at zero ionic strength");
+}
+
 template <typename Fixed>
 struct SegmentGeometry final { std::vector<Fixed> sigma, diameter; };
 

@@ -1116,7 +1116,8 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
         core::AssociationObservations phase_observations(phase);
         const auto& layout = result.shape[phase];
         auto values = fractions(*this, point, phase);
-        for (const auto i : problem.phases[phase].support)
+        const auto& support = problem.phases[phase].support;
+        for (const auto i : support)
             if (!wide_math::isfinite(values[i]) || values[i] <= 0.0)
                 throw core::FluidDomainError("invalid composition in phase " + problem.phases[phase].name);
         const Base total = sum(values);
@@ -1137,8 +1138,9 @@ PhasePointValues<Base> CompiledSystem::prepare_values(const std::vector<Base>& p
             result.pure.push_back(model->pure_isothermal(result.temperature, result.volume[phase], total));
             result.derivative[phase] = result.pure.back().derivative;
         } else result.derivative[phase] = model->evaluate(result.temperature, result.volume[phase], values, order,
-            phase_calculation == PhaseCalculation::Declared, !site_phases.empty() && site_phases[phase], rank_only);
-        } else result.derivative[phase] = model->isothermal(result.temperature, result.volume[phase], values);
+            phase_calculation == PhaseCalculation::Declared, !site_phases.empty() && site_phases[phase], rank_only, &support);
+        } else result.derivative[phase] = model->isothermal(result.temperature, result.volume[phase], values,
+            nullptr, nullptr, nullptr, nullptr, &support);
         if (first_numerical_failure) core::retain_first(*first_numerical_failure, result.derivative[phase].first_numerical_failure);
         result.composition[phase] = std::move(values);
     }

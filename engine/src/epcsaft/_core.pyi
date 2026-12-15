@@ -2120,6 +2120,13 @@ class StateBatch:
     partial_molar_entropy: list[Optional[Optional[list[Optional[float]]]]]
     first_numerical_failure: list[Optional[Optional[Convergence]]]
 
+class ChargeFormFactor:
+    """Component charge squares and mixture number density, with actual k derivatives."""
+    omega: list[float]
+    Q: float
+    omega_derivatives: list[list[float]]
+    Q_derivatives: list[float]
+
 class HelmholtzModel:
     """Native Helmholtz EOS, exact actions and pressure closure.
 
@@ -2127,6 +2134,8 @@ class HelmholtzModel:
     -----
     Parameters and optional thermochemistry remain fixed for this model. Active parameters declare exact derivative coordinates; no finite differences are used for calculation. See ALG-DENSITY and ALG-ACTIONS in engine/docs/science/algorithms.md.
     """
+    def charge_form_factor(self, k: float, rho: float, x: Sequence[float], order: int) -> ChargeFormFactor:
+        """Evaluate charge response at k in inverse angstroms and rho in mol/m³."""
     def virial_coefficients(self, temperature: float, composition: Sequence[float], fourth: bool = False, parameter_columns: bool = False) -> VirialCoefficients:
         """Return exact B and C for a neutral declaration at temperature in K."""
     def log_fugacity_terms(self, temperature: float, molar_density: float, mole_fractions: Sequence[float]) -> LogFugacityTerms:
@@ -5211,6 +5220,8 @@ class SolventActivity:
     """Dimensionless solvent activity against the pure-solvent liquid reference, or None with
     status/cause.
     """
+    mole_fraction_osmotic_coefficient: Optional[Union[float, Stop]]
+    """ln(a_w)/ln(x_w) for the validated reference solvent, with the molal coefficient's availability."""
     osmotic_coefficient: Optional[Union[float, Stop]]
     """Dimensionless practical molality osmotic coefficient; None when unavailable, or
     Stop.converged_to_floor when precision is unresolved below the declared molality floor.

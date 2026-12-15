@@ -28,6 +28,8 @@ from .reference import Reference as Reference
 if TYPE_CHECKING:
     from .equilibrium import Problem
 
+ChargeFormFactor = _core.ChargeFormFactor
+SolventActivity = _core.SolventActivity
 State = _core.State
 StateBatch = _core.StateBatch
 Superancillary = _core.Superancillary
@@ -408,6 +410,16 @@ class Mixture(_StateInputs):
     def active_parameter_values(self) -> list[float]:
         """Active parameter values in active order, each in its family's native unit."""
         return self._model.active_parameter_values
+
+    def charge_form_factor(self, k: float, *, rho: float, x: Mapping[str, float] | Sequence[float],
+                           order: int | None = None) -> ChargeFormFactor:
+        """Return component omega and Q (e²/Å³) at k (Å⁻¹) and rho (mol/m³).
+
+        The default order is zero. Derivative lists hold actual k derivatives
+        in increasing order, starting at one, through at most order three.
+        """
+        return self._model.charge_form_factor(k, si(rho, "mol/m**3", "rho"), self._composition(x),
+                                              0 if order is None else order)
 
     def counters(self) -> _core.SweepCounters:
         """Read native work counts accumulated by this model.

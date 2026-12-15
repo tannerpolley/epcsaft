@@ -39,13 +39,40 @@ materialization for pure components only. Their mixture curves require the
 simplified mixing law, which remains outside this admission.
 
 For the Sauer and Rehner tables admit at most one polar or associating group
-per molecule, allowing several sites on it. The initial grouped scope excludes
-charged models, cation mixing, quadrupoles, pathway weighting and group
+per molecule, allowing several sites on it. The grouped scope excludes
+cation mixing, quadrupoles, pathway weighting and group
 temperature-dependent size correlations. Compare like contributions with
 the pinned FeOs model at unit molecular dispersion scaling. At nonunit scaling
 use Rehner Eq. 26 in both pair orientations because the pinned implementation
 scales only one triangle. Agreement between implementations alone cannot
 establish experimental accuracy.
+
+## Charged groups and molecular screening
+
+Under [D8](https://github.com/tannerpolley/epcsaft/issues/597#issuecomment-7713606803)
+and [#603](https://github.com/tannerpolley/epcsaft/issues/603), admit charged
+parents. A separate ordered graph assigns physical centers to packing rows.
+Several centers may share one row. Their signed charges obey
+$\sum_a q_{ia}=Z_i$ exactly. Only the molecular integer enters inventories,
+electroneutrality, electrical work, Born work and DH/MSA screening. Ideal mixing
+counts the molecule once. Apply the molecular-ion diameter and dispersion
+rules by parent. Grouped MSA requires explicit molecular screening diameters.
+
+The form-factor-only diagnostic leaves the energy and molecular Debye limit
+unchanged. The charged-hard-chain option is a derived, experimental pePC-SAFT
+bonding perturbation on the molecular DH/MSA reference. Allocate each physical
+link against an existing packing bond, retaining its neutral contribution.
+The cavity normalization vanishes at zero screening but can change the
+leading Debye coefficient. Ascani Part I screens disconnected monomers,
+so this option does not establish recovery of that model or preservation of
+the molecular limiting law.
+
+Following 04-universal-mixtures-and-roadmap §4.5, line 507, refuse graph
+polarization and self-energy. The same polarization cannot also enter through
+a fitted fluid permittivity, orientation or dipole work. Graph transfer work
+would overlap molecular Born or shell work. Full finite-wave-number RPA
+and its overlap subtraction remain with Candidate 11. See
+[Full EOS §6](../../../engine/docs/science/full-eos.md#67-localized-charge-centers).
 
 ## Hydrate comparison
 

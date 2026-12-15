@@ -18,7 +18,8 @@ constexpr auto polish_error = "injected temperature outside reaction correlation
 
 namespace epcsaft {
 EPC_API HelmholtzDerivatives HelmholtzModel::evaluate(double temperature, double volume,
-    const std::vector<double>& amounts, DerivativeOrder order, bool normalize, bool site_branch, bool rank_only) const {
+    const std::vector<double>& amounts, DerivativeOrder order, bool normalize, bool site_branch, bool rank_only,
+    const std::vector<std::size_t>* support) const {
     if (!injected) if (const auto* trace = core::current_trace(); trace && trace->current) {
         const auto& prepare = trace->spans[*trace->current];
         if (std::string_view(prepare.name) == "equilibrium_prepare" && prepare.parent
@@ -28,11 +29,11 @@ EPC_API HelmholtzDerivatives HelmholtzModel::evaluate(double temperature, double
         }
     }
     using Evaluate = HelmholtzDerivatives (*)(const HelmholtzModel*, double, double, const std::vector<double>&,
-        DerivativeOrder, bool, bool, bool);
+        DerivativeOrder, bool, bool, bool, const std::vector<std::size_t>*);
     static const auto real = reinterpret_cast<Evaluate>(dlsym(RTLD_NEXT,
-        "_ZNK7epcsaft14HelmholtzModel8evaluateEddRKSt6vectorIdSaIdEENS_15DerivativeOrderEbbb"));
+        "_ZNK7epcsaft14HelmholtzModel8evaluateEddRKSt6vectorIdSaIdEENS_15DerivativeOrderEbbbPKS1_ImSaImEE"));
     if (!real) throw std::runtime_error("could not resolve HelmholtzModel::evaluate");
-    return real(this, temperature, volume, amounts, order, normalize, site_branch, rank_only);
+    return real(this, temperature, volume, amounts, order, normalize, site_branch, rank_only, support);
 }
 }
 
