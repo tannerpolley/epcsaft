@@ -248,11 +248,60 @@ std::shared_ptr<const SegmentGroups> group_entries(const ParameterDocument& d) {
     return std::make_shared<const SegmentGroups>(std::move(g));
 }
 
+// Fixed graph entries carry physical link ordinals, independently of packing row pairs.
+std::shared_ptr<const ChargeGraph> charge_entries(const ParameterDocument& d) {
+    Entries fields;
+    for (const auto& e : d.entries) {
+        if (e.field.find("charge_graph_") != 0) continue;
+        if (!fields[e.field.substr(13)].emplace(e.index, &e).second)
+            reject("duplicate charge graph entry " + id(e));
+    }
+    if (fields.empty()) return {};
+    const auto take = [&](const char* name, const Index& index, const char* unit = "dimensionless") {
+        auto entry = fields[name].extract(index);
+        if (entry.empty()) reject(std::string("missing charge graph ") + name);
+        const auto& e = *entry.mapped();
+        return e.magnitude * factor(e, unit);
+    };
+    const auto energy = take("energy", {});
+    if (energy != 0 && energy != 1) reject("unsupported charge graph energy or finite-k overlap");
+    if (take("polarization", {}) != 0) reject("unsupported or overlapping graph polarization");
+    if (take("self_energy", {}) != 0) reject("unsupported or overlapping graph self-energy");
+    ChargeGraph graph{energy ? ChargeGraph::Energy::ChargedHardChain : ChargeGraph::Energy::FormFactorOnly, {}};
+    for (const auto& [ix, e] : fields["denominator"]) {
+        if (ix.size() != 2 || ix[0] != graph.chains.size()) reject("invalid charge graph chain");
+        graph.chains.push_back({ix[1], e->magnitude * factor(*e, "dimensionless"), {}, {}});
+    }
+    fields.erase("denominator");
+    for (const auto& [ix, e] : fields["numerator"]) {
+        if (ix.size() != 3 || ix[0] >= graph.chains.size()) reject("invalid charge center index");
+        auto& chain = graph.chains[ix[0]];
+        if (ix[1] != chain.centers.size()) reject("charge center order");
+        std::optional<double> width;
+        if (fields["width"].count(ix)) width = take("width", ix, "angstrom");
+        chain.centers.push_back({ix[2], e->magnitude * factor(*e, "dimensionless"), width});
+        if (ix[1]) chain.links.push_back({take("length", {ix[0], ix[1]-1, ix[1]}, "angstrom"), {}});
+    }
+    fields.erase("numerator");
+    for (const auto& [ix, e] : fields["bond"]) {
+        if (ix.size() != 4 || ix[0] >= graph.chains.size() || ix[1] >= graph.chains[ix[0]].links.size())
+            reject("invalid charged bond index");
+        auto& bond = graph.chains[ix[0]].links[ix[1]].charged_bond;
+        if (bond) reject("duplicate physical charged bond");
+        bond = SegmentGroups::Bond{ix[2], ix[3], e->magnitude * factor(*e, "dimensionless")};
+    }
+    fields.erase("bond");
+    for (const auto& [name, entries] : fields)
+        if (!entries.empty()) reject("unconsumed charge graph field " + name);
+    return std::make_shared<const ChargeGraph>(std::move(graph));
+}
+
 P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument *output = nullptr) {
     const auto &names = d.component_ids;
     const auto n = names.size(), s = d.site_component.size(), count = d.entries.size();
     P p;
     p.groups = group_entries(d);
+    p.charge_graph = charge_entries(d);
     p.ideal_gas = d.base_choice == "ideal-gas";
     if (!p.ideal_gas && d.base_choice != "pc-saft") reject("unknown base choice " + d.base_choice);
     if (d.site_multiplicity.size() != s || (!d.site_ids.empty() && d.site_ids.size() != s))
@@ -496,7 +545,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         output->entries[&e - d.entries.data()].magnitude = target[slot] / scale;
     };
     const auto visit = [&](const Entry &e, bool declaring) {
-        if (e.field.find("group_") == 0) return;
+        if (e.field.find("group_") == 0 || e.field.find("charge_graph_") == 0) return;
         const auto it = schema.find(e.field);
         if (it == schema.end())
             reject((p.ideal_gas ? "ideal-gas unconsumed " : "unknown parameter field " + e.field + " for ") + id(e));
@@ -857,6 +906,9 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         }
     }
     if (p.groups) detail::admit_groups(p);
+    if (p.charge_graph) detail::admit_charge_graph(p);
+    if (fitted && (p.charge_graph || fitted->charge_graph) && p.form_identity() != fitted->form_identity())
+        reject("fitted charge graph differs from fixed document (#475)");
     if (fitted && !output)
         for (const auto &f : fields) {
             const auto family = f.target.family;

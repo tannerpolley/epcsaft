@@ -524,7 +524,7 @@ ElectrolyteResult<Scalar> electrolyte_contribution(
         * ELEMENTARY_CHARGE_C * weighted_chi
         / (12.0 * Scalar(PI) * VACUUM_PERMITTIVITY_F_PER_M
            * bulk_permittivity * BOLTZMANN_J_PER_K * temperature);
-    if (!pairing) return {bulk_permittivity, debye_huckel, {}, {}, {}, q};
+    if (!pairing && !parameters.charged_chain()) return {bulk_permittivity, debye_huckel, {}, {}, {}, q};
     return {bulk_permittivity, debye_huckel, bjerrum(), kappa * ANGSTROM_M, {}, q};
 }
 

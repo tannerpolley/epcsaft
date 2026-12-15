@@ -750,6 +750,12 @@ void validate_parameter_coordinate(
     const std::vector<std::size_t>& indices, bool active
 ) {
     const auto& parameters = model.parameters();
+    if (parameters.charge_graph && family == ParameterFamily::SegmentCount) {
+        for (const auto& chain : parameters.charge_graph->chains)
+            if (std::find(indices.begin(), indices.end(), chain.component) != indices.end()
+                && std::any_of(chain.links.begin(), chain.links.end(), [](const auto& link) { return link.charged_bond.has_value(); }))
+                throw std::invalid_argument("charge graph bond capacity is fixed (#475)");
+    }
     if (parameters.groups && (family == ParameterFamily::SegmentCount || family == ParameterFamily::SigmaConstant
         || family == ParameterFamily::DispersionEnergyOverK || family == ParameterFamily::DipoleMoment
         || family == ParameterFamily::Kij || family == ParameterFamily::Lij || family == ParameterFamily::KijReciprocalTemperatureSlope
@@ -995,7 +1001,12 @@ void detail::admit_groups(Parameters& p) {
         return std::all_of(values.begin(), values.end(), [](auto v) { return v == 0; });
     };
     require(!p.ideal_gas && n && r, "grouped PC-SAFT requires segment rows");
-    require(zero(p.charge_number) && zero(p.molecular_ion) && !p.electrolyte_form.declared(), "charged grouped model");
+    require(p.molecular_ion.empty() || p.molecular_ion.size() == n, "charged_molecule_ion");
+    for (std::size_t i = 0; i < p.molecular_ion.size(); ++i)
+        require(!p.molecular_ion[i] || (p.molecular_ion[i] == 1 && p.charge_number[i]), "charged group molecular ion marker");
+    require(zero(p.charge_number) || p.electrolyte_form.declared(), "charged groups require molecular screening");
+    require(!msa_screening(p.electrolyte_form) || p.msa_diameter_angstrom.size() == n,
+            "grouped MSA requires explicit molecular msa_diameter");
     require(p.cation_mixing.empty() && p.cation_pair_mixing.empty() && p.cation_triple_mixing.empty(), "grouped cation mixing");
     require(p.quadrupole_moment_debye_angstrom.empty() && p.quadrupole_count.empty()
         && !p.polar_family.is(PolarFamily::QuadrupoleQuadrupole) && !p.polar_family.is(PolarFamily::DipoleQuadrupole),
@@ -1045,11 +1056,13 @@ void detail::admit_groups(Parameters& p) {
     for (const auto& [indices, pair] : g.pairs) {
         const auto [a, b] = indices;
         require(a < b && b < r && g.rows[a].component != g.rows[b].component, "group pair must join unlike components");
+        require(!dispersion_excluded(p, g.rows[a].component, g.rows[b].component), "excluded group pair");
         require(std::isfinite(pair.k) && std::isfinite(pair.l) && pair.l < 1.0, "group k_ij or l_ij");
     }
     for (std::size_t i = 0; i < r; ++i)
         for (std::size_t j = i + 1; j < r; ++j)
-            require(g.rows[i].component == g.rows[j].component || g.pairs.count({i, j}), "missing unlike group pair");
+            require(g.rows[i].component == g.rows[j].component || dispersion_excluded(p, g.rows[i].component, g.rows[j].component)
+                    || g.pairs.count({i, j}), "missing unlike group pair");
     if (p.association_volume_scale == AssociationVolumeScale::DiameterCubed)
         for (std::size_t a = 0; a < ns; ++a)
             for (std::size_t b = 0; b < ns; ++b)
@@ -1069,11 +1082,64 @@ void detail::admit_groups(Parameters& p) {
     } else require(p.dipole_moment_debye.empty() && p.dipole_count.empty(), "unconsumed molecular dipole with groups");
 }
 
+// EqID: localized_charge_balance
+void detail::admit_charge_graph(const Parameters& p) {
+    const auto& g = *p.charge_graph;
+    require(!p.ideal_gas && !g.chains.empty(), "charge graph requires PC-SAFT and nonempty chains");
+    require(g.energy == ChargeGraph::Energy::FormFactorOnly || p.charged_chain(), "unsupported charge graph energy");
+    const auto n = p.charge_number.size();
+    require(p.segment_count.size() == n, "charge graph component count");
+    const auto exact = [](double value) {
+        return std::abs(value) <= (1LL << std::numeric_limits<double>::digits) && std::trunc(value) == value;
+    };
+    using Pair = std::pair<std::size_t, std::size_t>;
+    std::map<Pair, double> capacity;
+    if (p.groups) {
+        for (const auto& [a, b, count] : p.groups->bonds) capacity[{a, b}] = count;
+    } else {
+        for (std::size_t i = 0; i < n; ++i) capacity[{i, i}] = p.segment_count[i] - 1;
+    }
+    std::map<Pair, long double> allocated;
+    std::set<std::size_t> seen;
+    for (const auto& chain : g.chains) {
+        const auto i = chain.component;
+        require(i < n && seen.insert(i).second, "duplicate or invalid charge graph component");
+        require(exact(chain.denominator) && chain.denominator > 0, "charge_denominator must be a positive exact integer");
+        require(chain.centers.size() == chain.links.size() + 1, "charge graph requires N-1 consecutive links");
+        long long sum = 0;
+        for (const auto& center : chain.centers) {
+            require(p.groups ? center.row < p.groups->rows.size() && p.groups->rows[center.row].component == i
+                             : center.row == i, "charge center row owner");
+            require(exact(center.numerator), "charge_numerator must be an exact integer");
+            // Each addend and the previous prefix are bounded by 2^53, so addition fits int64.
+            sum += static_cast<long long>(center.numerator);
+            const auto limit = 1LL << std::numeric_limits<double>::digits;
+            require(sum >= -limit && sum <= limit, "charge graph prefix overflow");
+            if (center.gaussian_width)
+                require(std::isfinite(*center.gaussian_width) && *center.gaussian_width > 0, "gaussian width");
+        }
+        const auto denominator = static_cast<long long>(chain.denominator);
+        require(sum % denominator == 0 && sum / denominator == p.charge_number[i], "charge graph molecular charge mismatch");
+        for (std::size_t j = 0; j < chain.links.size(); ++j) {
+            const auto& link = chain.links[j];
+            require(std::isfinite(link.length) && link.length > 0, "charge graph link length");
+            if (!link.charged_bond) continue;
+            const auto& [a, b, count] = *link.charged_bond;
+            const Pair key = std::minmax(a, b);
+            require(key == Pair(std::minmax(chain.centers[j].row, chain.centers[j + 1].row)) && capacity.count(key),
+                    "charged bond packing rows");
+            require(std::isfinite(count) && count > 0 && (allocated[key] += count) <= capacity.at(key),
+                    "charged bond count exceeds packing capacity");
+        }
+    }
+}
+
 HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParameter> active,
     std::optional<ThermochemistryRecord> thermochemistry, policy::SolverOptions options)
     : solver_options_(options.resolved({})), parameters_(std::move(parameters)), active_(std::move(active)),
       thermal_record_(std::make_shared<const std::optional<ThermochemistryRecord>>(std::move(thermochemistry))) {
     if (parameters_.groups) detail::admit_groups(parameters_);
+    if (parameters_.charge_graph) detail::admit_charge_graph(parameters_);
     const auto& p = parameters_;
     const auto nc = p.component_count(), ns = p.site_count(), pairs = nc * nc, edges = ns * ns;
     require(nc > 0, p.ideal_gas ? "ideal-gas molar masses" : "segment_count");
@@ -1486,6 +1552,43 @@ VirialCoefficients HelmholtzModel::virial_coefficients(double temperature, const
     return result;
 }
 
+// EqID: charge_form_factor_mixture
+ChargeFormFactor HelmholtzModel::charge_form_factor(double k, double rho, const std::vector<double>& x, int order) const {
+    core::Scope scope("charge_form_factor");
+    validate_composition(x);
+    require(std::isfinite(k) && std::isfinite(rho) && rho >= 0, "charge form factor wave number or density");
+    require(order >= 0 && order <= 3, "charge form factor order must be 0 through 3");
+    using detail::AD;
+    std::vector<AD> wave{k}, omega(x.size());
+    CppAD::Independent(wave);
+    detail::RecordingOwner recording;
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const double z = parameters_.charge_number[i];
+        omega[i] = z * z;
+    }
+    if (parameters_.charge_graph)
+        for (const auto& chain : parameters_.charge_graph->chains)
+            omega[chain.component] = chain_form_factor(chain, wave.front());
+    AD sum(0);
+    for (std::size_t i = 0; i < x.size(); ++i) sum += x[i] * omega[i];
+    omega.push_back((rho * NUMBER_DENSITY_PER_ANGSTROM3) * sum);
+    CppAD::ADFun<double> function;
+    function.Dependent(wave, omega);
+    recording.active = false;
+    auto values = function.Forward(0, std::vector<double>{k});
+    ChargeFormFactor out{{values.begin(), values.end() - 1}, values.back(), {}, {}};
+    double factorial = 1;
+    for (int j = 1; j <= order; ++j) {
+        factorial *= j;
+        auto derivative = function.Forward(j, std::vector<double>{j == 1 ? 1.0 : 0.0});
+        for (auto& value : derivative) value *= factorial;
+        out.Q_derivatives.push_back(derivative.back());
+        derivative.pop_back();
+        out.omega_derivatives.push_back(std::move(derivative));
+    }
+    return out;
+}
+
 void HelmholtzModel::validate_composition(
     const std::vector<double>& composition
 ) const {
@@ -1556,7 +1659,8 @@ HelmholtzDerivatives HelmholtzModel::evaluate(
     double temperature,
     double volume,
     const std::vector<double>& amounts,
-    DerivativeOrder order, bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only
+    DerivativeOrder order, bool isothermal_hessian, bool retain_site_sensitivity, bool rank_only,
+    const std::vector<std::size_t>* support
 ) const {
     require(order != DerivativeOrder::PressureSlope, "tape pressure slope is unavailable");
     const detail::HelmholtzWorkspaceLease lease(*this);
@@ -1565,6 +1669,8 @@ HelmholtzDerivatives HelmholtzModel::evaluate(
     using D = DerivativeOrder;
     if (order == D::Gradient || order == D::FixedParameterGradient || order == D::Hessian || order == D::FixedParameterHessian
         || order == D::StateHessian || order == D::FixedParameterStateHessian) {
+        detail::require_charge_derivatives(parameters_, amounts,
+            order == D::Gradient || order == D::FixedParameterGradient ? 1 : 2, support);
         // Both dense Hessian forms expose all mixed amount/parameter columns.
         if ((order == D::Hessian || order == D::StateHessian) && !parameters_.dipole_count.empty()
             && std::find(amounts.begin(), amounts.end(), 0.) != amounts.end()) {
@@ -1805,7 +1911,7 @@ bool HelmholtzModel::ensure_tape(detail::HelmholtzWorkspace& workspace, const st
         return false;
     }
     workspace.previous_tape = detail::HelmholtzTape::record(*this, point, sites, signature, correlations, ideal_pressure,
-        residual, false, ion_free_insertion);
+        residual, false, ion_free_insertion, false, detail::HelmholtzTape::Domain::Projected);
     workspace.tape.swap(workspace.previous_tape);
     ++workspace.counters.recordings;
     return true;
@@ -2170,6 +2276,12 @@ ResidualEnergyAction HelmholtzModel::energy_action(detail::HelmholtzWorkspace& w
             require_smooth_column(parameters_, active_[a], amounts, insertion_mask(nc, insertions));
     }
     ResidualEnergyAction out;
+    if (!detail::charged_bond_derivative_admissible(parameters_, amounts, order + bool(coordinates), [&](std::size_t i) {
+            return std::find(insertions.begin(), insertions.end(), i) != insertions.end();
+        })) {
+        out.status = Status::IonicInsertion;
+        return out;
+    }
     out.status = Status::Available;
     EnergyActionCenter local;
     auto& center = shared ? *shared : local;
@@ -2426,6 +2538,10 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
         }
     }
     ReferenceTaylor out;
+    if (!detail::charged_bond_derivative_admissible(parameters_, x, order + 1, [&](std::size_t i) { return nu[i] != 0; })) {
+        out.status = PropertyActionStatus::IonicInsertion;
+        return out;
+    }
     const auto support = composition_motion(*this, x, {{0, 0, nu, {}}}).support_status();
     if (dilute) require(!detail::charged_support(x, parameters_), "ion-free reference solvent required");
     else if (probe) {
@@ -2523,7 +2639,7 @@ ReferenceTaylor HelmholtzModel::reference_taylor(double t, double v, const std::
                 (void)born_contribution(t, rho, x, parameters_, electro.bulk_relative_permittivity, electro.susceptibility);
             }
             if (!tape || tape->predicates != signature || tape->regular_count != point.size()) {
-                tape = detail::HelmholtzTape::record(*this, point, center.site_fractions, std::move(signature), {}, 0.0, true, dilute, false, checked_roots);
+                tape = detail::HelmholtzTape::record(*this, point, center.site_fractions, std::move(signature), {}, 0.0, true, dilute, false, checked_roots, detail::HelmholtzTape::Domain::Projected);
                 ++workspace.counters.recordings;
                 ++work.recordings;
             }
@@ -2856,7 +2972,13 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
     const bool transverse_mixing = ion_free && count >= 2 && support.ion_directions &&
         std::any_of(parameters_.cation_mixing.begin(), parameters_.cation_mixing.end(),
             [&](const auto& term) { return term.unsymmetrical(parameters_.charge_number); });
-    const bool singular_density = transverse_mixing || (ion_free && support.ion_directions > 1)
+    const auto bond_admissible = [&](std::optional<std::size_t> component) {
+        return detail::charged_bond_derivative_admissible(parameters_, x, count + component.has_value(), [&](std::size_t i) {
+            return component == i || std::any_of(directions.begin(), directions.end(),
+                [&](const auto& d) { return d.composition[i] != 0; });
+        });
+    };
+    const bool singular_density = !bond_admissible({}) || transverse_mixing || (ion_free && support.ion_directions > 1)
         || (undefined_insertion && support.ion_directions) || undefined_mixing;
     const auto empty = [&] { return ActionDirection{0.0, 0.0, std::vector<double>(x.size()), std::vector<double>(active_.size())}; };
     std::vector<std::size_t> ids(count);
@@ -3099,7 +3221,7 @@ PropertyActionBatch HelmholtzModel::directional_actions(detail::HelmholtzWorkspa
         if (row.component && tape_residual && workspace.tape->unresolved(*row.component)) {
             row.status = Status::SupportChange;
             jet.reset();
-        } else if (row.component && ((undefined_insertion && ion_row) || cation_mixing_insertion(parameters_, x, *row.component, ion_free))) {
+        } else if (row.component && (!bond_admissible(row.component) || (undefined_insertion && ion_row) || cation_mixing_insertion(parameters_, x, *row.component, ion_free))) {
             row.status = Status::IonicInsertion;
             jet.reset();
         } else if (thermal && ideal_status != Status::Available) row.status = ideal_status;

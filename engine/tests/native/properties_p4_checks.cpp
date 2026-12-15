@@ -3,6 +3,7 @@
 #include "equilibrium_support.hpp"
 #include "properties_checks_shared.hpp"
 #include "properties/helmholtz_kernels.hpp"
+#include "properties/helmholtz_tape.hpp"
 
 #include <iostream>
 
@@ -264,6 +265,7 @@ void action_ladder(const std::string& name, const Values& exact, double step, Sa
 }
 
 #include "segment_groups.hpp"
+#include "charge_graph.hpp"
 
 void homogeneous_responses() {
     constexpr double T = 300, P = 487070.6864253928;  // 200 mol/m³ in the matched Clapeyron case
@@ -537,6 +539,10 @@ void properties_p4() {
     grouped::pair_rules();
     grouped::mixed_cap();
     grouped::admission();
+    localized::sequence();
+    localized::dilute();
+    localized::actions();
+    localized::face();
     homogeneous_responses();
     phase_amount_actions();
     caloric_partials();

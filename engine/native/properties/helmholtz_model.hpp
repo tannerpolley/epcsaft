@@ -40,6 +40,7 @@ struct AssociationWorkspace;
 namespace detail {
 // Shared by document admission and direct native construction.
 void admit_groups(Parameters& p);
+void admit_charge_graph(const Parameters& p);
 struct HelmholtzWorkspace;
 class HelmholtzWorkspaceLease;
 struct HelmholtzWorkspaceChecks;
@@ -723,6 +724,13 @@ struct NeutralReferenceReactionDiagnostic final {
 };
 
 struct DomainBounds;
+struct ChargeFormFactor {
+    std::vector<double> omega;
+    double Q;
+    std::vector<std::vector<double>> omega_derivatives;
+    std::vector<double> Q_derivatives;
+};
+
 class HelmholtzModel final : public std::enable_shared_from_this<HelmholtzModel> {
     // Retained references can identify even a stack model without keeping a dangling model pointer.
     const core::ModelToken identity_ = std::make_shared<const char>();
@@ -740,12 +748,14 @@ public:
     std::shared_ptr<const DomainBounds> domains;
 
     EPC_API ~HelmholtzModel();
+    EPC_API ChargeFormFactor charge_form_factor(double k, double rho, const std::vector<double>& x, int order) const;
 
     EPC_API HelmholtzDerivatives evaluate(
         double temperature,
         double volume,
         const std::vector<double>& amounts,
-        DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false
+        DerivativeOrder order, bool isothermal_hessian = false, bool retain_site_sensitivity = false, bool rank_only = false,
+        const std::vector<std::size_t>* support = nullptr
     ) const;
     // Errors of E's ordinary Taylor coefficients on a requested path, including the site recurrence.
     // When requested, accumulate work and the adjoint residual of the final coefficient consumed on each path.
@@ -869,7 +879,7 @@ public:
     HelmholtzDerivativeValues<Base> isothermal(Base temperature, Base volume,
         const std::vector<Base>& amounts, const std::vector<double>* sites = nullptr,
         const AssociationJacobian* prepared = nullptr, Eigen::MatrixXd* site_sensitivity = nullptr,
-        const AssociationAction* association = nullptr) const;
+        const AssociationAction* association = nullptr, const std::vector<std::size_t>* support = nullptr) const;
     EPC_API CharacteristicLevel characteristic_level(CharacteristicCurve, double temperature, double molar_density,
         const std::vector<double>& composition, double temperature_scale, double density_scale) const;
     EPC_API VirialCoefficients virial_coefficients(double temperature, const std::vector<double>& composition,
@@ -1115,6 +1125,7 @@ struct InfiniteDilutionReference final {
 };
 
 struct SolventActivity final {
+    std::optional<std::variant<double, core::Stop>> mole_fraction_osmotic_coefficient;
     std::optional<double> solvent_activity;
     std::optional<std::variant<double, core::Stop>> osmotic_coefficient;
     std::vector<std::optional<double>> solvent_activity_parameter_derivative, osmotic_parameter_derivative;
