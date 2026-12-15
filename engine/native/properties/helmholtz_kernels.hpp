@@ -130,13 +130,23 @@ PackingTermsValues<Base> packing_terms(const Parameters& model_parameters, Base 
     PackingTermsValues<Base> result;
     result.component.resize(composition.size());
     const Base scale = (Base(PI) / Base(6.0)) * Base(NUMBER_DENSITY_PER_ANGSTROM3);
-    for (std::size_t i = 0; i < composition.size(); ++i) {
-        const auto [d, dt] = diameter[i].c;
-        const Base factor = scale * composition[i] * parameters.segment_count[i];
-        result.component[i] = factor * d * d * d;
-        result.coefficient += result.component[i];
-        result.temperature_derivative += factor * 3.0 * d * d * dt;
-    }
+    with_segments(parameters, [&](auto rows) {
+        for (std::size_t i = 0; i < rows.size(); ++i) {
+            const auto [d, dt] = diameter[i].c;
+            const auto c = rows.owner(i);
+            const Base factor = scale * composition[c] * rows.count(i);
+            const Base contribution = factor * d * d * d;
+            if constexpr (rows.grouped) result.component[c] += contribution;
+            else result.component[c] = contribution;
+            result.coefficient += contribution;
+            result.temperature_derivative += factor * 3.0 * d * d * dt;
+        }
+        if constexpr (rows.grouped) {
+            using wide_math::isfinite;
+            if (!(isfinite(result.coefficient) && result.coefficient > 0.0))
+                throw core::FluidDomainError("invalid grouped packing coefficient");
+        }
+    });
     return result;
 }
 

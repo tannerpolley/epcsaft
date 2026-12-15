@@ -197,6 +197,10 @@ struct HelmholtzTape final {
 
         if (include_residual && p.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa) && end != point.end())
             (void)make_tape_parameters<double>(p, model.active_parameters(), {end, point.end()});
+        if (include_residual && p.groups) {
+            const auto geometry = admitted_segment_geometry(point[0], p);
+            (void)packing_fraction_from_geometry(amount / point[1], reference, p, geometry.diameter);
+        }
         std::vector<AD> input(point.begin(), point.end()), output;
         if (include_residual) input.insert(input.end(), site_fractions.begin(), site_fractions.end());
         PolarChecks<AD> polar;

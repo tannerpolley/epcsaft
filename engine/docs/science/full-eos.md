@@ -170,6 +170,34 @@ explicit source-backed `k_ij`. These ionic rules are part of the common scalar
 kernel, so Helmholtz values and CppAD composition derivatives consume the same
 definition.
 
+**Neutral chains with distinct segment types.** Under [ADR 0016](../../../docs/scientific/decisions/0016-segment-indexed-chain-kernel.md)
+each row $\alpha$ belongs to component $c(\alpha)$ and carries a weighted count
+$m_\alpha=n_\alpha m_{\alpha,\mathrm{group}}$. Use its diameter and the parent's
+mole fraction in every packing moment. The signed quaternary-carbon contribution
+requires positive molecular totals and finite positive $M_0,M_3$ at the state.
+The [hard chain](../equations.md#hard_chain_helmholtz) sums the declared
+unordered bonds once, including self bonds. A bond-free declaration is explicit.
+For an ordinary chain the implicit self-bond count remains $m_i-1$.
+
+Both dispersion sums run over ordered row pairs. Each unlike-component pair
+declares $k_{\alpha\beta}$ and $l_{\alpha\beta}$, including source zeros.
+Both corrections vanish within one component. Rehner et al. (2023), Eq. 26
+multiplies each pair energy by $\sqrt{\phi_{c(\alpha)}\phi_{c(\beta)}}$
+in both orientations. The locked tables use unit scaling. The
+[molecular projection](../equations.md#molecular_segment_projection) supplies
+the dipole term before applying the mixed-mean cap in §4.1. Site contacts, size
+corrections and combining rules use the functional row. Mass action uses
+the molecular fraction and site multiplicity. A molecule may carry several
+sites and a dipole on one functional occurrence.
+
+The grouped model excludes ions, cation mixing, quadrupoles, pathway weights,
+group size correlations, group fitting and pure-fluid superancillary starts.
+The FeOs 0.10.3 comparisons in the [reference corpus](../../tests/cases/gc-pcsaft/manifest.json)
+use unit scaling. At fixed liquid density a small $Z$ amplifies the difference
+between printed and extended dispersion and dipole coefficients in $Z$ and
+$\ln\varphi_i$. The corpus distinguishes these raw misses from the controlled
+coefficient comparison. It measures agreement between calculations only.
+
 ### 4.1 Optional dipole-dipole term
 
 A model that declares `polar: dipole-dipole` adds the Gross2006 third-order

@@ -751,6 +751,11 @@ void validate_parameter_coordinate(
     const std::vector<std::size_t>& indices, bool active
 ) {
     const auto& parameters = model.parameters();
+    if (parameters.groups && (family == ParameterFamily::SegmentCount || family == ParameterFamily::SigmaConstant
+        || family == ParameterFamily::DispersionEnergyOverK || family == ParameterFamily::DipoleMoment
+        || family == ParameterFamily::Kij || family == ParameterFamily::Lij || family == ParameterFamily::KijReciprocalTemperatureSlope
+        || family == ParameterFamily::SigmaTermAmplitude))
+        throw std::invalid_argument("group-derived parameters are fixed (#475)");
     if (active || family == ParameterFamily::KijQQ || family == ParameterFamily::KijMuQ || family == ParameterFamily::MsaDiameter)
         detail::validate_active_support(parameters, family, indices);
     const auto& values = detail::family_values(parameters, family);
@@ -983,10 +988,94 @@ void validate_cation_mixing(const Parameters& p) {
 }
 }  // namespace
 
+// EqID: mean_segment_count
+// EqID: molecular_segment_projection
+void detail::admit_groups(Parameters& p) {
+    const auto& g = *p.groups;
+    const auto n = p.charge_number.size(), r = g.rows.size(), ns = p.site_count();
+    const auto zero = [](const auto& values) {
+        return std::all_of(values.begin(), values.end(), [](auto v) { return v == 0; });
+    };
+    require(!p.ideal_gas && n && r, "grouped PC-SAFT requires segment rows");
+    require(zero(p.charge_number) && zero(p.molecular_ion) && !p.electrolyte_form.declared(), "charged grouped model");
+    require(p.cation_mixing.empty() && p.cation_pair_mixing.empty() && p.cation_triple_mixing.empty(), "grouped cation mixing");
+    require(p.quadrupole_moment_debye_angstrom.empty() && p.quadrupole_count.empty()
+        && !p.polar_family.is(PolarFamily::QuadrupoleQuadrupole) && !p.polar_family.is(PolarFamily::DipoleQuadrupole),
+        "grouped quadrupole");
+    require(p.site_pathway.empty() && p.site_correction.empty() && p.pathway_weight.empty(), "grouped pathway association");
+    require(p.sigma_term_component.empty() && p.sigma_term_amplitude.empty(), "group sigma(T)");
+    require(zero(p.k_ij) && zero(p.l_ij) && zero(p.k_ij_reciprocal_temperature_slope)
+        && zero(p.k_ij_reference_temperature_k), "molecular pair corrections with groups");
+    for (const auto& law : p.temperature_law_slot)
+        require(law[0] > int(TemperatureLaw::Lij), "molecular pair law with groups");
+    require(g.phi.empty() || (g.phi.size() == n && positive_vector(g.phi) && all_finite(g.phi)), "group phi");
+    require(g.site_rows.size() == ns && p.association_active.size() == ns * ns, "group site rows");
+    std::vector<bool> functional(r);
+    for (std::size_t a = 0; a < ns; ++a) {
+        const auto i = g.site_rows[a];
+        require(i < r && g.rows[i].component == std::size_t(p.site_component[a]), "group site owner");
+        functional[i] = true;
+    }
+    std::vector<double> segments(n), size(n), energy(n), dipole(n), carriers(n);
+    std::vector<std::size_t> first(n, r), number(n), functions(n);
+    for (std::size_t i = 0; i < r; ++i) {
+        const auto& row = g.rows[i];
+        const auto c = row.component;
+        require(c < n && row.occurrences && std::isfinite(row.m) && std::isfinite(row.sigma) && row.sigma > 0
+            && std::isfinite(row.epsilon) && row.epsilon >= 0 && std::isfinite(row.dipole) && row.dipole >= 0,
+            "group segment row");
+        if (functional[i] || row.dipole) {
+            require(row.occurrences == 1 && !functions[c]++, "at most one polar or associating group occurrence");
+            dipole[c] = row.dipole;
+            carriers[c] = row.dipole > 0;
+        }
+        if (!number[c]++) first[c] = i;
+        segments[c] += row.m;
+        size[c] += row.m * row.sigma * row.sigma * row.sigma;
+        energy[c] += row.m * row.epsilon;
+    }
+    for (std::size_t c = 0; c < n; ++c) {
+        require(segments[c] > 0 && size[c] > 0 && energy[c] > 0 && std::isfinite(segments[c]), "group molecular totals");
+        size[c] = number[c] == 1 ? g.rows[first[c]].sigma : std::cbrt(size[c] / segments[c]);
+        energy[c] = number[c] == 1 ? g.rows[first[c]].epsilon : energy[c] / segments[c];
+        require(std::isfinite(size[c]) && std::isfinite(energy[c]) && size[c] > 0 && energy[c] > 0, "group molecular projection");
+    }
+    std::set<std::pair<std::size_t, std::size_t>> bonds;
+    for (const auto& [a, b, value] : g.bonds)
+        require(a <= b && b < r && g.rows[a].component == g.rows[b].component && bonds.emplace(a, b).second
+            && std::isfinite(value) && value >= 0, "group bond topology or count");
+    for (const auto& [indices, pair] : g.pairs) {
+        const auto [a, b] = indices;
+        require(a < b && b < r && g.rows[a].component != g.rows[b].component, "group pair must join unlike components");
+        require(std::isfinite(pair.k) && std::isfinite(pair.l) && pair.l < 1.0, "group k_ij or l_ij");
+    }
+    for (std::size_t i = 0; i < r; ++i)
+        for (std::size_t j = i + 1; j < r; ++j)
+            require(g.rows[i].component == g.rows[j].component || g.pairs.count({i, j}), "missing unlike group pair");
+    if (p.association_volume_scale == AssociationVolumeScale::DiameterCubed)
+        for (std::size_t a = 0; a < ns; ++a)
+            for (std::size_t b = 0; b < ns; ++b)
+                require(!association_uses_size_mixing(p.association_active[a * ns + b])
+                    || g.pair(g.site_rows[a], g.site_rows[b]).l == 0.0, "diameter-cubed requires zero group l_ij");
+    const auto project = [](auto& field, auto& derived) {
+        require(field.empty() || field == derived, "conflicting group-derived molecular parameter");
+        if (field.empty()) field = std::move(derived);
+    };
+    project(p.segment_count, segments);
+    project(p.sigma_constant, size);
+    project(p.dispersion_energy_over_k, energy);
+    if (!zero(dipole) || p.polar_family.is(PolarFamily::DipoleDipole)) {
+        require(!p.polar_family.is(PolarFamily::None), "group dipole requires dipole-dipole");
+        project(p.dipole_moment_debye, dipole);
+        project(p.dipole_count, carriers);
+    } else require(p.dipole_moment_debye.empty() && p.dipole_count.empty(), "unconsumed molecular dipole with groups");
+}
+
 HelmholtzModel::HelmholtzModel(Parameters parameters, std::vector<ActiveParameter> active,
     std::optional<ThermochemistryRecord> thermochemistry, policy::SolverOptions options)
     : solver_options_(options.resolved({})), parameters_(std::move(parameters)), active_(std::move(active)),
       thermal_record_(std::make_shared<const std::optional<ThermochemistryRecord>>(std::move(thermochemistry))) {
+    if (parameters_.groups) detail::admit_groups(parameters_);
     const auto& p = parameters_;
     const auto nc = p.component_count(), ns = p.site_count(), pairs = nc * nc, edges = ns * ns;
     require(nc > 0, p.ideal_gas ? "ideal-gas molar masses" : "segment_count");
