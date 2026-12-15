@@ -520,9 +520,11 @@ void domain() {
     bad = p;
     bad.contact_distance_angstrom[11] = bad.contact_distance_angstrom[14] = std::nextafter(D,INFINITY);
     refused(bad,"0 < a <= D");
-    for (const auto& [family, slot] : std::vector<std::pair<ParameterFamily, std::size_t>>{
+    for (const auto& entry : std::vector<std::pair<ParameterFamily, std::size_t>>{
             {ParameterFamily::BornDiameter, 1}, {ParameterFamily::BornCDielectric, 0},
             {ParameterFamily::IonicRegionRelativePermittivity, 0}}) {
+        const auto family = entry.first;
+        const auto slot = entry.second;
         const auto error = recording_support::refusal([&] { (void)HelmholtzModel(p, {{family, {slot}}}); });
         CHECK(error.find("Born") != std::string::npos);
     }
