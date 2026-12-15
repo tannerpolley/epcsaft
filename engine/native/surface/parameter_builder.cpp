@@ -323,7 +323,8 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
                                    {{"fully-dissociated-debye-huckel", E::DebyeHuckel},
                                     {"born", E::DebyeHuckelBorn},
                                     {"msa", E::Msa},
-                                    {"msa-born", E::MsaBorn}});
+                                    {"msa-born", E::MsaBorn},
+                                    {"symmetric-bimsa", E::SymmetricBiMsa}});
     using Disp = IonicDispersion;
     p.ionic_dispersion = choice<Disp>(
         d.ionic_dispersion_choice, "ionic_dispersion",
@@ -896,6 +897,7 @@ P read(const ParameterDocument &d, const P *fitted = nullptr, ParameterDocument 
         if (!std::count(p.born_solvation_membership.begin(), p.born_solvation_membership.end(), 0))
             p.born_solvation_membership.clear();
         resolve_association(p, names, rules, owners, rows);
+        detail::validate_bimsa(p);
         if (std::none_of(p.charge_number.begin(), p.charge_number.end(), [](int z) { return z != 0; })) {
             p.electrolyte_form = {};
             if (!local) p.permittivity_form = {};

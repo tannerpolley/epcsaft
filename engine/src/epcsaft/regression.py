@@ -249,6 +249,11 @@ def _slot(parameters: Parameters, family: str, target: object) -> list[int]:
         return [_index(parameters._native.temperature_law_coefficient_identities, target, "temperature-law coefficient")]
     if family == "pathway_weight":
         return [_index((0, 1, 2), target, "pathway weight term")]
+    if family == "msa_diameter" and parameters._document is not None and parameters._document.electrolyte_choice == "symmetric-bimsa":
+        ions = [i for i, charge in enumerate(parameters._native.charge_number) if charge]
+        if not isinstance(target, tuple) or sorted(_index(parameters.component_ids, name, "component") for name in target) != ions:
+            raise ParameterError("symmetric-bimsa requires one common msa_diameter for both ions")
+        return ions
     if family not in _PAIRS and family not in _SITE_PAIRS:
         return [_index(parameters.component_ids, target, "component")]
     if not isinstance(target, tuple) or len(target) != 2:
@@ -277,6 +282,8 @@ def active_parameter(parameters: Parameters, family: str, target: object) -> _co
         record's identity in the diameter correlation. For
         ``permittivity_term_coefficient``, use the coefficient identity of a
         polynomial term (K to the power −p) or reciprocal term (K).
+        For ``msa_diameter`` with ``symmetric-bimsa``, give both ion names as a
+        tuple for the common diameter in Å. Other MSA models use one component.
         For ``cation_triple_mixing``, append the counter-ion to the unordered
         like-ion pair. The pair alone selects a unique triple.
         For ``pathway_weight``, use term index 0 (intercept), 1 (loading slope),

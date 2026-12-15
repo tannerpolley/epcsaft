@@ -37,8 +37,54 @@ inline bool moment_family(ParameterFamily family) {
     return family == ParameterFamily::DipoleMoment || family == ParameterFamily::QuadrupoleMoment;
 }
 
+// Both the document builder and direct model construction admit the same two ordinary sites.
+inline void validate_bimsa(const Parameters& p) {
+    if (!p.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)) return;
+    const auto n = p.component_count(), s = p.site_count();
+    if (!p.permittivity_form.declared() || p.msa_diameter_angstrom.size() != n)
+        throw core::DeclarationError("symmetric-bimsa requires permittivity and explicit msa_diameter");
+    if (p.site_multiplicity.size() != s || (!p.site_pathway.empty() && p.site_pathway.size() != s)
+        || (!p.site_correction.empty() && p.site_correction.size() != s))
+        throw core::DeclarationError("symmetric-bimsa invalid site arrays");
+    std::size_t ions = 0, endpoints = 0, edges = 0;
+    for (int z : p.charge_number) if (z) ++ions;
+    for (std::size_t i = 0; i < s; ++i) {
+        const auto c = p.site_component[i];
+        if (!p.charge_number.at(c)) continue;
+        ++endpoints;
+        if ((!p.site_pathway.empty() && p.site_pathway[i]) || (!p.site_correction.empty() && p.site_correction[i]))
+            throw core::DeclarationError("symmetric-bimsa requires unweighted and uncorrected ion sites");
+        if (p.site_multiplicity[i] != 1) throw core::DeclarationError("symmetric-bimsa requires unit ion multiplicity");
+        for (std::size_t j = 0; j < s; ++j) {
+            const auto slot = i*s+j;
+            if (!p.association_active.at(slot)) continue;
+            const auto other = p.site_component[j];
+            if (p.association_active[slot] != ASSOCIATION_ION_PAIR_EDGE ||
+                static_cast<long long>(p.charge_number[c]) + p.charge_number.at(other) != 0)
+                throw core::DeclarationError("symmetric-bimsa requires one opposite equal-magnitude ion pair only");
+            ++edges;
+            const double d = p.msa_diameter_angstrom[c];
+            if (!(d > 0 && std::isfinite(d) && d == p.msa_diameter_angstrom[other]))
+                throw core::DeclarationError("symmetric-bimsa requires equal positive msa_diameter");
+            if (p.contact_distance_angstrom.size() != s*s || !(p.contact_distance_angstrom[slot] > 0 &&
+                p.contact_distance_angstrom[slot] <= d))
+                throw core::DeclarationError("symmetric-bimsa requires 0 < a <= D");
+        }
+    }
+    if (ions != 2 || endpoints != 2 || edges != 2)
+        throw core::DeclarationError("symmetric-bimsa requires two ions with one ion-pair edge");
+}
+
 inline void validate_active_support(const Parameters& parameters, ParameterFamily family,
                                     const std::vector<std::size_t>& indices) {
+    if (family == ParameterFamily::MsaDiameter && parameters.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)
+        && (indices.size() != 2 || indices[0] >= indices[1] || indices[1] >= parameters.component_count()
+            || !parameters.charge_number[indices[0]] || !parameters.charge_number[indices[1]]))
+        throw std::invalid_argument("symmetric-bimsa requires one common msa_diameter for both ions");
+    if (parameters.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)
+        && (family == ParameterFamily::BornDiameter || family == ParameterFamily::BornCDielectric
+            || family == ParameterFamily::IonicRegionRelativePermittivity))
+        throw std::invalid_argument("symmetric-bimsa does not consume Born coordinates");
     if (local_field_permittivity(parameters.permittivity_form) &&
         (family == ParameterFamily::IonSuppressionCoefficient || family == ParameterFamily::BornCDielectric ||
          family == ParameterFamily::IonicRegionRelativePermittivity || family == ParameterFamily::DielectricVolume ||

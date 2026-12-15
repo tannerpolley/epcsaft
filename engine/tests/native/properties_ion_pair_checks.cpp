@@ -420,6 +420,374 @@ void dipolar_domain() {
     }).find("outside the admitted density domain") != std::string::npos);
 }
 
+// #602 D7. The primitive and aqueous tests use no fitted chemistry.
+namespace bimsa {
+using W = WiderScalar;
+constexpr double D = 4.75;
+const Vector x{.98,.01,.01};
+const std::vector<ActiveParameter> active{{ParameterFamily::ContactDistance,{11,14}},
+    {ParameterFamily::MsaDiameter,{1,2}}, {ParameterFamily::Kij,{1,3}}};
+
+Parameters aqueous() {
+    auto p = salt(true, ElectrolyteForm::SymmetricBiMsa);
+    p.msa_diameter_angstrom = {0,D,D};
+    p.ion_suppression_coefficient = {0,3,3};
+    return p;
+}
+
+void refused(const Parameters& p, const char* reason, const std::vector<ActiveParameter>& coordinates = {}) {
+    const auto cause = recording_support::refusal([&] { (void)HelmholtzModel(p, coordinates); });
+    CHECK(cause.find(reason) != std::string::npos);
+}
+
+void excluded_crossing() {
+    // §4.4. At fixed b_D = 40 vary only a/D, so b = 40/(a/D).
+    const W level = W(81)/625, c = level/(80*W(PI)), u = W(1)/5;
+    const W ck = 6*wide_math::exp(W(110)/9);
+    const auto strength = [&](W ratio) {
+        return c*ratio*ratio*ratio*integral(double(40/ratio))/(a*a*a);
+    };
+    W lo = W(8)/5, hi = 4;
+    CHECK(strength(lo) > ck && strength(hi) < ck);
+    for (int i=0; i<60; ++i) {
+        const W mid = (lo+hi)/2;
+        if (strength(mid) > ck) lo = mid;
+        else hi = mid;
+    }
+    relative(double(strength(hi)), double(ck));
+    const auto fraction = [&](W v) {
+        return 2/(1+wide_math::sqrt(1+4*ck*wide_math::exp(40*(1/((1+v)*(1+v))-1))));
+    };
+    const auto h = [&](W v) { return v*v*(1+v)*(1+v)*(1+v)/(v+fraction(v)); };
+    const W f = fraction(u), df = 80*f*(1-f)/((2-f)*(1+u)*(1+u)*(1+u));
+    const W dh = h(u)*(2/u+3/(1+u)-(1+df)/(u+f));
+    relative(double(f),1./3);
+    relative(double(df),500./81);
+    relative(double(h(u)),81./625);
+    relative(double(dh),-.123);
+    CHECK(h(0) < level && h(W(.19)) > level && h(W(.21)) < level && h(1) > level);
+    auto p = aqueous();
+    p.msa_diameter_angstrom = {0,1,1};
+    p.contact_distance_angstrom[11] = p.contact_distance_angstrom[14] = double(hi);
+    refused(p,"0 < a <= D");
+    std::printf("BiMSA excluded a/D=%.12g b=%.12g X=%.12g X'=%.12g H'=%.12g\n",
+        double(hi), double(40/hi), double(f), double(df), double(dh));
+}
+
+void domain() {
+    const auto p = aqueous();
+    for (auto indices : std::vector<std::vector<std::size_t>>{{1},{2},{2,1},{1,1},{0,2},{1,3}}) {
+        refused(p,"common msa_diameter",{{ParameterFamily::MsaDiameter,indices}});
+        const HelmholtzModel model(p,active);
+        const auto failure = recording_support::refusal([&] {
+            (void)model.density_actions(T,60000,x,{PropertyObservable::Pressure},
+                {{0,0,{0,0,0},{{ParameterFamily::MsaDiameter,indices,1}}}});
+        });
+        CHECK(failure.find("common msa_diameter") != std::string::npos);
+    }
+    refused(p,"common msa_diameter",{{ParameterFamily::MsaDiameter,{1}},{ParameterFamily::MsaDiameter,{2}}});
+    auto bad = p;
+    bad.site_pathway = {0,0,1,1};
+    bad.pathway_weight = {1,0,0};
+    bad.pathway_loading = {1,0};
+    refused(bad,"unweighted");
+    for (int i : {2,3}) {
+        bad = p;
+        bad.site_correction.assign(4,0);
+        bad.site_correction[i] = 1;
+        refused(bad,"uncorrected");
+    }
+    bad = p;
+    bad.site_correction = {1};
+    refused(bad,"site arrays");
+    bad = p;
+    bad.charge_number[1] = 1;
+    refused(bad,"equal-magnitude");
+    bad = p;
+    bad.site_multiplicity[2] = 2;
+    refused(bad,"unit ion");
+    bad = p;
+    bad.association_active[2] = bad.association_active[8] = 1;
+    refused(bad,"one opposite");
+    bad = p;
+    bad.msa_diameter_angstrom.clear();
+    refused(bad,"explicit msa_diameter");
+    for (double diameter : {a, double(NAN)}) {
+        bad = p;
+        bad.msa_diameter_angstrom[1] = diameter;
+        refused(bad,"msa_diameter");
+    }
+    bad = p;
+    bad.contact_distance_angstrom[11] = bad.contact_distance_angstrom[14] = std::nextafter(D,INFINITY);
+    refused(bad,"0 < a <= D");
+    for (const auto& entry : std::vector<std::pair<ParameterFamily, std::size_t>>{
+            {ParameterFamily::BornDiameter, 1}, {ParameterFamily::BornCDielectric, 0},
+            {ParameterFamily::IonicRegionRelativePermittivity, 0}}) {
+        const auto family = entry.first;
+        const auto slot = entry.second;
+        const auto error = recording_support::refusal([&] { (void)HelmholtzModel(p, {{family, {slot}}}); });
+        CHECK(error.find("Born") != std::string::npos);
+    }
+    require_bimsa_contact(1.,30.,30.);
+    for (const auto& trial : std::vector<std::array<double,3>>{{std::nextafter(1.,0.),30,30},
+            {1,std::nextafter(30.,31.),30},{1,29,30},{NAN,1,1},{1,NAN,1},{1,1,NAN}})
+        CHECK(!recording_support::refusal([&] { require_bimsa_contact(trial[0],trial[1],trial[2]); }).empty());
+
+    // A trial is a fully mapped point. Reject before replay and leave the accepted jet intact.
+    const HelmholtzModel model(p,active);
+    const Vector center{T,1./60000,.98,.01,.01,a,D,p.k_ij[1]};
+    auto tape = detail::HelmholtzTape::record(model, center, Vector(4,1), {});
+    Vector point = center;
+    point.resize(12,1);
+    tape->forward_zero(point);
+    point[6] = a;
+    const auto valid = tape->forward_zero(point);
+    Vector direction(12);
+    direction[6] = 1;
+    const auto tangent = tape->function.Forward(1,direction);
+    for (int slot : {5,6}) {
+        auto trial = point;
+        trial[slot] = std::nextafter(a,slot == 5 ? INFINITY : 0.);
+        const auto error = recording_support::refusal([&] { (void)tape->forward_zero(trial); });
+        CHECK(error.find("0 < a <= D") != std::string::npos);
+        CHECK(tape->forward_zero(point) == valid && tape->function.Forward(1,direction) == tangent);
+    }
+    auto equal = p;
+    equal.msa_diameter_angstrom = {0,a,a};
+    const HelmholtzModel fresh(equal,active);
+    const auto replay = detail::HelmholtzTape::record(fresh, Vector(point.begin(),point.begin()+8),Vector(4,1),{});
+    CHECK(replay->forward_zero(point) == valid && replay->function.Forward(1,direction) == tangent);
+}
+
+void limits() {
+    auto p = aqueous();
+    for (const auto& pair : std::vector<BiMsaInputs<double>>{{.001,.001,30,1,integral(30)/(a*a*a)},
+            {.001,.001,7,1,0},{.001,0,7,1,100},{0,.001,7,1,100}}) {
+        const auto& [np,nm,lambda,d,k] = pair;
+        const double u = bimsa_root(pair), c = (np+nm)/2;
+        const auto field = bimsa_field(u,pair);
+        CHECK(field.slope > 0 && std::abs(field.residual/u) <= 1e-12);
+        if (np*nm*k == 0) {
+            CHECK(field.bonds == 0);
+            relative(u,bimsa_unpaired(c,lambda,d));
+        }
+    }
+    const Vector pure{1,0,0};
+    const auto solvent = HelmholtzModel(p).state(T,55000,pure);
+    CHECK(solvent.msa == 0 && solvent.site_fractions[2] == 1 && solvent.site_fractions[3] == 1);
+    auto plain = p;
+    plain.electrolyte_form = ElectrolyteForm::Msa;
+    const HelmholtzModel bimsa_model(p), plain_model(plain);
+    const double rho_one = 55000., c_one = .5 * 550. * NUMBER_DENSITY_PER_ANGSTROM3;
+    const double lambda_one = 4. * vacuum * (1. + 3. * .01) / (T * p.relative_permittivity[0]);
+    const double u0_one = bimsa_unpaired(c_one, lambda_one, D);
+    const double y0_one = std::exp((lambda_one / D) * (1. / ((1. + u0_one) * (1. + u0_one)) - 1.));
+    const double ke_one = integral(lambda_one / a);
+    for (const auto& [one, present, missing] : std::vector<std::tuple<Vector, int, int>>{
+            {Vector{.99,.01,0}, 2, 3}, {Vector{.99,0,.01}, 3, 2}}) {
+        const auto bimsa_state = bimsa_model.state(T, rho_one, one);
+        const auto plain_state = plain_model.state(T, rho_one, one);
+        relative(bimsa_state.msa, plain_state.msa);
+        const double delta_ref = ke_one * contact(p, rho_one, one).first * y0_one;
+        relative(bimsa_state.site_fractions[missing], 1. / (1. + 550. * NUMBER_DENSITY_PER_ANGSTROM3 * delta_ref));
+        relative(bimsa_state.site_fractions[present], 1.);
+    }
+    // Dilution in sqrt(c). Extrapolate the normalized leading shift to zero.
+    const W k = 200;
+    const auto shift = [&](W r) {
+        const W c = r*r;
+        const W u0 = bimsa_unpaired(c,W(7),W(4));
+        return (bimsa_root(BiMsaInputs<W>{c,c,7,4,k})/u0-1)/(-k*c/2);
+    };
+    const W coarse = shift(W(1e-5)), fine = shift(W(1e-6));
+    CHECK(wide_math::abs(fine-1) < wide_math::abs(coarse-1) && wide_math::abs(fine-1) < W(.001));
+    std::printf("BiMSA dilute shift/(-Kc/2) %.12g %.12g\n",double(coarse),double(fine));
+}
+
+// Wider independent check. Solve the *two* unreduced stationarity equations by
+// bisection at neutrality and the same central 2x2 inverse at every positive degree.
+// Only the unchanged hard-chain and dispersion terms use the Engine kernels.
+using Jet = Taylor<3,W>;
+Jet reference(const Parameters& p, double v, const Vector& direction) {
+    std::array<Jet,8> y{Jet(T),Jet(v),Jet(x[0]),Jet(x[1]),Jet(x[2]),Jet(a),Jet(D),Jet(p.k_ij[1])};
+    for (std::size_t i=0; i<y.size(); ++i) y[i].c[1] = direction[i];
+    const auto& [t,volume,water,plus,minus,distance,d,kij] = y;
+    const Jet total = water+plus+minus, scale = NUMBER_DENSITY_PER_ANGSTROM3/volume;
+    const Jet np = plus*scale, nm = minus*scale, c = (np+nm)/2;
+    const Jet lambda = 4*vacuum*(1+3*(plus+minus)/total)/(t*p.relative_permittivity[0]);
+    const Jet b = lambda/distance;
+    const auto mapped = detail::make_tape_parameters<Jet>(p,{{ParameterFamily::Kij,{1,3}}},{kij});
+    const auto sigma = segment_sigma(t,mapped), diam = segment_diameter(t,mapped,sigma);
+    const std::vector<Jet> fractions{water/total,plus/total,minus/total};
+    const auto terms = residual_helmholtz(t,total/volume,fractions,mapped,sigma,diam,{},{});
+    Jet z2, eta;
+    for (int i=0; i<3; ++i) {
+        const Jet z = (PI/6)*scale*y[i+2]*p.segment_count[i]*diam[i]*diam[i];
+        z2 += z;
+        eta += z*diam[i];
+    }
+    const auto g = [&](Jet reduced) {
+        const Jet r = reduced*z2/(1-eta);
+        return (1+r)*(1+2*r)/(1-eta);
+    };
+    const Jet ww = water*scale*g(diam[0]/2)*p.association_volume[1]*sigma[0]*sigma[0]*sigma[0]
+        *scalar_expm1(p.association_energy_over_k[1]/t);
+    const Jet xw = 2/(1+scalar_sqrt(1+4*ww));
+    // Independently integrate K and its b derivatives, compose with b(t).
+    const Jet db = b-b.c[0];
+    Jet volume_k;
+    for (int i=3; i>=0; --i) volume_k = volume_k*db + integral(double(b.c[0]),i)/std::tgamma(i+1.);
+    const Jet ratio = distance/a, K = volume_k*ratio*ratio*ratio*g(diam[1]*diam[2]/(diam[1]+diam[2]));
+    const Jet factor = 2*PI*lambda*d*d, bd = lambda/d;
+    const Jet u0 = (scalar_sqrt(1+4*scalar_sqrt(factor*c))-1)/2;
+    const auto unbound = [&](W z) {
+        const W delta = K.c[0]*wide_math::exp(bd.c[0]*(1/((1+z)*(1+z))-1));
+        return 2/(1+wide_math::sqrt(1+4*c.c[0]*delta));
+    };
+    W lo = 0, hi = u0.c[0];
+    for (int i=0; i<80; ++i) {
+        const W mid = (lo+hi)/2, h = 1+mid;
+        if (mid*mid*h*h*h > factor.c[0]*c.c[0]*(mid+unbound(mid))) hi = mid;
+        else lo = mid;
+    }
+    Jet u(hi), q(c.c[0]*(1-unbound(hi)));
+    const W h = 1+hi, A = 2/unbound(hi)-1, B = 2*bd.c[0]*q.c[0]/(h*h*h);
+    const W C = factor.c[0], E = hi*h*h*(2+5*hi)-C*c.c[0], det = A*E-B*C;
+    CHECK(det > 0);
+    for (int j=1; j<=3; ++j) {
+        const Jet one = 1+u, delta = K*scalar_exp(bd*(1/(one*one)-1));
+        const W f = (q-delta*(np-q)*(nm-q)).c[j];
+        const W r = (u*u*one*one*one-factor*(c*one-q)).c[j];
+        q.c[j] = (B*r-E*f)/det;
+        u.c[j] = (C*f-A*r)/det;
+    }
+    // Gamma_MSA - Gamma0 is quadratic in the imbalance. Stationarity therefore
+    // makes evaluation of the primitive potential at Gamma0 exact through degree 3.
+    const Jet h0 = 1+u0, diff = (np-nm)*d/h0;
+    const Jet transverse = -lambda*diff*diff/(2/PI+2*c*d*d*d*(1/h0-W(1)/3));
+    const Jet gamma = u/d, field = gamma*gamma*gamma/(3*PI)-2*c*lambda*gamma/(1+u);
+    const Jet edge = np*scalar_log(1-q/np)+nm*scalar_log(1-q/nm)+q;
+    return total*(terms.hard_chain+terms.dispersion) + water*(2*scalar_log(xw)+1-xw)
+        + (field+edge+transverse)/scale;
+}
+
+void derivatives() {
+    const auto p = aqueous();
+    const HelmholtzModel model(p,active);
+    const auto ref = solvent_reference(model,T,P,{1,0,0});
+    const auto activity = solvent_activity(model,T,P,x,ref);
+    CHECK(activity.solvent_activity && activity.state.pressure_density_derivative > 0);
+    const auto& state = activity.state;
+    const double rho = state.molar_density, v = 1/rho;
+    const auto center = model.evaluate(T,v,x,DerivativeOrder::Hessian);
+    const Vector scales{T,v,.98,.01,.01,a,D,1};
+    const auto axis = [&](int i) { Vector e(8); e[i] = scales[i]; return e; };
+    const auto check = [](double got, double expected, double cancellation = 0.) {
+        const double norm = std::max({std::abs(got),std::abs(expected),cancellation});
+        if (!(std::isfinite(got) && std::isfinite(expected) && std::abs(got-expected) <= 1e-10*norm))
+            std::printf("BiMSA mismatch got=%.17g expected=%.17g scale=%.12g\n",got,expected,norm);
+        CHECK(std::isfinite(got) && std::isfinite(expected) && std::abs(got-expected) <= 1e-10*norm);
+    };
+    const auto direct = electrolyte_contribution(T,rho,x,x,p);
+    const double c = rho*x[1]*NUMBER_DENSITY_PER_ANGSTROM3, lambda = 4*direct.bjerrum_length;
+    const double u = direct.inverse_length*D, X = state.site_fractions[2], h = 1+u;
+    const double bare = integral(lambda/a)*contact(p,rho,x).first;
+    const double delta = bare*std::exp(lambda/D*(1/(h*h)-1));
+    const double bond = X*(1+c*delta*X)-1, field = u*u*h*h*h/(2*PI*lambda*D*D*c)-(X+u);
+    CHECK(std::abs(bond) <= 1e-12 && std::abs(field)/(X+u) <= 1e-12);
+    CHECK(std::abs(field+u) > u/2);
+    const auto stationary = [&](W z) {
+        const W h = 1+z;
+        const W strength = bare*wide_math::exp(W(lambda/D)*(1/(h*h)-1));
+        const W unbound = 2/(1+wide_math::sqrt(1+4*c*strength));
+        return z*z*h*h*h-2*PI*lambda*D*D*c*(unbound+z);
+    };
+    W lower = 0, upper = (wide_math::sqrt(1+2*D*wide_math::sqrt(W(8*PI*lambda*c)))-1)/2;
+    CHECK(stationary(lower) < 0 && stationary(upper) > 0);
+    for (int i=0; i<80; ++i) {
+        const W z = (lower+upper)/2;
+        if (stationary(z) < 0) lower = z;
+        else upper = z;
+    }
+    relative(u,double(upper));
+    auto ip = p;
+    ip.electrolyte_form = ElectrolyteForm::Msa;
+    const auto frozen = HelmholtzModel(ip).state(T,rho,x);
+    CHECK(state.msa+state.association < frozen.msa+frozen.association);
+    std::printf("BiMSA rho=%.15g X=%.15g u=%.15g Rbond=%.4g Rfield=%.4g F-IP1=%.12g aw=%.15g\n",
+        rho,X,u,bond,field,state.msa+state.association-frozen.msa-frozen.association,*activity.solvent_activity);
+    const auto hessian = [&](int i, int j) { return center.hessian.at(8*i+j)*scales[i]*scales[j]; };
+    double euler = 0;
+    for (int i=1; i<=4; ++i) euler += center.gradient[i]*scales[i];
+    check(euler,center.value);
+    // Fixed T,P neutral composition tangent. The pressure equation closes V.
+    const double dv = -(hessian(1,3)+hessian(1,4)-.02/.98*hessian(1,2))/(1+hessian(1,1));
+    double gd = 0, norm = 0;
+    for (int i=2; i<=4; ++i) {
+        const double term = hessian(i,3)+hessian(i,4)-.02/.98*hessian(i,2)+dv*(hessian(i,1)-scales[i]);
+        gd += term;
+        norm += std::abs(term);
+    }
+    check(gd,0,norm);
+    double floor;
+    const auto density = properties::density_volume_taylor(model,T,rho,x,floor);
+    std::array<Jet,8> jets;
+    for (int i=0; i<8; ++i) jets[i] = reference(p,v,axis(i));
+    check(center.value,double(jets[0].c[0]));
+    double worst = 0;
+    const auto compare = [&](double got, W expected, double scale = 0.) {
+        check(got,double(expected),scale);
+        const double norm = std::max(std::abs(double(expected)),scale);
+        if (norm > 0) worst = std::max(worst,std::abs(got-double(expected))/norm);
+    };
+    const auto mixed = [&](int i, int j) {
+        auto path = axis(i);
+        path[j] += scales[j];
+        return double(reference(p,v,path).c[2]-jets[i].c[2]-jets[j].c[2]);
+    };
+    for (int i=0; i<8; ++i) {
+        compare(center.gradient[i]*scales[i],jets[i].c[1]);
+        compare(hessian(i,i),2*jets[i].c[2]);
+        for (int j=0; j<i; ++j) {
+            const double expected = mixed(i,j);
+            const bool independent = i == 7 && (j == 5 || j == 6);
+            const double scale = independent ? double(wide_math::abs(jets[i].c[2])+wide_math::abs(jets[j].c[2])) : 0;
+            compare(hessian(i,j),expected,scale);
+            compare(hessian(j,i),expected,scale);
+        }
+    }
+    for (const auto& indices : std::vector<std::array<int,3>>{{0,0,0},{1,1,1},{2,2,2},{3,3,3},{4,4,4},{5,5,5},
+            {6,6,6},{1,6,6},{3,5,6},{0,1,4},{2,3,4},{0,2,7},{0,5,6},{3,3,4}}) {
+        auto order = indices;
+        W expected = 0;
+        for (int mask=1; mask<8; ++mask) {
+            Vector path(8);
+            int sign = 1;
+            for (int i=0; i<3; ++i)
+                if (mask & (1<<i)) path[indices[i]] += scales[indices[i]];
+                else sign = -sign;
+            expected += sign*reference(p,v,path).c[3];
+        }
+        do {
+            const auto exact = model.residual_energy_action(T,v,x,{axis(order[0]),axis(order[1]),axis(order[2])});
+            CHECK(exact.action);
+            compare(*exact.action,expected);
+        } while (std::next_permutation(order.begin(),order.end()));
+    }
+    const Vector neutral{0,0,-.02,.01,.01,0,0,0};
+    compare(model.residual_energy_action(T,v,x,{neutral,neutral,neutral}).action.value(),6*reference(p,v,neutral).c[3]);
+    for (int j=0; j<=3; ++j) compare(density.c[j]*std::pow(v,j),jets[1].c[j]);
+    for (int i=5; i<=7; ++i) {
+        const double vprime = -mixed(1,i)/(1+double(2*jets[1].c[2]));
+        const double log_aw = mixed(2,i)/x[0]+vprime*(mixed(2,1)/x[0]-1);
+        compare(*state.density_parameter_derivative.at(i-5)*scales[i],-rho*vprime);
+        compare(*activity.solvent_activity_parameter_derivative.at(i-5)*scales[i],*activity.solvent_activity*log_aw);
+    }
+    std::printf("BiMSA worst scaled jet error=%.4g Euler=%.4g Gibbs-Duhem=%.4g drho/dD=%.12g daw/dD=%.12g\n",
+        worst,euler-center.value,gd,*state.density_parameter_derivative[1],*activity.solvent_activity_parameter_derivative[1]);
+}
+}  // namespace bimsa
+
 void dilute() {
     const auto p = salt(true);
     const HelmholtzModel paired(p), plain(salt(false));
@@ -800,6 +1168,10 @@ void local_field() {
 }
 
 void ion_pair() {
+    bimsa::excluded_crossing();
+    bimsa::domain();
+    bimsa::limits();
+    bimsa::derivatives();
     series();
     admission();
     states(epcsaft::ElectrolyteForm::DebyeHuckelBorn);

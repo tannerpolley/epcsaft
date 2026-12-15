@@ -20,6 +20,98 @@
 #include <utility>
 #include <vector>
 
+namespace epcsaft {
+
+template<> inline CppAD::AD<double> bimsa_root(const BiMsaInputs<CppAD::AD<double>>& inputs);
+
+class BiMsaScreeningAtomic final : public CppAD::atomic_four<double> {
+    // Property actions require up to five energy coefficients (third action of Cv).
+    template<class Base>
+    static auto unpack(const CppAD::vector<Base>& x, std::size_t up) {
+        BiMsaInputs<Taylor<5, Base>> inputs;
+        for (std::size_t i = 0; i < inputs.size(); ++i)
+            for (std::size_t j = 0; j <= up; ++j) inputs[i].c[j] = x[i*(up+1)+j];
+        return inputs;
+    }
+
+    template<class Base>
+    static bool coefficients(std::size_t low, std::size_t up, const CppAD::vector<Base>& x, CppAD::vector<Base>& y) {
+        Taylor<5, Base> u;
+        if (up >= u.c.size()) return false;
+        for (std::size_t i = 0; i < low; ++i) u.c[i] = y[i];
+        bimsa_coefficients(unpack(x, up), u, low, up);
+        for (std::size_t i = low; i <= up; ++i) y[i] = u.c[i];
+        return true;
+    }
+
+public:
+    BiMsaScreeningAtomic() : atomic_four("bimsa_screening") {}
+
+    bool for_type(std::size_t, const CppAD::vector<CppAD::ad_type_enum>& x,
+                  CppAD::vector<CppAD::ad_type_enum>& y) override {
+        y[0] = *std::max_element(x.begin(), x.end());
+        return true;
+    }
+    bool rev_depend(std::size_t, const CppAD::vector<bool>&, CppAD::vector<bool>& x,
+                    const CppAD::vector<bool>& y) override {
+        for (std::size_t i = 0; i < x.size(); ++i) x[i] = y[0];
+        return true;
+    }
+    bool forward(std::size_t, const CppAD::vector<bool>&, std::size_t low, std::size_t up,
+                 const CppAD::vector<double>& x, CppAD::vector<double>& y) override {
+        return coefficients(low, up, x, y);
+    }
+    bool forward(std::size_t, const CppAD::vector<bool>&, std::size_t low, std::size_t up,
+                 const CppAD::vector<CppAD::AD<double>>& x, CppAD::vector<CppAD::AD<double>>& y) override {
+        return coefficients(low, up, x, y);
+    }
+    bool reverse(std::size_t, const CppAD::vector<bool>& selected, std::size_t up, const CppAD::vector<double>& x,
+                 const CppAD::vector<double>& y, CppAD::vector<double>& dx, const CppAD::vector<double>& dy) override {
+        Taylor<5> u;
+        if (up >= u.c.size()) return false;
+        for (std::size_t i = 0; i <= up; ++i) u.c[i] = y[i];
+        const auto inputs = unpack(x, up);
+        const auto& [p, m, lambda, d, k] = inputs;
+        const auto f = bimsa_field(u, inputs);
+        // At fixed u, W dq = Delta (r- dp + r+ dm) + r+ r- dDelta.
+        // Transpose the convolution with each implicit derivative -R_i/R_u.
+        const auto h = 1.0+u, factor = f.root/(2.0*f.slope);
+        const auto bond = factor/(f.mobile*f.discriminant);
+        const auto exponent = -u*(2.0+u)/(h*h*d);
+        // Compute the larger free density by addition, then the smaller by mass action.
+        const auto free_p = scalar_select_less(p, m, p/(1.0 + f.delta*(f.free_mean + (m-p)/2.0)),
+                                               f.free_mean + (p-m)/2.0);
+        const auto free_m = m/(1.0+f.delta*free_p);
+        const BiMsaInputs<Taylor<5>> partial{
+            factor*h/(2.0*f.mobile) - bond*f.delta*free_m,
+            factor*h/(2.0*f.mobile) - bond*f.delta*free_p,
+            factor/lambda - bond*f.bonds*exponent,
+            (2.0*factor + bond*f.bonds*lambda*exponent)/d,
+            -bond*free_p*free_m*bimsa_contact_ratio(u, lambda/d)};
+        for (std::size_t i = 0; i < partial.size(); ++i)
+            for (std::size_t j = 0; j <= up; ++j) {
+                double sum = 0;
+                if (selected[i])
+                    for (std::size_t r = j; r <= up; ++r) sum += dy[r]*partial[i].c[r-j];
+                dx[i*(up+1)+j] = sum;
+            }
+        return true;
+    }
+};
+
+inline BiMsaScreeningAtomic& bimsa_screening_atomic() {
+    static auto* const atomic = new BiMsaScreeningAtomic;
+    return *atomic;
+}
+
+template<> inline CppAD::AD<double> bimsa_root(const BiMsaInputs<CppAD::AD<double>>& inputs) {
+    std::vector<CppAD::AD<double>> result(1);
+    bimsa_screening_atomic()(std::vector<CppAD::AD<double>>(inputs.begin(), inputs.end()), result);
+    return result.front();
+}
+
+}  // namespace epcsaft
+
 namespace epcsaft::detail {
 
 using AD = CppAD::AD<double>;
@@ -107,6 +199,8 @@ struct HelmholtzTape final {
         const double amount = composition_total(reference, p);
         for (auto& x : reference) x /= amount;
 
+        if (include_residual && p.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa) && end != point.end())
+            (void)make_tape_parameters<double>(p, model.active_parameters(), {end, point.end()});
         if (include_residual && domain == Domain::Unrestricted) require_charge_derivatives(p, reference, 2);
         if (include_residual && p.groups) {
             const auto geometry = admitted_segment_geometry(point[0], p);
@@ -157,7 +251,8 @@ struct HelmholtzTape final {
         tape->ideal_offset = ideal_offset;
         tape->contribution_offset = contributions ? 1 + sites : 0;
         if (include_residual) tape->site_values = site_fractions;
-        if (include_residual && (local_field_permittivity(p.permittivity_form) || density_temperature_ion_suppression(p.permittivity_form)
+        if (include_residual && (p.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)
+            || local_field_permittivity(p.permittivity_form) || density_temperature_ion_suppression(p.permittivity_form)
             || p.permittivity_form.is(PermittivityForm::SolventVolumeWeightingIonSuppression)))
             tape->permittivity_domain_model = &model;
         return tape;
@@ -174,12 +269,19 @@ struct HelmholtzTape final {
                 bool has_electrolyte_support = charged_support(composition, parameters);
                 for (std::size_t i = 0; i < composition.size() && !has_electrolyte_support; ++i)
                     has_electrolyte_support = composition[i] > 0.0 && dielectric_solvent_component(i, parameters);
-                if (has_electrolyte_support || local_field_permittivity(parameters.permittivity_form)) {
+                const bool bimsa = parameters.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa);
+                if (bimsa || has_electrolyte_support || local_field_permittivity(parameters.permittivity_form)) {
                     const auto evaluate = [&](const Parameters& mapped) {
-                        return bulk_relative_permittivity(point[0], total / point[1], composition, mapped);
+                        const double rho = total / point[1];
+                        const auto epsilon = bulk_relative_permittivity(point[0], rho, composition, mapped);
+                        if (bimsa) (void)bimsa_inputs(point[0], rho, composition, mapped, epsilon,
+                            bjerrum_length_angstrom(point[0], epsilon));
                     };
                     const auto& active = permittivity_domain_model->active_parameters();
-                    if (regular_count == 2 + parameters.component_count()) evaluate(parameters);
+                    if (regular_count == 2 + parameters.component_count()) {
+                        if (bimsa) validate_bimsa(parameters);
+                        evaluate(parameters);
+                    }
                     else evaluate(make_tape_parameters<double>(parameters, active, {end, point.begin() + regular_count}));
                 }
             }

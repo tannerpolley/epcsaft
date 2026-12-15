@@ -498,7 +498,7 @@ correction in each screened charge. For equal diameters $D$ and electroneutralit
 $P_n=0$ and at $a=D$ the exponent reduces to $-b[1-(1+\Gamma D)^{-2}]$
 ([Jiang et al. (2002)](https://doi.org/10.1063/1.1468638), Eqs. 13–16).
 
-In State, Reference and equilibrium the bond changes site populations.
+For dissociated screening the bond changes site populations in State, Reference and equilibrium.
 Species balances, electroneutrality, permittivity, screening and any Born
 term retain the dissociated amounts. For an isolated edge of unit multiplicity,
 inserting ion $i$ at zero density into a background with free partner sites
@@ -854,6 +854,40 @@ $-\ell_B\kappa\sum_i x_i\sum_b c_b q_a q_b$ with $2\Gamma\sim\kappa$.
 The molecular Debye coefficient can therefore change, by $3(55)/(56^2+56)$
 for an unsalted 56-unit polyion with unit counterions. Full finite-$k$ RPA
 remains with Candidate 11.
+
+### 6.8 Symmetric variational Binding-MSA
+
+The opt-in electrolyte choice `symmetric-bimsa` replaces dissociated screening
+and the contact ratio of one ion-pair edge. It adds no fitted parameter.
+Declare exactly two ions of charges $\pm z$, each with one ordinary site of
+unit multiplicity, joined only to each other. Their sites must have neither
+pathway weights nor reactive corrections. Independent neutral association,
+including 2B water, remains available. Declare a bulk permittivity and two
+equal constant `msa_diameter` values $D$. The only diameter coordinate is the
+pair of ion names, moving both slots together. Packing and segment diameters
+remain independent. Born charging is absent.
+
+Use the [bond density](../equations.md#symmetric_bimsa_bond_density) in the
+[joint potential](../equations.md#symmetric_bimsa_helmholtz). At fixed external
+inputs eliminate the bond by mass action, then solve the
+[screening equation](../equations.md#symmetric_bimsa_screening) from the
+unpaired endpoint by bracketed Newton iteration. Bisect for an invalid step.
+Require positive finite slope and the density-root relative residual criterion.
+The uniqueness domain requires $0<a\le D$, $g^{\rm hs}\ge1$, positive finite
+bulk permittivity and Bjerrum length, $b_D\le b\le30$ and positive free volume
+in both packing models. Reject exterior inputs before field selection.
+The proof and excluded three-root example are in
+[D7](https://github.com/tannerpolley/epcsaft/issues/602#issuecomment-7713784402).
+
+For full derivatives propagate the packing contact, dielectric response,
+temperature, volume, amounts and active parameters through both fields.
+For each Taylor degree $j>0$, set $u_j=-[R]_{j,u_j=0}/R_u$ before solving
+the site coefficients. Differentiate the extensive energy for pressure and
+chemical potentials. Preserve independent ionic increments in the derivative
+convention, including the unpaired transverse correction $C$. Physical bulk
+states remain electroneutral. At zero ionic strength use the regular MSA
+limit and unscreened edge with the existing singular Debye derivatives.
+The restriction makes no prediction for asymmetric screening diameters.
 
 ## 7. Canonical Born source reconciliation
 
