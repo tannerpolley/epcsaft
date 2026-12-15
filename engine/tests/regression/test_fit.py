@@ -301,6 +301,14 @@ def test_symmetric_bimsa_common_diameter(evidence: Any) -> None:
             regression.active_parameter(start, "msa_diameter", target)
     with pytest.raises(ParameterError, match="common msa_diameter"):
         regression.coordinate(start, [("msa_diameter", ion, 1) for ion in ions], origin=4.25, scale=1)
+    for born_family, born_target in (("born_diameter", AQUEOUS[1]), ("born_c_dielectric", None),
+                                     ("ionic_region_relative_permittivity", None)):
+        born_active = regression.active_parameter(start, born_family, born_target)
+        with pytest.raises(ParameterError, match="Born"):
+            Mixture(start, active_parameters=[born_active])
+        born_coord = regression.coordinate(start, [(born_family, born_target, 1)], origin=2.0, scale=1)
+        with pytest.raises(ParameterError, match="Born"):
+            regression.evaluate_coordinates(start, [born_coord], [2.0], [])
     x = dict(zip(AQUEOUS, (0.98, 0.01, 0.01), strict=True))
     model = Mixture(start, active_parameters=[active])
     state = model.state(298.15, P=100000, x=x, phase="liquid")

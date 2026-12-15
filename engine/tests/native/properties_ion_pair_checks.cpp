@@ -520,6 +520,12 @@ void domain() {
     bad = p;
     bad.contact_distance_angstrom[11] = bad.contact_distance_angstrom[14] = std::nextafter(D,INFINITY);
     refused(bad,"0 < a <= D");
+    for (const auto& [family, slot] : std::vector<std::pair<ParameterFamily, std::size_t>>{
+            {ParameterFamily::BornDiameter, 1}, {ParameterFamily::BornCDielectric, 0},
+            {ParameterFamily::IonicRegionRelativePermittivity, 0}}) {
+        const auto error = recording_support::refusal([&] { (void)HelmholtzModel(p, {{family, {slot}}}); });
+        CHECK(error.find("Born") != std::string::npos);
+    }
     require_bimsa_contact(1.,30.,30.);
     for (const auto& trial : std::vector<std::array<double,3>>{{std::nextafter(1.,0.),30,30},
             {1,std::nextafter(30.,31.),30},{1,29,30},{NAN,1,1},{1,NAN,1},{1,1,NAN}})
@@ -567,12 +573,23 @@ void limits() {
     const Vector pure{1,0,0};
     const auto solvent = HelmholtzModel(p).state(T,55000,pure);
     CHECK(solvent.msa == 0 && solvent.site_fractions[2] == 1 && solvent.site_fractions[3] == 1);
-    const Vector one{.99,.01,0};
-    const auto sigma = segment_sigma(T,p);
-    const auto delta = association_delta(T,55000.,one,p,sigma,segment_diameter(T,p,sigma));
-    const auto sites = solve_site_fractions(T,55000.,one,p,sigma,segment_diameter(T,p,sigma));
-    relative(sites[3],1/(1+550.*NUMBER_DENSITY_PER_ANGSTROM3*delta[11]));
-    relative(sites[2],1.);
+    auto plain = p;
+    plain.electrolyte_form = ElectrolyteForm::Msa;
+    const HelmholtzModel bimsa_model(p), plain_model(plain);
+    const double rho_one = 55000., c_one = .5 * 550. * NUMBER_DENSITY_PER_ANGSTROM3;
+    const double lambda_one = 4. * vacuum * (1. + 3. * .01) / (T * p.relative_permittivity[0]);
+    const double u0_one = bimsa_unpaired(c_one, lambda_one, D);
+    const double y0_one = std::exp((lambda_one / D) * (1. / ((1. + u0_one) * (1. + u0_one)) - 1.));
+    const double ke_one = integral(lambda_one / a);
+    for (const auto& [one, present, missing] : std::vector<std::tuple<Vector, int, int>>{
+            {Vector{.99,.01,0}, 2, 3}, {Vector{.99,0,.01}, 3, 2}}) {
+        const auto bimsa_state = bimsa_model.state(T, rho_one, one);
+        const auto plain_state = plain_model.state(T, rho_one, one);
+        relative(bimsa_state.msa, plain_state.msa);
+        const double delta_ref = ke_one * contact(p, rho_one, one).first * y0_one;
+        relative(bimsa_state.site_fractions[missing], 1. / (1. + 550. * NUMBER_DENSITY_PER_ANGSTROM3 * delta_ref));
+        relative(bimsa_state.site_fractions[present], 1.);
+    }
     // Dilution in sqrt(c). Extrapolate the normalized leading shift to zero.
     const W k = 200;
     const auto shift = [&](W r) {

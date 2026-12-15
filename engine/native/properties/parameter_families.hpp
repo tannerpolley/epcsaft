@@ -81,6 +81,10 @@ inline void validate_active_support(const Parameters& parameters, ParameterFamil
         && (indices.size() != 2 || indices[0] >= indices[1] || indices[1] >= parameters.component_count()
             || !parameters.charge_number[indices[0]] || !parameters.charge_number[indices[1]]))
         throw std::invalid_argument("symmetric-bimsa requires one common msa_diameter for both ions");
+    if (parameters.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)
+        && (family == ParameterFamily::BornDiameter || family == ParameterFamily::BornCDielectric
+            || family == ParameterFamily::IonicRegionRelativePermittivity))
+        throw std::invalid_argument("symmetric-bimsa does not consume Born coordinates");
     if (local_field_permittivity(parameters.permittivity_form) &&
         (family == ParameterFamily::IonSuppressionCoefficient || family == ParameterFamily::BornCDielectric ||
          family == ParameterFamily::IonicRegionRelativePermittivity || family == ParameterFamily::DielectricVolume ||
