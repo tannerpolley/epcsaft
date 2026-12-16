@@ -4,12 +4,17 @@
 
 pub mod convergence;
 pub mod identity;
+pub mod implicit;
+pub mod jet;
 pub mod numerical_policy;
 pub mod parameters;
 pub mod physical_constants;
 pub mod scalar;
+pub mod taylor;
 pub mod trace;
 
 pub use convergence::Failure;
+pub use jet::Jet;
 pub use parameters::Parameters;
 pub use scalar::{Base, Scalar};
+pub use taylor::Taylor;
