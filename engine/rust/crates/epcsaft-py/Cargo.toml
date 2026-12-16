@@ -8,3 +8,13 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[lib]
+name = "_core"
+crate-type = ["rlib", "cdylib"]
+
+[features]
+extension-module = ["dep:pyo3", "pyo3/extension-module"]
+
+[dependencies]
+pyo3 = { version = "0.30", optional = true }
