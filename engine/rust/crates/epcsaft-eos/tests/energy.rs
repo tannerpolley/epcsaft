@@ -468,3 +468,78 @@ fn assembled_repeated_paths_and_tied_contacts() {
         }
     }
 }
+
+#[test]
+fn local_field_energy_follows_component_ids() {
+    let mut p = salt::<f64>();
+    p.association_energy_over_k.clear();
+    p.association_volume.clear();
+    p.contact_distance_angstrom.clear();
+    p.msa_diameter_angstrom.clear();
+    p.screening_diameter_angstrom = vec![0., 3., 3.];
+    p.charging_diameter_angstrom = vec![0., 3.45, 4.1];
+    let f = Arc::make_mut(&mut p.fixed);
+    f.site_component.clear();
+    f.site_multiplicity.clear();
+    f.association_active.clear();
+    f.relative_permittivity.fill(0.);
+    f.electrolyte_form = ElectrolyteForm::ScreeningCharging.into();
+    f.permittivity_form = PermittivityForm::LocalFieldDensityIonSuppression.into();
+    f.charging_work_form = ChargingWorkForm::DirectGasSafe;
+    f.local_field_order = vec![0, 1, 2];
+    f.local_field_orientation_law = vec![
+        OrientationLaw::WaterReference,
+        OrientationLaw::None,
+        OrientationLaw::None,
+    ];
+    f.local_field_dipole = vec![6.138e-30, 0., 0.];
+    f.local_field_polarizability = vec![1.636e-40, 0., 0.];
+    f.local_field_reducing_volume = vec![0.; 3];
+    f.local_field_suppression_volume = vec![0., 0.0001, 0.0001, 0.0001, 0., 0., 0.0001, 0., 0.];
+
+    let mut s = State::new(310., 1. / 24000., vec![1., 0.1, 0.1]);
+    s.ideal = Some(mechanical());
+    let raw = s.amounts.iter().sum::<f64>();
+    let canonical = s.amounts.iter().rev().sum::<f64>();
+    assert_eq!(raw.to_bits().abs_diff(canonical.to_bits()), 1);
+    let mut w = Workspace::default();
+    let a = energy(&s, &p, &mut w).unwrap();
+    assert_eq!(w.geometry.rho.to_bits(), (canonical / s.volume).to_bits());
+
+    s.amounts.reverse();
+    for v in [
+        &mut p.segment_count,
+        &mut p.sigma_constant,
+        &mut p.dispersion_energy_over_k,
+        &mut p.packing_diameter_angstrom,
+        &mut p.screening_diameter_angstrom,
+        &mut p.charging_diameter_angstrom,
+    ] {
+        v.reverse();
+    }
+    let f = Arc::make_mut(&mut p.fixed);
+    f.charge_number.reverse();
+    f.molar_mass_kg_per_mol.reverse();
+    f.local_field_order.reverse();
+    f.local_field_orientation_law.reverse();
+    f.local_field_dipole.reverse();
+    f.local_field_polarizability.reverse();
+    f.local_field_suppression_volume.reverse();
+    let b = energy(&s, &p, &mut w).unwrap();
+    for (name, x, y) in [
+        ("total", a.total.unwrap(), b.total.unwrap()),
+        ("residual", a.residual, b.residual),
+        ("charging", a.charging, b.charging),
+        ("screening", a.screening, b.screening),
+        ("dielectric", a.response.epsilon, b.response.epsilon),
+    ] {
+        assert_eq!(x.to_bits(), y.to_bits(), "{name}: {x} vs {y}");
+    }
+    for order in [vec![0, 1], vec![0, 1, 3], vec![0, 1, 1]] {
+        Arc::make_mut(&mut p.fixed).local_field_order = order;
+        assert!(matches!(
+            energy(&s, &p, &mut w),
+            Err(Failure::Shape("local field order"))
+        ));
+    }
+}

@@ -132,7 +132,8 @@ inline Fixture fixture(View name) {
   } else {
     require(name == "salt.v1" || name == "chain.v1" || name == "paired.v1" ||
             name == "msa.v1" || name == "regular.v1" || name == "face.v1" ||
-            name == "dry.v1");
+            name == "dry.v1" || name == "local_salt.v1" ||
+            name == "reverse_local.v1");
     f.coordinates.push_back("n2");
     f.center = {310., 1. / 24000., .95, .025, .025};
     p = properties_support::parameters(3);
@@ -149,6 +150,45 @@ inline Fixture fixture(View name) {
     p.ionic_dispersion = IonicDispersion::ExcludeSameSign;
     p.permittivity_form = PermittivityForm::IonSuppression;
     p.electrolyte_form = ElectrolyteForm::DebyeHuckelBorn;
+    if (name == "local_salt.v1" || name == "reverse_local.v1") {
+      f.center = {310., 1. / 24000., 1., .1, .1};
+      p.permittivity_form = PermittivityForm::LocalFieldDensityIonSuppression;
+      p.born_work_form = BornWorkForm::DirectGasSafe;
+      p.ionic_region_relative_permittivity = 0.;
+      p.solvation_factor.assign(3, 0.);
+      p.relative_permittivity.assign(3, 0.);
+      p.local_field_order = {0, 1, 2};
+      p.local_field_orientation_law = {OrientationLaw::IapwsR897,
+                                       OrientationLaw::None,
+                                       OrientationLaw::None};
+      p.local_field_dipole = {6.138e-30, 0., 0.};
+      p.local_field_polarizability = {1.636e-40, 0., 0.};
+      p.local_field_reducing_volume.assign(3, 0.);
+      p.local_field_b.assign(3, 0.);
+      p.local_field_d.assign(3, 0.);
+      p.local_field_e.assign(3, 0.);
+      p.local_field_reference_temperature.assign(3, 0.);
+      p.local_field_cross_even.assign(9, 0.);
+      p.local_field_cross_odd.assign(9, 0.);
+      p.born_shell_loading_volume.assign(9, 0.);
+      p.born_shell_thickness.assign(9, 0.);
+      p.local_field_suppression_volume = {0., .0001, .0001, .0001, 0.,
+                                          0., .0001, 0.,    0.};
+      if (name == "reverse_local.v1") {
+        std::reverse(f.center.begin() + 2, f.center.end());
+        for (auto *a :
+             {&p.segment_count, &p.sigma_constant, &p.dispersion_energy_over_k,
+              &p.molar_mass_kg_per_mol, &p.packing_diameter_angstrom,
+              &p.debye_huckel_diameter_angstrom, &p.born_diameter_angstrom,
+              &p.local_field_dipole, &p.local_field_polarizability,
+              &p.local_field_suppression_volume})
+          std::reverse(a->begin(), a->end());
+        std::reverse(p.charge_number.begin(), p.charge_number.end());
+        std::reverse(p.local_field_order.begin(), p.local_field_order.end());
+        std::reverse(p.local_field_orientation_law.begin(),
+                     p.local_field_orientation_law.end());
+      }
+    }
     if (name == "face.v1" || name == "regular.v1") {
       f.center = {310., 1. / 24000., 1., 0., 0.};
       if (name == "regular.v1")
@@ -263,6 +303,12 @@ struct Request {
       if (born_charging(p.electrolyte_form))
         append(p.born_diameter_angstrom);
     }
+    if (local_field_permittivity(p.permittivity_form)) {
+      append(p.local_field_order);
+      append(p.local_field_dipole);
+      append(p.local_field_polarizability);
+      append(p.local_field_suppression_volume);
+    }
     append(seeds);
     require(token == fingerprint);
     auto size = decimal(take_field(fields), 64);
@@ -298,7 +344,7 @@ struct Center {
     const auto &p = r.f.p;
     const auto &v = r.f.center;
     const Vector amounts(v.begin() + 2, v.end() - r.f.active.size());
-    auto total = std::accumulate(amounts.begin(), amounts.end(), 0.);
+    auto total = composition_total(amounts, p);
     x = amounts;
     for (auto &a : x)
       a /= total;
@@ -381,7 +427,7 @@ auto calculate(const Request &r, const Center &center,
   const auto &f = r.f;
   const auto t = v[0];
   std::vector<S> x(v.begin() + 2, v.end() - f.active.size());
-  auto total = std::accumulate(x.begin(), x.end(), S(0)), rho = total / v[1];
+  auto total = composition_total(x, f.p), rho = total / v[1];
   const auto mechanical = ideal_mechanical_helmholtz(x, v[1], S(1));
   for (auto &a : x)
     a /= total;
@@ -475,6 +521,8 @@ auto calculate(const Request &r, const Center &center,
     rows["dipolar"] = terms.dipolar;
     rows["screening"] = electro.screening;
     rows["charging"] = born;
+    if (local_field_permittivity(f.p.permittivity_form))
+      rows["dielectric"] = electro.bulk_relative_permittivity;
     rows["cation_mixing"] = terms.cation_mixing;
     if (!p.dipole_count.empty() || !p.quadrupole_count.empty()) {
       auto z = packing_moments(rho, x, p, d);

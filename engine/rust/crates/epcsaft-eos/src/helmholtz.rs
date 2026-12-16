@@ -8,7 +8,10 @@ use crate::{
 use epcsaft_core::{
     Failure, Parameters, Scalar,
     implicit::Lanes,
-    parameters::{ASSOCIATION_ION_PAIR_EDGE, ElectrolyteForm, IonMixingKernel, msa_screening},
+    parameters::{
+        ASSOCIATION_ION_PAIR_EDGE, ElectrolyteForm, IonMixingKernel, local_field_permittivity,
+        msa_screening,
+    },
     physical_constants::{ANGSTROM_M, GAS_CONSTANT_J_PER_MOL_K as R},
 };
 
@@ -130,6 +133,25 @@ impl<S: Scalar> Default for Workspace<S> {
     }
 }
 
+fn composition_total<S: Scalar>(amounts: &[S], p: &Parameters<S>) -> Result<S, Failure> {
+    if !local_field_permittivity(p.fixed.permittivity_form) {
+        return Ok(amounts.iter().copied().fold(S::ZERO, |a, b| a + b));
+    }
+    let order = &p.fixed.local_field_order;
+    if order.len() != amounts.len() {
+        return Err(Failure::Shape("local field order"));
+    }
+    // Descending component IDs preserve the native reference summation.
+    let mut total = S::ZERO;
+    for (pos, &i) in order.iter().enumerate().rev() {
+        if i >= amounts.len() || order[..pos].contains(&i) {
+            return Err(Failure::Shape("local field order"));
+        }
+        total += amounts[i];
+    }
+    Ok(total)
+}
+
 fn prepare<S: Lanes>(s: &State<S>, p: &Parameters<S>, w: &mut Workspace<S>) -> Result<S, Failure>
 where
     S::Real: SiteBase,
@@ -157,7 +179,7 @@ where
     {
         return Err(Failure::Shape("energy components"));
     }
-    let total = s.amounts.iter().copied().fold(S::ZERO, |a, b| a + b);
+    let total = composition_total(&s.amounts, p)?;
     if [s.temperature, s.volume, total]
         .into_iter()
         .any(|v| !v.is_finite() || v.center() <= S::Real::ZERO)

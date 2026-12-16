@@ -85,6 +85,13 @@ impl Fixture {
                 f.coordinates.extend(["n2", "n3"]);
                 f.center = vec![298.15, 1. / rho, 0.875, 0.025, 0.025, 0.075];
             }
+            "local_salt" | "reverse_local" => {
+                f.coordinates.push("n2");
+                f.center = vec![310., 1. / 24000., 1., 0.1, 0.1];
+                if name == "reverse_local" {
+                    f.center[2..].reverse();
+                }
+            }
             "salt" | "msa" | "chain" | "paired" | "face" | "regular" | "dry" => {
                 f.coordinates.push("n2");
                 f.center = match name {
@@ -262,6 +269,43 @@ impl Fixture {
         p.ionic_region_relative_permittivity = c(8.);
         f.relative_permittivity[0] = 78.;
         f.electrolyte_form = ElectrolyteForm::ScreeningCharging.into();
+        if matches!(name, "local_salt" | "reverse_local") {
+            f.permittivity_form = PermittivityForm::LocalFieldDensityIonSuppression.into();
+            f.charging_work_form = ChargingWorkForm::DirectGasSafe;
+            p.ionic_region_relative_permittivity = S::ZERO;
+            f.solvation_factor.fill(0.);
+            f.relative_permittivity.fill(0.);
+            f.local_field_order = vec![0, 1, 2];
+            f.local_field_orientation_law = vec![
+                OrientationLaw::WaterReference,
+                OrientationLaw::None,
+                OrientationLaw::None,
+            ];
+            f.local_field_dipole = vec![6.138e-30, 0., 0.];
+            f.local_field_polarizability = vec![1.636e-40, 0., 0.];
+            f.local_field_reducing_volume = vec![0.; 3];
+            f.local_field_suppression_volume =
+                vec![0., 0.0001, 0.0001, 0.0001, 0., 0., 0.0001, 0., 0.];
+            if name == "reverse_local" {
+                for a in [
+                    &mut p.segment_count,
+                    &mut p.sigma_constant,
+                    &mut p.dispersion_energy_over_k,
+                    &mut p.packing_diameter_angstrom,
+                    &mut p.screening_diameter_angstrom,
+                    &mut p.charging_diameter_angstrom,
+                ] {
+                    a.reverse();
+                }
+                f.molar_mass_kg_per_mol.reverse();
+                f.charge_number.reverse();
+                f.local_field_order.reverse();
+                f.local_field_orientation_law.reverse();
+                f.local_field_dipole.reverse();
+                f.local_field_polarizability.reverse();
+                f.local_field_suppression_volume.reverse();
+            }
+        }
         if name == "dry" {
             f.permittivity_form = PermittivityForm::ComponentMixing.into();
             f.relative_permittivity = vec![78., 10., 12.];
@@ -362,6 +406,17 @@ impl Fixture {
                 append(&p.charging_diameter_angstrom);
             }
         }
+        if local_field_permittivity(f.permittivity_form) {
+            append(
+                &f.local_field_order
+                    .iter()
+                    .map(|&i| i as f64)
+                    .collect::<Vec<_>>(),
+            );
+            append(&f.local_field_dipole);
+            append(&f.local_field_polarizability);
+            append(&f.local_field_suppression_volume);
+        }
         append(seeds);
         token
     }
@@ -448,6 +503,9 @@ where
                 ("cation_mixing", t.cation_mixing),
             ] {
                 add(name, value);
+            }
+            if local_field_permittivity(p.fixed.permittivity_form) {
+                add("dielectric", t.response.epsilon);
             }
             if matches!(f.name, "polar" | "dd" | "qq") {
                 add("dd", t.dd);
@@ -771,7 +829,10 @@ fn sweep(f: &Fixture, cases: &mut Vec<RequestCase>) {
         };
         add("mixed", "mixed", order, mixed(&axes[..order]), false);
     }
-    if matches!(f.name, "neutral" | "paired" | "chain" | "polar") {
+    if matches!(
+        f.name,
+        "neutral" | "paired" | "chain" | "polar" | "local_salt" | "reverse_local"
+    ) {
         add("linked", "value", 0, vec![], true);
         add("mixed", "mixed", 3, mixed(&[0, 1, 2]), true);
         for order in 1..=2 {
@@ -809,7 +870,10 @@ fn sweep(f: &Fixture, cases: &mut Vec<RequestCase>) {
             add(&format!("repeated{i}"), "series", order, seeds, false);
         }
     }
-    if matches!(f.name, "neutral" | "paired" | "chain" | "polar" | "field") {
+    if matches!(
+        f.name,
+        "neutral" | "paired" | "chain" | "polar" | "local_salt" | "reverse_local" | "field"
+    ) {
         for order in 3..=5 {
             let axes = [0, 0, 1, 2, n - 1];
             let second = [1, 1, 2, 3, 0];
@@ -866,6 +930,8 @@ fn assembled_actions() {
         "weighted",
         "inactive",
         "salt",
+        "local_salt",
+        "reverse_local",
         "chain",
         "paired",
         "msa",
