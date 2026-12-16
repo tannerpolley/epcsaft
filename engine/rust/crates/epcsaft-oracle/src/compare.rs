@@ -1,3 +1,4 @@
+use epcsaft_core::{Scalar, WiderFloat};
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
     pub case: String,
@@ -27,14 +28,21 @@ pub struct Expected {
     pub natural_scale: Option<f64>,
     /// Independent replays in this batch, mapped back to the same observable and labels.
     pub replays: Vec<Key>,
+    // Preserve the original replay error independently of candidate perturbations.
+    wider: Option<(WiderFloat, f64)>,
 }
 impl Expected {
+    pub(crate) fn set_wider_replay(&mut self, value: WiderFloat) {
+        let error = WiderFloat::from_f64(self.candidate.value.unwrap()) - value;
+        self.wider = error.checked_f64().ok().map(|e| (value, e.abs()));
+    }
     pub fn new(candidate: Row, mode: Mode) -> Self {
         Self {
             candidate,
             mode,
             natural_scale: None,
             replays: Vec::new(),
+            wider: None,
         }
     }
 }
@@ -54,9 +62,47 @@ pub struct Comparison {
     pub scale: Option<f64>,
     pub limit: Option<f64>,
     pub difference: Option<f64>,
+    pub wider: Option<f64>,
     pub estimates: Option<(f64, f64)>,
     pub disposition: Disposition,
     pub cause: &'static str,
+}
+
+pub(crate) fn compare_expected(
+    reference: Option<Row>,
+    expected: &Expected,
+    estimates: Option<(f64, f64)>,
+) -> Comparison {
+    let mut result = compare(
+        reference,
+        expected.candidate.clone(),
+        expected.mode,
+        expected.natural_scale,
+        estimates,
+    );
+    if let Some((wide, rust)) = expected.wider
+        && expected.mode == Mode::Relative1e12
+        && expected.candidate.key.order < 4
+        && let Some(a) = result.reference.as_ref().and_then(|r| r.value)
+        && let (Some(limit), Some(diff)) = (result.limit, result.difference)
+    {
+        let Ok(error) = (WiderFloat::from_f64(a) - wide).checked_f64() else {
+            return result;
+        };
+        let cpp = error.abs();
+        result.wider = wide.checked_f64().ok();
+        result.estimates = Some((cpp, rust));
+        if result.disposition == Disposition::Fail
+            && cpp > limit
+            && rust > 0.
+            && (cpp + rust).is_finite()
+            && diff <= cpp + rust
+        {
+            result.disposition = Disposition::PassRoundingNoise;
+            result.cause = "wider_cancellation";
+        }
+    }
+    result
 }
 
 // Natural scales are declared by physical identity before observing the values.
@@ -75,6 +121,7 @@ pub fn compare(
         scale: None,
         limit: None,
         difference: None,
+        wider: None,
         estimates,
         disposition: Undecided,
         cause: "missing_reference",

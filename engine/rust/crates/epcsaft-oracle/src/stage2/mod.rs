@@ -1,4 +1,5 @@
 //! Protocol v1 differential witnesses for admitted property models.
+mod aqueous;
 mod cases;
 mod replay;
 mod rows;
@@ -117,6 +118,18 @@ pub fn cases() -> Vec<RequestCase> {
         for order in 1..=limit {
             replay::binary(&mut out, op, order);
         }
+    }
+    for (op, observable, wider) in aqueous::replay(&Point::new("aqueous")) {
+        let id = format!("props.aqueous.{op}.0");
+        let row = out
+            .iter_mut()
+            .find(|case| case.id == id)
+            .unwrap()
+            .rows
+            .iter_mut()
+            .find(|row| row.candidate.key.observable == observable)
+            .unwrap();
+        row.set_wider_replay(wider);
     }
     out
 }

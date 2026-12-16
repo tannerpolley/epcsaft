@@ -113,3 +113,28 @@ fn reject_changed_fixture() {
             .contains("fixture digest mismatch")
     );
 }
+
+#[cfg(feature = "live-oracle")]
+#[test]
+fn reject_perturbed_cancellation_witness() {
+    let mut cases = stage2::cases();
+    let case = cases
+        .iter_mut()
+        .find(|c| c.op == "mixing_properties")
+        .unwrap();
+    let witness = case
+        .rows
+        .iter_mut()
+        .find(|r| r.candidate.key.observable == "mix_H")
+        .unwrap();
+    *witness.candidate.value.as_mut().unwrap() += 1.;
+    let oracle = std::path::PathBuf::from(std::env::var_os("EPCSAFT_RUST_ORACLE_BIN").unwrap());
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../../build/test-results/rust-oracle/perturbed-aqueous");
+    assert!(!epcsaft_oracle::run_suite(&oracle, &dir, std::slice::from_ref(case)).unwrap());
+    let rows = std::fs::read_to_string(dir.join("rows.tsv")).unwrap();
+    assert!(
+        rows.lines()
+            .any(|line| line.contains("\tmix_H\t") && line.contains("\tFail\toutside_limit\t"))
+    );
+}

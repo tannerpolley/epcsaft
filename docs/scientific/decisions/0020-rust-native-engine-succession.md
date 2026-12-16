@@ -87,13 +87,31 @@ rounding-level rows. Require bit identity for guaranteed copies and unchanged
 paths. At nonsmooth boundaries compare classifications, ties, admissibility,
 one-sided limits and retained valid results.
 
-Only an E4–E5 numerical miss may pass separately as rounding noise. For the
+An E4–E5 numerical miss may pass separately as rounding noise. For the
 same state and mapped row, independently bound each implementation's change
 by component relabeling or wider replay under a predeclared symmetric procedure.
 Require two finite estimates in row units and a discrepancy no larger than
 their sum. Retain both estimates and evidence, and report these passes
 separately from strict passes. Missing evidence, larger discrepancies and
 structural or status mismatches block qualification.
+
+On 2026-12-16 the owner extended this separate category to diagnosed
+lower-order binary64 cancellation. Keep the strict test first. Only a
+preidentified cancellation witness with an independent `WiderFloat` replay
+of the same state, branch and observable qualifies. Require
+`est_cpp = |cpp - wider| > 1e-12 * scale`, `est_rust = |rust - wider| > 0`,
+both finite in row units, and `|cpp - rust| <= est_cpp + est_rust`. Retain
+the wider value and both estimates. The triangle inequality alone cannot
+diagnose cancellation. Stage 2 applies this to the aqueous mixing enthalpy,
+excess Gibbs energy, relative apparent enthalpy, Sechenov coefficient and
+two osmotic temperature actions. All other lower-order rows remain strict.
+
+For paired timing replay, liquid pressure has a predeclared physical scale
+from `P = rho RT - RT F_V`. After a strict miss require the difference to
+fit within 100 binary64 epsilons of the smaller ideal pressure across the
+two images. This benchmark budget is tighter than `1e-12 * rho RT`. Report
+each such row, scale, difference and bound separately. Same-image controls,
+vapor pressure and all other quantities retain the strict test.
 
 Both implementations can share errors. Require applicable analytic identities,
 independent references and derivative witnesses alongside full differential
