@@ -96,15 +96,20 @@ separately from strict passes. Missing evidence, larger discrepancies and
 structural or status mismatches block qualification.
 
 On 2026-12-16 the owner extended this separate category to diagnosed
-lower-order binary64 cancellation. Keep the strict test first. Only a
-preidentified cancellation witness with an independent `WiderFloat` replay
-of the same state, branch and observable qualifies. Require
-`est_cpp = |cpp - wider| > 1e-12 * scale`, `est_rust = |rust - wider| > 0`,
-both finite in row units, and `|cpp - rust| <= est_cpp + est_rust`. Retain
-the wider value and both estimates. The triangle inequality alone cannot
-diagnose cancellation. Stage 2 applies this to the aqueous mixing enthalpy,
-excess Gibbs energy, relative apparent enthalpy, Sechenov coefficient and
-two osmotic temperature actions. All other lower-order rows remain strict.
+lower-order binary64 cancellation. Strict parity at `limit = 1e-12 * scale`
+remains mandatory by default. After a strict miss, only a predeclared,
+diagnosed witness with a live `WiderFloat` replay of the same state, branch
+and observable can pass as bounded rounding. Compute a finite, positive
+budget of 32 binary64 epsilons times the sum of absolute wider endpoint
+contributions in row units before subtraction, independently of either
+binary64 result. Include composition weights, reference corrections and
+unit conversions. Retain the wider value and both finite absolute errors
+`est_cpp = |cpp - wider|` and `est_rust = |rust - wider|`. Require
+`max(est_cpp, est_rust) > limit`, `est_cpp <= budget`,
+`est_rust <= budget` and `|cpp - rust| <= est_cpp + est_rust`.
+Stage 2 applies this rule only to aqueous mixing enthalpy, excess Gibbs
+energy, relative apparent enthalpy, the Sechenov coefficient and the two
+osmotic temperature actions. Report these passes separately.
 
 For paired timing replay, liquid pressure has a predeclared physical scale
 from `P = rho RT - RT F_V`. After a strict miss require the difference to

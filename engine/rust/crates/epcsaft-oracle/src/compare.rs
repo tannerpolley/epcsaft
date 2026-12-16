@@ -28,13 +28,13 @@ pub struct Expected {
     pub natural_scale: Option<f64>,
     /// Independent replays in this batch, mapped back to the same observable and labels.
     pub replays: Vec<Key>,
-    // Preserve the original replay error independently of candidate perturbations.
+    // Wider replay and candidate-independent absolute cancellation budget.
     wider: Option<(WiderFloat, f64)>,
 }
 impl Expected {
-    pub(crate) fn set_wider_replay(&mut self, value: WiderFloat) {
-        let error = WiderFloat::from_f64(self.candidate.value.unwrap()) - value;
-        self.wider = error.checked_f64().ok().map(|e| (value, e.abs()));
+    pub(crate) fn set_wider_replay(&mut self, value: WiderFloat, scale: WiderFloat) {
+        let budget = scale * WiderFloat::from_f64(32.0 * f64::EPSILON);
+        self.wider = budget.checked_f64().ok().map(|b| (value, b));
     }
     pub fn new(candidate: Row, mode: Mode) -> Self {
         Self {
@@ -63,6 +63,7 @@ pub struct Comparison {
     pub limit: Option<f64>,
     pub difference: Option<f64>,
     pub wider: Option<f64>,
+    pub cancellation_budget: Option<f64>,
     pub estimates: Option<(f64, f64)>,
     pub disposition: Disposition,
     pub cause: &'static str,
@@ -80,7 +81,7 @@ pub(crate) fn compare_expected(
         expected.natural_scale,
         estimates,
     );
-    if let Some((wide, rust)) = expected.wider
+    if let Some((wide, budget)) = expected.wider
         && expected.mode == Mode::Relative1e12
         && expected.candidate.key.order < 4
         && let Some(a) = result.reference.as_ref().and_then(|r| r.value)
@@ -89,12 +90,25 @@ pub(crate) fn compare_expected(
         let Ok(error) = (WiderFloat::from_f64(a) - wide).checked_f64() else {
             return result;
         };
+        let Some(b) = result.candidate.value else {
+            return result;
+        };
+        let Ok(candidate_error) = (WiderFloat::from_f64(b) - wide).checked_f64() else {
+            return result;
+        };
         let cpp = error.abs();
+        let rust = candidate_error.abs();
         result.wider = wide.checked_f64().ok();
+        result.cancellation_budget = Some(budget);
         result.estimates = Some((cpp, rust));
         if result.disposition == Disposition::Fail
-            && cpp > limit
-            && rust > 0.
+            && budget.is_finite()
+            && budget > 0.
+            && cpp.is_finite()
+            && rust.is_finite()
+            && cpp.max(rust) > limit
+            && cpp <= budget
+            && rust <= budget
             && (cpp + rust).is_finite()
             && diff <= cpp + rust
         {
@@ -122,6 +136,7 @@ pub fn compare(
         limit: None,
         difference: None,
         wider: None,
+        cancellation_budget: None,
         estimates,
         disposition: Undecided,
         cause: "missing_reference",

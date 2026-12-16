@@ -117,24 +117,48 @@ fn reject_changed_fixture() {
 #[cfg(feature = "live-oracle")]
 #[test]
 fn reject_perturbed_cancellation_witness() {
-    let mut cases = stage2::cases();
-    let case = cases
-        .iter_mut()
-        .find(|c| c.op == "mixing_properties")
-        .unwrap();
-    let witness = case
-        .rows
-        .iter_mut()
-        .find(|r| r.candidate.key.observable == "mix_H")
-        .unwrap();
-    *witness.candidate.value.as_mut().unwrap() += 1.;
+    let cases = stage2::cases();
     let oracle = std::path::PathBuf::from(std::env::var_os("EPCSAFT_RUST_ORACLE_BIN").unwrap());
-    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../../../build/test-results/rust-oracle/perturbed-aqueous");
-    assert!(!epcsaft_oracle::run_suite(&oracle, &dir, std::slice::from_ref(case)).unwrap());
-    let rows = std::fs::read_to_string(dir.join("rows.tsv")).unwrap();
-    assert!(
-        rows.lines()
-            .any(|line| line.contains("\tmix_H\t") && line.contains("\tFail\toutside_limit\t"))
-    );
+    let witnesses = ["mix_H", "excess_G", "relative_H", "k", "Pi_T", "Pi_TT"];
+    for relative in [1e-9, 1e-8, 1e-6, 0.5] {
+        let mut batch: Vec<_> = cases
+            .iter()
+            .filter(|c| {
+                c.id.starts_with("props.aqueous.")
+                    && c.rows
+                        .iter()
+                        .any(|r| witnesses.contains(&r.candidate.key.observable.as_str()))
+            })
+            .cloned()
+            .collect();
+        for row in batch.iter_mut().flat_map(|case| &mut case.rows) {
+            if witnesses.contains(&row.candidate.key.observable.as_str()) {
+                *row.candidate.value.as_mut().unwrap() *= 1. + relative;
+            }
+        }
+        let dir = root.join(format!("{relative:e}"));
+        assert!(!epcsaft_oracle::run_suite(&oracle, &dir, &batch).unwrap());
+        let rows = std::fs::read_to_string(dir.join("rows.tsv")).unwrap();
+        for name in witnesses {
+            let fields: Vec<_> = rows
+                .lines()
+                .map(|line| line.split('\t').collect::<Vec<_>>())
+                .find(|row| row[1] == name)
+                .unwrap();
+            assert_eq!(
+                &fields[12..14],
+                &["Fail", "outside_limit"],
+                "{name} at {relative:e}"
+            );
+            // A frozen replay error would also reject the defect, masking a broken gate.
+            let candidate = fields[7].parse::<f64>().unwrap();
+            let estimate = fields[15].parse::<f64>().unwrap();
+            assert!(
+                estimate > candidate.abs() * relative / 2.,
+                "{name} at {relative:e}"
+            );
+        }
+    }
 }

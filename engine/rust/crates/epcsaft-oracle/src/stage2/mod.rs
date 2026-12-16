@@ -119,7 +119,7 @@ pub fn cases() -> Vec<RequestCase> {
             replay::binary(&mut out, op, order);
         }
     }
-    for (op, observable, wider) in aqueous::replay(&Point::new("aqueous")) {
+    for (op, observable, wider, scale) in aqueous::replay(&Point::new("aqueous")) {
         let id = format!("props.aqueous.{op}.0");
         let row = out
             .iter_mut()
@@ -129,7 +129,7 @@ pub fn cases() -> Vec<RequestCase> {
             .iter_mut()
             .find(|row| row.candidate.key.observable == observable)
             .unwrap();
-        row.set_wider_replay(wider);
+        row.set_wider_replay(wider, scale);
     }
     out
 }

@@ -117,7 +117,7 @@ impl Sample<'_> {
 }
 
 // These are the same solvent, formula amounts and neutral probes as rows::references.
-pub(super) fn replay(q: &Point) -> [(&'static str, &'static str, W); 6] {
+pub(super) fn replay(q: &Point) -> [(&'static str, &'static str, W, W); 6] {
     let m = q.model();
     let p = constants(m.parameters());
     let t = w(q.t);
@@ -165,31 +165,49 @@ pub(super) fn replay(q: &Point) -> [(&'static str, &'static str, W); 6] {
     let sol = sample(&[0.99, 0., 0., 0.01]);
     let mut osm = sample(&pure);
     let rt = w(R) * t;
-    let mix = w(0.8) * (l.enthalpy() - a.enthalpy()) + w(0.2) * (l.enthalpy() - b.enthalpy());
-    let g = rt
-        * (w(0.8) * (l.chemical_potential(0, Z)[0] - a.chemical_potential(0, Z)[0])
-            + w(0.2) * (l.chemical_potential(3, Z)[0] - b.chemical_potential(3, Z)[0]));
-    let sec = (br.chemical_potential(3, Z)[0]
-        - a.chemical_potential(3, Z)[0]
-        - (w(0.018) * w(0.2) * w(2.)).log1p())
-        / w(10.).log()
-        / w(0.2);
+    // Sum absolute endpoint contributions in row units before cancellation.
+    let (hl, ha, hb) = (l.enthalpy(), a.enthalpy(), b.enthalpy());
+    let mix = w(0.8) * (hl - ha) + w(0.2) * (hl - hb);
+    let mix_scale = w(0.8) * (hl.abs() + ha.abs()) + w(0.2) * (hl.abs() + hb.abs());
+    let (la, lb) = (l.chemical_potential(0, Z)[0], l.chemical_potential(3, Z)[0]);
+    let (pa, pb) = (a.chemical_potential(0, Z)[0], b.chemical_potential(3, Z)[0]);
+    let g = rt * (w(0.8) * (la - pa) + w(0.2) * (lb - pb));
+    let g_scale = rt * (w(0.8) * (la.abs() + pa.abs()) + w(0.2) * (lb.abs() + pb.abs()));
+    let salt = br.chemical_potential(3, Z)[0];
+    let pure_probe = a.chemical_potential(3, Z)[0];
+    let correction = (w(0.018) * w(0.2) * w(2.)).log1p();
+    let sec = (salt - pure_probe - correction) / w(10.).log() / w(0.2);
+    let sec_scale = (salt.abs() + pure_probe.abs() + correction.abs()) / w(10.).log() / w(0.2);
     let lim = -rt * t * (a.chemical_potential(1, Z)[1] + a.chemical_potential(2, Z)[1] + w(2.) / t);
-    let rel = (app.enthalpy() - a.enthalpy()) / w(0.001) + w(2.) * app.enthalpy() - lim;
+    let h = app.enthalpy();
+    let rel = (h - ha) / w(0.001) + w(2.) * h - lim;
+    let rel_scale = (h.abs() + ha.abs()) / w(0.001) + w(2.) * h.abs() + lim.abs();
     let mu = sol.chemical_potential(0, Z);
     // Match solvent chemical potentials before taking pressure actions.
     for _ in 0..3 {
         osm.v += (mu[0] + w(0.99).log() - osm.chemical_potential(0, Z)[0]) * rt
             / (osm.v * osm.pressure_volume());
     }
-    let pit = rt / osm.v * (osm.chemical_potential(0, Z)[1] - mu[1]);
-    let pitt = rt / osm.v * (osm.chemical_potential(0, -pit)[2] - mu[2]);
+    let osm_t = osm.chemical_potential(0, Z)[1];
+    let pit = rt / osm.v * (osm_t - mu[1]);
+    let osm_tt = osm.chemical_potential(0, -pit)[2];
+    let pitt = rt / osm.v * (osm_tt - mu[2]);
     [
-        ("mixing_properties", "mix_H", mix),
-        ("mixing_properties", "excess_G", g),
-        ("apparent_properties", "relative_H", rel),
-        ("sechenov", "k", sec),
-        ("osmotic_actions", "Pi_T", pit),
-        ("osmotic_actions", "Pi_TT", pitt),
+        ("mixing_properties", "mix_H", mix, mix_scale),
+        ("mixing_properties", "excess_G", g, g_scale),
+        ("apparent_properties", "relative_H", rel, rel_scale),
+        ("sechenov", "k", sec, sec_scale),
+        (
+            "osmotic_actions",
+            "Pi_T",
+            pit,
+            rt / osm.v * (osm_t.abs() + mu[1].abs()),
+        ),
+        (
+            "osmotic_actions",
+            "Pi_TT",
+            pitt,
+            rt / osm.v * (osm_tt.abs() + mu[2].abs()),
+        ),
     ]
 }
