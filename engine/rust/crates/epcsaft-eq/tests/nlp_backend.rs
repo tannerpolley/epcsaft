@@ -426,6 +426,7 @@ fn free_amount_backtracks_before_evaluating_the_trial() {
         Model::new(Amount),
         cold(&[1.]),
         Options {
+            objective_factor: 100.,
             nonreacting_multiphase: true,
             ..options()
         },
