@@ -92,7 +92,6 @@ pub trait NlpProblem {
 }
 
 // Called before constructing the TNLP in the adapter.
-#[cfg_attr(not(test), allow(dead_code))]
 impl Layout {
     pub(super) fn validate(&self, start: &Start) -> Result<(), Cause> {
         if self.purpose == Purpose::Equilibrium && self.curvature != Curvature::Exact {
@@ -154,7 +153,6 @@ const EQUILIBRIUM_AMOUNT_STEP_RETENTION: f64 = 0.1;
 
 /// Use the observed relaxed bound in either mode. A missing bound takes
 /// precedence over a rejected step in another column.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn step_admitted(
     free: &[usize],
     base: &[f64],

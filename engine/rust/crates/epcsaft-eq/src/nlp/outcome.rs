@@ -91,7 +91,6 @@ pub enum Status {
     NotEnoughDegreesOfFreedom,
     InvalidNumberDetected,
 }
-#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn application_status(code: Code) -> Result<Status, Cause> {
     Ok(match code {
         Code::SolveSucceeded => Status::SolveSucceeded,

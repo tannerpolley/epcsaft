@@ -14,7 +14,6 @@ pub struct Options {
     pub start_with_resto: bool,
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl Options {
     pub(super) fn dual_tolerance(&self) -> Result<f64, Cause> {
         let dual = self.tol * (1.0 / self.objective_factor).max(1.);
