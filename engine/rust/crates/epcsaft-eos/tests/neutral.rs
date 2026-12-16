@@ -236,6 +236,18 @@ fn packing_bound_and_vacuum_replay() {
 fn ion_exclusions_and_zero_roots() {
     let mut p = binary();
     Arc::make_mut(&mut p.fixed).charge_number[1] = 1;
+    // A positive neutral packing moment cannot admit a zero ionic diameter.
+    assert!(matches!(
+        geometry::prepare(
+            300.,
+            12000.,
+            &[1., 0.],
+            &p,
+            Mode::Physical,
+            &mut Geometry::default()
+        ),
+        Err(Failure::Domain(_))
+    ));
     p.packing_diameter_angstrom[1] = 3.;
     let pure = [0., 1.];
     let half = [0.5, 0.5];

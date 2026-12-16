@@ -275,6 +275,11 @@ pub fn prepare<S: Lanes>(
     g.m_moments = [S::ZERO; 4];
     for i in 0..rows.size() {
         let a = rows.owner(i);
+        // Admit every segment, including absent components on insertion paths.
+        let sigma = g.sigma[i].center();
+        if !sigma.is_finite() || sigma <= S::Real::ZERO {
+            return Err(Failure::Domain("invalid sigma correlation".into()));
+        }
         let d = if f.charge_number[a] == 0 || molecular_ion(p, a) {
             g.sigma[i] * (S::ONE - c(0.12) * (c(-3.) * rows.energy(i) / t).exp())
         } else {
@@ -282,6 +287,9 @@ pub fn prepare<S: Lanes>(
                 .get(a)
                 .ok_or(Failure::Shape("ionic diameter"))?
         };
+        if !d.center().is_finite() || d.center() <= S::Real::ZERO {
+            return Err(Failure::Domain("invalid segment diameter".into()));
+        }
         g.d.push(d);
         let segments = x[a] * rows.count(i);
         g.m_moments[0] += segments;
