@@ -2,9 +2,11 @@
 
 #![forbid(unsafe_code)]
 
+pub mod born;
 pub mod charge_graph;
 pub mod dielectric;
 pub mod dispersion;
+pub mod electrolyte;
 pub mod geometry;
 pub mod hard_chain;
 pub mod ideal;
