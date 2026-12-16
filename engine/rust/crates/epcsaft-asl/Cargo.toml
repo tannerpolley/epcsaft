@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[dependencies]
+epcsaft-core = { path = "../epcsaft-core" }
+epcsaft-props = { path = "../epcsaft-props" }
+
 [lints]
 workspace = true
 

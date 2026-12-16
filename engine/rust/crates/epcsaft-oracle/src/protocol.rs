@@ -42,6 +42,14 @@ fn tuple(order: u8, s: &str) -> bool {
     }
     count == order
 }
+fn energy_column_unit(unit: &str) -> bool {
+    let Some(rest) = unit.strip_prefix("mol_per_") else {
+        return false;
+    };
+    let mut axes = rest.split("_per_");
+    let valid = |a| matches!(a, "K" | "m3" | "mol" | "A");
+    valid(axes.next().unwrap()) && axes.next().is_none_or(valid) && axes.next().is_none()
+}
 fn validate(cases: &[RequestCase]) -> Result<(), String> {
     let mut ids = HashSet::new();
     let mut keys = HashMap::new();
@@ -55,6 +63,7 @@ fn validate(cases: &[RequestCase]) -> Result<(), String> {
             || c.payload.is_empty()
             || c.payload.iter().any(|s| !token(s))
             || c.rows.is_empty()
+            || (c.payload[0].starts_with("props.") && !crate::stage2::valid_payload(c))
         {
             return Err(format!("invalid case {}", c.id));
         }
@@ -68,31 +77,50 @@ fn validate(cases: &[RequestCase]) -> Result<(), String> {
                     && e.mode != crate::compare::Mode::ExactBits)
                 || k.order > 6
                 || !tuple(k.order, &k.indices)
-                || !matches!(
-                    k.unit.as_str(),
-                    "Pa" | "1"
-                        | "mol"
-                        | "A"
-                        | "A2"
-                        | "A3"
-                        | "per_A"
-                        | "per_A2"
-                        | "per_A3"
-                        | "K"
-                        | "J_per_mol"
-                        | "J_per_mol_K"
-                        | "kg_per_mol"
-                        | "C"
-                        | "F_per_m"
-                        | "J_per_K"
-                        | "per_mol"
-                        | "C_per_mol"
-                        | "m_per_s"
-                        | "m_per_A"
-                        | "C_m_per_D"
-                        | "J_A3_per_D2"
-                        | "Aneg3_per_mol_mneg3"
-                )
+                || !(energy_column_unit(&k.unit)
+                    || matches!(
+                        k.unit.as_str(),
+                        "Pa" | "1"
+                            | "mol"
+                            | "A"
+                            | "A2"
+                            | "A3"
+                            | "per_A"
+                            | "per_A2"
+                            | "per_A3"
+                            | "K"
+                            | "J_per_mol"
+                            | "J_per_mol_K"
+                            | "kg_per_mol"
+                            | "mol_per_m3_K"
+                            | "J_per_mol_K2"
+                            | "mol_per_m3"
+                            | "m3_per_mol"
+                            | "m6_per_mol2"
+                            | "m9_per_mol3"
+                            | "per_Pa"
+                            | "per_K"
+                            | "per_K2"
+                            | "per_K3"
+                            | "K_per_Pa"
+                            | "Pa_m3_per_mol"
+                            | "mol_per_kg"
+                            | "kg_per_mol_salt"
+                            | "Pa_per_K"
+                            | "Pa_per_K2"
+                            | "Pa_m6_per_mol2"
+                            | "Pa_m3_per_mol_K"
+                            | "C"
+                            | "F_per_m"
+                            | "J_per_K"
+                            | "per_mol"
+                            | "C_per_mol"
+                            | "m_per_s"
+                            | "m_per_A"
+                            | "C_m_per_D"
+                            | "J_A3_per_D2"
+                            | "Aneg3_per_mol_mneg3"
+                    ))
                 || match r.value {
                     Some(x) => !x.is_finite() || r.cause != "-" || k.order > 5,
                     None => !token(&r.cause) || r.cause == "-",
@@ -106,10 +134,9 @@ fn validate(cases: &[RequestCase]) -> Result<(), String> {
     for e in cases.iter().flat_map(|c| &c.rows) {
         let k = &e.candidate.key;
         for replay in &e.replays {
-            if keys
-                .get(replay)
-                .is_none_or(|r| !r.replays.is_empty() || r.candidate.value.is_none())
-                || replay.case == k.case
+            if keys.get(replay).is_none_or(|r| {
+                r.candidate.value.is_none() || (!r.replays.is_empty() && !r.replays.contains(k))
+            }) || replay.case == k.case
                 || replay.order != k.order
                 || replay.unit != k.unit
                 || replay.observable != k.observable

@@ -153,20 +153,40 @@ fn times<S: Scalar>(mut v: S, f: S, n: usize) -> S {
     }
     v
 }
-fn integral<S: Scalar>(a: &Table, b: Option<&Table>, m: S, e: S, eta: S) -> S {
+fn coefficients<S: Scalar>(a: &Table, b: Option<&Table>, m: S, e: S) -> [S; 5] {
     let c = S::from_f64;
     let f = (m - S::ONE) / m;
     let h = f * (m - c(2.)) / m;
-    let mut value = S::ZERO;
-    for n in (0..5).rev() {
+    std::array::from_fn(|n| {
         let interpolate = |a: &Table| c(a[0][n]) + f * c(a[1][n]) + h * c(a[2][n]);
         let mut k = interpolate(a);
         if let Some(b) = b {
             k += interpolate(b) * e
         }
-        value = value * eta + k;
+        k
+    })
+}
+fn polynomial<S: Scalar>(coeff: &[S; 5], eta: S) -> S {
+    coeff.iter().rev().fold(S::ZERO, |v, &k| v * eta + k)
+}
+fn integral<S: Scalar>(a: &Table, b: Option<&Table>, m: S, e: S, eta: S) -> S {
+    polynomial(&coefficients(a, b, m, e), eta)
+}
+
+// One carrier needs one pair and one triplet. Keep these density-independent
+// factors along an isotherm without storing cubic tables for large mixtures.
+pub(crate) struct Like<S> {
+    pair: (S, [S; 5], Option<S>),
+    triple: (S, [S; 5]),
+}
+impl<S: Scalar> Like<S> {
+    fn sums(&self, eta: S) -> [S; 2] {
+        let mut second = self.pair.0 * polynomial(&self.pair.1, eta);
+        if let Some(correction) = self.pair.2 {
+            second *= correction;
+        }
+        [second, self.triple.0 * polynomial(&self.triple.1, eta)]
     }
-    value
 }
 struct State<'a, S> {
     t: S,
@@ -278,6 +298,7 @@ impl<S: Lanes> State<'_, S> {
         &self,
         moments: &Moments<S>,
         quad: bool,
+        cached: Option<&mut Option<Like<S>>>,
         guards: &mut Vec<Guard<S>>,
     ) -> Result<PolarTerm<S>, Failure> {
         if moments.carriers.is_empty() {
@@ -292,6 +313,22 @@ impl<S: Lanes> State<'_, S> {
         let two = S::ONE + S::ONE;
         let half = c(0.5);
         let pi = c(PI);
+        let (family, factors) = if quad {
+            ("QQ", [c(-9.) * pi / c(16.), c(9.) * pi * pi / c(16.)])
+        } else {
+            ("DD", [-pi, c(-4.) * pi * pi / c(3.)])
+        };
+        if let Some(Some(prepared)) = cached.as_deref() {
+            return self.resum(
+                family,
+                None,
+                moments.occupied,
+                factors,
+                prepared.sums(self.g.eta),
+                guards,
+            );
+        }
+        let mut cached = cached.filter(|_| moments.carriers.len() == 1);
         let m = &self.p.segment_count;
         let s = self.sigma;
         let x = self.x;
@@ -312,19 +349,20 @@ impl<S: Lanes> State<'_, S> {
                 } else {
                     two
                 };
-                let j2 = integral(a, Some(b), length, self.energy(i, j)?, self.g.eta);
-                let mut term =
-                    x[i] * x[j] * vi * vj / times(ij, ij, 2 * power - 4) * q[i] * q[j] * j2;
+                let j2 = coefficients(a, Some(b), length, self.energy(i, j)?);
+                let weight = x[i] * x[j] * vi * vj / times(ij, ij, 2 * power - 4) * q[i] * q[j];
+                let mut term = weight * polynomial(&j2, self.g.eta);
                 let slot = i * x.len() + j;
-                if quad
+                let correction = (quad
                     && self
                         .p
                         .fixed
                         .k_ij_qq_declared
                         .get(slot)
-                        .is_some_and(|&v| v != 0)
-                {
-                    term *= S::ONE - self.p.k_ij_qq[slot]
+                        .is_some_and(|&v| v != 0))
+                .then(|| S::ONE - self.p.k_ij_qq[slot]);
+                if let Some(correction) = correction {
+                    term *= correction;
                 }
                 second += term;
                 for &k in &moments.carriers {
@@ -337,22 +375,23 @@ impl<S: Lanes> State<'_, S> {
                     } else {
                         two
                     };
-                    let j3 = integral(d, None, mean, S::ZERO, self.g.eta);
+                    let j3 = coefficients(d, None, mean, S::ZERO);
                     let triplet = ij * half * (s[i] + s[k]) * half * (s[j] + s[k]);
-                    third += times(x[i] * x[j] * x[k] * vi * vj, s[k], power)
+                    let scale = times(x[i] * x[j] * x[k] * vi * vj, s[k], power)
                         / times(triplet, triplet, power - 3)
                         * q[i]
                         * q[j]
-                        * q[k]
-                        * j3;
+                        * q[k];
+                    third += scale * polynomial(&j3, self.g.eta);
+                    if let Some(slot) = cached.take() {
+                        *slot = Some(Like {
+                            pair: (weight, j2, correction),
+                            triple: (scale, j3),
+                        });
+                    }
                 }
             }
         }
-        let (family, factors) = if quad {
-            ("QQ", [c(-9.) * pi / c(16.), c(9.) * pi * pi / c(16.)])
-        } else {
-            ("DD", [-pi, c(-4.) * pi * pi / c(3.)])
-        };
         self.resum(
             family,
             None,
@@ -469,12 +508,72 @@ impl<S: Lanes> State<'_, S> {
         Ok(result)
     }
 }
+/// Fixed mole fractions for the independent density-interval pole checks.
+pub struct PolarPath<S> {
+    p: Parameters<S>,
+    t: S,
+    x: Vec<S>,
+    g: Geometry<S>,
+    work: PolarWork<S>,
+    fixed: [Option<Like<S>>; 2],
+    ready: bool,
+}
+impl<S: Lanes> PolarPath<S> {
+    pub fn new(t: S, x: Vec<S>, p: Parameters<S>) -> Self {
+        Self {
+            p,
+            t,
+            x,
+            g: Default::default(),
+            work: Default::default(),
+            fixed: [None, None],
+            ready: false,
+        }
+    }
+    pub fn at(&mut self, rho: S) -> Result<(PolarTerms<S>, S), Failure> {
+        if self.ready {
+            crate::geometry::update_density(rho, &mut self.g)?;
+        } else {
+            crate::geometry::prepare(
+                self.t,
+                rho,
+                &self.x,
+                &self.p,
+                crate::geometry::Mode::Physical,
+                &mut self.g,
+            )?;
+            self.ready = true;
+        }
+        Ok((
+            evaluate_path(
+                self.t,
+                &self.x,
+                &self.p,
+                &self.g,
+                &mut self.work,
+                Some(&mut self.fixed),
+            )?,
+            self.g.r,
+        ))
+    }
+}
 pub fn evaluate<S: Lanes>(
     t: S,
     x: &[S],
     p: &Parameters<S>,
     g: &Geometry<S>,
     w: &mut PolarWork<S>,
+) -> Result<PolarTerms<S>, Failure> {
+    evaluate_path(t, x, p, g, w, None)
+}
+
+pub(crate) fn evaluate_path<S: Lanes>(
+    t: S,
+    x: &[S],
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+    w: &mut PolarWork<S>,
+    mut fixed: Option<&mut [Option<Like<S>>; 2]>,
 ) -> Result<PolarTerms<S>, Failure> {
     w.guards.clear();
     w.support.clear();
@@ -500,34 +599,46 @@ pub fn evaluate<S: Lanes>(
         ));
     }
     let state = State { t, x, p, g, sigma };
-    state.moments(
-        &mut w.d,
-        &p.dipole_moment_dipole_unit,
-        &p.fixed.dipole_count,
-        3,
-    )?;
-    state.moments(
-        &mut w.q,
-        &p.quadrupole_moment_dipole_unit_angstrom,
-        &p.fixed.quadrupole_count,
-        5,
-    )?;
-    // A DQ carrier at two also touches its DD self-pair cap. Classify
-    // the carrier corner first, as for the public parameter chart.
-    if w.d.carriers.iter().any(|&i| live(x[i])) && w.q.carriers.iter().any(|&i| live(x[i])) {
-        for &i in w.d.carriers.iter().chain(&w.q.carriers) {
-            if live(x[i]) {
-                cap_tie(
-                    p.segment_count[i],
-                    S::ONE + S::ONE,
-                    "DQ chain cap at carrier",
-                )?;
+    // A stored pair implies the fixed carrier moments and caps for both
+    // families have already been prepared on this path.
+    if !fixed
+        .as_ref()
+        .is_some_and(|pair| pair.iter().any(Option::is_some))
+    {
+        state.moments(
+            &mut w.d,
+            &p.dipole_moment_dipole_unit,
+            &p.fixed.dipole_count,
+            3,
+        )?;
+        state.moments(
+            &mut w.q,
+            &p.quadrupole_moment_dipole_unit_angstrom,
+            &p.fixed.quadrupole_count,
+            5,
+        )?;
+        // A DQ carrier at two also touches its DD self-pair cap. Classify
+        // the carrier corner first, as for the public parameter chart.
+        if w.d.carriers.iter().any(|&i| live(x[i])) && w.q.carriers.iter().any(|&i| live(x[i])) {
+            for &i in w.d.carriers.iter().chain(&w.q.carriers) {
+                if live(x[i]) {
+                    cap_tie(
+                        p.segment_count[i],
+                        S::ONE + S::ONE,
+                        "DQ chain cap at carrier",
+                    )?;
+                }
             }
         }
     }
     Ok(PolarTerms {
-        dd: state.like(&w.d, false, &mut w.guards)?,
-        qq: state.like(&w.q, true, &mut w.guards)?,
+        dd: state.like(
+            &w.d,
+            false,
+            fixed.as_mut().map(|v| &mut v[0]),
+            &mut w.guards,
+        )?,
+        qq: state.like(&w.q, true, fixed.map(|v| &mut v[1]), &mut w.guards)?,
         dq: state.cross(w)?,
     })
 }

@@ -5,9 +5,9 @@ fn main() {
     let link = |arg: &str| println!("cargo::rustc-link-arg-cdylib={arg}");
     match env::var("CARGO_CFG_TARGET_OS").unwrap().as_str() {
         "linux" => {
-            let map = engine.join("build/subprojects/packagefiles/asl/asl.exports");
-            println!("cargo::rerun-if-changed={}", map.display());
-            link(&format!("-Wl,--version-script={}", map.display()));
+            // rustc supplies the cdylib export list from no_mangle symbols.
+            // A second anonymous version script is rejected by GNU ld.
+            link("-Wl,--exclude-libs,ALL");
             link("-Wl,-z,nodelete");
         }
         "macos" => link("-Wl,-exported_symbol,_funcadd_ASL"),

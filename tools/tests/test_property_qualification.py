@@ -105,3 +105,35 @@ def test_live_control():
         for case in summary["cases"].values():
             assert case["replay"]["A"]["work"]["evaluations"] > 0
             assert [list(block) for block in case["blocks"]] == [["A", "B"], ["B", "A"]]
+
+
+@pytest.mark.parametrize("field", ["molar_density", "residual_helmholtz",
+                                  "residual_isobaric_heat_capacity", "residual_isochoric_heat_capacity"])
+def test_liquid_nonpressure_stays_strict(gate, field):
+    def replay(value):
+        return {"work": {"roots": 1}, "values": {"root." + field: value}, "gas_constant": 8.3}
+
+    with pytest.raises(ValueError, match=field):
+        gate["compare"](replay(1.), replay(1. + 2e-12), False, {"phase": "liquid", "T_K": 300})
+
+
+@pytest.mark.parametrize("row", ["root", "scalar", "batch0"])
+def test_liquid_pressure_evidence(gate, row):
+    def replay(pressure):
+        return {"work": {"roots": 1}, "gas_constant": 8.3,
+                "values": {row + ".molar_density": 20000., row + ".pressure": pressure}}
+
+    case = {"phase": "liquid", "T_K": 300}
+    compare = gate["compare"]
+    a, b = replay(1e5), replay(1e5 + 5e-7)
+    assert compare(a, a, False, case) == []
+    evidence, = compare(a, b, False, case)
+    assert evidence["property"] == row + ".pressure"
+    assert evidence["ideal_Pa"] == pytest.approx(20000 * 8.3 * 300)
+    assert 1e-7 < evidence["difference_Pa"] <= evidence["bound_Pa"]
+    with pytest.raises(ValueError, match="pressure"):
+        compare(a, replay(1e5 + 2e-6), False, case)
+    with pytest.raises(ValueError, match="pressure"):
+        compare(a, b, False, {**case, "phase": "vapor"})
+    with pytest.raises(ValueError, match="pressure"):
+        compare(a, b, True, case)

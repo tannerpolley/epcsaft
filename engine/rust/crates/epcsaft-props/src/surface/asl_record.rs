@@ -368,6 +368,235 @@ impl ModelRecord {
         }
         Ok(())
     }
+
+    /// Admit this decoded ASL model record into a validated `HelmholtzModel`.
+    pub fn build_model(&self) -> std::result::Result<crate::HelmholtzModel, epcsaft_core::Failure> {
+        use crate::{
+            ActiveParameter as NativeActive, CaloricBasis, FormationReference as NativeFormation,
+            ParameterFamily, ThermochemistryRecord,
+            surface::document::{
+                ParameterDocument, ParameterEntry as NativeEntry, build_parameters,
+            },
+        };
+        use epcsaft_core::{
+            Failure,
+            numerical_policy::{SolverOption, SolverOptions},
+        };
+        use epcsaft_eos::ideal::{Anchor, Correlation, Form, Interval};
+
+        let d = &self.document;
+        let doc = ParameterDocument {
+            component_ids: d.component_ids.clone(),
+            site_ids: vec![],
+            site_component: d
+                .site_component
+                .iter()
+                .map(|&v| {
+                    i32::try_from(v)
+                        .map_err(|_| Failure::Declaration("site_component overflow".into(), None))
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            site_multiplicity: d
+                .site_multiplicity
+                .iter()
+                .map(|&v| {
+                    i32::try_from(v).map_err(|_| {
+                        Failure::Declaration("site_multiplicity overflow".into(), None)
+                    })
+                })
+                .collect::<std::result::Result<Vec<_>, _>>()?,
+            base_choice: d.base_choice.clone(),
+            association_choice: d.association_choice.clone(),
+            electrolyte_choice: d.electrolyte_choice.clone(),
+            ionic_dispersion_choice: d.ionic_dispersion_choice.clone(),
+            permittivity_choice: d.permittivity_choice.clone(),
+            polar_choice: d.polar_choice.clone(),
+            association_volume_scale: d.association_volume_scale.clone(),
+            dipole_chain_policy: d.dipole_chain_policy.clone(),
+            entries: d
+                .entries
+                .iter()
+                .map(|e| NativeEntry {
+                    identity: e.identity.clone(),
+                    field: e.field.clone(),
+                    index: e.index.clone(),
+                    magnitude: e.magnitude,
+                    unit: e.unit.clone(),
+                })
+                .collect(),
+        };
+        let parameters = build_parameters(&doc)?;
+
+        let mut options = SolverOptions::default();
+        const ORDER: [SolverOption; 6] = [
+            SolverOption::Association,
+            SolverOption::Density,
+            SolverOption::Row,
+            SolverOption::Function,
+            SolverOption::Gradient,
+            SolverOption::Parameter,
+        ];
+        for (opt, &val) in ORDER.into_iter().zip(&self.solver_options) {
+            options.set(opt, val)?;
+        }
+
+        let active = self
+            .active_parameters
+            .iter()
+            .map(|a| {
+                let family = *ParameterFamily::ALL.get(a.family).ok_or_else(|| {
+                    Failure::Declaration("invalid active parameter family".into(), None)
+                })?;
+                Ok(NativeActive {
+                    family,
+                    indices: a.indices.clone(),
+                })
+            })
+            .collect::<std::result::Result<Vec<_>, Failure>>()?;
+
+        let parse_basis = |v: usize| match v {
+            0 => Ok(CaloricBasis::Declared),
+            1 => Ok(CaloricBasis::Formation),
+            2 => Ok(CaloricBasis::NonFormation),
+            _ => Err(Failure::Declaration("invalid caloric basis".into(), None)),
+        };
+        let anchor = |anchors: &[f64]| -> std::result::Result<Anchor, Failure> {
+            let [t, h, s] = anchors else {
+                return Err(Failure::Declaration("invalid ASL interval".into(), None));
+            };
+            Ok(Anchor {
+                t: *t,
+                h: *h,
+                s: *s,
+            })
+        };
+        let thermal = match &self.calorics {
+            None => None,
+            Some(c) => {
+                let mut component_intervals = Vec::with_capacity(c.component_intervals.len());
+                for list in &c.component_intervals {
+                    let mut out = Vec::with_capacity(list.len());
+                    for item in list {
+                        let form = match item.form.as_str() {
+                            "polynomial" => {
+                                Form::Polynomial(item.coefficients.clone(), anchor(&item.anchors)?)
+                            }
+                            "shomate" => {
+                                let coeffs: [f64; 8] =
+                                    item.coefficients.as_slice().try_into().map_err(|_| {
+                                        Failure::Declaration(
+                                            "invalid shomate coefficients".into(),
+                                            None,
+                                        )
+                                    })?;
+                                let [dh] = item.anchors.as_slice() else {
+                                    return Err(Failure::Declaration(
+                                        "invalid shomate anchor".into(),
+                                        None,
+                                    ));
+                                };
+                                Form::ScaledTemperatureEight(coeffs, *dh)
+                            }
+                            "nasa7" => {
+                                let coeffs: [f64; 7] =
+                                    item.coefficients.as_slice().try_into().map_err(|_| {
+                                        Failure::Declaration(
+                                            "invalid nasa7 coefficients".into(),
+                                            None,
+                                        )
+                                    })?;
+                                if !item.anchors.is_empty() {
+                                    return Err(Failure::Declaration(
+                                        "invalid ASL interval".into(),
+                                        None,
+                                    ));
+                                }
+                                Form::DimensionlessSeven(coeffs)
+                            }
+                            "nasa9" => {
+                                let coeffs: [f64; 9] =
+                                    item.coefficients.as_slice().try_into().map_err(|_| {
+                                        Failure::Declaration(
+                                            "invalid nasa9 coefficients".into(),
+                                            None,
+                                        )
+                                    })?;
+                                if !item.anchors.is_empty() {
+                                    return Err(Failure::Declaration(
+                                        "invalid ASL interval".into(),
+                                        None,
+                                    ));
+                                }
+                                Form::DimensionlessNine(coeffs)
+                            }
+                            "dippr107" => {
+                                let coeffs: [f64; 5] =
+                                    item.coefficients.as_slice().try_into().map_err(|_| {
+                                        Failure::Declaration(
+                                            "invalid dippr107 coefficients".into(),
+                                            None,
+                                        )
+                                    })?;
+                                Form::HyperbolicFive(coeffs, anchor(&item.anchors)?)
+                            }
+                            "planck-einstein" => Form::OscillatorSum(
+                                item.coefficients.clone(),
+                                anchor(&item.anchors)?,
+                            ),
+                            "wilhoit-rmg" => {
+                                let coeffs: [f64; 7] =
+                                    item.coefficients.as_slice().try_into().map_err(|_| {
+                                        Failure::Declaration(
+                                            "invalid wilhoit-rmg coefficients".into(),
+                                            None,
+                                        )
+                                    })?;
+                                Form::ScaledPolynomial(coeffs, anchor(&item.anchors)?)
+                            }
+                            other => {
+                                return Err(Failure::Declaration(
+                                    format!("unknown ASL thermochemistry form {other}"),
+                                    None,
+                                ));
+                            }
+                        };
+                        out.push(Interval {
+                            lower: item.lower,
+                            upper: item.upper,
+                            lower_inclusive: item.lower_inclusive,
+                            upper_inclusive: item.upper_inclusive,
+                            correlation: Correlation {
+                                form,
+                                source_pressure: item.source_pressure,
+                            },
+                        });
+                    }
+                    component_intervals.push(out);
+                }
+                let mut formation_references = Vec::with_capacity(c.formation_references.len());
+                for item in &c.formation_references {
+                    formation_references.push(match item {
+                        None => None,
+                        Some(f) => Some(NativeFormation {
+                            enthalpy_basis: parse_basis(f.enthalpy_basis)?,
+                            entropy_basis: parse_basis(f.entropy_basis)?,
+                            reference_state: f.reference_state.clone(),
+                            reference_temperature: f.reference_temperature,
+                            enthalpy_offset: f.enthalpy_offset,
+                            entropy_offset: f.entropy_offset,
+                        }),
+                    });
+                }
+                Some(ThermochemistryRecord {
+                    standard_pressure: c.standard_pressure,
+                    component_intervals,
+                    formation_references,
+                })
+            }
+        };
+
+        crate::HelmholtzModel::with_options(parameters, active, thermal, options)
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

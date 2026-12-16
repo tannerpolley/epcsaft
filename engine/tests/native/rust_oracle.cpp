@@ -111,6 +111,7 @@ void pressure_row(std::string_view id, std::string_view payload,
 #include "rust_oracle_electrolyte.hpp"
 #include "rust_oracle_energy.hpp"
 #include "rust_oracle_neutral.hpp"
+#include "rust_oracle_props.hpp"
 
 namespace {
 using namespace rust_oracle_util;
@@ -147,7 +148,8 @@ void batch() {
     std::size_t count = 0;
     if (op == "ideal_state_pressure")
       pressure_row(id, fields, count);
-    else if (!dispatch_core(id, op, fields, count) &&
+    else if (!dispatch_props(id, op, fields, count) &&
+             !dispatch_core(id, op, fields, count) &&
              !dispatch_neutral(id, op, fields, count) &&
              !dispatch_association(id, op, fields, count) &&
              !dispatch_electrolyte(id, op, fields, count) &&
@@ -169,6 +171,8 @@ int main(int argc, char **argv) try {
       _setmode(_fileno(stdout), _O_BINARY) == -1)
     throw std::runtime_error("cannot set binary stream mode");
 #endif
+  oracle_props::binary_directory =
+      std::filesystem::absolute(argv[0]).parent_path();
   batch();
   return 0;
 } catch (const std::exception &error) {

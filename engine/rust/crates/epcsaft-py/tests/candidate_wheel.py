@@ -43,20 +43,30 @@ def verify_install() -> None:
         print("ASL NODELETE verified")
 
 
-def test_candidate_wheel() -> None:
+def isolated(script: Path, *, arrays: bool = False) -> None:
+    """A supplied artifact lets several suites inspect the same release build."""
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
-        subprocess.run([sys.executable, CRATE / "candidate/build.py", "--out", root], cwd=root, check=True)
-        (wheel,) = root.glob("*.whl")
+        if supplied := os.environ.get("EPCSAFT_TEST_WHEEL"):
+            wheel = Path(supplied).resolve(strict=True)
+        else:
+            subprocess.run([sys.executable, "-I", CRATE / "candidate/build.py", "--out", root], cwd=root, check=True)
+            (wheel,) = root.glob("*.whl")
         venv.create(root / "env", with_pip=True)
         python = root / "env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
         subprocess.run(
             [python, "-I", "-m", "pip", "install", "--no-index", "--no-deps", wheel], cwd=root, check=True
         )
+        if arrays and (numpy_wheel := os.environ.get("EPCSAFT_TEST_NUMPY_WHEEL")):
+            subprocess.run([python, "-I", "-m", "pip", "install", "--no-index", "--no-deps", numpy_wheel], check=True)
         version = (CRATE.parents[2] / "VERSION.txt").read_text().strip()
         subprocess.run(
-            [python, "-I", Path(__file__).resolve(), "--verify", wheel, version], cwd=root, check=True
+            [python, "-I", script.resolve(), "--verify", wheel, version], cwd=root, check=True
         )
+
+
+def test_candidate_wheel() -> None:
+    isolated(Path(__file__))
 
 
 if __name__ == "__main__":

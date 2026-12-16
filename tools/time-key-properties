@@ -6,6 +6,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import re
 import statistics
 import subprocess
 import sys
@@ -77,7 +78,8 @@ def sample(engine, model, case, repeats, replay):
         roots = [span.convergence for span in capture.spans if span.name == "solve_density"]
         if not roots or any(r.stop != engine.Stop.converged for r in roots):
             raise ValueError("missing or unsuccessful density trace")
-        return {"values": values, "work": {"roots": len(roots),
+        return {"values": values, "gas_constant": engine._core.GAS_CONSTANT_J_PER_MOL_K,
+                "work": {"roots": len(roots),
                 "evaluations": sum(r.evaluations for r in roots),
                 "iterations": sum(r.iterations for r in roots)}}
     wall, cpu = time.perf_counter(), time.process_time()
@@ -107,7 +109,25 @@ def worker(fixture):
         print(json.dumps(result, allow_nan=False), file=replies, flush=True)
 
 
-def compare(a, b, control):
+def pressure_evidence(a, b, case, key, difference):
+    match = re.fullmatch(r"(root|scalar|batch[0-9]+)\.pressure", key)
+    if not match or case["phase"] != "liquid":
+        return None
+    density = match[1] + ".molar_density"
+    gas = a.get("gas_constant")
+    if not gas or gas != b.get("gas_constant") or gas <= 0:
+        return None
+    # P = rho RT - RT F_V. Use the smaller ideal term across the two
+    # replays, so both arms must exhibit cancellation at the reported scale.
+    ideal = min(row["values"].get(density, 0) for row in (a, b)) * gas * case["T_K"]
+    bound = 100 * sys.float_info.epsilon * ideal
+    if math.isfinite(bound) and difference <= bound:
+        return {"property": key, "ideal_Pa": ideal, "difference_Pa": difference, "bound_Pa": bound}
+    return None
+
+
+def compare(a, b, control, case=None):
+    bounded = []
     if not a["work"] or a["work"].keys() != b["work"].keys():
         raise ValueError("missing work counts")
     for key, count in a["work"].items():
@@ -119,8 +139,15 @@ def compare(a, b, control):
         raise ValueError("missing property values")
     for key, x in left.items():
         y = right[key]
-        if not (math.isfinite(x) and math.isfinite(y) and abs(x-y) <= 1e-12 * max(abs(x), abs(y))):
-            raise ValueError(f"{key} mismatch: {x} vs {y}")
+        if math.isfinite(x) and math.isfinite(y):
+            difference = abs(x-y)
+            if difference <= 1e-12 * max(abs(x), abs(y)):
+                continue
+            if not control and case and (evidence := pressure_evidence(a, b, case, key, difference)):
+                bounded.append(evidence)
+                continue
+        raise ValueError(f"{key} mismatch: {x} vs {y}")
+    return bounded
 
 
 def spread(blocks, metric):
@@ -150,7 +177,7 @@ def run(args, fixture, summary, stack):
         stack.callback(os.close, lock)
     cpu = min(os.sched_getaffinity(0)) if LINUX else None
     summary.update(host=platform.node(), cpu=cpu, inputs=inventory(fixture), threads=1,
-                   pairs=args.pairs, repeats=fixture["repeats"], images={}, provenance={}, cases={})
+                   pairs=args.pairs, repeats=fixture["repeats"], images={}, provenance={}, cases={}, bounded_rounding=[])
     processes = {}
     for label, path in zip("AB", (args.A, args.B), strict=True):
         python, env, expected = prepared(path)
@@ -188,7 +215,8 @@ def run(args, fixture, summary, stack):
         case = summary["cases"][name] = {"replay": {}, "blocks": []}
         for arm in "AB":
             case["replay"][arm] = call(arm, name, True)
-        compare(case["replay"]["A"], case["replay"]["B"], same)
+        bounded = compare(case["replay"]["A"], case["replay"]["B"], same, fixture["cases"][name])
+        summary["bounded_rounding"].extend({"case": name, **row} for row in bounded)
         if not same:
             compare(control["cases"][name]["replay"]["A"], case["replay"]["A"], True)
     for name, case in summary["cases"].items():

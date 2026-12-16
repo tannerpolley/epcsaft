@@ -1,0 +1,937 @@
+//! Fully dissociated amounts define all concentration and charge scales.
+//! Pair edges enter only through the EOS association energy.
+use super::*;
+use epcsaft_eos::ideal;
+use std::f64::consts::LN_10;
+
+#[derive(Clone, Copy, Debug)]
+pub struct Formula {
+    pub ions: [usize; 2],
+    pub stoichiometry: [i32; 2],
+}
+impl Formula {
+    fn count(self) -> f64 {
+        self.stoichiometry.iter().map(|&a| f64::from(a)).sum()
+    }
+    fn mean(self, a: [f64; 2]) -> f64 {
+        (f64::from(self.stoichiometry[0]) * a[0] + f64::from(self.stoichiometry[1]) * a[1])
+            / self.count()
+    }
+    fn validate(self, m: &HelmholtzModel) -> Result<(), Failure> {
+        let z = &m.parameters().fixed.charge_number;
+        let [a, b] = self.ions;
+        let [u, v] = self.stoichiometry;
+        require(
+            a < z.len()
+                && b < z.len()
+                && a != b
+                && u > 0
+                && v > 0
+                && z[a] != 0
+                && z[b] != 0
+                && i64::from(u) * i64::from(z[a]) + i64::from(v) * i64::from(z[b]) == 0,
+            "two distinct ions and charge-balanced stoichiometry",
+        )
+    }
+}
+#[derive(Clone, Debug)]
+pub struct InfiniteDilutionReference {
+    pub solvent_state: ReferenceState,
+    pub formula: Option<Formula>,
+    pub log_fugacity: Option<[f64; 2]>,
+    pub parameter_derivative: Vec<[Option<f64>; 2]>,
+}
+#[derive(Clone, Debug)]
+pub struct SolventActivity {
+    pub solvent_activity: f64,
+    pub log_activity: f64,
+    pub osmotic_coefficient: Option<f64>,
+    pub mole_fraction_osmotic_coefficient: Option<f64>,
+    pub solvent_activity_parameter_derivative: Vec<Option<f64>>,
+    pub osmotic_parameter_derivative: Vec<Option<f64>>,
+}
+#[derive(Clone, Debug)]
+pub struct ElectrolyteActivity {
+    pub state: ReferenceState,
+    pub single_ion: [f64; 2],
+    pub mean_ionic_mole_fraction_scale: f64,
+    pub mean_ionic_log_molality_scale: f64,
+    pub mean_ionic_molality_scale: f64,
+    pub mean_ionic_molarity_scale: f64,
+    pub solute_molalities: Vec<f64>,
+    pub solute_molarities: Vec<f64>,
+    pub ionic_strength_mol_per_kg: f64,
+    pub ionic_strength_mol_per_m3: f64,
+    pub solvent: Option<SolventActivity>,
+    pub mean_ionic_parameter_derivative: Vec<Option<f64>>,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ElectrolyteInputDirection {
+    pub temperature: f64,
+    pub pressure: f64,
+    pub molality: f64,
+}
+#[derive(Clone, Debug)]
+pub struct ElectrolyteInputAction {
+    pub mean_ionic: f64,
+    pub osmotic: Option<f64>,
+    pub reference_column: [f64; 2],
+}
+#[derive(Clone, Debug)]
+pub struct AqueousPH {
+    pub hydrogen_activity: f64,
+    pub ph: Option<f64>,
+}
+#[derive(Clone, Debug)]
+pub struct HenryConstant {
+    pub component_index: usize,
+    pub status: Status,
+    pub raw_log_reference: Option<f64>,
+    pub henry_constant_px: Option<f64>,
+    pub log_gamma_infinity: Option<f64>,
+    pub gamma_infinity: Option<f64>,
+    pub log_uncertainty: Option<f64>,
+    pub parameter_columns: Vec<HenryParameter>,
+}
+#[derive(Clone, Debug)]
+pub struct HenryParameter {
+    pub log_henry: Option<f64>,
+    pub henry_constant_px: Option<f64>,
+    pub log_gamma_infinity: Option<f64>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SechenovStatus {
+    Available,
+    Unresolved,
+    Nonfinite,
+    EndpointUnavailable,
+}
+#[derive(Clone, Debug)]
+pub struct SechenovSecant {
+    pub component_index: usize,
+    pub salt_free_log_henry_pm: Option<f64>,
+    pub brine_log_henry_pm: Option<f64>,
+    pub candidate: Option<f64>,
+    pub uncertainty: Option<f64>,
+    pub status: SechenovStatus,
+}
+
+fn phi(s: &ReferenceState, i: usize) -> Result<f64, Failure> {
+    s.log_phi[i].ok_or_else(|| Failure::Unavailable {
+        order: 1,
+        cause: "reference fugacity unavailable".into(),
+    })
+}
+fn single(x: &[f64]) -> Option<usize> {
+    let mut a = x.iter().enumerate().filter(|(_, v)| **v > 0.);
+    let i = a.next()?.0;
+    a.next().is_none().then_some(i)
+}
+impl HelmholtzModel {
+    fn mass(&self, x: &[f64], formula: Option<Formula>) -> Result<f64, Failure> {
+        self.validate_electroneutrality(x)?;
+        let f = &self.parameters().fixed;
+        require(
+            f.molar_mass_kg_per_mol.len() == x.len(),
+            "solvent molar masses",
+        )?;
+        if let Some(q) = formula {
+            q.validate(self)?
+        }
+        if x.iter()
+            .zip(&f.charge_number)
+            .any(|(&v, &z)| v > 0. && z != 0)
+        {
+            return Err(invalid(
+                "IonicReferenceBackground: infinite dilution requires an ion-free solvent",
+            ));
+        }
+        require(
+            x.iter()
+                .zip(&f.molar_mass_kg_per_mol)
+                .all(|(&v, &m)| v == 0. || positive(m)),
+            "positive solvent mass",
+        )?;
+        Ok(x.iter()
+            .zip(&f.molar_mass_kg_per_mol)
+            .map(|(v, m)| v * m)
+            .sum())
+    }
+    pub fn formula_composition(
+        &self,
+        x: &[f64],
+        formula: Formula,
+        m: f64,
+    ) -> Result<Vec<f64>, Failure> {
+        let mass = self.mass(x, Some(formula))?;
+        require(positive(m), "positive molality")?;
+        let mut result = x.to_vec();
+        for (i, a) in formula.ions.into_iter().zip(formula.stoichiometry) {
+            result[i] = f64::from(a) * mass * m
+        }
+        for v in &mut result {
+            *v /= 1. + mass * m * formula.count()
+        }
+        self.validate_electroneutrality(&result)?;
+        Ok(result)
+    }
+    fn phi_actions(&self, s: &ReferenceState, d: Direction) -> Vec<Option<f64>> {
+        self.at_root(
+            s.temperature,
+            s.pressure,
+            &s.composition,
+            &[LogFugacityCoefficient],
+            &[d],
+            &s.root,
+        )
+        .results
+        .into_iter()
+        .map(|r| r.action)
+        .collect()
+    }
+    pub fn solvent_reference(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+    ) -> Result<InfiniteDilutionReference, Failure> {
+        self.mass(x, None)?;
+        require(single(x).is_some(), "pure neutral solvent required")?;
+        let solvent_state = self
+            .close_reference(t, p, x, Branch::Liquid)?
+            .into_state()?;
+        Ok(InfiniteDilutionReference {
+            solvent_state,
+            formula: None,
+            log_fugacity: None,
+            parameter_derivative: vec![],
+        })
+    }
+    pub fn infinite_dilution_reference(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        formula: Formula,
+    ) -> Result<InfiniteDilutionReference, Failure> {
+        self.mass(x, Some(formula))?;
+        let state = self
+            .close_reference(t, p, x, Branch::Liquid)?
+            .into_state()?;
+        let [a, b] = formula.ions;
+        let log_fugacity = Some([phi(&state, a)?, phi(&state, b)?]);
+        let parameter_derivative = (0..self.active_parameters().len())
+            .map(|j| {
+                let v = self.phi_actions(&state, self.parameter_axis(j));
+                [v[a], v[b]]
+            })
+            .collect();
+        Ok(InfiniteDilutionReference {
+            solvent_state: state,
+            formula: Some(formula),
+            log_fugacity,
+            parameter_derivative,
+        })
+    }
+    pub fn solvent_activity(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        reference: &InfiniteDilutionReference,
+    ) -> Result<SolventActivity, Failure> {
+        let finite = self
+            .close_reference(t, p, x, Branch::Liquid)?
+            .into_state()?;
+        self.solvent_at(&finite, &reference.solvent_state, None)
+    }
+    fn solvent_at(
+        &self,
+        state: &ReferenceState,
+        pure: &ReferenceState,
+        ratio: Option<f64>,
+    ) -> Result<SolventActivity, Failure> {
+        let (t, p, x) = (state.temperature, state.pressure, &state.composition);
+        let s = single(&pure.composition).ok_or_else(|| invalid("one pure solvent required"))?;
+        require(
+            pure.matches(self, t, p, &pure.composition) && x[s] > 0.,
+            "solvent reference mismatch",
+        )?;
+        let solute = x
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != s)
+            .map(|(_, v)| v)
+            .sum::<f64>();
+        let d = ratio.unwrap_or(solute / x[s]);
+        let delta = (state.density() - pure.density()) / pure.density();
+        let energy = |a: &ReferenceState| {
+            self.evaluate(t, 1. / a.density(), &a.composition, DerivativeOrder::Value)
+                .map(|e| e.value)
+        };
+        let mut chemical =
+            (-p / (R * t * state.density())).mul_add(delta, energy(state)? - energy(pure)?);
+        let mu0 = pure.raw(s).ok_or_else(|| invalid("solvent insertion"))? - pure.density().ln();
+        for (i, &v) in x.iter().enumerate().filter(|(i, v)| *i != s && **v > 0.) {
+            chemical = (-v).mul_add(
+                state.raw(i).ok_or_else(|| invalid("solute insertion"))?
+                    - state.density().ln()
+                    - mu0,
+                chemical,
+            )
+        }
+        let log_activity = chemical / x[s] + delta.ln_1p() - d.ln_1p();
+        let activity = log_activity.exp();
+        require(
+            log_activity.is_finite() && activity.is_finite(),
+            "nonfinite solvent activity",
+        )?;
+        let admitted = d
+            >= self.parameters().fixed.molar_mass_kg_per_mol[s]
+                * policy::OSMOTIC_MOLALITY_FLOOR.value;
+        let mut out = SolventActivity {
+            solvent_activity: activity,
+            log_activity,
+            osmotic_coefficient: admitted.then(|| -log_activity / d),
+            mole_fraction_osmotic_coefficient: admitted
+                .then(|| -log_activity / (solute / x[s]).ln_1p()),
+            solvent_activity_parameter_derivative: vec![],
+            osmotic_parameter_derivative: vec![],
+        };
+        for j in 0..self.active_parameters().len() {
+            let a = self.parameter_axis(j);
+            let v = self.phi_actions(state, a.clone())[s]
+                .zip(self.phi_actions(pure, a)[s])
+                .map(|(u, v)| u - v);
+            out.solvent_activity_parameter_derivative
+                .push(v.map(|a| activity * a));
+            out.osmotic_parameter_derivative
+                .push(v.filter(|_| admitted).map(|a| -a / d))
+        }
+        Ok(out)
+    }
+    pub fn electrolyte_activity(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        m: f64,
+        reference: &InfiniteDilutionReference,
+    ) -> Result<ElectrolyteActivity, Failure> {
+        let q = reference
+            .formula
+            .ok_or_else(|| invalid("ionic reference required"))?;
+        let composition = self.formula_composition(x, q, m)?;
+        self.electrolyte_at(
+            t,
+            p,
+            x,
+            (
+                self.mass(x, Some(q))? * m * q.count(),
+                m >= policy::OSMOTIC_MOLALITY_FLOOR.value,
+            ),
+            reference,
+            composition,
+        )
+    }
+    pub fn electrolyte_activity_with_molalities(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        m: f64,
+        reference: &InfiniteDilutionReference,
+        molalities: &[f64],
+    ) -> Result<ElectrolyteActivity, Failure> {
+        let q = reference
+            .formula
+            .ok_or_else(|| invalid("ionic reference required"))?;
+        let mass = self.mass(x, Some(q))?;
+        let s =
+            single(x).ok_or_else(|| invalid("full solute molalities require one pure solvent"))?;
+        require(
+            positive(m)
+                && molalities.len() == x.len()
+                && molalities[s] == 0.
+                && molalities.iter().all(|&a| a.is_finite() && a >= 0.)
+                && q.ions.iter().all(|&i| molalities[i] > 0.),
+            "solute molalities",
+        )?;
+        let ratio = mass * molalities.iter().sum::<f64>();
+        let total = 1. + ratio;
+        let j = usize::from(self.parameters().fixed.charge_number[q.ions[0]] < 0);
+        require(
+            (mass * (molalities[q.ions[j]] - m * f64::from(q.stoichiometry[j])) / total).abs()
+                <= policy::COMPOSITION_SUM_TOLERANCE.value,
+            "formula cation molality",
+        )?;
+        let composition = x
+            .iter()
+            .zip(molalities)
+            .map(|(v, a)| (v + a * mass) / total)
+            .collect();
+        self.electrolyte_at(t, p, x, (ratio, true), reference, composition)
+    }
+    fn electrolyte_at(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        (ratio, admit_osmotic): (f64, bool),
+        reference: &InfiniteDilutionReference,
+        y: Vec<f64>,
+    ) -> Result<ElectrolyteActivity, Failure> {
+        let pure = &reference.solvent_state;
+        require(pure.matches(self, t, p, x), "ionic reference mismatch")?;
+        let q = reference.formula.unwrap();
+        let [a, b] = q.ions;
+        let base = reference
+            .log_fugacity
+            .ok_or_else(|| invalid("missing ion insertion values"))?;
+        let state = self
+            .close_reference(t, p, &y, Branch::Liquid)?
+            .into_state()?;
+        let logs = [phi(&state, a)? - base[0], phi(&state, b)? - base[1]];
+        let log_x = q.mean(logs);
+        let mass = x
+            .iter()
+            .zip(&y)
+            .zip(&self.parameters().fixed.molar_mass_kg_per_mol)
+            .filter(|((v, _), _)| **v > 0.)
+            .map(|((_, f), m)| f * m)
+            .sum::<f64>();
+        let mut molalities = vec![0.; x.len()];
+        let mut molarities = molalities.clone();
+        let mut im = 0.;
+        let mut ic = 0.;
+        for (i, &v) in y.iter().enumerate().filter(|(i, _)| x[*i] == 0.) {
+            let z = f64::from(self.parameters().fixed.charge_number[i]);
+            molalities[i] = v / mass;
+            molarities[i] = v * state.density();
+            im += 0.5 * z * z * molalities[i];
+            ic += 0.5 * z * z * molarities[i]
+        }
+
+        let log_m = log_x - ratio.ln_1p();
+        let solvent = if single(x).is_some() && admit_osmotic {
+            Some(self.solvent_at(&state, pure, Some(ratio))?)
+        } else {
+            None
+        };
+        let mean_ionic_parameter_derivative = reference
+            .parameter_derivative
+            .iter()
+            .enumerate()
+            .map(|(i, base)| {
+                let v = self.phi_actions(&state, self.parameter_axis(i));
+                finite(log_m.exp() * q.mean([v[a]? - base[0]?, v[b]? - base[1]?]))
+            })
+            .collect();
+        Ok(ElectrolyteActivity {
+            single_ion: logs.map(f64::exp),
+            mean_ionic_mole_fraction_scale: log_x.exp(),
+            mean_ionic_log_molality_scale: log_m,
+            mean_ionic_molality_scale: log_m.exp(),
+            mean_ionic_molarity_scale: log_x.exp() * (pure.density() / state.density()),
+            solute_molalities: molalities,
+            solute_molarities: molarities,
+            ionic_strength_mol_per_kg: im,
+            ionic_strength_mol_per_m3: ic,
+            solvent,
+            mean_ionic_parameter_derivative,
+            state,
+        })
+    }
+    pub fn electrolyte_input_action(
+        &self,
+        reference: &InfiniteDilutionReference,
+        activity: &ElectrolyteActivity,
+        m: f64,
+        d: ElectrolyteInputDirection,
+    ) -> Result<ElectrolyteInputAction, Failure> {
+        let pure = &reference.solvent_state;
+        let x = &pure.composition;
+        let s = single(x).ok_or_else(|| invalid("pure solvent required"))?;
+        let q = reference
+            .formula
+            .ok_or_else(|| invalid("ionic reference required"))?;
+        let y = self.formula_composition(x, q, m)?;
+        let (t, p) = (pure.temperature, pure.pressure);
+        require(
+            pure.owner.ptr_eq(&self.identity())
+                && activity.state.matches(self, t, p, &y)
+                && [d.temperature, d.pressure, d.molality]
+                    .iter()
+                    .all(|a| a.is_finite()),
+            "electrolyte action mismatch",
+        )?;
+        let mass = self.mass(x, Some(q))?;
+        let ratio = q.count() * mass * m;
+        let ds = q.count() * mass * d.molality;
+        let dx = mass * d.molality / (1. + ratio).powi(2);
+        let dilute = axis(x.len(), d.temperature, d.pressure);
+        let mut finite = dilute.clone();
+        finite.composition[s] = -q.count() * dx;
+        for (i, a) in q.ions.into_iter().zip(q.stoichiometry) {
+            finite.composition[i] = f64::from(a) * dx
+        }
+        let f = self.phi_actions(&activity.state, finite.clone());
+        let r = self.phi_actions(pure, dilute);
+        let read =
+            |v: Option<f64>| v.ok_or_else(|| invalid("unavailable electrolyte input action"));
+        let grad = |i: usize| Ok::<_, Failure>(read(f[i])? - read(r[i])?);
+        let [a, b] = q.ions;
+        let mean_ionic =
+            activity.mean_ionic_molality_scale * (q.mean([grad(a)?, grad(b)?]) - ds / (1. + ratio));
+        let osmotic = if let Some(v) = activity
+            .solvent
+            .as_ref()
+            .and_then(|v| v.osmotic_coefficient)
+        {
+            Some(-(finite.composition[s] / y[s] + grad(s)? + v * ds) / ratio)
+        } else {
+            None
+        };
+        Ok(ElectrolyteInputAction {
+            mean_ionic,
+            osmotic,
+            reference_column: [read(r[a])?, read(r[b])?],
+        })
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn aqueous_ph(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        reference: &InfiniteDilutionReference,
+        hydrogen: usize,
+        water: usize,
+        standard: f64,
+        gauge: &str,
+    ) -> Result<AqueousPH, Failure> {
+        self.validate_electroneutrality(x)?;
+        let z = &self.parameters().fixed.charge_number;
+        require(
+            gauge == "eos"
+                && positive(standard)
+                && z.get(hydrogen) == Some(&1)
+                && z.get(water) == Some(&0)
+                && x[water] > 0.
+                && reference
+                    .solvent_state
+                    .matches(self, t, p, &unit(x.len(), water))
+                && reference
+                    .formula
+                    .is_some_and(|q| q.ions.contains(&hydrogen)),
+            "aqueous hydrogen reference or gauge",
+        )?;
+        if x[hydrogen] == 0. {
+            return Ok(AqueousPH {
+                hydrogen_activity: 0.,
+                ph: None,
+            });
+        }
+        let state = self
+            .close_reference(t, p, x, Branch::Liquid)?
+            .into_state()?;
+        let mut refs = vec![None; x.len()];
+        refs[hydrogen] = reference.solvent_state.raw(hydrogen);
+        let a = self.species_activities(
+            &state,
+            &refs,
+            &NeutralReferenceDeclaration {
+                solvent_index: water,
+                solute_molality_ratios: vec![],
+                standard_molality_mol_per_kg: standard,
+                species_reference: vec![],
+            },
+            ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+        )?;
+        Ok(AqueousPH {
+            hydrogen_activity: a.activities[hydrogen]
+                .ok_or(Failure::Arithmetic("hydrogen activity"))?,
+            ph: a.log_activities[hydrogen].map(|v| -v / LN_10),
+        })
+    }
+    pub fn henry_constants(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        indices: &[usize],
+    ) -> Result<Vec<HenryConstant>, Failure> {
+        self.insert_probes(t, p, x, indices, true)
+    }
+    pub fn insert_probes(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        indices: &[usize],
+        full: bool,
+    ) -> Result<Vec<HenryConstant>, Failure> {
+        self.validate_electroneutrality(x)?;
+        let mut probes = indices.to_vec();
+        probes.sort_unstable();
+        require(
+            !probes.is_empty()
+                && probes.iter().all(|&i| x.get(i) == Some(&0.))
+                && probes.windows(2).all(|a| a[0] != a[1]),
+            "distinct absent Henry probes required",
+        )?;
+        let background = self.close_reference(t, p, x, Branch::Liquid)?;
+        let mut rows = vec![];
+        for i in probes {
+            let mut row = HenryConstant {
+                component_index: i,
+                status: Status::DensityUnavailable,
+                raw_log_reference: None,
+                henry_constant_px: None,
+                log_gamma_infinity: None,
+                gamma_infinity: None,
+                log_uncertainty: None,
+                parameter_columns: vec![],
+            };
+            if self.parameters().fixed.charge_number[i] != 0 {
+                row.status = Status::IonicInsertion
+            } else if let Some(s) = background.admitted() {
+                row.raw_log_reference = s.raw(i);
+                row.henry_constant_px = row
+                    .raw_log_reference
+                    .and_then(|a| finite(R * t * a.exp()))
+                    .filter(|&a| a > 0.);
+                row.status = if row.henry_constant_px.is_some() {
+                    Status::Available
+                } else {
+                    Status::Nonfinite
+                };
+                if let Some(raw) = row.raw_log_reference {
+                    let dp = self.reference_column(
+                        t,
+                        p,
+                        x,
+                        &[axis(x.len(), 0., 1.)],
+                        &s.root,
+                        &unit(x.len(), i),
+                    );
+                    row.log_uncertainty = dp.ok().and_then(|v| {
+                        finite(
+                            v.abs() * s.pressure_error()
+                                + policy::REFERENCE_LOG_FLOOR.value
+                                    * (raw - (p / (R * t)).ln()).abs().max(1.),
+                        )
+                    });
+                    if full {
+                        let pure = self.pure_reference(t, p, i, Branch::Liquid)?;
+                        row.log_gamma_infinity = pure
+                            .admitted()
+                            .and_then(|a| finite(raw - (p / (R * t)).ln() - a.log_phi[i]?));
+                        row.gamma_infinity = row
+                            .log_gamma_infinity
+                            .and_then(|v| finite(v.exp()))
+                            .filter(|&v| v > 0.);
+                        for j in 0..self.active_parameters().len() {
+                            let d = self.parameter_axis(j);
+                            let dl = self.phi_actions(s, d.clone())[i];
+                            let log_gamma_infinity = pure
+                                .admitted()
+                                .and_then(|a| finite(dl? - self.phi_actions(a, d)[i]?));
+                            row.parameter_columns.push(HenryParameter {
+                                log_henry: dl,
+                                henry_constant_px: row
+                                    .henry_constant_px
+                                    .and_then(|h| finite(h * dl?)),
+                                log_gamma_infinity,
+                            })
+                        }
+                    }
+                }
+            }
+            rows.push(row)
+        }
+        Ok(rows)
+    }
+    pub fn sechenov(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        indices: &[usize],
+        q: Formula,
+        m: f64,
+    ) -> Result<Vec<SechenovSecant>, Failure> {
+        let mass = self.mass(x, Some(q))?;
+        let brine = self.formula_composition(x, q, m)?;
+        let zero = self.insert_probes(t, p, x, indices, false)?;
+        let salt = self.insert_probes(t, p, &brine, indices, false)?;
+        let scale = (R * t).ln() + mass.ln();
+        let dilution = (mass * m * q.count()).ln_1p();
+        Ok(zero
+            .iter()
+            .zip(salt)
+            .map(|(a, b)| {
+                let candidate = a
+                    .raw_log_reference
+                    .zip(b.raw_log_reference)
+                    .and_then(|(u, v)| finite(((v - u) - dilution) / LN_10 / m));
+                let uncertainty = a
+                    .log_uncertainty
+                    .zip(b.log_uncertainty)
+                    .and_then(|(u, v)| finite((u + v) / LN_10 / m));
+                let status = match (candidate, uncertainty) {
+                    (Some(v), Some(e)) if v.abs() > e => SechenovStatus::Available,
+                    (Some(_), Some(_)) => SechenovStatus::Unresolved,
+                    _ if a.raw_log_reference.is_none() || b.raw_log_reference.is_none() => {
+                        SechenovStatus::EndpointUnavailable
+                    }
+                    _ => SechenovStatus::Nonfinite,
+                };
+                SechenovSecant {
+                    component_index: a.component_index,
+                    salt_free_log_henry_pm: a.raw_log_reference.map(|v| v + scale),
+                    brine_log_henry_pm: b.raw_log_reference.map(|v| v + (scale - dilution)),
+                    candidate,
+                    uncertainty,
+                    status,
+                }
+            })
+            .collect())
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct ApparentValue {
+    pub value: Option<f64>,
+    pub subtraction_error: Option<f64>,
+    pub status: Status,
+}
+impl ApparentValue {
+    fn missing(status: Status) -> Self {
+        Self {
+            value: None,
+            subtraction_error: None,
+            status,
+        }
+    }
+    fn measured(v: f64, e: f64) -> Self {
+        if !v.is_finite() || !e.is_finite() {
+            return Self::missing(Status::Nonfinite);
+        }
+        Self {
+            value: Some(v),
+            subtraction_error: Some(e),
+            status: if e > 0. && v.abs() <= e {
+                Status::CentralPropertyUnavailable
+            } else {
+                Status::Available
+            },
+        }
+    }
+    fn combine(self, other: Self, f: impl FnOnce(f64, f64, f64, f64) -> Self) -> Self {
+        match (self.value, other.value) {
+            (Some(a), Some(b)) => f(
+                a,
+                b,
+                self.subtraction_error.unwrap(),
+                other.subtraction_error.unwrap(),
+            ),
+            (None, _) => self,
+            _ => other,
+        }
+    }
+    fn difference(self, other: Self) -> Self {
+        self.combine(other, |a, b, u, v| Self::measured(a - b, u + v))
+    }
+}
+#[derive(Clone, Debug)]
+pub struct ApparentProperties {
+    pub background: MixingReference,
+    pub solution: MixingReference,
+    pub diluted: Option<MixingReference>,
+    pub volume: ApparentValue,
+    pub enthalpy: ApparentValue,
+    pub isobaric_heat_capacity: ApparentValue,
+    pub enthalpy_limit: ApparentValue,
+    pub relative_enthalpy: ApparentValue,
+    pub dilution_enthalpy: Option<ApparentValue>,
+}
+impl HelmholtzModel {
+    pub fn apparent_formula_properties(
+        &self,
+        t: f64,
+        p: f64,
+        background: &[f64],
+        q: Formula,
+        increment: f64,
+        final_amount: Option<f64>,
+    ) -> Result<ApparentProperties, Failure> {
+        use ApparentValue as A;
+        q.validate(self)?;
+        let total = background.iter().sum::<f64>();
+        let count = q.count();
+        require(
+            background.len() == self.parameters().component_count()
+                && positive(total)
+                && positive(increment)
+                && final_amount.is_none_or(positive),
+            "formula amounts",
+        )?;
+        let close = |amount: f64| {
+            let mut x = background.to_vec();
+            for (i, v) in q.ions.into_iter().zip(q.stoichiometry) {
+                x[i] += amount * f64::from(v)
+            }
+            for a in &mut x {
+                *a /= total + amount * count
+            }
+            self.close_reference(t, p, &x, Branch::Liquid)
+        };
+        let solution = close(increment)?;
+        let diluted = final_amount.map(close).transpose()?;
+        let background = close(0.)?;
+        let thermal = || -> Result<(f64, f64), Status> {
+            let record = self
+                .thermochemistry()
+                .ok_or(Status::MissingThermochemistry)?;
+            let mut h = 0.;
+            let mut cp = 0.;
+            for (i, v) in q.ions.into_iter().zip(q.stoichiometry) {
+                let pieces = &record.component_intervals[i];
+                if pieces.is_empty() {
+                    return Err(Status::MissingThermochemistry);
+                }
+                let a = ideal::interval(pieces, t).ok_or(Status::OutsideInterval)?;
+                let e = ideal::thermal(&a.correlation, t, record.standard_pressure)
+                    .map_err(|_| Status::Nonfinite)?;
+                h += f64::from(v) * e.h;
+                cp += f64::from(v) * e.cp
+            }
+            Ok((h, cp))
+        };
+        let ideal = thermal();
+        let endpoint = |r: &MixingReference| {
+            let Some(s) = r.admitted() else {
+                return [A::missing(Status::DensityUnavailable); 3];
+            };
+            let v = 1. / s.density();
+            let dp = s.pressure_error();
+            let rows = self
+                .at_root(
+                    t,
+                    p,
+                    &s.composition,
+                    &[
+                        ResidualEnthalpy,
+                        ResidualIsobaricHeatCapacity,
+                        ResidualIsochoricHeatCapacity,
+                    ],
+                    &[axis(s.composition.len(), 0., 1.)],
+                    &s.root,
+                )
+                .results;
+            let caloric = |i: usize| {
+                let row = &rows[i];
+                let center = [s.residual_enthalpy, s.residual_cp][i];
+                let Some(a) = center else {
+                    return A::missing(Status::CentralPropertyUnavailable);
+                };
+                let Some(slope) = row.action else {
+                    return A::missing(row.status);
+                };
+                let scale = if i == 0 {
+                    a.abs() + R * t
+                } else {
+                    let cv = rows[2].value.unwrap_or_default();
+                    cv.abs() + (a - cv + R).abs() + R
+                };
+                A::measured(
+                    a,
+                    dp * slope.abs()
+                        + (policy::DENSITY_STRUCTURE_ROUNDOFF.value * scale)
+                            .max(row.value.map_or(0., |v| (v - a).abs())),
+                )
+            };
+            [
+                A::measured(
+                    v,
+                    dp * v * v / s.root.pressure_density_derivative + 2. * f64::EPSILON * v,
+                ),
+                caloric(0),
+                caloric(1),
+            ]
+        };
+        let a = endpoint(&background);
+        let b = endpoint(&solution);
+        let quotient = |a: A, b: A, amount: f64| {
+            a.combine(b, |a, b, u, v| {
+                let ratio = total / amount;
+                let added = count * b;
+                let delta = b - a;
+                let value = ratio.mul_add(delta, added);
+                A::measured(
+                    value,
+                    ratio * (u + v)
+                        + count * v
+                        + f64::EPSILON * (added.abs() + 2. * (ratio * delta).abs() + value.abs()),
+                )
+            })
+        };
+        let absolute = |a: A, cp: bool| match (a.value, ideal) {
+            (Some(v), Ok((h, c))) => {
+                A::measured(v + if cp { c } else { h }, a.subtraction_error.unwrap())
+            }
+            (_, Err(status)) => A::missing(status),
+            _ => a,
+        };
+        let limit = if let Some(s) = background.admitted() {
+            let x = &s.composition;
+            if q.ions.iter().all(|&i| x[i] > 0.) {
+                let mut d = axis(x.len(), 0., 0.);
+                d.composition = x.iter().map(|v| -count * v).collect();
+                for (i, v) in q.ions.into_iter().zip(q.stoichiometry) {
+                    d.composition[i] += f64::from(v)
+                }
+                let row = &self
+                    .at_root(t, p, x, &[ResidualEnthalpy], &[d], &s.root)
+                    .results[0];
+                row.value
+                    .zip(row.action)
+                    .map_or(A::missing(row.status), |(h, a)| {
+                        A::measured(h * count + a, 0.)
+                    })
+            } else if x
+                .iter()
+                .zip(&self.parameters().fixed.charge_number)
+                .any(|(&x, &z)| x > 0. && z != 0)
+            {
+                A::missing(Status::SupportChange)
+            } else {
+                let f = self.phi_actions(s, axis(x.len(), 1., 0.));
+                let [i, j] = q.ions;
+                f[i].zip(f[j])
+                    .map_or(A::missing(Status::IonicInsertion), |(u, v)| {
+                        A::measured(-R * t * t * count * q.mean([u, v]), 0.)
+                    })
+            }
+        } else {
+            A::missing(Status::DensityUnavailable)
+        };
+        let h = quotient(a[1], b[1], increment);
+        let dilution_enthalpy = diluted
+            .as_ref()
+            .zip(final_amount)
+            .map(|(s, v)| quotient(a[1], endpoint(s)[1], v).difference(h));
+        Ok(ApparentProperties {
+            volume: quotient(a[0], b[0], increment),
+            enthalpy: absolute(h, false),
+            isobaric_heat_capacity: absolute(quotient(a[2], b[2], increment), true),
+            enthalpy_limit: absolute(limit, false),
+            relative_enthalpy: h.difference(limit),
+            dilution_enthalpy,
+            background,
+            solution,
+            diluted,
+        })
+    }
+}

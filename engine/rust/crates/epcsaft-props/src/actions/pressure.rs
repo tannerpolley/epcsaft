@@ -1,0 +1,349 @@
+//! Pressure is an independent coordinate. At each mask degree only the
+//! linear term of the density correction is missing from the EOS pressure.
+use super::*;
+use crate::density::DensityStart;
+use epcsaft_core::convergence::{DifferenceCheck, admit_difference_parameters, difference_check};
+
+impl Path<'_> {
+    fn close(&mut self, root: &DensityRoot) -> Result<f64, PropertyActionStatus> {
+        if !root.regular() {
+            return Err(DensityUnavailable);
+        }
+        let slope = root.pressure_density_derivative;
+        if !positive(slope) {
+            return Err(PressureSingular);
+        }
+        let target = self.target.unwrap();
+        let center_scale = target.lanes()[0]
+            .abs()
+            .max((root.molar_density * R * self.t.lanes()[0]).abs());
+        let mut worst = 0_f64;
+        let mut scales = [0.; 16];
+        for degree in 1..=self.k {
+            let known = self.eos_pressure()?;
+            let mut c = *self.rho.lanes();
+            for (mask, rho) in c.iter_mut().enumerate().take(1 << self.k) {
+                if mask.count_ones() as usize != degree {
+                    continue;
+                }
+                let a = target.lanes()[mask];
+                let b = known.lanes()[mask];
+                *rho = (a - b) / slope;
+                if !rho.is_finite() {
+                    return Err(Nonfinite);
+                }
+                scales[mask] = center_scale.max(a.abs() + b.abs() + (slope * *rho).abs());
+            }
+            self.rho = J::from_lanes(c);
+            self.cache.get_mut().clear();
+        }
+        // Replay the defining pressure equation with every lifted mask.
+        if self.k > 0 {
+            let actual = self.eos_pressure()?;
+            for (mask, &scale) in scales.iter().enumerate().take(1 << self.k).skip(1) {
+                let defect = (actual.lanes()[mask] - target.lanes()[mask]).abs();
+                if !defect.is_finite() || !scale.is_finite() {
+                    return Err(Nonfinite);
+                }
+                if defect != 0. {
+                    worst = worst.max(defect / scale)
+                }
+            }
+        }
+        if worst > policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value {
+            return Err(PressureSingular);
+        }
+        Ok(worst)
+    }
+}
+impl HelmholtzModel {
+    pub(crate) fn at_root(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+    ) -> PropertyActionBatch {
+        let mut a = Path::new(self, t, root.molar_density, x, d, Some(p));
+        if root.pressure_replayed {
+            a.replay = Some(root.pressure_closure.achieved_pressure_pa)
+        }
+        let closure = a.close(root);
+        let mut out = a.batch(obs, closure.err().unwrap_or(Available));
+        if let Ok(residual) = closure {
+            out.pressure_coefficient_residual = residual;
+            out.density_action = (0..d.len()).map(|j| a.rho.lanes()[1 << j]).collect();
+            if d.len() >= 2 {
+                out.density_mixed_action = Some(a.rho.lanes()[(1 << d.len()) - 1])
+            }
+        }
+        if out.density_status != Available {
+            out.density_message = if root.convergence.cause.is_empty() {
+                format!("pressure chart: {:?}", out.density_status)
+            } else {
+                root.convergence.cause.clone()
+            };
+        }
+        out.root = Some(root.clone());
+        out
+    }
+    pub(crate) fn reference_column(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+        weights: &[f64],
+    ) -> Result<f64, PropertyActionStatus> {
+        self.reference_partials(t, p, x, d, root, weights)
+            .map(|(mu, _)| mu)
+    }
+    pub(crate) fn reference_partials(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+        weights: &[f64],
+    ) -> Result<(f64, f64), PropertyActionStatus> {
+        let mut a = Path::new(self, t, root.molar_density, x, d, Some(p));
+        a.close(root)?;
+        let mut mu = J::ZERO;
+        for (i, &w) in weights.iter().enumerate().filter(|(_, w)| **w != 0.) {
+            a.support(Some(i))?;
+            mu += J::from_f64(w) * a.f(&[i + 2])?;
+        }
+        // Cancel the common density gauge before combining reaction terms.
+        let v = J::ONE / a.rho;
+        let mask = (1 << d.len()) - 1;
+        let value = mu.lanes()[mask] + weights.iter().sum::<f64>() * a.rho.log().lanes()[mask];
+        let volume = v.lanes()[mask];
+        (value.is_finite() && volume.is_finite())
+            .then_some((value, volume))
+            .ok_or(Nonfinite)
+    }
+    pub(super) fn pressure_center(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        branch: DensityBranch,
+        anchor: Option<f64>,
+    ) -> Result<DensityRoot, String> {
+        self.density_root(
+            t,
+            p,
+            x,
+            DensityRequest {
+                branch,
+                start: anchor.map_or(DensityStart::Automatic, DensityStart::Anchor),
+                ..Default::default()
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+    pub(super) fn resolved(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+        root: &Result<DensityRoot, String>,
+    ) -> PropertyActionBatch {
+        match root {
+            Ok(q) => self.at_root(t, p, x, obs, d, q),
+            Err(e) => {
+                let mut results = vec![];
+                for &o in obs {
+                    for i in o.components(x.len()) {
+                        let controlled = o == Pressure;
+                        results.push(PropertyActionResult {
+                            observable: o,
+                            component: i,
+                            value: controlled.then_some(p),
+                            action: (controlled && !d.is_empty())
+                                .then(|| if d.len() == 1 { d[0].pressure } else { 0. }),
+                            status: if controlled {
+                                Available
+                            } else {
+                                DensityUnavailable
+                            },
+                            energy_order: if controlled {
+                                0
+                            } else {
+                                d.len() + 1 + usize::from(o.kind() >= 3)
+                            },
+                        })
+                    }
+                }
+                PropertyActionBatch {
+                    maximum_energy_order: results
+                        .iter()
+                        .map(|r| r.energy_order)
+                        .max()
+                        .unwrap_or_default(),
+                    results,
+                    density_status: DensityUnavailable,
+                    density_message: e.clone(),
+                    molar_density: None,
+                    density_action: vec![],
+                    density_mixed_action: None,
+                    root: None,
+                    pressure_coefficient_residual: 0.,
+                }
+            }
+        }
+    }
+    pub fn pressure_actions(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        branch: DensityBranch,
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+    ) -> Result<PropertyActionBatch, Failure> {
+        require(d.len() <= 3, "pressure action order")?;
+        self.validate_actions(t, p, x, obs, d, false)?;
+        Ok(self.resolved(
+            t,
+            p,
+            x,
+            obs,
+            d,
+            &self.pressure_center(t, p, x, branch, None),
+        ))
+    }
+    pub fn pressure_actions_at_root(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+    ) -> Result<PropertyActionBatch, Failure> {
+        require(d.len() <= 3, "pressure action order")?;
+        self.validate_actions(t, p, x, obs, d, false)?;
+        Ok(self.at_root(t, p, x, obs, d, root))
+    }
+    pub fn pressure_first_actions_at_root(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+    ) -> Result<Vec<PropertyActionBatch>, Failure> {
+        require(!d.is_empty(), "empty first directions")?;
+        self.validate_actions(t, p, x, obs, d, false)?;
+        Ok(d.iter()
+            .map(|dir| self.at_root(t, p, x, obs, std::slice::from_ref(dir), root))
+            .collect())
+    }
+    pub fn pressure_first_actions(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        branch: DensityBranch,
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+    ) -> Result<Vec<PropertyActionBatch>, Failure> {
+        require(!d.is_empty(), "empty first directions")?;
+        self.validate_actions(t, p, x, obs, d, false)?;
+        let root = self.pressure_center(t, p, x, branch, None);
+        Ok(d.iter()
+            .map(|a| self.resolved(t, p, x, obs, std::slice::from_ref(a), &root))
+            .collect())
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn pressure_action_difference(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        branch: DensityBranch,
+        obs: &[PropertyObservable],
+        d: &PressureActionDirection,
+        step: f64,
+        tau: f64,
+        kappa: f64,
+    ) -> Result<Vec<DifferenceCheck>, Failure> {
+        admit_difference_parameters(step, tau, kappa)?;
+        if d.parameter
+            .iter()
+            .any(|a| a.value.is_finite() && a.value != 0.)
+            || (d.composition.len() == x.len()
+                && d.composition.iter().sum::<f64>().abs()
+                    > x.len() as f64
+                        * f64::EPSILON
+                        * d.composition.iter().map(|v| v.abs()).sum::<f64>())
+        {
+            return Ok(obs
+                .iter()
+                .map(|o| DifferenceCheck {
+                    label: format!("{o:?}"),
+                    status: "unsupported_direction".into(),
+                    ..Default::default()
+                })
+                .collect());
+        }
+        let exact = self.pressure_actions(t, p, x, branch, obs, std::slice::from_ref(d))?;
+        let mut sides = vec![];
+        let mut refusal = None;
+        for h in [step, -step] {
+            let a = t + h * d.temperature;
+            let b = p + h * d.pressure;
+            let w = x
+                .iter()
+                .zip(&d.composition)
+                .map(|(x, y)| x + h * y)
+                .collect::<Vec<_>>();
+            let root = self.pressure_center(a, b, &w, branch, exact.molar_density);
+            let side = self.resolved(a, b, &w, obs, &[], &root);
+            match exact.molar_density.zip(side.molar_density) {
+                None => refusal = Some("neighbor_unavailable"),
+                Some((r, s)) if (s / r).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value => {
+                    refusal = Some("branch_changed")
+                }
+                _ => {}
+            }
+            sides.push(side);
+        }
+        exact
+            .results
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let label = format!("{:?}{:?}", r.observable, r.component);
+                if let Some(status) = refusal {
+                    return Ok(DifferenceCheck {
+                        label,
+                        status: status.into(),
+                        ..Default::default()
+                    });
+                }
+                let plus = sides[0].results[i].value.unwrap_or(f64::NAN);
+                let minus = sides[1].results[i].value.unwrap_or(f64::NAN);
+                difference_check(
+                    label,
+                    r.action.unwrap_or(f64::NAN),
+                    plus,
+                    minus,
+                    f64::EPSILON * plus.abs(),
+                    f64::EPSILON * minus.abs(),
+                    step,
+                    tau,
+                    kappa,
+                )
+            })
+            .collect()
+    }
+}
