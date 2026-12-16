@@ -7,14 +7,17 @@ import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import platform
+from pathlib import Path
+
 if os.name != "nt":
     import resource
+import runpy
 import statistics
 import subprocess
 import sys
 import time
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
@@ -33,7 +36,7 @@ F1_VALUES = ('predictions', 'gradient', 'optimizer_gradient', 'residual_optimize
 FIT_VALUES = ('predictions', 'physical', 'physical_jacobian', 'optimizer_jacobian', 'residuals')
 FROZEN = {}
 for case, stem in ((F1, 'mea-f1'), (CP, 'mea-cp')):
-    fixture = dict(input=ROOT / f'tools/fixtures/{stem}.json.gz', identity_path=ROOT / f'tools/fixtures/{stem}-identity.json')
+    fixture: dict[str, Any] = {"input": ROOT / f'tools/fixtures/{stem}.json.gz', "identity_path": ROOT / f'tools/fixtures/{stem}-identity.json'}
     fixture['identity'] = json.loads(fixture['identity_path'].read_text())
     raw = gzip.decompress(fixture['input'].read_bytes())
     if hashlib.sha256(raw).hexdigest() != fixture['identity']['packet_sha256']:
@@ -132,8 +135,8 @@ def frozen_result(case, operation):
             raise RuntimeError(f'F1 fit: {result.message}; trial failures {result.trial_failures}')
         reply = {k: getattr(result, k) for k in ('iterations', 'residual_evaluations', 'jacobian_evaluations',
                                                'initial_cost', 'final_cost', 'status', 'message')}
-        reply['fit_rank'] = [dict(basis=r.basis, rank=r.rank, dimension=r.dimension, threshold=r.threshold,
-            condition=(r.observation.condition if hasattr(r, 'observation') and math.isfinite(r.observation.condition) else None))
+        reply['fit_rank'] = [{"basis": r.basis, "rank": r.rank, "dimension": r.dimension, "threshold": r.threshold,
+            "condition": (r.observation.condition if hasattr(r, 'observation') and math.isfinite(r.observation.condition) else None)}
             for r in result.rank_records]
         reply.update(seconds=seconds, cpu_seconds=cpu_seconds, workers=os.cpu_count(),
                      rows=[dict(point=F1, **{k: getattr(result, k) for k in FIT_VALUES})])
@@ -149,10 +152,10 @@ def frozen_result(case, operation):
     if trace.incomplete or any(s != _core.ObservationStatus.Available for s in result.statuses):
         raise RuntimeError(f'{case} evaluation incomplete or unavailable')
     spans = trace.spans
-    counts = dict(reference_computations=sum(e.name == 'reference_cache_miss' for e in trace.events),
-                  reference_columns=sum(s.name == 'reference_column' for s in spans),
-                  density_solves=sum(s.name == 'solve_density' for s in spans),
-                  equilibrium_iterations=equilibrium_iterations(trace))
+    counts = {"reference_computations": sum(e.name == 'reference_cache_miss' for e in trace.events),
+                  "reference_columns": sum(s.name == 'reference_column' for s in spans),
+                  "density_solves": sum(s.name == 'solve_density' for s in spans),
+                  "equilibrium_iterations": equilibrium_iterations(trace)}
     if not all(counts.values()):
         raise RuntimeError(f'{case} work observations missing: {counts}')
     row = dict(point=case, **counts, **{k: getattr(result, k) for k in F1_VALUES},
@@ -164,7 +167,7 @@ def frozen_result(case, operation):
         raise RuntimeError(f'{case} output nonfinite')
     central = sum(s.name == 'evaluate' and s.parent is not None and spans[s.parent].name == 'reference_column'
                   for s in spans)
-    return dict(seconds=seconds, cpu_seconds=cpu_seconds, reference_taylor_evaluations=central, rows=[row])
+    return {"seconds": seconds, "cpu_seconds": cpu_seconds, "reference_taylor_evaluations": central, "rows": [row]}
 
 
 def worker():
@@ -172,8 +175,9 @@ def worker():
     replies = os.fdopen(os.dup(1), 'w')
     os.dup2(2, 1)
     import epcsaft
-    from epcsaft import equilibrium as eq, _core
     from engine_identity import loaded_identity
+    from epcsaft import _core
+    from epcsaft import equilibrium as eq
     sys.path[:0] = [str(ROOT / 'engine/tests/cases/tpd-phase-discovery/scripts'), str(ROOT / 'engine/tests/cases/khudaida-idaes-settler/scripts')]
     import baseline as b
     import run_fixed_settler as fixed
@@ -208,7 +212,7 @@ def worker():
             elif name == 'mea-nominally-unloaded/353.15-K':
                 calls = [(name, *unloaded)]
             else:
-                base, mode = name.rsplit('/', 1)
+                base, _mode = name.rsplit('/', 1)
                 calls = [(name, *declarations[base])]
             previous, rows, elapsed = None, [], 0.0
             for point, model, problem in calls:
@@ -240,8 +244,8 @@ def worker():
                 if not all(row[key] and all(map(math.isfinite, row[key])) for key in PHYSICAL):
                     raise RuntimeError(f'{point}: empty or nonfinite physical state')
                 previous = result
-            reply = dict(seconds=elapsed, rows=rows, nice=(os.getpriority(os.PRIO_PROCESS, 0) if LINUX else None),
-                         affinity=(sorted(os.sched_getaffinity(0)) if LINUX else None), engine=str(epcsaft.__file__))
+            reply = {"seconds": elapsed, "rows": rows, "nice": (os.getpriority(os.PRIO_PROCESS, 0) if LINUX else None),
+                         "affinity": (sorted(os.sched_getaffinity(0)) if LINUX else None), "engine": str(epcsaft.__file__)}
         print(json.dumps(reply, allow_nan=False), file=replies, flush=True)
 
 
@@ -299,12 +303,15 @@ def physical_difference(a, b, keys=PHYSICAL):
     return maximum
 
 
-def gate(work_rows, state_rows, expect_change=False):
+def gate(work_rows, state_rows, expect_change=False, cases=CASES):
     """Print every work-count change, missing state and the worst state row; return the failures.
 
     Rows are retained work.csv and states.csv rows (numbers or their CSV text).
     """
     counts, failures = {}, []
+    for rows in (work_rows, state_rows):
+        if {row['case'] for row in rows} != set(cases):
+            failures.append('key-solve case inventory differs')
     for row in work_rows:
         if int(row.get('conditioning_warnings', 0)):
             failures.append(f"CONDITIONING WARNING {row['point']}: {row['wheel']} {row['sample']}")
@@ -328,7 +335,7 @@ def gate(work_rows, state_rows, expect_change=False):
     points, missing = {}, []
     for row in work_rows:
         points.setdefault((row['case'], row['sample']), {'A': [], 'B': []})[row['wheel']].append(row['point'])
-    for case in CASES:
+    for case in cases:
         for sample in {'warmup'} | {sample for name, sample in points
                                     if (name == case if case in FROZEN else name not in FROZEN)}:
             seen = points.get((case, sample), {'A': [], 'B': []})
@@ -422,7 +429,7 @@ def fit_cpu(directory, result):
 def main():
     if os.name == 'nt' and not sys.flags.utf8_mode:
         return subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).resolve()), *sys.argv[1:]],
-                              env={**os.environ, 'PYTHONUTF8': '1'}).returncode
+                              check=False, env={**os.environ, 'PYTHONUTF8': '1'}).returncode
     from engine_identity import prepared
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         'Work counts are the primary comparison. Change = 100*(B/A-1); negative is faster. '
@@ -438,11 +445,19 @@ def main():
     parser.add_argument('--expect-change', action='store_true',
                         help='report intended work changes without failing; numerical values and ceilings still gate')
     parser.add_argument('--cpu', type=int, help='serial-sample CPU; full fits retain controller affinity')
-    parser.add_argument('--fit', action='store_true', help='also run one F1 fit per environment with native default workers')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--equilibrium-only', action='store_true', help='partial gate excluding frozen F1 and Cp cases')
+    scope.add_argument('--fit', action='store_true', help='also run one F1 fit per environment with native default workers')
     parser.add_argument('--collect-only', action='store_true')
     parser.add_argument('--compare-only', nargs=2, type=Path)
     parser.add_argument('--control', type=Path, help='passing A=A --fit summary from this host and prepared A image')
     args = parser.parse_args()
+    excluded = [F1, CP] if args.equilibrium_only else []
+    cases = [case for case in CASES if case not in excluded]
+    manifest = {"scope": 'equilibrium-only' if excluded else 'complete', "excluded_cases": excluded, "expected_cases": cases}
+    verify_identity = runpy.run_path(str(ROOT / 'tools/check-equilibrium-corpora'))['verify_identity']
+    if excluded:
+        print('PARTIAL equilibrium-only gate, frozen F1 and Cp excluded', flush=True)
     if args.pairs < 1:
         parser.error('--pairs must be positive')
     out = args.out.resolve()
@@ -456,19 +471,23 @@ def main():
             summary = json.loads((directory / 'summary.json').read_text())
             if summary.get('error') or summary['gate_failures']:
                 parser.error(f'invalid collection: {directory}')
+            if (set(summary['cases']) != set(cases) or any(summary.get(k, None if excluded else v) != v
+                                                           for k, v in manifest.items())):
+                parser.error('collected key-solve scope differs')
+            verify_identity(summary['environments']['A'])
             summaries.append(summary)
             for filename, rows in (('work.csv', work_rows), ('states.csv', state_rows)):
                 rows.extend(dict(r, wheel=label) for r in csv.DictReader((directory / filename).open()) if r['wheel'] == 'A')
         if summaries[0]['input_sha256'] != summaries[1]['input_sha256']:
             parser.error('key-solve input inventories differ')
-        failures = gate(work_rows, state_rows, args.expect_change)
-        if any('fits' in s['cases'][F1] for s in summaries):
+        failures = gate(work_rows, state_rows, args.expect_change, cases)
+        if F1 in cases and any('fits' in s['cases'][F1] for s in summaries):
             fits = [s['cases'][F1]['fits']['A'] for s in summaries]
             if physical_difference(*fits, FIT_VALUES)[0] > STATE_TOLERANCE:
                 failures.append('F1 fit numerical difference')
-        (out / 'comparison.json').write_text(json.dumps(dict(failures=failures, summaries=summaries), indent=2))
-        print(json.dumps(dict(identical_inputs=summaries[0]['input_sha256'], failures=failures,
-                             cases=[s['cases'] for s in summaries]), indent=2))
+        (out / 'comparison.json').write_text(json.dumps(dict(**manifest, failures=failures, summaries=summaries), indent=2))
+        print(json.dumps({"identical_inputs": summaries[0]['input_sha256'], "failures": failures,
+                             "cases": [s['cases'] for s in summaries]}, indent=2))
         return bool(failures)
     if args.collect_only:
         args.prepared_A = args.prepared_B = Path(sys.executable)
@@ -485,12 +504,12 @@ def main():
     processes, environments, identities = {}, {}, {}
     interpreters = {}
     work_rows, state_rows, pair_rows, start_rows = [], [], [], []
-    summary = dict(environments={},
+    summary = dict(**manifest, environments={},
                    source_commit=__import__('engine_identity')._source_identity(ROOT)[0],
                    cpu=cpu, nice=10 if LINUX else None, threads=1,
                    cpu_boundary='parent plus children on Linux and macOS; parent only on Windows; fit worker CPU retained separately', host=platform.node(), pairs=args.pairs, warmups=1,
-                   host_load=dict(load_average=os.getloadavg(), top_cpu=subprocess.check_output(
-                       ['ps', '-eo', 'pid,pcpu,rss,comm', '--sort=-pcpu'], text=True).splitlines()[:6]) if LINUX else None,
+                   host_load={"load_average": os.getloadavg(), "top_cpu": subprocess.check_output(
+                       ['ps', '-eo', 'pid,pcpu,rss,comm', '--sort=-pcpu'], text=True).splitlines()[:6]} if LINUX else None,
                    time_boundary='sum of equilibrium call wall times; preparation, imports and result reading excluded',
                    change_percent='100*(B_seconds/A_seconds-1)',
                    state_difference='abs(A-B)/largest magnitude of that quantity in the returned state; gate 1e-10; declared phase order',
@@ -499,7 +518,7 @@ def main():
 
     def call(label, case, starts=None, operation='evaluation'):
         process = processes[label]
-        process.stdin.write(json.dumps(dict(case=case, starts=starts, operation=operation)) + '\n')
+        process.stdin.write(json.dumps({"case": case, "starts": starts, "operation": operation}) + '\n')
         process.stdin.flush()
         line = process.stdout.readline()
         if not line:
@@ -515,8 +534,8 @@ def main():
                                   classified_rows=row['classified_rows'], success=row['success'],
                                   criterion_met=row['criterion_met'], conditioning_warnings=row.get('conditioning_warnings', 0)))
             for key in quantities(case):
-                state_rows.extend(dict(wheel=label, case=case, sample=sample, point=row['point'],
-                                       quantity=key, index=i, value=value) for i, value in enumerate(row[key]))
+                state_rows.extend({"wheel": label, "case": case, "sample": sample, "point": row['point'],
+                                       "quantity": key, "index": i, "value": value} for i, value in enumerate(row[key]))
 
     def stop(label):
         process = processes[label]
@@ -550,6 +569,7 @@ def main():
         for label, selected in (('A', args.prepared_A), ('B', args.prepared_B)):
             try:
                 python, selected_env, identity = prepared(selected)
+                verify_identity(identity)
             except ValueError as error:
                 parser.error(f'{label}: {error}')
             identities[label], environments[label] = identity, selected_env
@@ -557,11 +577,11 @@ def main():
             summary['environments'][label] = dict(path=str(selected), **identity)
             launch(label)
         starts = call('A', 'starts')
-        start_rows = [dict(case=case, coordinate=i, value=value) for case, values in starts.items() for i, value in enumerate(values)]
+        start_rows = [{"case": case, "coordinate": i, "value": value} for case, values in starts.items() for i, value in enumerate(values)]
         baseline = {}
         comparisons, not_comparable = {}, []
         print('WORK COUNTS FIRST: iterations / evaluations / Hessian calls (A versus B)', flush=True)
-        for case in CASES:
+        for case in cases:
             for attempt in range(1, 4 if case in FROZEN else 2):
                 baseline[case] = {label: call(label, case, starts) for label in ('A', 'B')}
                 causes = {label: reply['not_comparable'] for label, reply in baseline[case].items() if 'not_comparable' in reply}
@@ -588,8 +608,8 @@ def main():
             a, b = baseline[case]['A'], baseline[case]['B']
             equal = all(tuple(left[k] for k in count_keys(case)) == tuple(right[k] for k in count_keys(case))
                         for left, right in zip(a['rows'], b['rows'], strict=True))
-            comparisons[case] = dict(work_A=work(a), work_B=work(b), work_identical=equal,
-                                     max_state_difference=physical_difference(a, b, quantities(case))[0])
+            comparisons[case] = {"work_A": work(a), "work_B": work(b), "work_identical": equal,
+                                     "max_state_difference": physical_difference(a, b, quantities(case))[0]}
             print(f'{case}: {tuple(work(a).values())} vs {tuple(work(b).values())} '
                   f'{"IDENTICAL" if equal else "WORK DIFFERENCE"}', flush=True)
             if case == 'khudaida/sequential-8':
@@ -597,7 +617,7 @@ def main():
                     print(f"  {left['point']}: {tuple(left[k] for k in COUNTS)} vs {tuple(right[k] for k in COUNTS)}", flush=True)
         print('PAIRED WALL TIME: each pair contains AB and BA; fixed CPU and niceness', flush=True)
         for pair in range(1, args.pairs + 1):
-            for case in (case for case in CASES if case not in FROZEN):
+            for case in (case for case in cases if case not in FROZEN):
                 # Alternate which block comes first, even when --pairs is odd.
                 orders = ('AB', 'BA') if pair % 2 else ('BA', 'AB')
                 for order in orders:
@@ -613,9 +633,9 @@ def main():
                     a, b = results['A'], results['B']
                     difference = physical_difference(a, b)[0]
                     comparisons[case]['max_state_difference'] = max(comparisons[case]['max_state_difference'], difference)
-                    pair_rows.append(dict(case=case, pair=pair, order=order, A_seconds=a['seconds'], B_seconds=b['seconds'],
-                                          change_percent=100 * (b['seconds'] / a['seconds'] - 1),
-                                          load_1=load[0], load_5=load[1], load_15=load[2], max_state_difference=difference))
+                    pair_rows.append({"case": case, "pair": pair, "order": order, "A_seconds": a['seconds'], "B_seconds": b['seconds'],
+                                          "change_percent": 100 * (b['seconds'] / a['seconds'] - 1),
+                                          "load_1": load[0], "load_5": load[1], "load_15": load[2], "max_state_difference": difference})
                 print(f'pair {pair}/{args.pairs} {case}: AB/BA complete; load={load}', flush=True)
         for label in ('A', 'B'):
             if call(label, '__identity__') != identities[label]:
@@ -642,7 +662,7 @@ def main():
         summary.update(cases=comparisons, identical_engine_images=same_image, expect_change=args.expect_change,
                        gate_failures=not_comparable)
         for case in FROZEN:
-            if case in summary.get('not_comparable', {}):
+            if case not in cases or case in summary.get('not_comparable', {}):
                 continue
             comparisons[case].update(median_A_seconds=baseline[case]['A']['seconds'],
                                      median_B_seconds=baseline[case]['B']['seconds'],
@@ -691,21 +711,22 @@ def main():
             if difference > STATE_TOLERANCE:
                 summary['gate_failures'].append(f'F1 fit numerical difference {difference}')
             summary['gate_failures'].extend(ceilings(F1, {}, fits.items()))
-        summary['gate_failures'].extend(gate(work_rows, state_rows, args.expect_change))
-        summary['f1_packet_sha256'] = FROZEN[F1]['identity']['packet_sha256']
+        summary['gate_failures'].extend(gate(work_rows, state_rows, args.expect_change, cases))
+        if F1 in cases:
+            summary['f1_packet_sha256'] = FROZEN[F1]['identity']['packet_sha256']
     except Exception as error:
         summary['error'] = f'{type(error).__name__}: {error}'
         raise
     finally:
-        for label in processes:
-            if processes[label].stdin and not processes[label].stdin.closed:
+        for label, process in processes.items():
+            if process.stdin and not process.stdin.closed:
                 stop(label)
         for filename, rows in (('work.csv', work_rows), ('states.csv', state_rows), ('pairs.csv', pair_rows), ('starts.csv', start_rows)):
             if rows:
                 write_csv(out / filename, rows)
         summary['runtime_seconds'] = time.perf_counter() - begun
         summary['input_sha256'] = {path.relative_to(ROOT).as_posix(): digest(path) for path in (
-            Path(__file__).resolve(), *(path for fixture in FROZEN.values() for path in (fixture['input'], fixture['identity_path'])),
+            Path(__file__).resolve(), ROOT / 'tools/check-equilibrium-corpora', *(path for fixture in FROZEN.values() for path in (fixture['input'], fixture['identity_path'])),
             ROOT / 'tools/equilibrium_state_comparison.py',
             ROOT / 'engine/tests/cases/tpd-phase-discovery/scripts/baseline.py',
             ROOT / 'engine/tests/cases/khudaida-idaes-settler/scripts/run_fixed_settler.py',
