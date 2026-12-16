@@ -6,9 +6,7 @@ use crate::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-/// Source ln K = a + b/T + c T + d ln(T/Tref) + e/T² + f T².
-/// The fit-facing c and d are respectively the linear and logarithmic terms.
-/// Use source_coefficients for the native property owner's logarithm-first order.
+/// Source ln K = a + b/T + c ln(T/Tref) + d T + e/T² + f T².
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReactionLogPolynomial {
     pub a: f64,
@@ -24,12 +22,12 @@ pub struct ReactionLogPolynomial {
 }
 impl ReactionLogPolynomial {
     pub fn source_coefficients(&self) -> [f64; 4] {
-        [self.a, self.b, self.d, self.c]
+        [self.a, self.b, self.c, self.d]
     }
     /// Import the native (constant, reciprocal, logarithm, linear) coefficients
     /// without changing the source basis, validity interval or higher terms.
     pub fn set_source_coefficients(&mut self, coefficients: [f64; 4]) {
-        [self.a, self.b, self.d, self.c] = coefficients;
+        [self.a, self.b, self.c, self.d] = coefficients;
     }
 
     fn check_target(&self, target: &ReactionCoordinate) -> Result<()> {
@@ -49,9 +47,9 @@ pub enum ReactionCoefficient {
     #[default]
     A,
     B,
-    /// Native source C multiplies ln(T/Tref), stored in the fit-facing d field.
+    /// Native source C multiplies ln(T/Tref).
     C,
-    /// Native source D multiplies T, stored in the fit-facing c field.
+    /// Native source D multiplies T.
     D,
     EnthalpyShift,
     LogShift,
@@ -109,13 +107,13 @@ pub fn reaction_direction(target: &ReactionCoordinate) -> [f64; 4] {
     }
 }
 
-/// Coefficients of -log10 K = A/T + B + C T.
+/// Coefficients of -log10 K = A/T + B + C T; refuses nonzero c, e or f.
 pub fn reaction_log10_reciprocal(law: &ReactionLogPolynomial) -> Result<[f64; 3]> {
     finite(&[law.a, law.b, law.c, law.d, law.e, law.f])?;
-    if law.d != 0. || law.e != 0. || law.f != 0. {
+    if law.c != 0. || law.e != 0. || law.f != 0. {
         return Err(Error::InvalidInput);
     }
-    Ok([law.b, law.a, law.c].map(|x| -x / std::f64::consts::LN_10))
+    Ok([law.b, law.a, law.d].map(|x| -x / std::f64::consts::LN_10))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -443,20 +441,23 @@ impl CoordinateSet {
         }
         let mut columns = vec![];
         for (j, c) in self.coordinates.iter().enumerate() {
-            finite(&[c.origin, c.scale, c.lower, c.upper])?;
-            if c.scale <= 0. || c.lower > c.upper || c.reaction.is_some() && !c.targets.is_empty() {
+            finite(&[c.origin, c.scale])?;
+            if c.scale <= 0.
+                || c.lower.is_nan()
+                || c.upper.is_nan()
+                || c.lower > c.upper
+                || c.reaction.is_some() && !c.targets.is_empty()
+            {
                 return Err(Error::InvalidInput);
             }
-            finite(&[c.affine().encode(c.lower), c.affine().encode(c.upper)])?;
             if c.targets.is_empty() && c.reaction.is_none() {
                 columns.push(j)
             }
             for t in &c.targets {
                 let k = t.coefficient;
                 finite(&[k, k * c.scale])?;
-                if k == 0.
-                    || t.family.moment() && k * (if k > 0. { c.lower } else { c.upper }) <= 0.
-                {
+                let bound = k * if k > 0. { c.lower } else { c.upper };
+                if k == 0. || t.family.moment() && (bound.is_nan() || bound <= 0.) {
                     return Err(Error::InvalidInput);
                 }
             }
@@ -685,12 +686,14 @@ impl DenseAffineBlock {
             for (j, (&a, &column)) in row.iter().zip(columns).enumerate() {
                 let c = &coordinates[column];
                 finite(&[a, a * c.scale])?;
-                minimum += a * if a > 0. { c.lower } else { c.upper };
+                if a != 0. {
+                    minimum += a * if a > 0. { c.lower } else { c.upper };
+                }
                 if norm > 0. {
                     normalized[(i, j)] = a / norm
                 }
             }
-            if target.family.moment() && minimum <= 0. {
+            if target.family.moment() && (minimum.is_nan() || minimum <= 0.) {
                 return Err(Error::InvalidInput);
             }
             if let Some((parameters, _)) = &start {
@@ -855,12 +858,7 @@ mod tests {
         };
         assert!(set.jacobian().is_err());
         set.coordinates.pop();
-        for (lower, upper) in [
-            (0., -1.),
-            (0., f64::NAN),
-            (f64::NEG_INFINITY, 2.),
-            (0., f64::INFINITY),
-        ] {
+        for (lower, upper) in [(0., -1.), (0., f64::NAN), (f64::NAN, 1.)] {
             set.coordinates[0] = Coordinate {
                 lower,
                 upper,
@@ -868,6 +866,47 @@ mod tests {
             };
             assert!(set.jacobian().is_err());
         }
+        for (lower, upper) in [
+            (f64::NEG_INFINITY, 2.),
+            (0., f64::INFINITY),
+            (f64::NEG_INFINITY, f64::INFINITY),
+        ] {
+            set.coordinates[0] = Coordinate {
+                lower,
+                upper,
+                ..sparse()
+            };
+            assert!(set.jacobian().is_ok());
+            assert!(set.within_bounds(&[4.]));
+        }
+        let dense_zero_unbounded = CoordinateSet {
+            coordinates: vec![
+                Coordinate {
+                    lower: 0.5,
+                    upper: 2.,
+                    ..Default::default()
+                },
+                Coordinate::default(),
+            ],
+            dense: Some(DenseAffineBlock {
+                targets: vec![
+                    CoordinateTarget {
+                        family: DipoleMoment,
+                        indices: vec![0],
+                        coefficient: 1.,
+                    },
+                    CoordinateTarget {
+                        family: Kij,
+                        indices: vec![1],
+                        coefficient: 1.,
+                    },
+                ],
+                offset: vec![0., 0.],
+                matrix: vec![1., 0., 0., 1.],
+            }),
+        };
+        assert!(dense_zero_unbounded.jacobian().is_ok());
+        assert!(dense_zero_unbounded.within_bounds(&[1., 0.]));
         set.coordinates[0] = Coordinate {
             scale: -1.,
             ..sparse()
@@ -1068,13 +1107,13 @@ mod tests {
         let mut law = ReactionLogPolynomial {
             a: 2. * l,
             b: -100. * l,
-            c: -0.25 * l,
+            d: -0.25 * l,
             ..Default::default()
         };
         assert_eq!(reaction_log10_reciprocal(&law).unwrap(), [100., -2., 0.25]);
-        law.d = 1.;
+        law.c = 1.;
         assert!(reaction_log10_reciprocal(&law).is_err());
-        law.d = 0.;
+        law.c = 0.;
         law.e = 1.;
         assert!(reaction_log10_reciprocal(&law).is_err());
     }
@@ -1085,8 +1124,8 @@ mod tests {
         let law = ReactionLogPolynomial {
             a: 1.,
             b: 300.,
-            c: 0.02,
-            d: -3.,
+            c: -3.,
+            d: 0.02,
             reference_temperature: 298.,
             temperature_min: 250.,
             temperature_max: 400.,
@@ -1144,7 +1183,7 @@ mod tests {
         assert!((r.a + r.b / 300. - (9. + 200. / 300.)).abs() < 1e-12);
         assert!((r.b - (200. - 800. / 8.31446261815324)).abs() < 1e-12);
         assert_eq!(
-            (r.d, r.c, r.standard_state_id.as_str()),
+            (r.c, r.d, r.standard_state_id.as_str()),
             (4., 0.01, "source")
         );
         assert_eq!(result["s"].a, 0.);
