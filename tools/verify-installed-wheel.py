@@ -1,12 +1,13 @@
 """Fail closed unless the active interpreter uses the declared unified Engine wheel.
 
-Historical wheels can be checked explicitly for installed byte identity. Public wheel checks
-also validate the native dependency inventory and PEP 639 license files."""
+Historical wheels can be checked explicitly for installed byte identity. Released C++ wheels
+require PEP 639 and provenance checks. Rust candidates use the qualification binary audit."""
 
 from __future__ import annotations
 
 import argparse
 import csv
+import ctypes
 import json
 import re
 from importlib import import_module, metadata
@@ -15,8 +16,10 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 from zipfile import ZipFile
 
-from wheel_compliance import record_hash, verify_licenses, verify_record
-from wheel_native import engine_members
+from wheel_compliance import identity, record_hash, verify_licenses, verify_record
+from wheel_native import engine_members, native_image, native_inventory, rust_wheel
+
+engine_identity = import_module("engine_identity")
 
 PUBLIC_MODULES = ("epcsaft", "epcsaft.equilibrium")
 NATIVE_ENTRYPOINTS = (
@@ -39,13 +42,32 @@ def normalized_distribution_name(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
+def unexpected_native(root: Path, name: str) -> bool:
+    if native_image(name, b""):
+        return True
+    path = root / name
+    if path.is_file() and path.resolve().is_relative_to(root):
+        with path.open("rb") as stream:
+            return native_image(name, stream.read(4))
+    return False
+
+
 def verify(wheel: Path, *, public: bool = True) -> None:
     wheel = wheel.resolve()
     if wheel.suffix != ".whl" or not wheel.is_file():
         raise SystemExit(f"Engine wheel does not exist: {wheel}")
 
     with ZipFile(wheel) as archive:
-        if public:
+        rust = rust_wheel(archive)
+        if rust:
+            if not public:
+                raise ValueError("Rust candidate cannot use historical verification")
+            target = identity(archive)
+            record = verify_record(archive)
+            native = native_inventory(archive, target["platform"], target["abi"])
+            members = engine_members(list(native), target["platform"], target["abi"], rust=True)
+            asl = members["asl"]
+        elif public:
             target, record = verify_licenses(archive)
             asl = engine_members(list(record), target["platform"], target["abi"])["asl"]
         else:
@@ -80,6 +102,10 @@ def verify(wheel: Path, *, public: bool = True) -> None:
     if installed_from != wheel:
         raise SystemExit(f"unexpected Engine install source: {installed_from}")
 
+    if rust and (urlparse(direct_url["url"]).scheme != "file" or
+                 direct_url.get("archive_info", {}).get("hashes", {}).get("sha256") != engine_identity.digest(wheel)):
+        raise SystemExit("Rust wheel does not match direct_url SHA256")
+
     installed_root = Path(str(distribution.locate_file(""))).resolve()
     # Installers add rows (direct_url.json, pyc, etc.). Every original row must survive.
     rows = csv.reader((distribution.read_text("RECORD") or "").splitlines())
@@ -87,6 +113,8 @@ def verify(wheel: Path, *, public: bool = True) -> None:
     for path, digest, size in rows:
         if path in installed_rows:
             raise SystemExit(f"duplicate installed RECORD entry for {path}")
+        if rust and path not in record and unexpected_native(installed_root, path):
+            raise SystemExit(f"unexpected native installed RECORD entry: {path}")
         installed_rows[path] = (digest, size)
     for path, digest in record.items():
         installed = installed_root / path
@@ -102,14 +130,16 @@ def verify(wheel: Path, *, public: bool = True) -> None:
         for directory in ("epcsaft", "epcsaft.libs")
         for path in (installed_root / directory).rglob("*")
         if path.is_file()
-        and "__pycache__" not in path.parts
         and path.relative_to(installed_root).as_posix() not in record
+        and ("__pycache__" not in path.parts or (rust and unexpected_native(installed_root, str(path))))
     )
     if extra:
         raise SystemExit(f"installed epcsaft files absent from {wheel.name} RECORD: {extra}")
     installed_asl = Path(str(distribution.locate_file(asl))).resolve()
     if not installed_asl.is_file() or installed_root not in installed_asl.parents:
         raise SystemExit(f"ASL library is outside the installed wheel: {installed_asl}")
+    if rust and any((installed_root / name).resolve() != installed_root / name for name in native):
+        raise SystemExit("redirected Rust native image")
     origins = []
     for name in (*PUBLIC_MODULES, "epcsaft._core"):
         module = import_module(name)
@@ -120,6 +150,30 @@ def verify(wheel: Path, *, public: bool = True) -> None:
             raise SystemExit(f"{name} is outside the installed wheel: {origin}")
         origins.append(f"{name}={origin.relative_to(installed_root)}")
     core = import_module("epcsaft._core")
+    if (engine_identity._backend(core, distribution) == "rust") != rust:
+        raise SystemExit("installed Engine backend differs from wheel")
+    if rust:
+        # Hold the adapter open through the module snapshot, including on Windows.
+        before_asl = set(engine_identity.loaded_images())
+        adapter = ctypes.CDLL(str(installed_asl))
+        loaded = engine_identity.loaded_identity()
+        expected = {installed_root / name for name in native}
+        images = set(engine_identity.loaded_images())
+        audit = import_module("qualify-rust.audit")
+        basenames = {item.name.lower() for item in expected}
+        unexpected = {
+            path for path in images - expected
+            if path.name.lower() in basenames or "epcsaft" in path.name.lower()
+            or path.parent.name.lower() in {"epcsaft", "epcsaft.libs"}
+            or path.is_relative_to(installed_root / "epcsaft")
+            or (path not in before_asl and audit.FORBIDDEN.search(path.name))
+        }
+        if (loaded["backend"] != "rust" or loaded["wheel"] != str(wheel)
+                or loaded["extension"] != str(installed_root / members["core"])
+                or loaded["asl_library"] != str(installed_asl)
+                or not expected <= images or unexpected):
+            raise SystemExit(f"Rust loaded images differ from wheel: {unexpected}, missing {expected - images}")
+        del adapter
     missing = [name for name in NATIVE_ENTRYPOINTS if not callable(getattr(core, name, None))]
     if missing:
         raise SystemExit(f"current Engine extension lacks {missing}")
