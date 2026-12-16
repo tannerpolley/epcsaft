@@ -204,6 +204,9 @@ dependencies = [
 [[package]]
 name = "epcsaft-fit"
 version = "0.0.0"
+dependencies = [
+ "epcsaft-eq",
+]
 
 [[package]]
 name = "epcsaft-oracle"

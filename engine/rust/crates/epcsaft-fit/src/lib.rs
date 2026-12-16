@@ -8,6 +8,8 @@ pub mod information;
 pub mod linear;
 pub mod lm;
 pub mod loss;
+pub mod minimax;
+pub mod pareto;
 pub mod spectral;
 
 /// Numerical and declaration failures shared by the dense fit kernels.
