@@ -216,6 +216,34 @@ impl HelmholtzModel {
             &self.pressure_center(t, p, x, branch, None),
         ))
     }
+    pub fn pressure_actions_at_root(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+    ) -> Result<PropertyActionBatch, Failure> {
+        require(d.len() <= 3, "pressure action order")?;
+        self.validate_actions(t, p, x, obs, d, false)?;
+        Ok(self.at_root(t, p, x, obs, d, root))
+    }
+    pub fn pressure_first_actions_at_root(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+    ) -> Result<Vec<PropertyActionBatch>, Failure> {
+        require(!d.is_empty(), "empty first directions")?;
+        self.validate_actions(t, p, x, obs, d, false)?;
+        Ok(d.iter()
+            .map(|dir| self.at_root(t, p, x, obs, std::slice::from_ref(dir), root))
+            .collect())
+    }
     pub fn pressure_first_actions(
         &self,
         t: f64,
