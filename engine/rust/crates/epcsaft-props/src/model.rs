@@ -278,9 +278,6 @@ impl HelmholtzModel {
         let mut g = Geometry::default();
         if !self.parameters().fixed.ideal_gas {
             geometry::prepare(t, 0., x, self.parameters(), geometry::Mode::Vacuum, &mut g)?;
-            if !g.sigma.iter().chain(&g.d).copied().all(positive) {
-                return Err(Failure::Domain("invalid sigma or segment diameter".into()));
-            }
         }
         Ok(g)
     }

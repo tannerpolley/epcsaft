@@ -205,7 +205,6 @@ impl DensityRoot {
 #[derive(Default)]
 pub struct DensityWorkspace {
     geometry: epcsaft_eos::geometry::Geometry<f64>,
-    ordinary: Workspace<Taylor<f64, 4>>,
     wide: Workspace<Taylor<W, 4>>,
     site_linear: epcsaft_eos::association::Work<Taylor<W, 2>>,
     third: Workspace<Jet<W, 8>>,

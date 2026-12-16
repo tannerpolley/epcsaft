@@ -98,6 +98,24 @@ fn bimsa() -> ParameterDocument {
     d
 }
 #[test]
+fn temperature_dependent_geometry_is_admitted_even_for_absent_components() {
+    let mut d = base(&[0, 0]);
+    add(&mut d, "sigma_term_exponent", &[0, 1], -0.001, "1 / kelvin");
+    add(&mut d, "sigma_term_amplitude", &[0, 1], -5., A);
+    let model = admitted(&d, vec![]);
+    let x = [1., 0.];
+    model.virial_coefficients(500., &x, false, false).unwrap();
+    assert!(matches!(
+        model.virial_coefficients(300., &x, false, false),
+        Err(Failure::Domain(_))
+    ));
+    assert!(matches!(
+        density::density_bounds(model.parameters(), 300., 1e5, &x, &mut Default::default()),
+        Err(Failure::Domain(_))
+    ));
+}
+
+#[test]
 fn all_family_coordinates_extract_rebind_and_reencode_in_native_order() {
     let mut seen = BTreeSet::new();
     let mut exercise = |d: &ParameterDocument, cases: &[(ParameterFamily, &[usize], f64)]| {

@@ -88,13 +88,30 @@ output_enum!(props::PropertyActionStatus, "PropertyActionStatus");
 #[pyclass(module = "epcsaft._core", dict)]
 struct State(props::State);
 view_as!(props::State, State);
+pub fn owned(py: Python<'_>, value: props::State) -> Output {
+    State(value).into_py_any(py)
+}
 #[pyclass(module = "epcsaft._core", dict)]
 struct StateBatch(props::StateBatch);
-pub fn batch(py: Python<'_>, b: props::StateBatch) -> Output {
+pub fn batch(py: Python<'_>, model: &model::HelmholtzModel, b: props::StateBatch) -> Output {
     let widths = (b.components, b.sites, b.parameter_columns);
     let obj = Bound::new(py, StateBatch(b))?;
     obj.setattr("_axis_widths", widths)?;
-    Ok(obj.into_any().unbind())
+    if model.bounds.is_none() {
+        return Ok(obj.into_any().unbind());
+    }
+    let batch = obj.borrow();
+    let points = batch.0.rows.iter().enumerate().filter_map(|(i, row)| {
+        row.as_ref().map(|v| {
+            (
+                i,
+                v.composition.as_slice(),
+                v.temperature,
+                v.requested_pressure.or(Some(v.pressure)),
+            )
+        })
+    });
+    domains::report(py, model, obj.clone().into_any().unbind(), points)
 }
 impl StateBatch {
     fn column(&self, py: Python<'_>, get: impl Fn(&props::State) -> Output) -> Output {

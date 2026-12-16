@@ -5,7 +5,7 @@ pub mod protocol;
 pub mod report;
 pub mod sha256;
 pub mod stage2;
-use compare::{Disposition, Expected, Key, Row, compare};
+use compare::{Disposition, Expected, Key, Row};
 use protocol::{Batch, RequestCase};
 use std::path::Path;
 struct Case {
@@ -104,13 +104,7 @@ fn run(
                     (cpp.is_finite() && rust.is_finite()).then_some((a.max(cpp), b.max(rust)))
                 })
             };
-            compare(
-                reference(i).cloned(),
-                e.candidate.clone(),
-                e.mode,
-                e.natural_scale,
-                estimates,
-            )
+            compare::compare_expected(reference(i).cloned(), e, estimates)
         })
         .collect::<Vec<_>>();
     core_cases::compare_wide(cases, &mut rows);
