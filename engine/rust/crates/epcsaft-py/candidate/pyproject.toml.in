@@ -14,3 +14,8 @@ python-source = "src"
 module-name = "epcsaft._core"
 features = ["extension-module"]
 bindings = "pyo3"
+
+[project.optional-dependencies]
+idaes = ["idaes-pse>=2.12.0,<3", "pyomo>=6.10.1,<7"]
+units = ["pint"]
+tables = ["numpy", "pandas", "xarray"]
