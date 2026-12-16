@@ -65,6 +65,12 @@ Engine differential oracle. Use pure-Rust `pounce-rs` 0.20.0
 (`jkitchin/pounce`, EPL-2.0) behind the solver-neutral `NlpBackend` without
 a temporary C++ Ipopt FFI bridge.
 
+In `pounce-rs` 0.20.0, restoration emits no `UserIterate` callbacks.
+The inner restoration IPM forwards the public `DebugHook` at
+`Checkpoint::IterStart`, where the adapter reads primal `x`, active relaxed
+lower bounds and reduced bound multipliers and maps them to original variable
+order without consulting ambient thread-local storage or mutating solver state.
+
 In both normal and restoration modes observe the primal iterate and active
 relaxed lower-bound slack in original variables. Use that base to enforce
 `EQUILIBRIUM_AMOUNT_STEP_RETENTION` for changed free amounts. Backtrack on
