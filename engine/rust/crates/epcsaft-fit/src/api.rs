@@ -286,7 +286,7 @@ pub enum ObservationStatus {
     ActionUnavailable,
     Nonfinite,
     InadmissibleTrial,
-    HeldSpecies,
+    PinnedSpecies,
 }
 impl ObservationStatus {
     pub fn as_str(self) -> &'static str {
@@ -303,7 +303,7 @@ impl ObservationStatus {
             Self::ActionUnavailable => "action_unavailable",
             Self::Nonfinite => "nonfinite",
             Self::InadmissibleTrial => "inadmissible_trial",
-            Self::HeldSpecies => "held_species",
+            Self::PinnedSpecies => "held_species",
         }
     }
 }
@@ -459,7 +459,7 @@ pub enum FitTermination {
     StartRejected,
     Failure,
     CallbackFailure,
-    AllHeld,
+    AllPinned,
     Settled,
     IterationLimit,
     TimeLimit,
@@ -477,7 +477,7 @@ impl FitTermination {
             NotRun => "invalid_setup",
             StartRejected => "initial_evaluation_failed",
             Failure | CallbackFailure => "failed",
-            AllHeld | Settled | IpoptSuccess => "converged",
+            AllPinned | Settled | IpoptSuccess => "converged",
             IterationLimit | TimeLimit | CeresLimit => "limit_reached",
             IpoptStop => "limit_or_failure",
             PointOnly => "point_evaluated",
@@ -611,7 +611,7 @@ impl<T: FitTypes> FitResult<T> {
     pub fn settled(&self) -> bool {
         matches!(
             self.termination_kind,
-            FitTermination::Settled | FitTermination::AllHeld
+            FitTermination::Settled | FitTermination::AllPinned
         )
     }
 
@@ -634,7 +634,7 @@ impl<T: FitTypes> FitResult<T> {
                     .ok_or(crate::Error::InvalidInput)?
                     .solver_status
             }
-            AllHeld | Settled => "convergence",
+            AllPinned | Settled => "convergence",
             Failure => "failure",
             CallbackFailure => "user_failure",
             IterationLimit | TimeLimit | CeresLimit => "no_convergence",
@@ -648,7 +648,7 @@ impl<T: FitTypes> FitResult<T> {
         }
         .into();
         match t {
-            AllHeld => self.message = "every coordinate is held at an active bound".into(),
+            AllPinned => self.message = "every coordinate is pinned at an active bound".into(),
             IterationLimit => self.message = "iteration limit reached".into(),
             TimeLimit => self.message = "time limit reached".into(),
             IpoptSuccess | IpoptStop => {
@@ -807,7 +807,7 @@ mod tests {
                     ActionUnavailable,
                     Nonfinite,
                     InadmissibleTrial,
-                    HeldSpecies
+                    PinnedSpecies
                 ]
                 .map(ObservationStatus::as_str),
                 [
@@ -874,7 +874,7 @@ mod tests {
             (StartRejected, "initial_evaluation_failed", "not_run"),
             (Failure, "failed", "failure"),
             (CallbackFailure, "failed", "user_failure"),
-            (AllHeld, "converged", "convergence"),
+            (AllPinned, "converged", "convergence"),
             (Settled, "converged", "convergence"),
             (IterationLimit, "limit_reached", "no_convergence"),
             (TimeLimit, "limit_reached", "no_convergence"),
@@ -901,7 +901,7 @@ mod tests {
                 (&*result.status, &*result.termination, &*result.acceptance),
                 (status, reason, "unavailable")
             );
-            assert_eq!(result.settled(), matches!(termination, AllHeld | Settled));
+            assert_eq!(result.settled(), matches!(termination, AllPinned | Settled));
             assert!(!result.usable);
         }
         let mut result: FitResult = FitResult {

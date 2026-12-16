@@ -318,7 +318,8 @@ pub fn chebyshev_reciprocal_map(
         .get(law.ok_or(Error::Shape)?)
         .ok_or(Error::Shape)?;
     finite(&[stored])?;
-    if (stored - reference).abs() > 1e-12 * reference.max(1.) {
+    const TEMPERATURE_REFERENCE_TOLERANCE: f64 = 1e-12;
+    if (stored - reference).abs() > TEMPERATURE_REFERENCE_TOLERANCE * reference.max(1.) {
         return Err(Error::InvalidInput);
     }
     let mut matrix = vec![0.; 5 * terms.len()];
