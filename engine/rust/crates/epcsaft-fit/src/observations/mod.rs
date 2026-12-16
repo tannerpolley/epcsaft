@@ -1,14 +1,16 @@
 //! Declared measurements and their physical projections.
 pub mod direct;
-pub mod reference;
+// The evaluation workspace will consume this cache when batching is integrated.
+#[cfg_attr(not(test), expect(dead_code))]
+pub(crate) mod reference;
 use crate::coordinates::ReactionCoordinate;
+use crate::residual::{residual, validate_residual_declaration};
 pub use crate::{
     api::{CheckMetric, ObservationStatus},
     residual::ResidualForm,
 };
 use ObservationKind::*;
 use ObservationStatus as Status;
-use epcsaft_core::numerical_policy::LOG_RATIO_NEAR_UNITY;
 use epcsaft_eq::declared::{DeclaredProblem, ReactionSpec, same_problem_state};
 use epcsaft_props::{HelmholtzModel, actions::PropertyObservable, density::DensityBranch};
 
@@ -245,13 +247,13 @@ pub fn spec(kind: ObservationKind) -> ObservationSpec {
         can_have_solids,
         pressure_closed: matches!(family, Pressure | Response),
         electrolyte: family == Electrolyte,
-        direct: owner == Owner::Direct,
+        direct: owner == Owner::Direct && family != Law,
         insertion: family == Insertion,
         caloric,
         mixing: family == Excess,
         virial: family == Virial,
         reference: matches!(family, Excess | Insertion),
-        mass_basis_allowed: heat || matches!(kind, Density | PhaseDensity),
+        mass_basis_allowed: matches!(kind, Density | PhaseDensity),
         requires_thermochemistry: caloric
             || matches!(kind, SpeedOfSound | JouleThomson | LogEquilibriumConstant),
         batchable: matches!(
@@ -442,14 +444,8 @@ pub fn same_state(a: &Observation, b: &Observation) -> bool {
 }
 pub fn validate_declaration(r: &Observation, m: &HelmholtzModel) -> Outcome<()> {
     let s = spec(r.kind);
-    if !r.observed.is_finite() {
-        return Err(Status::Nonfinite);
-    }
-    if r.form == ResidualForm::LogRatio && !positive(r.observed) {
-        return Err(Status::NonpositiveLogArgument);
-    }
-    if r.form == ResidualForm::Difference && !positive(r.scale)
-        || r.mass_basis && !s.mass_basis_allowed
+    validate_residual_declaration(r.form, r.observed, r.scale)?;
+    if r.mass_basis && !s.mass_basis_allowed
         || r.site.is_some() != (r.kind == AssociationSiteFraction)
         || r.solvent.is_some() != (r.kind == PhaseSoluteActivity)
         || r.negative_log10 && r.solvent.is_none()
@@ -458,7 +454,7 @@ pub fn validate_declaration(r: &Observation, m: &HelmholtzModel) -> Outcome<()> 
     {
         return Err(Status::InadmissibleTrial);
     }
-    if s.direct {
+    if s.owner == ObservationOwner::Direct {
         direct::validate(r, m)
     } else {
         Err(Status::NotEvaluated)
@@ -472,39 +468,19 @@ pub fn project_prediction(r: &Observation, v: f64) -> Prediction {
         unit: unit(r),
         ..Default::default()
     };
-    let gap = v - r.observed;
-    let residual = if !v.is_finite() {
-        p.status = Status::Nonfinite;
-        return p;
-    } else {
-        p.value = Some(v);
-        match r.form {
-            ResidualForm::Difference => gap / r.scale,
-            ResidualForm::LogRatio
-                if !positive(r.observed) || r.kind != LogLinear && !positive(v) =>
-            {
-                p.status = Status::NonpositiveLogArgument;
-                return p;
-            }
-            ResidualForm::LogRatio if r.kind == LogLinear => v - r.observed.ln(),
-            ResidualForm::LogRatio if gap.abs() < LOG_RATIO_NEAR_UNITY.value * r.observed => {
-                (gap / r.observed).ln_1p()
-            }
-            ResidualForm::LogRatio => v.ln() - r.observed.ln(),
+    p.value = v.is_finite().then_some(v);
+    match residual(r.form, r.kind == LogLinear, v, r.observed, r.scale) {
+        Ok(value) => {
+            p.residual = Some(value);
+            p.status = Status::Available;
         }
-    };
-    if residual.is_finite() {
-        p.residual = Some(residual);
-        p.status = Status::Available
-    } else {
-        p.status = Status::Nonfinite
+        Err(status) => p.status = status,
     }
     p
 }
 fn unit(r: &Observation) -> &'static str {
     match (r.mass_basis, r.kind) {
         (true, Density | PhaseDensity) => "kg/m^3",
-        (true, IsobaricHeatCapacity | IsochoricHeatCapacity) => "J/(kg K)",
         _ => spec(r.kind).unit,
     }
 }
@@ -527,7 +503,7 @@ pub fn predict(m: &HelmholtzModel, r: &Observation) -> Prediction {
     predict_validated(m, r)
 }
 pub fn predict_validated(m: &HelmholtzModel, r: &Observation) -> Prediction {
-    if !is_direct(r.kind) {
+    if spec(r.kind).owner != ObservationOwner::Direct {
         return refusal(r, Status::NotEvaluated);
     }
     match validate(r, m).and_then(|()| direct::evaluate(m, r, None)) {

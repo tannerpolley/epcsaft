@@ -7,7 +7,8 @@ use Status::{
     MissingMolarMass, ReferenceUnavailable as NoReference, ThermochemistryUnavailable as NoThermal,
 };
 use epcsaft_core::{
-    numerical_policy::OSMOTIC_MOLALITY_FLOOR, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
+    numerical_policy::{COMPOSITION_SUM_TOLERANCE, OSMOTIC_MOLALITY_FLOOR},
+    physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 use epcsaft_eq::declared::{Intensive, ReactionLaw};
 use epcsaft_props::{
@@ -132,11 +133,22 @@ pub(super) fn validate(r: &Observation, m: &HelmholtzModel) -> Outcome<()> {
                 && v.iter().all(|a| a.is_finite() && *a >= 0.)
                 && x.iter().filter(|a| **a > 0.).count() == 1
                 && v.iter().zip(x).all(|(a, b)| *b == 0. || *a == 0.)
-                && if r.molality == 0. {
-                    v.iter().all(|a| *a == 0.)
-                } else {
-                    r.ion_indices.iter().all(|&i| v[i] > 0.)
-                },
+                && r.molality > 0.
+                && r.ion_indices.iter().all(|&i| v[i] > 0.),
+        )?;
+        // Mixed salts may share the anion. Match the selected cation on the
+        // same mole-fraction basis as the full solution charge balance.
+        let z = &m.parameters().fixed.charge_number;
+        let mw = mass(m, x)?;
+        let total = 1. + mw * v.iter().sum::<f64>();
+        let charge = v.iter().zip(z).map(|(a, &b)| a * f64::from(b)).sum::<f64>();
+        let j = usize::from(z[r.ion_indices[0]] < 0);
+        let gap = v[r.ion_indices[j]] - f64::from(r.stoichiometry[j]) * r.molality;
+        require(
+            total.is_finite()
+                && [charge, gap]
+                    .into_iter()
+                    .all(|a| (mw * a / total).abs() <= COMPOSITION_SUM_TOLERANCE.value),
         )?;
     }
     if r.kind == OsmoticCoefficient {
@@ -296,17 +308,10 @@ fn fluid(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outcome<
         };
     }
     let mw = mass(m, &r.composition)?;
-    let density = r.kind == Density;
     if let Some(d) = d {
-        let dm = mass(m, &d.composition)?;
-        let dv = action.ok_or(NoAction)?;
-        Ok(if density {
-            dv * mw + value * dm
-        } else {
-            (dv - value * dm / mw) / mw
-        })
+        Ok(action.ok_or(NoAction)? * mw + value * mass(m, &d.composition)?)
     } else {
-        Ok(if density { value * mw } else { value / mw })
+        Ok(value * mw)
     }
 }
 fn excess(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outcome<f64> {
@@ -368,13 +373,13 @@ fn insertion(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outc
     let y = if henry {
         h.henry_constant_px
     } else {
-        h.gamma_infinity
+        h.log_gamma_infinity
     }
     .ok_or(NoReference)?;
     let Some(d) = d else { return Ok(y) };
     let dl = phi(m, r, x, i, d)?;
-    Ok(y * if henry {
-        dl + d.pressure / r.pressure
+    Ok(if henry {
+        y * dl
     } else {
         dl - phi(m, r, &pure(x.len(), i), i, &fixed(d))?
     })
@@ -460,18 +465,7 @@ fn electrolyte(
         return match axis {
             None => Ok(value),
             Some(Parameter(j)) => a.osmotic_parameter_derivative[j].ok_or(NoAction),
-            Some(Input(_)) => {
-                let ratio = x
-                    .iter()
-                    .enumerate()
-                    .filter(|(i, _)| *i != s)
-                    .map(|(_, v)| v)
-                    .sum::<f64>()
-                    / x[s];
-                let dl = d.composition[s] / x[s] + phi(m, r, x, s, d)?
-                    - phi(m, r, &solvent, s, &fixed(d))?;
-                Ok((value * d.composition[s] / x[s].powi(2) - dl) / ratio)
-            }
+            Some(Input(_)) => Err(NoAction),
         };
     }
     if r.kind == MeanIonicActivityCoefficient && r.molality == 0. {
@@ -536,20 +530,17 @@ fn electrolyte(
     }
     let i = r.species[0];
     let slot = usize::from(i == r.ion_indices[1]);
-    let endpoint =
-        |a: epcsaft_props::reference::InfiniteDilutionReference, d: &Direction| -> Outcome<f64> {
-            let value = a.log_fugacity.ok_or(NoReference)?[slot];
-            Ok(R * match axis {
-                None => t * value,
-                Some(Parameter(j)) => t * a.parameter_derivative[j][slot].ok_or(NoAction)?,
-                Some(Input(_)) => {
-                    d.temperature * value + t * phi(m, r, &a.solvent_state.composition, i, d)?
-                }
-            })
-        };
-    let mut v = endpoint(a, d)?;
+    let endpoint = |a: epcsaft_props::reference::InfiniteDilutionReference| -> Outcome<f64> {
+        let value = a.log_fugacity.ok_or(NoReference)?[slot];
+        Ok(R * match axis {
+            None => t * value,
+            Some(Parameter(j)) => t * a.parameter_derivative[j][slot].ok_or(NoAction)?,
+            Some(Input(_)) => return Err(NoAction),
+        })
+    };
+    let mut v = endpoint(a)?;
     if r.kind == TransferGibbsEnergy {
-        v -= endpoint(reference(&r.reference_composition)?, &fixed(d))?
+        v -= endpoint(reference(&r.reference_composition)?)?
     }
     Ok(v)
 }
@@ -566,12 +557,15 @@ pub(super) fn evaluate(m: &HelmholtzModel, r: &Observation, axis: Option<Axis>) 
             value: 1.,
         }),
         Some(Input(i)) => {
-            if ![i.temperature, i.pressure, i.molality]
-                .into_iter()
-                .all(f64::is_finite)
+            if s.reference
+                || s.virial
+                || (s.electrolyte && !activity(r.kind))
+                || ![i.temperature, i.pressure, i.molality]
+                    .into_iter()
+                    .all(f64::is_finite)
                 || i.analytical_solute_molality != 0.
                 || i.molality != 0. && !activity(r.kind)
-                || i.pressure != 0. && (s.virial || r.kind == LogEquilibriumConstant)
+                || i.pressure != 0. && r.kind == LogEquilibriumConstant
                 || !i.feed.is_empty() && !i.composition.is_empty()
             {
                 return Err(NoAction);
@@ -613,16 +607,6 @@ pub(super) fn evaluate(m: &HelmholtzModel, r: &Observation, axis: Option<Axis>) 
         Family::Electrolyte => electrolyte(m, r, &d, axis),
         Family::Virial => {
             let second = r.kind == SecondVirial;
-            if let Some(Input(_)) = axis {
-                let a = m
-                    .virial_coefficient_actions(r.temperature, x, d.temperature, &d.composition)
-                    .map_err(|_| NoAction)?;
-                return Ok(if second {
-                    a.second_action
-                } else {
-                    a.third_action
-                });
-            }
             // Parameter columns are read as one batch by differentiate.
             if axis.is_some() {
                 return Err(NoAction);

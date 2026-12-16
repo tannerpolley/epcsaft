@@ -158,6 +158,14 @@ fn check(m: &HelmholtzModel, r: &Observation, inputs: &[Input]) {
         );
     }
 }
+fn check_parameter_only(m: &HelmholtzModel, r: &Observation) {
+    check(m, r, &[]);
+    for input in [temp(), Input::default()] {
+        let g = differentiate(m, r, &[input]);
+        assert_eq!(g.status, ActionUnavailable, "{:?}", r.kind);
+        assert_eq!(g.central_value, Some(value(m, r)));
+    }
+}
 fn temp() -> Input {
     Input {
         temperature: 100.,
@@ -186,21 +194,19 @@ fn inventory_and_identity() {
         assert!(!s.unit.is_empty());
         assert_eq!(
             s.direct,
-            s.pressure_closed
-                || s.virial
-                || s.electrolyte
-                || s.reference
-                || k == LogEquilibriumConstant
+            s.pressure_closed || s.virial || s.electrolyte || s.reference
         );
+        assert_eq!(is_direct(k), s.direct);
+        assert_eq!(s.mass_basis_allowed, matches!(k, Density | PhaseDensity));
         if s.direct {
             count += 1
-        } else {
+        } else if k != LogEquilibriumConstant {
             let p = predict(&m, &row(k, &[1.]));
             assert_eq!(p.status, NotEvaluated);
             assert!(p.message.contains("Stage 3"));
         }
     }
-    assert_eq!(count, 21);
+    assert_eq!(count, 20);
     let a = row(SecondVirial, &[1., 0.]);
     let mut b = a.clone();
     b.kind = ThirdVirial;
@@ -251,23 +257,18 @@ fn fluid_responses_and_units() {
     ] {
         let mut r = row(kind, &x);
         near(value(&m, &r), expected, expected.abs(), 1e-12);
-        let mut directions = vec![temp(), dx(&[0.2, -0.2])];
-        if !spec(kind).virial {
-            directions.push(press())
-        }
-        check(&m, &r, &directions);
-        if spec(kind).mass_basis_allowed {
-            let v = value(&m, &r);
-            assert!(v.is_sign_positive());
+        if matches!(kind, SecondVirial | ThirdVirial) {
+            check_parameter_only(&m, &r);
+        } else {
+            let directions = [temp(), dx(&[0.2, -0.2]), press()];
+            check(&m, &r, &directions);
             r.mass_basis = true;
-            let mw = 0.0183;
-            near(
-                value(&m, &r),
-                if kind == Density { v * mw } else { v / mw },
-                value(&m, &r),
-                1e-12,
-            );
-            check(&m, &r, &directions)
+            if kind == Density {
+                near(value(&m, &r), expected * 0.0183, expected * 0.0183, 1e-12);
+                check(&m, &r, &directions)
+            } else {
+                assert_eq!(validate_declaration(&r, &m), Err(InadmissibleTrial));
+            }
         }
     }
 }
@@ -277,13 +278,23 @@ fn excess_and_insertion() {
     for kind in [ExcessEnthalpy, ExcessVolume] {
         let mut r = row(kind, &[0.7, 0.3]);
         r.pure_branches = vec![Liquid; 2];
-        check(&m, &r, &[temp(), press(), dx(&[0.2, -0.2])]);
+        check_parameter_only(&m, &r);
     }
     for kind in [InfiniteDilutionActivityCoefficient, HenryConstant] {
         let mut r = row(kind, &[1., 0.]);
         r.species = vec![1];
-        assert!(value(&m, &r).is_sign_positive());
-        check(&m, &r, &[temp(), press()]);
+        let h = m
+            .henry_constants(r.temperature, r.pressure, &r.composition, &r.species)
+            .unwrap()
+            .pop()
+            .unwrap();
+        let expected = if kind == HenryConstant {
+            h.henry_constant_px
+        } else {
+            h.log_gamma_infinity
+        };
+        assert_eq!(Some(value(&m, &r)), expected);
+        check_parameter_only(&m, &r);
         r.composition = vec![0.8, 0.2];
         assert_eq!(validate(&r, &m), Err(InadmissibleTrial));
     }
@@ -308,14 +319,14 @@ fn ionic_observations() {
     assert_eq!(validate_declaration(&r, &m), Err(InadmissibleTrial));
     r.species = vec![1];
     r.kind = SolvationGibbsEnergy;
-    check(&m, &r, &[temp(), press()]);
+    check_parameter_only(&m, &r);
     r.kind = TransferGibbsEnergy;
     r.reference_composition = vec![0., 0., 0., 1.];
-    check(&m, &r, &[temp(), press()]);
+    check_parameter_only(&m, &r);
     r.composition = vec![0.96, 0.02, 0.02, 0.];
     for k in [MixtureOsmoticCoefficient, BulkRelativePermittivity] {
         r.kind = k;
-        check(&m, &r, &[temp(), press(), dx(&[-0.04, 0.02, 0.02, 0.])])
+        check_parameter_only(&m, &r)
     }
 }
 #[test]
@@ -375,6 +386,8 @@ fn refusal_retains_valid_center() {
     assert_eq!(predict(&m, &r).status, ThermochemistryUnavailable);
     r.composition = vec![0.5];
     assert_eq!(validate(&r, &m), Err(InadmissibleTrial));
+    r.scale = -1.;
+    assert_eq!(project_prediction(&r, 2.).status, InadmissibleTrial);
     r.form = ResidualForm::LogRatio;
     r.observed = 1.;
     let p = project_prediction(&r, -1.);
@@ -415,6 +428,26 @@ fn exact_support_and_group_refusals() {
     bad.molality = 1.;
     bad.finite_solute_molalities = Some(vec![0., 1., 1.]);
     assert_eq!(differentiate(&m, &bad, &[temp()]).status, ActionUnavailable);
+    for values in [[0., 1., 2.], [0., 2., 2.]] {
+        bad.finite_solute_molalities = Some(values.to_vec());
+        assert_eq!(validate_declaration(&bad, &m), Err(InadmissibleTrial));
+    }
+    bad.finite_solute_molalities = Some(vec![0., 1., 1.]);
     bad.stoichiometry = [1, 2];
     assert_eq!(validate(&bad, &m), Err(InadmissibleTrial));
+}
+
+#[test]
+fn mixed_salt_formula_tracks_the_cation_in_either_slot() {
+    let m = model(&[0, 1, -1, 1]);
+    let mut r = row(MeanIonicActivityCoefficient, &[1., 0., 0., 0.]);
+    r.stoichiometry = [1, 1];
+    r.molality = 1.;
+    r.finite_solute_molalities = Some(vec![0., 1., 3., 2.]);
+    for ions in [[1, 2], [2, 1]] {
+        r.ion_indices = ions;
+        assert_eq!(validate_declaration(&r, &m), Ok(()));
+    }
+    r.molality = 3.;
+    assert_eq!(validate_declaration(&r, &m), Err(InadmissibleTrial));
 }
