@@ -369,7 +369,7 @@ fn ionic_reference_asl_record(
         stoichiometry,
     };
     asl::ionic_reference_asl_record(record, &f.charge_number, &f.molar_mass_kg_per_mol)
-        .map_err(ParameterError::new_err)
+        .map_err(|e| errors::native(epcsaft_core::Failure::Declaration(e.into(), None)))
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(m, "SpeciesReference", "InfiniteDilution PureLiquid PureGas")?;

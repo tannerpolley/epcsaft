@@ -237,6 +237,9 @@ class Installed(unittest.TestCase):
         with self.assertRaises(core.IonicReferenceBackground) as caught:
             core.infinite_dilution_reference(m, 280, 5e6, [0.8, 0.1, 0.1, 0], (1, 2), (1, 1))
         self.assertFalse(hasattr(caught.exception, "record"))
+        with self.assertRaises(core.IonicReferenceBackground) as asl_caught:
+            core.ionic_reference_asl_record(d, m, [0.8, 0.1, 0.1, 0], (1, 2), (1, 1))
+        self.assertFalse(hasattr(asl_caught.exception, "record"))
 
 
 if __name__ == "__main__":
