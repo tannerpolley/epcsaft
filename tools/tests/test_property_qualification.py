@@ -86,10 +86,13 @@ def test_control_identity(gate):
 def test_live_control():
     root = TOOLS.parent
     python = root / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
-    if not python.is_file() or subprocess.run(
-        [python, "-c", "from importlib.metadata import version; version('epcsaft')"], capture_output=True
-    ).returncode:
-        pytest.skip("checkout has no prepared Engine")
+    probe = (
+        "import epcsaft, sys; from importlib.metadata import version; "
+        "version('epcsaft'); _, ev = epcsaft.provenance(); "
+        "sys.exit(0 if ev is True or (isinstance(ev, str) and ev) else 2)"
+    )
+    if not python.is_file() or subprocess.run([python, "-c", probe], capture_output=True).returncode:
+        pytest.skip("checkout has no clean prepared Engine")
     from tempfile import TemporaryDirectory
 
     (root / "build").mkdir(exist_ok=True)

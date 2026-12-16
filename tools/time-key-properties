@@ -38,7 +38,7 @@ def verify(identity, provenance):
         if evidence is not True or source != identity["source_revision"]:
             raise ValueError("dirty or mismatched editable Engine")
     elif identity["wheel_sha256"]:
-        if evidence != identity["wheel_sha256"] or str(source) != identity["wheel"]:
+        if evidence != identity["wheel_sha256"] or Path(source).resolve() != Path(identity["wheel"]).resolve():
             raise ValueError("wheel provenance mismatch")
     elif not (identity["conda_package"] and str(source).startswith("conda:") and evidence):
         raise ValueError("unverified distribution provenance")
