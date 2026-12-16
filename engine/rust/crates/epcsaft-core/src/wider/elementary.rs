@@ -1,0 +1,666 @@
+//! Elementary functions with 128 extra significand bits. Reduction,
+//! series evaluation and reconstruction all precede public rounding.
+use super::{Base, HIGH, Scalar, WiderFloat as Float, limbs::*};
+use core::ops::{Add, Div, Mul, Neg, Sub};
+
+#[derive(Copy, Clone)]
+struct Work {
+    negative: bool,
+    e: i32,
+    m: [u64; 3],
+}
+
+impl Work {
+    const ZERO: Self = Self::positive(0, [0; 3]);
+    const ONE: Self = Self::positive(0, [0, 0, HIGH]);
+    const fn positive(e: i32, m: [u64; 3]) -> Self {
+        Self {
+            negative: false,
+            e,
+            m,
+        }
+    }
+    fn zero(self) -> bool {
+        self.m[2] == 0
+    }
+    fn integer(x: u64) -> Self {
+        if x == 0 {
+            return Self::ZERO;
+        }
+        let n = x.leading_zeros();
+        Self::positive(63 - n as i32, [0, 0, x << n])
+    }
+    fn from(x: Float) -> Self {
+        if x.zero() {
+            return Self::ZERO;
+        }
+        let (e, m) = x.normalized();
+        Self {
+            negative: x.negative,
+            e,
+            m: [0, 0, m],
+        }
+    }
+    fn scale(mut self, k: i32) -> Self {
+        self.e += k;
+        self
+    }
+    fn finish(self) -> Float {
+        let [lo, mid, hi] = self.m;
+        Float::pack(
+            self.negative,
+            (hi as u128) << 64 | mid as u128 | u128::from(lo != 0),
+            self.e - 127,
+        )
+    }
+    fn rounded(negative: bool, words: &[u64], scale: i32) -> Self {
+        let Some(bit) = top(words) else {
+            return Self::ZERO;
+        };
+        let cut = bit - 191;
+        let mut m = core::array::from_fn(|i| window(words, cut + 64 * i as i32));
+        let mut e = scale + bit;
+        if window(words, cut - 1) & 1 != 0 && (below(words, cut - 1) || m[0] & 1 != 0) {
+            let carry;
+            (m, carry) = combine(m, [1, 0, 0], false);
+            if carry {
+                m[2] = HIGH;
+                e += 1;
+            }
+        }
+        Self { negative, e, m }
+    }
+    // Only used after the exp range check.
+    fn nearest_integer(self) -> i32 {
+        if self.zero() || self.e < -1 {
+            return 0;
+        }
+        let cut = 191 - self.e;
+        let n = window(&self.m, cut) as i32;
+        let up = window(&self.m, cut - 1) & 1 != 0 && (n & 1 != 0 || below(&self.m, cut - 1));
+        let value = n + i32::from(up);
+        if self.negative { -value } else { value }
+    }
+}
+impl Neg for Work {
+    type Output = Self;
+    fn neg(mut self) -> Self {
+        self.negative = !self.negative;
+        self
+    }
+}
+impl Add for Work {
+    type Output = Self;
+    fn add(self, b: Self) -> Self {
+        if self.zero() {
+            return b;
+        }
+        if b.zero() {
+            return self;
+        }
+        let (x, y) = if self.e < b.e || self.e == b.e && cmp(&self.m, &b.m).is_lt() {
+            (b, self)
+        } else {
+            (self, b)
+        };
+        let a = shift::<4>(&x.m, -63);
+        let b = shift::<4>(&y.m, x.e - y.e - 63);
+        Self::rounded(
+            x.negative,
+            &combine(a, b, x.negative != y.negative).0,
+            x.e - 254,
+        )
+    }
+}
+impl Sub for Work {
+    type Output = Self;
+    fn sub(self, b: Self) -> Self {
+        self + (-b)
+    }
+}
+impl Mul for Work {
+    type Output = Self;
+    fn mul(self, b: Self) -> Self {
+        Self::rounded(
+            self.negative != b.negative,
+            &product(self.m, b.m),
+            self.e + b.e - 382,
+        )
+    }
+}
+impl Div for Work {
+    type Output = Self;
+    fn div(self, b: Self) -> Self {
+        debug_assert!(!b.zero());
+        if self.zero() {
+            return Self::ZERO;
+        }
+        let mut r = self.m;
+        let mut high = false;
+        let mut q = [0; 4];
+        for i in (1..=194).rev() {
+            if high || !cmp(&r, &b.m).is_lt() {
+                r = combine(r, b.m, true).0;
+                q[i / 64] |= 1 << (i % 64);
+            }
+            (r, high) = combine(r, r, false);
+        }
+        q[0] |= u64::from(high || r != [0; 3]);
+        Self::rounded(self.negative != b.negative, &q, self.e - b.e - 194)
+    }
+}
+
+const ONE: Work = Work::ONE;
+fn int(n: u64) -> Work {
+    Work::integer(n)
+}
+
+// Little-endian reduction digits. The three short constants are rounded
+// to nearest. The last array is floor(2^16896 * 2/pi).
+const LN_2: Work = Work::positive(
+    -1,
+    [0x40f343267298b62e, 0xc9e3b39803f2f6af, 0xb17217f7d1cf79ab],
+);
+const INV_LN_2: Work = Work::positive(
+    0,
+    [0xeb577aa8dd695a59, 0xbe87fed0691d3e88, 0xb8aa3b295c17f0bb],
+);
+const HALF_PI: Work = Work::positive(
+    0,
+    [0x29024e088a67cc74, 0xc4c6628b80dc1cd1, 0xc90fdaa22168c234],
+);
+const TWO_OVER_PI: [u64; 264] = [
+    0x7e8a31bb365895b7,
+    0x6052dd34f8563aeb,
+    0x47270babc3a734ba,
+    0xa74b38fc4ceab2bb,
+    0x89b295f364a8f1ae,
+    0x4d59018071e0e13f,
+    0x34007700d255f4fc,
+    0x825c326b5b2746ed,
+    0x6ded727a8d39a9b8,
+    0x36169f3ac4a1a283,
+    0xb5d6df8261dd9602,
+    0x4d7e6f5119a5abf9,
+    0x561408f1212a9db5,
+    0x7e32b90f8ef5a7e7,
+    0xca984e638270237c,
+    0xce68b4ed09209f44,
+    0x6919949a9529a828,
+    0xdc51a463dd27dde1,
+    0xa365b1933d0b7cbd,
+    0x268a67f7bf920d2b,
+    0x7bdbe5c23ac4eaf4,
+    0x2688893c78e4c4a8,
+    0x2a1a2c8012bf4390,
+    0x94792c8761107b4c,
+    0xc5476243853b8621,
+    0xd3cfc50fae5adb86,
+    0x8a59c52bfa94c5c1,
+    0xfb49e956ffca0f1c,
+    0x39e6e389d49ee540,
+    0x086e59862a218347,
+    0xf65523882b55ba41,
+    0x5ea4677b7aacbaa2,
+    0x42eb67df9dfe5fd4,
+    0x9f405547dc3a74e1,
+    0x214a827b21cf98dc,
+    0x974c8836d1f9b392,
+    0x0569f0b265a7887f,
+    0x51b133990ed7a948,
+    0x3826829be7caa40d,
+    0xad38dc9367aae855,
+    0x56ae79e536228922,
+    0xc0549efa864ffc06,
+    0x2c21d7f359987ad9,
+    0xdddd1c2da118af46,
+    0xc68351103ed84871,
+    0x17c99b5861bc57e1,
+    0xdd9b8e67ef3392b8,
+    0xeebc34cc5de8605e,
+    0xb5f4f5cbfc2dbc34,
+    0x26ee523f0f117f11,
+    0xb8701a649569605a,
+    0x552ad6c6c096190b,
+    0x538c994ecc2254dc,
+    0x6a4afbd81c2f84b4,
+    0x2138c8d91b0afc81,
+    0xefc9352e61392f44,
+    0x84d4e9a9b4fcd1ee,
+    0xf4e16d3b8e2c86e2,
+    0x3ecc5f114a0bfdfb,
+    0xb920d6aa5e6b9c2a,
+    0x576f89562ce3ce99,
+    0xb40ecccf2d891234,
+    0x36c59456a8d8b5a8,
+    0x97c427a831c36ef1,
+    0xd913d9ecb9ba8bfc,
+    0xbefdfdef4556367e,
+    0x667e162901767a9f,
+    0x742c150d0c188194,
+    0x24ba74607de58ad8,
+    0xc9b55100b70db2e2,
+    0xc6a9cff7df7329ba,
+    0x9d6ecd7b723e6a11,
+    0x0893745d7cb2ad6b,
+    0xffe26a6ec6fdb0c1,
+    0x35916fc5e0088dd7,
+    0xfd29f3d6e7ca7c22,
+    0x0e423e1c87c461e9,
+    0xc6926e5d2eaced44,
+    0x18465f7555f5bdd2,
+    0x6913daf03c3aba46,
+    0xc397a4d45877c5e3,
+    0x647cd8649b31bed9,
+    0x4ec8cad641f3e8de,
+    0x7bdc06cc45e0fa29,
+    0x72953b06a33540c0,
+    0xb24855510efb1ec3,
+    0x6b0701acb08cd0c0,
+    0xdec9f560bf11654d,
+    0x800120cc86dd71b6,
+    0x5f57a4b13f149538,
+    0xc7f48d4d0da63a20,
+    0x4fbcf82d985ad795,
+    0x4f6a68a82a4a5ac4,
+    0x897bfef3059ebfb9,
+    0x872afddab6256b34,
+    0x640b148d4196debe,
+    0x0027f0147f8607e1,
+    0xca5c6a0817552e55,
+    0xc1db9bbd17ab81a2,
+    0xf9b4cbda11d0be7d,
+    0x20d3a2b30a5d2f42,
+    0x2d408da0cd4f99a5,
+    0x698f77ff2780030c,
+    0x08d4b1ea21f716e4,
+    0xc3b21d3632a1a4b7,
+    0x6e13e4305da92e85,
+    0x50b7d51ec4f1335f,
+    0xe0566b0152993755,
+    0x1262845cb9496170,
+    0x05a0dd5a476f21d2,
+    0xfd6cbfa200a4e46c,
+    0x6125ce70c9b8cb30,
+    0x8416df30432dc735,
+    0x3967955bbf3148d7,
+    0xbd4dafe7b36e6d8f,
+    0x2833676186182aea,
+    0x156e85ff87fd073e,
+    0x76e4fca90670803e,
+    0xfafedb89fdbe896c,
+    0x2a12162db7dcfde5,
+    0x07da0eaa76a1597b,
+    0xb6b42d297e804ba7,
+    0x9aaf009353ad0457,
+    0xc790b6db2a3a25a3,
+    0xddbc5c3f6dded01f,
+    0xf480c62ff0ac9aec,
+    0xadc3da4886a05df7,
+    0xd12df1b1c1998c77,
+    0xba66aacfcf761d02,
+    0xebef584a9bb7dac4,
+    0x8953a6c6e26e6f00,
+    0x76f923048b7b7217,
+    0xc1d20f3f0bcd785b,
+    0x331aaaf0a8654fa5,
+    0xe9424ea4be13b523,
+    0xb33d8f1b5709cd36,
+    0x040622fa1de4d9a4,
+    0x3080abf68c6615cb,
+    0xf96af3be75df9328,
+    0x29bf56573aff47b9,
+    0x664d64b705ed3065,
+    0x15dfa1ae00dafb0c,
+    0x6837dbfcaba1ae31,
+    0xde6319ef8c76528b,
+    0xa9e69492ab6842dd,
+    0xc6a5ca4ecd37a736,
+    0x5bc3d8c492f54bad,
+    0x316d07b43915200c,
+    0x03f6f0098c402b99,
+    0x9c7a2d9756c0833f,
+    0xedaf12265c4dc26d,
+    0x0eaa3a51c2a31dae,
+    0x768364333b091a94,
+    0x22dbaa140a2f2689,
+    0xd2277549f6b6ebbb,
+    0xb989c7bd401004f2,
+    0x185915a562bbcb61,
+    0x6c4bffdb0f903876,
+    0x921110d8e80faf80,
+    0x3715a0805c93805a,
+    0xdde7b7173bdf082b,
+    0xde41319d39928c70,
+    0x3fa3fd94438c860d,
+    0x663de06483dd9797,
+    0x27fc00a871ea49c2,
+    0xa4049407777030f3,
+    0x9089d98850722cbe,
+    0xacccc65414ad6ae2,
+    0x6b49ba271d296996,
+    0xb4c576ea17f9877d,
+    0x9d072750045ddb3b,
+    0x090b69f52ad56614,
+    0x5bd4714e6e5445c1,
+    0x10d86d324832754c,
+    0x8985295255c06437,
+    0xb25f3edd035d407f,
+    0x3398207e4bf56863,
+    0x91b45153d1f20acf,
+    0x6eef169fa6948ef6,
+    0x24d6bda67df77248,
+    0xee2c90aa4702e774,
+    0x30010c0d68084b58,
+    0x25318d3974f71c05,
+    0x5d8db8159f09e5bc,
+    0x486ca46742727132,
+    0x365f5f0efdbbb49a,
+    0xe6e29731996bed88,
+    0x4189dff49794e884,
+    0x96cb314a1679e279,
+    0x550c90a7721fe76b,
+    0x2ec292472f327b6d,
+    0x9c12887b20ab9fb5,
+    0x71c1b3092ef3450b,
+    0xb328f8c79405933e,
+    0xf53e1380f1ecc3e7,
+    0xbe00cc941eeece70,
+    0xd4e5492910d5fdfc,
+    0x91b24df31700ad43,
+    0x4612c459c444c5c8,
+    0xc277c9121426049b,
+    0x36d9cad2a8288d61,
+    0x818d67c12645ca55,
+    0x6f63a62dcbbff4ef,
+    0x78738a5a8cafbdd7,
+    0x775c83c2a3883c61,
+    0x0ab499d3f2a6067f,
+    0x425faece616aa428,
+    0x4a48d36710d8ddaa,
+    0xf57fb0adf2e91e43,
+    0x6212830148835b8e,
+    0x1df35be01834132e,
+    0x08cb7de050c017a7,
+    0x4d58e232cac616e3,
+    0x9bde2822d2e88628,
+    0x5dd7de16de3b5892,
+    0xcdc4ef09366cd43f,
+    0x652289e83260bfe6,
+    0x9947fbacd87f7eb7,
+    0xff319f6a1e666157,
+    0x1f001b0af1dfce19,
+    0x24778ad623545ab9,
+    0xd9d63b3884a7cb23,
+    0xb07ae715175649c0,
+    0x64abd770f87c6357,
+    0x1810a3fc764d2a9d,
+    0xa7b4d55537f63ed7,
+    0x9b0062337cd2b497,
+    0x467d862d71e39ac6,
+    0xc4ad414d2c5d000c,
+    0x15c614b59d19c3c2,
+    0xfa6ed5772d30433b,
+    0x87f121907c7c246a,
+    0x9f3a1f35caf27f1d,
+    0xc33d26ef6b1e5ef8,
+    0x32c2de4f98327dbb,
+    0xa5ff07053f7e33e8,
+    0xddaf44d15719053e,
+    0x8359c4768b961ca6,
+    0x19c367cddce8092a,
+    0x60e27bc08c6b47c4,
+    0x06061556ca73a8c9,
+    0x8dffd8804d732731,
+    0x6599855f14a06840,
+    0xa9e391615ee61b08,
+    0xf0cfbc209af4361d,
+    0x56033046fc7b6bab,
+    0x6bfb5fb11f8d5d08,
+    0x3d0739f78a5292ea,
+    0x7527bac7ebe5f17b,
+    0x4f463f669e5fea2d,
+    0x6d367ecf27cb09b7,
+    0xef2f118b5a0a6d1f,
+    0x1ff897ffde05980f,
+    0x9c845f8bbdf9283b,
+    0x3991d639835339f4,
+    0xe99c7026b45f7e41,
+    0xe88235f52ebb4484,
+    0xfe1deb1cb129a73e,
+    0x06492eea09d1921c,
+    0xb7246e3a424dd2e0,
+    0xfe5163abdebbc561,
+    0xdb6295993c439041,
+    0xfc2757d1f534ddc0,
+    0xa2f9836e4e441529,
+];
+
+// On |r| <= ln(2)/2 the first discarded term is r^49 / 49!.
+fn exp_series(x: Work, minus_one: bool) -> Work {
+    let k = (x * INV_LN_2).nearest_integer();
+    let multiple = int(k.unsigned_abs() as u64) * LN_2;
+    let r = if k < 0 { x + multiple } else { x - multiple };
+    let mut p = ONE;
+    for j in (2..=48).rev() {
+        p = ONE + r * p / int(j);
+    }
+    let delta = r * p;
+    if minus_one {
+        (ONE.scale(k) - ONE) + delta.scale(k)
+    } else {
+        (ONE + delta).scale(k)
+    }
+}
+
+fn exp_work(x: Work, minus_one: bool) -> Float {
+    if x.e >= 14 && !x.zero() {
+        if !x.negative {
+            return Float::INFINITY;
+        }
+        return if minus_one { -Float::ONE } else { Float::ZERO };
+    }
+    exp_series(x, minus_one).finish()
+}
+
+pub(super) fn exp(x: Float, minus_one: bool) -> Float {
+    if x.is_nan() {
+        return x;
+    }
+    if x.is_infinite() {
+        return if !x.negative {
+            x
+        } else if minus_one {
+            -Float::ONE
+        } else {
+            Float::ZERO
+        };
+    }
+    if x.zero() {
+        return if minus_one { x } else { Float::ONE };
+    }
+    exp_work(Work::from(x), minus_one)
+}
+
+// The omitted tail is bounded by 2 |t|^(2n+1) / ((2n+1) (1-t²)).
+// The ordinary reduction gives |t| <= (sqrt(2)-1)/(sqrt(2)+1),
+// while direct log1p gives |t| <= 1/3.
+fn twice_atanh(t: Work, terms: u64) -> Work {
+    let square = t * t;
+    let mut p = Work::ZERO;
+    for j in (0..terms).rev() {
+        p = ONE / int(2 * j + 1) + square * p;
+    }
+    (t * p).scale(1)
+}
+
+fn logarithm(x: Work) -> Work {
+    let mut k = x.e;
+    let mut m = x.scale(-k);
+    if product(m.m, m.m)[5] & HIGH != 0 {
+        m = m.scale(-1);
+        k += 1;
+    }
+    let reduced = twice_atanh((m - ONE) / (m + ONE), 48);
+    let multiple = int(k.unsigned_abs() as u64) * LN_2;
+    if k < 0 {
+        reduced - multiple
+    } else {
+        reduced + multiple
+    }
+}
+pub(super) fn log(x: Float, plus_one: bool) -> Float {
+    let pole = if plus_one { -Float::ONE } else { Float::ZERO };
+    if x.is_nan() || x < pole {
+        return Float::NAN;
+    }
+    if x == pole {
+        return -Float::INFINITY;
+    }
+    if x.is_infinite() || plus_one && x.zero() {
+        return x;
+    }
+    if !plus_one && x == Float::ONE {
+        return Float::ZERO;
+    }
+    let v = Work::from(x);
+    if plus_one && x.abs() <= Float::ONE.scalbn(-1) {
+        twice_atanh(v / (int(2) + v), 72).finish()
+    } else {
+        logarithm(if plus_one { ONE + v } else { v }).finish()
+    }
+}
+
+pub(super) fn pow(x: Float, y: Float) -> Float {
+    if y.zero() || x == Float::ONE {
+        return Float::ONE;
+    }
+    if x.is_nan() || y.is_nan() {
+        return Float::NAN;
+    }
+    if y.is_infinite() {
+        if x.abs() == Float::ONE {
+            return Float::ONE;
+        }
+        return if (x.abs() > Float::ONE) != y.negative {
+            Float::INFINITY
+        } else {
+            Float::ZERO
+        };
+    }
+    let shift = 63 - y.exponent;
+    let integer = shift <= 0 || shift < 64 && y.significand.trailing_zeros() >= shift as u32;
+    let odd = integer && shift >= 0 && y.significand >> shift & 1 != 0;
+    let negative = x.negative && odd;
+    if x.zero() || x.is_infinite() {
+        return if x.zero() == y.negative {
+            Float::INFINITY
+        } else {
+            Float::ZERO
+        }
+        .signed(negative);
+    }
+    if x.negative && !integer {
+        return Float::NAN;
+    }
+    if x.abs() == Float::ONE {
+        return Float::ONE.signed(negative);
+    }
+    let base = Work::from(x.abs());
+    let result = if integer && y.exponent <= 63 {
+        let mut n = y.significand >> shift;
+        let mut power = if y.negative { ONE / base } else { base };
+        let mut result = ONE;
+        while n != 0 {
+            // Every remaining factor moves in the same direction.
+            if power.e >= 16384 {
+                return Float::INFINITY.signed(negative);
+            }
+            if power.e < -16446 {
+                return Float::ZERO.signed(negative);
+            }
+            if n & 1 != 0 {
+                result = result * power;
+            }
+            n >>= 1;
+            power = power * power;
+        }
+        result.finish()
+    } else {
+        exp_work(Work::from(y) * logarithm(base), false)
+    };
+    result.signed(negative)
+}
+
+fn reduce(x: Float) -> (u64, Work) {
+    if x <= Float::ONE.scalbn(-1) {
+        return (0, Work::from(x));
+    }
+    // At e = -1 the binary point is just above all 265 product limbs.
+    let mut digits = [0u64; 266];
+    let mut carry = 0;
+    for (word, digit) in digits.iter_mut().zip(TWO_OVER_PI.iter()) {
+        let v = *digit as u128 * x.significand as u128 + carry;
+        *word = v as u64;
+        carry = v >> 64;
+    }
+    digits[264] = carry as u64;
+    let point = 16896 + 63 - x.exponent;
+    let up = window(&digits, point - 1) & 1 != 0;
+    let quadrant = (window(&digits, point).wrapping_add(u64::from(up))) & 3;
+    let (whole, partial) = (point as usize / 64, point % 64);
+    if up {
+        // Complement before normalization, even for a near-zero remainder.
+        let mut carry = true;
+        for d in &mut digits[..=whole] {
+            (*d, carry) = (!*d).overflowing_add(carry as u64);
+        }
+    }
+    digits[whole] &= (1 << partial) - 1;
+    let fraction = Work::rounded(up, &digits[..=whole], -point);
+    (quadrant, fraction * HALF_PI)
+}
+pub(super) fn trig(x: Float, cosine: bool) -> Float {
+    if !x.is_finite() {
+        return Float::NAN;
+    }
+    if x.zero() {
+        return if cosine { Float::ONE } else { x };
+    }
+    let (q, r) = reduce(x.abs());
+    let phase = (q + u64::from(cosine)) & 3;
+    let sine = phase & 1 == 0;
+    let square = r * r;
+    // Through degree 55 for sine, 54 for cosine. The first omitted
+    // term bounds the alternating tail on [-pi/4, pi/4].
+    let mut p = ONE;
+    for j in (1..=27).rev() {
+        let n = 2 * j + u64::from(sine);
+        p = ONE - square * p / int(n * (n - 1));
+    }
+    let v = if sine { r * p } else { p };
+    if (phase >= 2) != (x.negative && !cosine) {
+        -v.finish()
+    } else {
+        v.finish()
+    }
+}
+
+pub(super) fn hyperbolic(x: Float, cosine: bool) -> Float {
+    if x.is_nan() {
+        return x;
+    }
+    if x.zero() {
+        return if cosine { Float::ONE } else { x };
+    }
+    if x.exponent >= 14 {
+        return Float::INFINITY.signed(!cosine && x.negative);
+    }
+    let t = exp_series(Work::from(x.abs()), true);
+    let ratio = t / (ONE + t);
+    if cosine {
+        (ONE + (t * ratio).scale(-1)).finish()
+    } else {
+        (t + ratio).scale(-1).finish().signed(x.negative)
+    }
+}

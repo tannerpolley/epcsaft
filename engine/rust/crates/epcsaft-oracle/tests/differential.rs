@@ -128,3 +128,18 @@ fn planted_error() {
 fn missing_binary_is_infrastructure_failure() {
     run("missing", 1., 2)
 }
+
+#[path = "differential/core_cases.rs"]
+mod core_cases;
+
+#[path = "differential/association.rs"]
+mod association;
+
+#[path = "differential/neutral.rs"]
+mod neutral;
+
+#[path = "differential/electrolyte.rs"]
+mod electrolyte;
+
+#[path = "differential/energy.rs"]
+mod energy;

@@ -1,22 +1,47 @@
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Key {
-    pub case: &'static str,
-    pub observable: &'static str,
+    pub case: String,
+    pub observable: String,
     pub order: u8,
-    pub indices: &'static str,
-    pub unit: &'static str,
+    pub indices: String,
+    pub unit: String,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Row {
     pub key: Key,
     pub value: Option<f64>,
-    pub cause: &'static str,
+    pub cause: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Mode {
+    ExactBits,
+    Relative1e12,
+}
+
+#[derive(Clone, Debug)]
+pub struct Expected {
+    pub candidate: Row,
+    pub mode: Mode,
+    pub natural_scale: Option<f64>,
+    /// Independent replays in this batch, mapped back to the same observable and labels.
+    pub replays: Vec<Key>,
+}
+impl Expected {
+    pub fn new(candidate: Row, mode: Mode) -> Self {
+        Self {
+            candidate,
+            mode,
+            natural_scale: None,
+            replays: Vec::new(),
+        }
+    }
+}
 #[derive(Debug, PartialEq)]
 pub enum Disposition {
     Pass,
+    MatchedRefusal,
     PassRoundingNoise,
     Fail,
     Undecided,
@@ -39,6 +64,7 @@ pub struct Comparison {
 pub fn compare(
     reference: Option<Row>,
     candidate: Row,
+    mode: Mode,
     natural_scale: Option<f64>,
     estimates: Option<(f64, f64)>,
 ) -> Comparison {
@@ -53,7 +79,10 @@ pub fn compare(
         disposition: Undecided,
         cause: "missing_reference",
     };
-    let Some(row) = reference else { return result };
+    let candidate = &result.candidate;
+    let Some(row) = &result.reference else {
+        return result;
+    };
     result.disposition = Fail;
     if row.key != candidate.key
         || row.cause != candidate.cause
@@ -63,8 +92,8 @@ pub fn compare(
         return result;
     }
     let (Some(a), Some(b)) = (row.value, candidate.value) else {
-        result.disposition = Undecided;
-        result.cause = row.cause;
+        result.disposition = MatchedRefusal;
+        result.cause = "matched_refusal";
         return result;
     };
     let scale = natural_scale.unwrap_or_else(|| a.abs().max(b.abs()));
@@ -73,13 +102,23 @@ pub fn compare(
         return result;
     }
     // Both the absolute coefficient and relative tolerance are 1e-12 in #610.
-    let limit = 1e-12 * scale;
+    let limit = if mode == Mode::ExactBits {
+        0.
+    } else {
+        1e-12 * scale
+    };
     let difference = (a - b).abs();
     result.scale = Some(scale);
     result.limit = Some(limit);
     result.difference = Some(difference);
     result.cause = "-";
-    if difference <= limit {
+    if mode == Mode::ExactBits {
+        if a.to_bits() == b.to_bits() {
+            result.disposition = Pass;
+        } else {
+            result.cause = "bits_mismatch";
+        }
+    } else if difference <= limit {
         result.disposition = Pass;
     } else if matches!(row.key.order, 4 | 5)
         && let Some((cpp, rust)) = estimates
@@ -99,12 +138,48 @@ pub fn compare(
 mod tests {
     use super::{Disposition::*, *};
     use crate::CASES;
+    fn compare(
+        a: Option<Row>,
+        b: Row,
+        scale: Option<f64>,
+        bounds: Option<(f64, f64)>,
+    ) -> Comparison {
+        super::compare(a, b, Mode::Relative1e12, scale, bounds)
+    }
+    #[test]
+    fn exact_bits_never_use_rounding() {
+        assert_eq!(
+            super::compare(
+                Some(row(0., 4)),
+                row(-0., 4),
+                Mode::ExactBits,
+                None,
+                Some((1., 1.))
+            )
+            .disposition,
+            Fail
+        );
+    }
 
     fn row(value: f64, order: u8) -> Row {
         let mut row = CASES[0].candidate(1.0);
         row.key.order = order;
         row.value = Some(value);
         row
+    }
+
+    #[test]
+    fn refusals_require_the_same_cause() {
+        let mut a = row(0., 5);
+        a.value = None;
+        a.cause = "domain".into();
+        let mut b = a.clone();
+        assert_eq!(
+            compare(Some(a.clone()), b.clone(), None, None).disposition,
+            MatchedRefusal
+        );
+        b.cause = "residual_range".into();
+        assert_eq!(compare(Some(a), b, None, None).disposition, Fail);
     }
 
     #[test]
@@ -117,15 +192,27 @@ mod tests {
         }
         let zero = Some(row(0., 0));
         let small = row(2e-12, 0);
-        assert_eq!(compare(zero, small, None, None).disposition, Fail);
-        assert_eq!(compare(zero, small, Some(2.), None).disposition, Pass);
+        assert_eq!(
+            compare(zero.clone(), small.clone(), None, None).disposition,
+            Fail
+        );
+        assert_eq!(
+            compare(zero.clone(), small.clone(), Some(2.), None).disposition,
+            Pass
+        );
         for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-            assert_eq!(compare(zero, row(bad, 0), None, None).disposition, Fail);
             assert_eq!(
-                compare(Some(row(bad, 0)), small, None, None).disposition,
+                compare(zero.clone(), row(bad, 0), None, None).disposition,
                 Fail
             );
-            assert_eq!(compare(zero, small, Some(bad), None).disposition, Fail);
+            assert_eq!(
+                compare(Some(row(bad, 0)), small.clone(), None, None).disposition,
+                Fail
+            );
+            assert_eq!(
+                compare(zero.clone(), small.clone(), Some(bad), None).disposition,
+                Fail
+            );
         }
     }
 
@@ -136,7 +223,7 @@ mod tests {
             let a = Some(row(1., order));
             let b = row(1. + 3e-12, order);
             assert_eq!(
-                compare(a, b, None, bounds).disposition,
+                compare(a.clone(), b.clone(), None, bounds).disposition,
                 if matches!(order, 4 | 5) {
                     PassRoundingNoise
                 } else {
@@ -149,23 +236,29 @@ mod tests {
                 Some((f64::INFINITY, 0.)),
                 Some((0., f64::NAN)),
             ] {
-                assert_eq!(compare(a, b, None, insufficient).disposition, Fail);
+                assert_eq!(
+                    compare(a.clone(), b.clone(), None, insufficient).disposition,
+                    Fail
+                );
             }
             for mismatch in [
-                Row { value: None, ..b },
                 Row {
-                    cause: "unavailable",
-                    ..b
+                    value: None,
+                    ..b.clone()
+                },
+                Row {
+                    cause: "unavailable".into(),
+                    ..b.clone()
                 },
                 Row {
                     key: Key {
-                        unit: "bar",
-                        ..b.key
+                        unit: "bar".into(),
+                        ..b.key.clone()
                     },
-                    ..b
+                    ..b.clone()
                 },
             ] {
-                assert_eq!(compare(a, mismatch, None, bounds).disposition, Fail);
+                assert_eq!(compare(a.clone(), mismatch, None, bounds).disposition, Fail);
             }
         }
     }
