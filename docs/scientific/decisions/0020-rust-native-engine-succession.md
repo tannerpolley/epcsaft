@@ -59,9 +59,11 @@ Under [ALG-EQUILIBRIUM](../../../engine/docs/science/algorithms.md#alg-equilibri
 each mathematical row has one owner. Share a re-entrant `NlpBackend` with
 backend-neutral callbacks and per-solve state. Equilibrium requires `Exact`
 with no limited-memory fallback. Minimax and Pareto estimation may request
-`LimitedMemory`. Stages 0–2 need no NLP dependency. Stage 3 first qualifies
-against Ipopt 3.14.20 through a temporary solver-only bridge, then qualifies
-the Rust interior-point backend through the same contract before release.
+`LimitedMemory`. Stages 0–2 need no NLP dependency. Under the 2026-12-16
+decision, Stage 3 qualifies `PounceBackend` directly against the retiring C++
+Engine differential oracle. Use pure-Rust `pounce-rs` 0.20.0
+(`jkitchin/pounce`, EPL-2.0) behind the solver-neutral `NlpBackend` without
+a temporary C++ Ipopt FFI bridge.
 
 In both normal and restoration modes observe the primal iterate and active
 relaxed lower-bound slack in original variables. Use that base to enforce

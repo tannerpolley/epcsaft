@@ -5,7 +5,7 @@ mod source;
 
 use serde::Deserialize;
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     env, fs,
     path::{Path, PathBuf},
     process::{Command, ExitCode},
@@ -57,6 +57,16 @@ impl Policy {
 struct Metadata {
     workspace_members: Vec<String>,
     packages: Vec<Package>,
+    resolve: Resolve,
+}
+#[derive(Deserialize)]
+struct Resolve {
+    nodes: Vec<Node>,
+}
+#[derive(Deserialize)]
+struct Node {
+    id: String,
+    dependencies: Vec<String>,
 }
 #[derive(Deserialize)]
 struct Package {
@@ -111,6 +121,13 @@ fn check(root: &Path, policy: &Policy) -> Result<Vec<String>> {
         return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
     }
     let data: Metadata = serde_json::from_slice(&output.stdout)?;
+    let graph: BTreeMap<_, _> = data
+        .resolve
+        .nodes
+        .iter()
+        .map(|n| (&n.id, &n.dependencies))
+        .collect();
+    let packages: BTreeMap<_, _> = data.packages.iter().map(|p| (&p.id, p)).collect();
     let mut errors = Vec::new();
     for pkg in data
         .packages
@@ -162,12 +179,30 @@ fn check(root: &Path, policy: &Policy) -> Result<Vec<String>> {
                 pkg.name
             ));
         }
+        if policy.no_foreign_crates.contains(&pkg.name) {
+            // Direct edges already have manifest diagnostics. Traverse their
+            // external subgraphs, leaving each workspace member its own policy.
+            let direct = graph[&pkg.id];
+            let mut pending: Vec<_> = direct.iter().collect();
+            let mut seen = BTreeSet::new();
+            while let Some(id) = pending.pop() {
+                if data.workspace_members.contains(id) || !seen.insert(id) {
+                    continue;
+                }
+                let dep = packages[id];
+                if !direct.contains(id) && (dep.links.is_some() || foreign(&dep.name)) {
+                    errors.push(format!(
+                        "{manifest}:1: foreign-dependency: {} -> {} (transitive)",
+                        pkg.name, dep.name
+                    ));
+                }
+                pending.extend(graph[id]);
+            }
+        }
         let mut files = Vec::new();
         sources(&dir.join("src"), &mut files)?;
         files.sort();
-        for file in files {
-            source::inspect(policy, pkg, &eq_names, &file, &mut errors)?;
-        }
+        source::inspect(policy, pkg, &eq_names, &files, &mut errors)?;
     }
     Ok(errors)
 }

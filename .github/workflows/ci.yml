@@ -100,7 +100,7 @@ jobs:
           cache: release-tests
       - name: Install pinned Rust toolchain
         working-directory: engine/rust
-        run: rustup toolchain install --no-self-update
+        run: rustup toolchain install 1.96.1 --profile minimal --component rustfmt --component clippy --no-self-update
       - name: Build Engine
         id: engine
         run: |

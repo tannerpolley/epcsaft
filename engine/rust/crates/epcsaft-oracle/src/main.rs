@@ -3,6 +3,7 @@
 mod compare;
 mod protocol;
 mod report;
+mod sha256;
 
 use compare::{Disposition, Key, Row, compare};
 use std::{env, path::PathBuf, process::ExitCode};
@@ -76,7 +77,12 @@ fn smoke() -> Result<bool, String> {
     }
     let oracle = oracle.ok_or(usage)?;
     let mut batch = protocol::Batch::default();
-    let outcome = batch.run(&oracle);
+    let identities = report::identities(&oracle);
+    let outcome = if identities["oracle_sha256"].is_null() {
+        Err(format!("cannot read oracle binary {}", oracle.display()))
+    } else {
+        batch.run(&oracle)
+    };
     let rows = CASES
         .iter()
         .enumerate()
@@ -91,7 +97,7 @@ fn smoke() -> Result<bool, String> {
         .collect::<Vec<_>>();
     report::write(
         &directory,
-        &oracle,
+        &identities,
         &batch.revision,
         factor,
         &rows,

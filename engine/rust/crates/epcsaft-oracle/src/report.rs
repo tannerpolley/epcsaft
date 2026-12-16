@@ -2,11 +2,12 @@ use crate::{
     CASES, MOLAR_MASS,
     compare::{Comparison, Disposition},
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{
     fs,
     io::{self, Write},
     path::Path,
+    process::Command,
 };
 
 fn decimal(value: Option<f64>) -> String {
@@ -17,9 +18,47 @@ fn bits(value: Option<f64>) -> String {
     value.map_or_else(|| "-".into(), |v| format!("{:016x}", v.to_bits()))
 }
 
+fn command(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program)
+        .args(args)
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
+}
+
+pub fn identities(oracle: &Path) -> Value {
+    let info = oracle.parent().unwrap_or(Path::new(".")).join("meson-info");
+    let read = |file: &str| -> Value {
+        fs::read(info.join(file))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default()
+    };
+    let options = read("intro-buildoptions.json");
+    let build_type = options
+        .as_array()
+        .and_then(|opts| opts.iter().find(|o| o["name"] == "buildtype"))
+        .map(|o| &o["value"]);
+    let compilers = read("intro-compilers.json");
+    let cpp = &compilers["host"]["cpp"];
+    json!({
+        "git_revision":command("git",&["rev-parse","HEAD"]),
+        "git_dirty":command("git",&["status","--porcelain"]).map(|s|!s.is_empty()),
+        "oracle_path":oracle.to_string_lossy(),
+        "oracle_sha256":fs::read(oracle).ok().map(crate::sha256::digest),
+        "rustc_version":command("rustc",&["-V"]),
+        "meson_build_type":build_type,
+        "cpp_compiler":cpp["full_version"],
+    })
+}
+
 pub fn write(
     directory: &Path,
-    oracle: &Path,
+    identities: &Value,
     revision: &str,
     factor: f64,
     rows: &[Comparison],
@@ -68,7 +107,7 @@ pub fn write(
         "pass"
     };
     let summary = json!({
-        "oracle":oracle.to_string_lossy(),"oracle_revision":revision,
+        "identities":identities, "oracle":identities["oracle_path"],"oracle_revision":revision,
         "crate":env!("CARGO_PKG_NAME"), "version":env!("CARGO_PKG_VERSION"),
         "debug_assertions":cfg!(debug_assertions),"arch":std::env::consts::ARCH,
         "inputs":CASES.map(|c|json!({"case_id":c.id,"temperature_K":c.temperature,"density_mol_m3":c.density,"molar_mass_kg_mol":MOLAR_MASS})),
@@ -94,7 +133,15 @@ mod tests {
                 None,
             )
         });
-        write(&dir, Path::new("fixture"), "test", 2., &rows, None).unwrap();
+        write(
+            &dir,
+            &json!({"oracle_path":"fixture"}),
+            "test",
+            2.,
+            &rows,
+            None,
+        )
+        .unwrap();
         let table = fs::read_to_string(dir.join("rows.tsv")).unwrap();
         assert!(table.lines().nth(1).unwrap().contains("\tPass\t"));
         assert!(table.lines().nth(2).unwrap().contains("\tFail\t"));

@@ -287,3 +287,119 @@ static STEP_3:bool=true;"#,
         "STEP_3",
     ]);
 }
+
+#[test]
+fn foreign_walk_stops_at_workspace_members() {
+    let w = Workspace::new();
+    for (name, extra) in [
+        (
+            "rug",
+            "[dependencies]\ngmp-mpfr-sys={path='../gmp-mpfr-sys'}",
+        ),
+        ("gmp-mpfr-sys", "links='gmp'"),
+    ] {
+        let dir = w.0.join("foreign").join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+        fs::write(dir.join("build.rs"), "fn main() {}").unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.0.0'\n{extra}"),
+        )
+        .unwrap();
+    }
+    let rug = "[dependencies]\nrug={path='../../foreign/rug'}";
+    w.package("eq", rug);
+    w.package("fit", "[dependencies]\nepcsaft-eq={path='../epcsaft-eq'}");
+    w.check(&[]);
+    w.package("core", rug);
+    w.check(&["foreign-dependency: epcsaft-core -> gmp-mpfr-sys"]);
+}
+
+#[test]
+fn scaled_comparisons() {
+    let w = Workspace::new();
+    w.package("core", "");
+    w.source(
+        "core",
+        "scaled.rs",
+        r#"fn f(){
+let _=x.abs() <= 1e-12 * s;
+let _=1e-12 * s >= x.abs();
+let _=1e-8 * s > x;
+let _=x < 1e-8 * s;
+let _=x - 1e-9 < s;
+let _=s > x - 1e-9;
+let _=x < s.max(1e-12);
+let _=s.max(1e-12) > x;
+let _=x < 1e-6 as f32;
+let _=1e-6 as f32 > x;
+let _=x != *&f(0.1).values[i];
+}"#,
+    );
+    let expected: Vec<_> = (2..=12)
+        .map(|i| format!("scaled.rs:{i}: threshold"))
+        .collect();
+    w.check(&expected.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+#[test]
+fn local_reexports() {
+    let w = Workspace::new();
+    w.package("fit", "");
+    w.source(
+        "fit",
+        "a.rs",
+        r#"pub use epcsaft_eq::declared as api;
+fn f(){self::api::find_phases();}
+use self::api::*;
+"#,
+    );
+    w.source(
+        "fit",
+        "b.rs",
+        r#"use crate::a::api::find_phases;
+use super::a::api::stability_search;
+fn g(){crate::a::api::phase_diagram();}
+use crate::a::api::*;
+use super::a::api::*;
+"#,
+    );
+    w.check(&[
+        "fit-eq: self::api::find_phases",
+        "fit-eq: self::api::*",
+        "fit-eq: crate::a::api::find_phases",
+        "fit-eq: super::a::api::stability_search",
+        "fit-eq: crate::a::api::phase_diagram",
+        "fit-eq: crate::a::api::*",
+        "fit-eq: super::a::api::*",
+    ]);
+}
+
+#[test]
+fn test_items_and_local_surface_are_allowed() {
+    let w = Workspace::new();
+    w.package("props", "");
+    w.source(
+        "props",
+        "lib.rs",
+        &format!(
+            "{SAFE}#[cfg(test)] mod tests;
+#[cfg(test)] impl X {{ fn f() {{let _=y < 1e-3;}} }}
+#[cfg(test)] struct HeldModel;
+fn f(surface:f64)->f64 {{ surface + 1.0 }}"
+        ),
+    );
+    w.source("props", "tests.rs", "fn test(){let _=y < 1e-3;}");
+    w.check(&[]);
+    w.source("props", "bad.rs", "mod surface;");
+    w.check(&["surface: mod surface"]);
+}
+
+#[test]
+fn retired_aliases_generics_and_macros() {
+    let w = Workspace::new();
+    w.package("core", "");
+    w.source("core","bad.rs","pub use model::X as HeldModel; fn g<Provider,const GREPE:usize>(){} macro_rules! step_2 {()=>{}}");
+    w.check(&["HeldModel", "Provider", "GREPE", "step_2"]);
+}

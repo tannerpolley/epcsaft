@@ -33,7 +33,7 @@ fn run(name: &str, factor: f64, code: i32) {
     command
         .arg("smoke")
         .arg("--oracle")
-        .arg(path)
+        .arg(&path)
         .arg("--report-dir")
         .arg(&directory);
     if factor != 1. {
@@ -68,6 +68,27 @@ fn run(name: &str, factor: f64, code: i32) {
         assert!(rows.iter().all(|r| r["disposition"] == "Undecided"));
         return;
     }
+    let ids = &summary["identities"];
+    for key in [
+        "git_revision",
+        "rustc_version",
+        "meson_build_type",
+        "cpp_compiler",
+    ] {
+        assert!(
+            ids[key].as_str().is_some_and(|s| !s.trim().is_empty()),
+            "{key}: {ids}"
+        );
+    }
+    assert!(ids["git_dirty"].is_boolean());
+    assert_eq!(ids["oracle_path"], path.to_str().unwrap());
+    let digest = ids["oracle_sha256"].as_str().unwrap();
+    assert_eq!(digest.len(), 64);
+    assert!(
+        digest
+            .bytes()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    );
     assert_eq!(summary["oracle_revision"], "epcsaft-cpp");
     assert_eq!(summary["passed_strict"], 2 - code);
     assert_eq!(summary["failed"], code);

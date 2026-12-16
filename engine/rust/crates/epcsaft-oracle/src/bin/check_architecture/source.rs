@@ -1,6 +1,10 @@
 use super::{Package, Policy, Result};
 use proc_macro2::Span;
-use std::{fs, path::Path};
+use std::{
+    collections::BTreeSet,
+    fs,
+    path::{Path, PathBuf},
+};
 use syn::{
     ext::IdentExt,
     spanned::Spanned,
@@ -8,79 +12,164 @@ use syn::{
     *,
 };
 
+fn test_item(item: &Item) -> bool {
+    macro_rules! attrs {
+        ($($kind:ident),*) => {match item {
+            $(Item::$kind(i) => test_only(&i.attrs),)*
+            _ => false,
+        }}
+    }
+    attrs!(
+        Const,
+        Enum,
+        ExternCrate,
+        Fn,
+        ForeignMod,
+        Impl,
+        Macro,
+        Mod,
+        Static,
+        Struct,
+        Trait,
+        TraitAlias,
+        Type,
+        Union,
+        Use
+    )
+}
+
+// Follow Rust's foo.rs and foo/mod.rs conventions, including inline parents.
+fn modules(items: &[Item], dir: &Path, test: bool, edges: &mut Vec<(PathBuf, bool)>) {
+    for item in items {
+        let Item::Mod(m) = item else { continue };
+        let test = test || test_item(item);
+        let base = dir.join(m.ident.unraw().to_string());
+        if let Some((_, items)) = &m.content {
+            modules(items, &base, test, edges);
+        } else {
+            let path = m.attrs.iter().find_map(|attr| match &attr.meta {
+                Meta::NameValue(n) if n.path.is_ident("path") => match &n.value {
+                    Expr::Lit(ExprLit {
+                        lit: Lit::Str(s), ..
+                    }) => Some(dir.join(s.value())),
+                    _ => None,
+                },
+                _ => None,
+            });
+            let file = base.with_extension("rs");
+            edges.push((
+                path.unwrap_or_else(|| {
+                    if file.exists() {
+                        file
+                    } else {
+                        base.join("mod.rs")
+                    }
+                }),
+                test,
+            ));
+        }
+    }
+}
+
 pub(super) fn inspect(
     policy: &Policy,
     pkg: &Package,
     eq_names: &[String],
-    file: &Path,
+    files: &[PathBuf],
     errors: &mut Vec<String>,
 ) -> Result<()> {
-    let ast = syn::parse_file(&fs::read_to_string(file)?)
-        .map_err(|e| format!("{}:{}: syntax: {e}", file.display(), e.span().start().line))?;
-    let relative = file.strip_prefix(pkg.manifest_path.parent().unwrap())?;
-    let root = pkg.targets.iter().any(|t| t.src_path == file);
-    let mut checker = Checker {
-        policy,
-        eq_names,
-        aliases: Vec::new(),
-        file,
-        errors,
-        forbid: policy.forbid_unsafe_crates.contains(&pkg.name),
-        lower: policy.no_foreign_crates.contains(&pkg.name),
-        props: pkg.name == "epcsaft-props"
-            && !Path::new(&pkg.name)
-                .join(relative)
-                .starts_with(&policy.surface_module),
-        fit: pkg.name == "epcsaft-fit",
-        production: pkg.name != "epcsaft-oracle",
-        thresholds: pkg.name != "epcsaft-core"
-            || (relative != Path::new("src/numerical_policy.rs")
-                && relative != Path::new("src/physical_constants.rs")),
-    };
-    if root && checker.forbid && !ast.attrs.iter().any(|a| lint(&a.meta, "forbid")) {
-        checker.report(
-            Span::call_site(),
-            "unsafe-root",
-            "missing #![forbid(unsafe_code)]",
-        );
+    let mut parsed = Vec::new();
+    let mut children = BTreeSet::new();
+    for file in files {
+        let ast = syn::parse_file(&fs::read_to_string(file)?)
+            .map_err(|e| format!("{}:{}: syntax: {e}", file.display(), e.span().start().line))?;
+        let root = pkg.targets.iter().any(|t| t.src_path == *file);
+        let dir = if root || file.ends_with("mod.rs") {
+            file.parent().unwrap().to_owned()
+        } else {
+            file.with_extension("")
+        };
+        let mut edges = Vec::new();
+        modules(&ast.items, &dir, false, &mut edges);
+        children.extend(edges.iter().map(|(path, _)| path.clone()));
+        parsed.push((file, ast, root, edges));
     }
-    if root && !checker.forbid {
-        for a in &ast.attrs {
-            if override_lint(&a.meta) {
-                checker.report(a.span(), "unsafe-root", "crate-wide unsafe override");
-            }
+    // Keep unreferenced files under inspection. Only exclude descendants
+    // reachable exclusively through test declarations.
+    let mut active = BTreeSet::new();
+    for (file, _, root, _) in &parsed {
+        if *root || !children.contains(*file) {
+            active.insert((*file).clone());
         }
     }
-    // A module may be imported after its first use. Resolve use aliases
-    // before inspecting qualified paths, including grouped re-exports.
-    if checker.fit || checker.props {
+    loop {
+        let before = active.len();
+        for (file, _, _, edges) in &parsed {
+            if active.contains(*file) {
+                active.extend(
+                    edges
+                        .iter()
+                        .filter(|(_, test)| !test)
+                        .map(|(path, _)| path.clone()),
+                );
+            }
+        }
+        if active.len() == before {
+            break;
+        }
+    }
+    parsed.retain(|(file, ast, _, _)| active.contains(*file) && !test_only(&ast.attrs));
+    let mut aliases = Vec::new();
+    if pkg.name == "epcsaft-fit" {
         let mut imports = Imports::default();
-        imports.visit_file(&ast);
-        loop {
-            let count = checker.aliases.len();
-            for (path, alias, _) in &imports.0 {
-                if let Some(alias) = alias
-                    && (if checker.props {
-                        path.len() == 1
-                            && (path[0] == "crate" || checker.aliases.contains(&path[0]))
-                    } else {
-                        path.first()
-                            .is_some_and(|p| eq_names.contains(p) || checker.aliases.contains(p))
-                    })
-                    && !checker.aliases.contains(alias)
-                {
-                    checker.aliases.push(alias.clone());
+        for (_, ast, _, _) in &parsed {
+            imports.visit_file(ast);
+        }
+        imports.resolve(&mut aliases, eq_names);
+    }
+    for (file, ast, root, _) in parsed {
+        let relative = file.strip_prefix(pkg.manifest_path.parent().unwrap())?;
+        let mut checker = Checker {
+            policy,
+            eq_names,
+            aliases: &aliases,
+            file,
+            errors,
+            forbid: policy.forbid_unsafe_crates.contains(&pkg.name),
+            lower: policy.no_foreign_crates.contains(&pkg.name),
+            props: pkg.name == "epcsaft-props"
+                && !Path::new(&pkg.name)
+                    .join(relative)
+                    .starts_with(&policy.surface_module),
+            fit: pkg.name == "epcsaft-fit",
+            production: pkg.name != "epcsaft-oracle",
+            thresholds: pkg.name != "epcsaft-core"
+                || (relative != Path::new("src/numerical_policy.rs")
+                    && relative != Path::new("src/physical_constants.rs")),
+        };
+        if root && checker.forbid && !ast.attrs.iter().any(|a| lint(&a.meta, "forbid")) {
+            checker.report(
+                Span::call_site(),
+                "unsafe-root",
+                "missing #![forbid(unsafe_code)]",
+            );
+        }
+        if root && !checker.forbid {
+            for a in &ast.attrs {
+                if override_lint(&a.meta) {
+                    checker.report(a.span(), "unsafe-root", "crate-wide unsafe override");
                 }
             }
-            if count == checker.aliases.len() {
-                break;
+        }
+        if checker.fit || checker.props {
+            let mut imports = Imports::default();
+            imports.visit_file(&ast);
+            for (path, _, span) in imports.0 {
+                checker.path(&path, span);
             }
         }
-        for (path, _, span) in imports.0 {
-            checker.path(&path, span);
-        }
+        checker.visit_file(&ast);
     }
-    checker.visit_file(&ast);
     Ok(())
 }
 
@@ -109,7 +198,16 @@ fn threshold(expr: &Expr) -> Option<(Span, String)> {
         return match expr {
             Expr::Paren(p) => threshold(&p.expr),
             Expr::Group(g) => threshold(&g.expr),
-            Expr::Unary(u) if matches!(u.op, UnOp::Neg(_)) => threshold(&u.expr),
+            Expr::Unary(u) => threshold(&u.expr),
+            Expr::Binary(b) => threshold(&b.left).or_else(|| threshold(&b.right)),
+            Expr::Cast(c) => threshold(&c.expr),
+            Expr::Reference(r) => threshold(&r.expr),
+            Expr::Field(f) => threshold(&f.base),
+            Expr::Index(i) => threshold(&i.expr).or_else(|| threshold(&i.index)),
+            Expr::Call(c) => c.args.iter().find_map(threshold),
+            Expr::MethodCall(c) => {
+                threshold(&c.receiver).or_else(|| c.args.iter().find_map(threshold))
+            }
             _ => None,
         };
     };
@@ -161,11 +259,40 @@ fn retired(name: &str, tokens: &[String]) -> bool {
 struct Imports(Vec<(Vec<String>, Option<String>, Span)>);
 
 impl Visit<'_> for Imports {
+    fn visit_item(&mut self, item: &Item) {
+        if !test_item(item) {
+            visit::visit_item(self, item);
+        }
+    }
     fn visit_item_use(&mut self, u: &ItemUse) {
         self.import(&u.tree, &mut Vec::new());
     }
 }
+fn eq_path(parts: &[String], names: &[String], aliases: &[String]) -> bool {
+    match parts.first().map(String::as_str) {
+        Some("crate" | "self" | "super") => parts.iter().any(|p| aliases.contains(p)),
+        Some(_) => names.contains(&parts[0]) || aliases.contains(&parts[0]),
+        None => false,
+    }
+}
 impl Imports {
+    fn resolve(&self, aliases: &mut Vec<String>, eq_names: &[String]) {
+        loop {
+            let count = aliases.len();
+            for (path, alias, _) in &self.0 {
+                if let Some(alias) = alias
+                    && eq_path(path, eq_names, aliases)
+                    && !aliases.contains(alias)
+                {
+                    aliases.push(alias.clone());
+                }
+            }
+            if count == aliases.len() {
+                break;
+            }
+        }
+    }
+
     fn import(&mut self, tree: &UseTree, parts: &mut Vec<String>) {
         match tree {
             UseTree::Path(p) => {
@@ -200,7 +327,7 @@ impl Imports {
 struct Checker<'a> {
     policy: &'a Policy,
     eq_names: &'a [String],
-    aliases: Vec<String>,
+    aliases: &'a [String],
     file: &'a Path,
     errors: &'a mut Vec<String>,
     forbid: bool,
@@ -225,27 +352,22 @@ impl Checker<'_> {
         }
     }
     fn path(&mut self, parts: &[String], span: Span) {
-        if self.props
-            && parts
-                .iter()
-                .find(|s| {
-                    !matches!(s.as_str(), "crate" | "self" | "super") && !self.aliases.contains(s)
-                })
-                .is_some_and(|s| s == "surface")
-        {
+        if self.props && parts.iter().any(|s| s == "surface") {
             self.report(span, "surface", &parts.join("::"));
         }
         let direct = parts.first().is_some_and(|s| self.eq_names.contains(s));
-        let via_alias = parts.first().is_some_and(|s| self.aliases.contains(s));
         let forbidden = parts
             .iter()
-            .any(|s| s == "*" || self.policy.fit_eq_forbidden.contains(s));
+            .any(|s| self.policy.fit_eq_forbidden.contains(s));
+        let glob =
+            parts.last().is_some_and(|s| s == "*") && eq_path(parts, self.eq_names, self.aliases);
         if self.fit
-            && ((direct
-                && !parts
-                    .get(1)
-                    .is_some_and(|s| self.policy.fit_eq_allowlist.contains(s)))
-                || ((direct || via_alias) && forbidden))
+            && (forbidden
+                || glob
+                || (direct
+                    && !parts
+                        .get(1)
+                        .is_some_and(|s| self.policy.fit_eq_allowlist.contains(s))))
         {
             self.report(span, "fit-eq", &parts.join("::"));
         }
@@ -272,6 +394,8 @@ macro_rules! declarations {
 
 impl<'ast> Visit<'ast> for Checker<'_> {
     declarations!(
+        visit_type_param:TypeParam,
+        visit_const_param:ConstParam,
         visit_item_struct:ItemStruct,
         visit_item_enum:ItemEnum,
         visit_variant:Variant,
@@ -291,17 +415,20 @@ impl<'ast> Visit<'ast> for Checker<'_> {
         visit::visit_field(self, f);
     }
     fn visit_item(&mut self, item: &'ast Item) {
-        let production = self.production;
-        if match item {
-            Item::Fn(f) => test_only(&f.attrs),
-            Item::Mod(m) => test_only(&m.attrs),
-            _ => false,
-        } {
-            self.production = false;
+        if test_item(item) {
+            return;
         }
         match item {
             Item::Mod(m) => {
                 self.name(&m.ident);
+                // The crate root declares the policy-owned surface module.
+                let owner = self.file.ends_with("src/lib.rs")
+                    && m.content.is_none()
+                    && matches!(m.vis, Visibility::Public(_))
+                    && self.file.with_file_name("surface/mod.rs").is_file();
+                if self.props && m.ident == "surface" && !owner {
+                    self.report(m.span(), "surface", "mod surface");
+                }
                 self.check_unsafe(m.unsafety);
             }
             Item::Trait(t) => {
@@ -314,7 +441,22 @@ impl<'ast> Visit<'ast> for Checker<'_> {
             _ => (),
         }
         visit::visit_item(self, item);
-        self.production = production;
+    }
+    fn visit_use_rename(&mut self, r: &'ast UseRename) {
+        self.name(&r.rename);
+        visit::visit_use_rename(self, r);
+    }
+    fn visit_item_macro(&mut self, m: &'ast ItemMacro) {
+        if let Some(id) = &m.ident {
+            self.name(id);
+        }
+        visit::visit_item_macro(self, m);
+    }
+    fn visit_expr_path(&mut self, e: &'ast ExprPath) {
+        if self.props && e.path.is_ident("surface") {
+            return;
+        }
+        visit::visit_expr_path(self, e);
     }
     fn visit_impl_item_fn(&mut self, f: &'ast ImplItemFn) {
         let production = self.production;
