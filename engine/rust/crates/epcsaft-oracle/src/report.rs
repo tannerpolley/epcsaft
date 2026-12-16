@@ -1,7 +1,4 @@
-use crate::{
-    CASES, MOLAR_MASS,
-    compare::{Comparison, Disposition},
-};
+use crate::compare::{Comparison, Disposition};
 use serde_json::{Value, json};
 use std::{
     fs,
@@ -60,7 +57,8 @@ pub fn write(
     directory: &Path,
     identities: &Value,
     revision: &str,
-    factor: f64,
+    inputs: &Value,
+    factor: Option<f64>,
     rows: &[Comparison],
     error: Option<&str>,
 ) -> io::Result<()> {
@@ -69,16 +67,16 @@ pub fn write(
     let mut table = fs::File::create(directory.join("rows.tsv"))?;
     writeln!(
         table,
-        "case_id\tobservable\torder\tindices\tunit\treference\treference_hex\tcandidate\tcandidate_hex\tscale\tlimit\tabs_diff\tdisposition\tcause\testimate_cpp\testimate_rust\treference_cause"
+        "case_id\tobservable\torder\tindices\tunit\treference\treference_hex\tcandidate\tcandidate_hex\tscale\tlimit\tabs_diff\tdisposition\tcause\testimate_cpp\testimate_rust\treference_cause\tcandidate_cause"
     )?;
     for row in rows {
-        let key = row.candidate.key;
-        let a = row.reference.and_then(|r| r.value);
+        let key = &row.candidate.key;
+        let a = row.reference.as_ref().and_then(|r| r.value);
         let b = row.candidate.value;
         let (cpp, rust) = row.estimates.unzip();
         writeln!(
             table,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}",
             key.case,
             key.observable,
             key.order,
@@ -95,7 +93,10 @@ pub fn write(
             row.cause,
             decimal(cpp),
             decimal(rust),
-            row.reference.map_or("missing", |r| r.cause)
+            row.reference
+                .as_ref()
+                .map_or("missing", |r| r.cause.as_str()),
+            row.candidate.cause
         )?;
     }
     let count = |kind| rows.iter().filter(|r| r.disposition == kind).count();
@@ -110,7 +111,7 @@ pub fn write(
         "identities":identities, "oracle":identities["oracle_path"],"oracle_revision":revision,
         "crate":env!("CARGO_PKG_NAME"), "version":env!("CARGO_PKG_VERSION"),
         "debug_assertions":cfg!(debug_assertions),"arch":std::env::consts::ARCH,
-        "inputs":CASES.map(|c|json!({"case_id":c.id,"temperature_K":c.temperature,"density_mol_m3":c.density,"molar_mass_kg_mol":MOLAR_MASS})),
+        "inputs":inputs, "matched_refusals":count(MatchedRefusal),
         "perturb_second_factor":factor,"passed_strict":count(Pass),"passed_rounding_noise":count(PassRoundingNoise),
         "failed":count(Fail),"undecided":count(Undecided),"status":status,"error":error
     });
@@ -120,7 +121,10 @@ pub fn write(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compare::compare;
+    use crate::{
+        CASES,
+        compare::{Mode, compare},
+    };
 
     #[test]
     fn retain_both_sides_of_mismatch() {
@@ -129,6 +133,7 @@ mod tests {
             compare(
                 Some(CASES[i].candidate(1.)),
                 CASES[i].candidate(1. + i as f64),
+                Mode::Relative1e12,
                 None,
                 None,
             )
@@ -137,7 +142,8 @@ mod tests {
             &dir,
             &json!({"oracle_path":"fixture"}),
             "test",
-            2.,
+            &json!([]),
+            Some(2.),
             &rows,
             None,
         )
