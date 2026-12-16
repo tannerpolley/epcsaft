@@ -54,6 +54,27 @@ project_map: {
     ["engine/native/regression/", "engine.regression", "runtime"],
     ["engine/native/surface/", "engine.surface", "runtime"],
     ["engine/native/bindings/", "engine.bindings", "runtime"],
+    ["engine/rust/target/", "generated", "generated"],
+    ["engine/rust/crates/epcsaft-core/src/", "engine.core", "runtime"],
+    ["engine/rust/crates/epcsaft-eos/src/", "engine.contributions", "runtime"],
+    ["engine/rust/crates/epcsaft-props/src/surface/", "engine.surface", "runtime"],
+    ["engine/rust/crates/epcsaft-props/src/", "engine.properties", "runtime"],
+    ["engine/rust/crates/epcsaft-eq/src/", "engine.equilibrium", "runtime"],
+    ["engine/rust/crates/epcsaft-fit/src/", "engine.regression", "runtime"],
+    ["engine/rust/crates/epcsaft-py/src/", "engine.bindings", "runtime"],
+    ["engine/rust/crates/epcsaft-asl/src/", "engine.bindings", "runtime"],
+    ["engine/rust/crates/epcsaft-oracle/src/bin/check_architecture.rs", "tooling", "tooling"],
+    ["engine/rust/crates/epcsaft-oracle/src/bin/check_architecture/", "tooling", "tooling"],
+    ["engine/rust/crates/epcsaft-oracle/src/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-core/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-eos/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-props/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-eq/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-fit/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-py/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-asl/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-oracle/tests/", "engine", "test"],
+    ["engine/rust/", "engine", "configuration"],
     ["engine/src/", "engine.bindings", "runtime"],
     ["engine/tests/", "engine", "test"],
     ["engine/tests/oracle/", "engine", "evidence"],
@@ -103,6 +124,25 @@ project_map: {
     [".ruff_cache/", "generated", "generated"],
     [".mypy_cache/", "generated", "generated"]
   ]
+}
+
+rust: {
+  "root": "engine/rust",
+  "allowed_edges": {
+    "epcsaft-core": [],
+    "epcsaft-eos": ["epcsaft-core"],
+    "epcsaft-props": ["epcsaft-core", "epcsaft-eos"],
+    "epcsaft-eq": ["epcsaft-core", "epcsaft-eos", "epcsaft-props"],
+    "epcsaft-fit": ["epcsaft-core", "epcsaft-props", "epcsaft-eq"],
+    "epcsaft-py": ["epcsaft-core", "epcsaft-props", "epcsaft-eq", "epcsaft-fit"],
+    "epcsaft-asl": ["epcsaft-core", "epcsaft-props", "epcsaft-eq"],
+    "epcsaft-oracle": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-eq", "epcsaft-fit"]
+  },
+  "fit_eq_allowlist": ["declared", "nlp"],
+  "fit_eq_forbidden": ["phase_discovery", "find_phases", "stability_test", "stability_search", "phase_diagram", "critical_loci"],
+  "surface_module": "epcsaft-props/src/surface/",
+  "forbid_unsafe_crates": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-fit", "epcsaft-oracle"],
+  "no_foreign_crates": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-fit"]
 }
 
 native:

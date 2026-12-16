@@ -104,6 +104,11 @@ if grep -Eq '^engine/(native/|tests/native/|build/subprojects/|meson\.build)' <<
 fi
 
 failed=0
+if [[ "${1:-}" == --all ]] || grep -Eq \
+    -e '^engine/(rust/|native/|tests/native/|build/subprojects/|meson\.(build|options)$)' \
+    -e '^(ARCHITECTURE\.yaml|tools/check-(rust|affected)\.sh|tools/check-engine-architecture\.py|\.github/workflows/ci\.yml)$' <<<"$paths"; then
+    timed rust bash tools/check-rust.sh || failed=1
+fi
 mkdir -p build/test-results
 # JUnit goes to a temporary file first, so a reader never sees a partial report.
 xml=build/test-results/pytest.xml

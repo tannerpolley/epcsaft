@@ -98,11 +98,17 @@ jobs:
         id: dependencies
         with:
           cache: release-tests
+      - name: Install pinned Rust toolchain
+        working-directory: engine/rust
+        run: rustup toolchain install 1.96.1 --profile minimal --component rustfmt --component clippy --no-self-update
       - name: Build Engine
         id: engine
         run: |
           uv sync --python 3.13 --locked --all-packages --no-install-workspace --extra structure
           bash tools/setup.sh
+      - name: Check Rust on main
+        if: github.event_name == 'push'
+        run: bash tools/check-rust.sh
       - name: Import
         run: .venv/bin/python -c 'import epcsaft; print(epcsaft.provenance())'
       - name: Provision external IDAES tools
@@ -110,7 +116,7 @@ jobs:
         uses: ./.github/actions/idaes-tools
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Python suite and affected C++ tests
+      - name: Python suite and affected C++ and Rust tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'pull_request' }}
         run: EPCSAFT_REGISTRY_CHECKED=1 bash tools/check-affected.sh --python "${BASE:-HEAD}"
       - name: Nightly Python suite
@@ -118,6 +124,13 @@ jobs:
         env:
           EPCSAFT_SKIP_NATIVE_REUSE: '1'
         run: bash tools/check-affected.sh --python --all
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-oracle
+          path: build/test-results/rust-oracle/
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Explicit C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && needs.paths.outputs.explicit == 'true' }}
         run: bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'
