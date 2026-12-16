@@ -13,4 +13,5 @@ pub mod problem;
 pub mod sensitivity;
 pub mod solid_family;
 pub mod solid_lcp;
+pub mod stability;
 pub mod stoichiometry;

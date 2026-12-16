@@ -1,0 +1,308 @@
+//! Michelsen modified tangent plane, dimensionless on the fugacity basis.
+use crate::{
+    math::{LuControls, MathError, Matrix, cholesky},
+    problem::PhaseKind,
+};
+use epcsaft_core::{
+    Failure,
+    convergence::Convergence,
+    numerical_policy::{
+        EQUILIBRIUM_MAX_ITERATIONS, EQUILIBRIUM_ROW_RESIDUAL, TANGENT_PLANE_SUBSTITUTIONS,
+    },
+    physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
+};
+use epcsaft_props::{
+    DerivativeOrder, HelmholtzModel,
+    density::{DensityBranch, DensityError, DensityRequest},
+};
+
+#[derive(Debug)]
+pub enum TpdError {
+    InvalidAmounts,
+    InvalidPlane,
+    ChargedSupport,
+    Density(DensityError),
+    Model(Failure),
+    NonFinite,
+}
+
+pub struct TangentPlane<'a> {
+    pub model: &'a HelmholtzModel,
+    pub temperature: f64,
+    pub pressure: f64,
+    pub kind: PhaseKind,
+    /// Full component order, ln(x_ref) + ln(phi_ref).
+    pub d: Vec<f64>,
+}
+
+#[derive(Debug)]
+pub struct TpdPoint {
+    /// Full component order. Zeros are outside the fixed trial support.
+    pub w: Vec<f64>,
+    pub x: Vec<f64>,
+    pub density: f64,
+    pub tm: f64,
+    pub tpd: f64,
+    pub support: Vec<usize>,
+    /// Derivatives with respect to positive W, in support order.
+    pub gradient: Vec<f64>,
+    pub first_numerical_failure: Option<Convergence>,
+}
+
+impl TpdPoint {
+    pub fn residual(&self) -> f64 {
+        self.gradient.iter().fold(0.0, |a, b| a.max(b.abs()))
+    }
+    /// Project a signed reference-plane perturbation onto molar TPD/RT.
+    pub fn project_plane(&self, delta: &[f64]) -> Option<f64> {
+        if delta.len() != self.x.len() {
+            return None;
+        }
+        let value = -self
+            .support
+            .iter()
+            .map(|&i| self.x[i] * delta[i])
+            .sum::<f64>();
+        value.is_finite().then_some(value)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct TpdSearch {
+    pub point: Option<TpdPoint>,
+    pub iterations: usize,
+    pub evaluations: usize,
+    pub hessian_calls: usize,
+    pub accepted_newton: usize,
+    pub rejected_descent: usize,
+    pub rejected_alpha: usize,
+    pub first_factor_error: Option<MathError>,
+    pub first_numerical_failure: Option<Convergence>,
+    pub error: Option<TpdError>,
+}
+impl TpdSearch {
+    pub fn converged(&self) -> bool {
+        self.error.is_none()
+            && self
+                .point
+                .as_ref()
+                .is_some_and(|p| p.residual() <= EQUILIBRIUM_ROW_RESIDUAL.value)
+    }
+}
+
+impl<'a> TangentPlane<'a> {
+    /// T in K, P in Pa. The trial branch can differ from the parent branch.
+    pub fn from_feed(
+        model: &'a HelmholtzModel,
+        temperature: f64,
+        pressure: f64,
+        parent: PhaseKind,
+        x: &[f64],
+        kind: PhaseKind,
+    ) -> Result<Self, TpdError> {
+        model.validate_composition(x).map_err(TpdError::Model)?;
+        let mut plane = Self {
+            model,
+            temperature,
+            pressure,
+            kind: parent,
+            d: vec![0.0; x.len()],
+        };
+        let p = plane.evaluate(x)?;
+        plane.d.fill(f64::NEG_INFINITY);
+        for (&i, g) in p.support.iter().zip(p.gradient) {
+            plane.d[i] = g;
+        }
+        plane.kind = kind;
+        Ok(plane)
+    }
+
+    pub fn evaluate(&self, w: &[f64]) -> Result<TpdPoint, TpdError> {
+        let total = w.iter().sum::<f64>();
+        let params = self.model.parameters();
+        if !total.is_finite()
+            || total <= 0.0
+            || w.len() != params.component_count()
+            || w.iter().any(|&v| v < 0.0)
+        {
+            return Err(TpdError::InvalidAmounts);
+        }
+        let support: Vec<_> = (0..w.len()).filter(|&i| w[i] > 0.0).collect();
+        if self.d.len() != w.len() || support.iter().any(|&i| !self.d[i].is_finite()) {
+            return Err(TpdError::InvalidPlane);
+        }
+        if support.iter().any(|&i| params.fixed.charge_number[i] != 0) {
+            return Err(TpdError::ChargedSupport);
+        }
+        let x: Vec<_> = w.iter().map(|v| v / total).collect();
+        let branch = match self.kind {
+            PhaseKind::Liquid => DensityBranch::Liquid,
+            PhaseKind::Vapor => DensityBranch::Vapor,
+        };
+        let root = self
+            .model
+            .density_root(
+                self.temperature,
+                self.pressure,
+                &x,
+                DensityRequest {
+                    branch,
+                    ..Default::default()
+                },
+            )
+            .map_err(TpdError::Density)?;
+        let density = root.molar_density;
+        let f = self
+            .model
+            .evaluate(
+                self.temperature,
+                1.0 / density,
+                &x,
+                DerivativeOrder::FixedParameterGradient,
+            )
+            .map_err(TpdError::Model)?;
+        let ln_z = (self.pressure / (density * R * self.temperature)).ln();
+        let mut gradient = Vec::with_capacity(support.len());
+        let mut dot = 0.0;
+        let mut tpd = 0.0;
+        for &i in &support {
+            let ln_phi = f.gradient[2 + i] - ln_z;
+            let g = w[i].ln() + ln_phi - self.d[i];
+            gradient.push(g);
+            dot += w[i] * g;
+            tpd += x[i] * (x[i].ln() + ln_phi - self.d[i]);
+        }
+        let tm = 1.0 + dot - total;
+        if !tm.is_finite() || !tpd.is_finite() {
+            return Err(TpdError::NonFinite);
+        }
+        Ok(TpdPoint {
+            w: w.to_vec(),
+            x,
+            density,
+            tm,
+            tpd,
+            support,
+            gradient,
+            first_numerical_failure: root.first_numerical_failure.or(f.first_numerical_failure),
+        })
+    }
+
+    fn newton(&self, p: &TpdPoint, out: &mut TpdSearch) -> Result<Option<Vec<f64>>, TpdError> {
+        out.hessian_calls += 1;
+        let v = 1.0 / p.density;
+        let f = self
+            .model
+            .evaluate(
+                self.temperature,
+                v,
+                &p.x,
+                DerivativeOrder::IsothermalPhaseHessian,
+            )
+            .map_err(TpdError::Model)?;
+        if out.first_numerical_failure.is_none() {
+            out.first_numerical_failure = f.first_numerical_failure;
+        }
+        let width = f.gradient.len();
+        let h = |i: usize, j: usize| f.hessian[i * width + j];
+        let pv = -h(1, 1) - 1.0 / (v * v);
+        let pi = |i| 1.0 / v - h(i, 1);
+        let total = p.w.iter().sum::<f64>();
+        let root: Vec<_> = p.support.iter().map(|&i| p.w[i].sqrt()).collect();
+        let n = root.len();
+        // Mirror the lower triangle for the exact symmetry contract. The
+        // g/2 term is the second derivative of W(alpha)=alpha²/4.
+        let a = Matrix::from_fn(n, n, |a, b| {
+            let (i, j) = (2 + p.support[a.max(b)], 2 + p.support[a.min(b)]);
+            let jac = h(i, j) + 1.0 + pi(i) * pi(j) / pv;
+            let diagonal = if a == b {
+                1.0 + 0.5 * p.gradient[a]
+            } else {
+                0.0
+            };
+            diagonal + jac * (root[a] * root[b]) / total
+        });
+        let l = match cholesky(
+            &a,
+            LuControls {
+                pivot_tolerance: 0.0,
+                residual_tolerance: EQUILIBRIUM_ROW_RESIDUAL.value,
+            },
+        ) {
+            Ok(l) => l,
+            Err(e) => {
+                out.first_factor_error.get_or_insert(e);
+                return Ok(None);
+            }
+        };
+        let mut y = vec![0.0; n];
+        for i in 0..n {
+            y[i] = (root[i] * p.gradient[i] - (0..i).map(|j| l[(i, j)] * y[j]).sum::<f64>())
+                / l[(i, i)];
+        }
+        let mut w = p.w.clone();
+        for i in (0..n).rev() {
+            y[i] = (y[i] - (i + 1..n).map(|j| l[(j, i)] * y[j]).sum::<f64>()) / l[(i, i)];
+            let half = root[i] - 0.5 * y[i];
+            if !half.is_finite() || half <= 0.0 || half * half == 0.0 {
+                out.rejected_alpha += 1;
+                return Ok(None);
+            }
+            w[p.support[i]] = half * half;
+        }
+        Ok(Some(w))
+    }
+
+    pub fn minimize(&self, seed: &[f64]) -> TpdSearch {
+        let mut out = TpdSearch::default();
+        let at = |w: &[f64], out: &mut TpdSearch| {
+            out.evaluations += 1;
+            let p = self.evaluate(w)?;
+            if out.first_numerical_failure.is_none() {
+                out.first_numerical_failure = p.first_numerical_failure.clone();
+            }
+            Ok::<_, TpdError>(p)
+        };
+        let mut p = match at(seed, &mut out) {
+            Ok(p) => p,
+            Err(e) => {
+                out.error = Some(e);
+                return out;
+            }
+        };
+        while p.residual() > EQUILIBRIUM_ROW_RESIDUAL.value
+            && out.iterations < (EQUILIBRIUM_MAX_ITERATIONS.value as usize)
+        {
+            out.iterations += 1;
+            let next = (|| {
+                if out.iterations > TANGENT_PLANE_SUBSTITUTIONS.value as usize
+                    && let Some(w) = self.newton(&p, &mut out)?
+                {
+                    let q = at(&w, &mut out)?;
+                    if q.tm <= p.tm {
+                        out.accepted_newton += 1;
+                        return Ok(q);
+                    }
+                    out.rejected_descent += 1;
+                }
+                let mut w = p.w.clone();
+                for (&i, g) in p.support.iter().zip(&p.gradient) {
+                    w[i] *= (-g).exp();
+                    if w[i] <= 0.0 {
+                        return Err(TpdError::InvalidAmounts);
+                    }
+                }
+                at(&w, &mut out)
+            })();
+            match next {
+                Ok(q) => p = q,
+                Err(e) => {
+                    out.error = Some(e);
+                    break;
+                }
+            }
+        }
+        out.point = Some(p);
+        out
+    }
+}
