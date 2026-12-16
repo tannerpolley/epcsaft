@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -18,12 +19,12 @@
 #include <io.h>
 #endif
 
-namespace {
+namespace rust_oracle_util {
 static_assert(sizeof(double) == sizeof(std::uint64_t) &&
               std::numeric_limits<double>::is_iec559);
 constexpr int hex_width = 16;
 
-double decode(std::string_view field) {
+double decode_f64(std::string_view field) {
   if (field.size() != hex_width ||
       field.find_first_not_of("0123456789abcdef") != field.npos)
     throw std::invalid_argument("expected 16 lowercase hex digits");
@@ -48,36 +49,78 @@ std::string_view take_field(std::string_view &line) {
   return field;
 }
 
-void pressure_row(std::string_view id, std::string_view payload) {
-  const double temperature = decode(take_field(payload));
-  const double density = decode(take_field(payload));
+std::string_view take_last_field(std::string_view &line) {
+  if (line.empty() || line.find('\t') != line.npos)
+    throw std::invalid_argument("expected last field");
+  auto field = line;
+  line = {};
+  return field;
+}
+
+std::string encode_f64(double value) {
+  if (!std::isfinite(value))
+    throw std::invalid_argument("nonfinite output");
+  std::uint64_t bits;
+  std::memcpy(&bits, &value, sizeof(bits));
+  std::ostringstream result;
+  result << std::hex << std::setfill('0') << std::setw(hex_width) << bits;
+  return result.str();
+}
+
+void emit_row_value(std::string_view id, std::string_view name, unsigned order,
+                    std::string_view tuple, std::string_view unit, double value,
+                    std::size_t &count) {
+  auto bits = encode_f64(value);
+  std::cout << "ROW\t" << id << '\t' << name << '\t' << order << '\t' << tuple
+            << '\t' << unit << "\tavailable\t" << bits << "\t-\n";
+  ++count;
+}
+void emit_row_unavailable(std::string_view id, std::string_view name,
+                          unsigned order, std::string_view tuple,
+                          std::string_view unit, std::string_view cause,
+                          std::size_t &count) {
+  std::cout << "ROW\t" << id << '\t' << name << '\t' << order << '\t' << tuple
+            << '\t' << unit << "\tunavailable\t-\t" << cause << '\n';
+  ++count;
+}
+void emit_case_end(std::string_view id, std::size_t count) {
+  std::cout << "CASE_END\t" << id << '\t' << count << '\n';
+}
+void pressure_row(std::string_view id, std::string_view payload,
+                  std::size_t &count) {
+  const double temperature = decode_f64(take_field(payload));
+  const double density = decode_f64(take_field(payload));
   epcsaft::Parameters parameters;
   parameters.ideal_gas = true;
-  parameters.molar_mass_kg_per_mol = {decode(payload)};
+  parameters.molar_mass_kg_per_mol = {decode_f64(payload)};
   parameters.charge_number = {0};
   const epcsaft::HelmholtzModel model(parameters);
   const auto pressure = model.state_pressure(temperature, density, {1.0});
 
-  std::cout << "ROW\t" << id << "\tpressure\t0\t-\tPa\t";
-  if (pressure && std::isfinite(*pressure)) {
-    std::uint64_t bits;
-    std::memcpy(&bits, &*pressure, sizeof(bits));
-    std::cout << "available\t" << std::hex << std::setfill('0')
-              << std::setw(hex_width) << bits << std::dec << "\t-\n";
-  } else {
-    std::cout << "unavailable\t-\t"
-              << (pressure ? "nonfinite_pressure" : "pressure_unavailable")
-              << '\n';
-  }
-  std::cout << "CASE_END\t" << id << "\t1\n";
+  if (pressure && std::isfinite(*pressure))
+    emit_row_value(id, "pressure", 0, "-", "Pa", *pressure, count);
+  else
+    emit_row_unavailable(
+        id, "pressure", 0, "-", "Pa",
+        pressure ? "nonfinite_pressure" : "pressure_unavailable", count);
 }
+} // namespace rust_oracle_util
 
+#include "rust_oracle_association.hpp"
+#include "rust_oracle_core.hpp"
+#include "rust_oracle_electrolyte.hpp"
+#include "rust_oracle_energy.hpp"
+#include "rust_oracle_neutral.hpp"
+
+namespace {
+using namespace rust_oracle_util;
 void batch() {
   std::string line;
   if (!std::getline(std::cin, line) || line != "EPCSAFT_ORACLE_V1\tREQUEST")
     throw std::invalid_argument("expected Protocol v1 request header");
   std::cout << "EPCSAFT_ORACLE_V1\tRESPONSE\tepcsaft-cpp\n";
   std::unordered_set<std::string> ids;
+  std::size_t total = 0;
   while (std::getline(std::cin, line)) {
     if (std::cin.eof())
       throw std::invalid_argument("unterminated request line");
@@ -88,7 +131,7 @@ void batch() {
         throw std::invalid_argument("incorrect END case count");
       if (std::cin.peek() != std::char_traits<char>::eof() || std::cin.bad())
         throw std::invalid_argument("expected EOF after END");
-      std::cout << "END\t" << ids.size() << '\t' << ids.size() << '\n';
+      std::cout << "END\t" << ids.size() << '\t' << total << '\n';
       return;
     }
     if (record != "CASE")
@@ -100,9 +143,18 @@ void batch() {
       throw std::invalid_argument("invalid case ID");
     if (!ids.emplace(id).second)
       throw std::invalid_argument("duplicate case ID");
-    if (take_field(fields) != "ideal_state_pressure")
+    auto op = take_field(fields);
+    std::size_t count = 0;
+    if (op == "ideal_state_pressure")
+      pressure_row(id, fields, count);
+    else if (!dispatch_core(id, op, fields, count) &&
+             !dispatch_neutral(id, op, fields, count) &&
+             !dispatch_association(id, op, fields, count) &&
+             !dispatch_electrolyte(id, op, fields, count) &&
+             !dispatch_energy(id, op, fields, count))
       throw std::invalid_argument("unsupported operation");
-    pressure_row(id, fields);
+    emit_case_end(id, count);
+    total += count;
   }
   throw std::invalid_argument("missing END");
 }

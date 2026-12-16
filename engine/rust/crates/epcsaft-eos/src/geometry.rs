@@ -1,0 +1,320 @@
+//! Temperature-dependent segment geometry and density-independent moments.
+use epcsaft_core::{
+    Failure, Parameters, Scalar,
+    implicit::Lanes,
+    numerical_policy::CLOSE_PACKING_FRACTION,
+    parameters::TemperatureLaw,
+    physical_constants::{NUMBER_DENSITY_PER_ANGSTROM3, PI},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Mode {
+    #[default]
+    Physical,
+    Vacuum,
+}
+
+#[derive(Debug, Clone)]
+pub struct Geometry<S> {
+    pub t: S,
+    pub rho: S,
+    pub r: S,
+    pub x: Vec<S>,
+    pub sigma: Vec<S>,
+    pub d: Vec<S>,
+    pub m_moments: [S; 4],
+    pub zeta: [S; 4],
+    pub eta: S,
+    pub mean_count: S,
+    pub ratio: S,
+    pub laws: Vec<S>,
+    pub pathway_weights: Option<[S; 2]>,
+    pub mode: Mode,
+}
+impl<S: Scalar> Default for Geometry<S> {
+    fn default() -> Self {
+        Self {
+            t: S::ZERO,
+            rho: S::ZERO,
+            r: S::ZERO,
+            x: vec![],
+            sigma: vec![],
+            d: vec![],
+            m_moments: [S::ZERO; 4],
+            zeta: [S::ZERO; 4],
+            eta: S::ZERO,
+            mean_count: S::ZERO,
+            ratio: S::ZERO,
+            laws: vec![],
+            pathway_weights: None,
+            mode: Mode::Physical,
+        }
+    }
+}
+pub struct SegmentView<'a, S>(&'a Parameters<S>);
+pub fn segment_view<S>(p: &Parameters<S>) -> SegmentView<'_, S> {
+    SegmentView(p)
+}
+impl<S: Scalar> SegmentView<'_, S> {
+    pub fn grouped(&self) -> bool {
+        self.0.fixed.groups.is_some()
+    }
+    pub fn size(&self) -> usize {
+        self.0
+            .fixed
+            .groups
+            .as_ref()
+            .map_or(self.0.segment_count.len(), |g| g.rows.len())
+    }
+    pub fn owner(&self, i: usize) -> usize {
+        self.0
+            .fixed
+            .groups
+            .as_ref()
+            .map_or(i, |g| g.rows[i].component)
+    }
+    pub fn count(&self, i: usize) -> S {
+        self.0
+            .fixed
+            .groups
+            .as_ref()
+            .map_or_else(|| self.0.segment_count[i], |g| S::from_f64(g.rows[i].m))
+    }
+    pub fn energy(&self, i: usize) -> S {
+        self.0.fixed.groups.as_ref().map_or_else(
+            || self.0.dispersion_energy_over_k[i],
+            |g| S::from_f64(g.rows[i].epsilon),
+        )
+    }
+    pub fn site(&self, a: usize) -> usize {
+        self.0.fixed.groups.as_ref().map_or_else(
+            || self.0.fixed.site_component[a] as usize,
+            |g| g.site_rows[a],
+        )
+    }
+    pub fn bonds(&self) -> impl Iterator<Item = (usize, usize, S)> + '_ {
+        let groups = self.0.fixed.groups.as_ref();
+        (0..groups.map_or(self.size(), |g| g.bonds.len())).map(move |i| match groups {
+            Some(g) => {
+                let b = g.bonds[i];
+                (b.first, b.second, S::from_f64(b.count))
+            }
+            None => (i, i, self.count(i) - S::ONE),
+        })
+    }
+}
+
+pub(crate) fn live<S: Lanes>(s: S) -> bool {
+    (0..S::COUNT).any(|i| s.get(i) != S::Real::ZERO)
+}
+pub fn molecular_ion<S>(p: &Parameters<S>, i: usize) -> bool {
+    p.fixed.molecular_ion.get(i).is_some_and(|&v| v != 0)
+}
+fn fill_laws<S: Scalar>(t: S, p: &Parameters<S>, values: &mut Vec<S>) -> Result<(), Failure> {
+    let f = &p.fixed;
+    values.clear();
+    values.resize(f.temperature_law_reference_k.len(), S::ZERO);
+    for (i, &law) in f.temperature_law_term_law.iter().enumerate() {
+        let l = law as usize;
+        let reference = S::from_f64(
+            *f.temperature_law_reference_k
+                .get(l)
+                .ok_or(Failure::Shape("temperature law index"))?,
+        );
+        let dt = t - reference;
+        let basis = match f.temperature_law_term_power.get(i) {
+            Some(-1) => S::ONE / t - S::ONE / reference,
+            Some(0) => S::ONE,
+            Some(1) => dt,
+            Some(2) => dt * dt,
+            Some(3) => dt * dt * dt,
+            _ => return Err(Failure::Shape("temperature law power")),
+        };
+        values[l] += *p
+            .temperature_law_coefficient
+            .get(i)
+            .ok_or(Failure::Shape("temperature law coefficient"))?
+            * basis;
+    }
+    Ok(())
+}
+pub fn law_values<S: Scalar>(t: S, p: &Parameters<S>) -> Result<Vec<S>, Failure> {
+    let mut v = vec![];
+    fill_laws(t, p, &mut v)?;
+    Ok(v)
+}
+pub fn law_value<S: Scalar>(
+    target: TemperatureLaw,
+    slot: usize,
+    width: usize,
+    laws: &[S],
+    p: &Parameters<S>,
+    t: S,
+) -> Result<Option<S>, Failure> {
+    for &[owner, index, law] in &p.fixed.temperature_law_slot {
+        if owner != target as i32 || index as usize != slot {
+            continue;
+        }
+        let v = *laws
+            .get(law as usize)
+            .ok_or(Failure::Shape("temperature law slot"))?;
+        if !v.is_finite()
+            || match target {
+                TemperatureLaw::Lij => v.center() >= S::Real::ONE,
+                TemperatureLaw::AssociationVolume | TemperatureLaw::AssociationEnergyOverK => {
+                    v.center() < S::Real::ZERO
+                }
+                _ => false,
+            }
+        {
+            return Err(Failure::Domain(format!(
+                "{target:?} slot {slot} (width {width}) at T={:?}",
+                t.center()
+            )));
+        }
+        return Ok(Some(v));
+    }
+    Ok(None)
+}
+pub fn pair_correction<S: Scalar>(
+    target: TemperatureLaw,
+    i: usize,
+    j: usize,
+    t: S,
+    p: &Parameters<S>,
+    laws: &[S],
+) -> Result<S, Failure> {
+    let n = p.segment_count.len();
+    if let Some(v) = law_value(target, i.min(j) * n + i.max(j), n, laws, p, t)? {
+        return Ok(v);
+    }
+    let a = i * n + j;
+    if target == TemperatureLaw::Lij {
+        return p.l_ij.get(a).copied().ok_or(Failure::Shape("l_ij"));
+    }
+    let mut k = *p.k_ij.get(a).ok_or(Failure::Shape("k_ij"))?;
+    if let Some(&tr) = p.fixed.k_ij_reference_temperature_k.get(a)
+        && tr > 0.0
+    {
+        k += *p
+            .k_ij_reciprocal_temperature_slope
+            .get(a)
+            .ok_or(Failure::Shape("k_ij slope"))?
+            * (S::ONE / t - S::ONE / S::from_f64(tr));
+    }
+    Ok(k)
+}
+pub fn pathway_weights<S: Lanes>(t: S, x: &[S], p: &Parameters<S>) -> Result<[S; 2], Failure> {
+    let &[a, b, c] = p.pathway_weight.as_slice() else {
+        return Err(Failure::Shape("pathway coefficients"));
+    };
+    let mut z = a + c * (t - S::from_f64(353.15)) / S::from_f64(40.);
+    if live(b) {
+        let [i, j] = p.fixed.pathway_loading;
+        let get = |i: i32| {
+            x.get(i as usize)
+                .copied()
+                .ok_or(Failure::Shape("pathway loading"))
+        };
+        let den = get(j)?;
+        if den.center() <= S::Real::ZERO {
+            return Err(Failure::Domain("zero loading denominator".into()));
+        }
+        z += b * (get(i)? / den - S::from_f64(0.5));
+    }
+    let neg = z.center() < S::Real::ZERO;
+    let e = if neg { z } else { -z }.exp();
+    let large = S::ONE / (S::ONE + e);
+    let small = e / (S::ONE + e);
+    Ok(if neg { [small, large] } else { [large, small] })
+}
+
+pub fn prepare<S: Lanes>(
+    t: S,
+    rho: S,
+    x: &[S],
+    p: &Parameters<S>,
+    mode: Mode,
+    g: &mut Geometry<S>,
+) -> Result<(), Failure> {
+    let c = S::from_f64;
+    if !t.is_finite()
+        || t.center() <= S::Real::ZERO
+        || !rho.is_finite()
+        || rho.center() < S::Real::ZERO
+        || (mode == Mode::Physical && rho.center() == S::Real::ZERO)
+    {
+        return Err(Failure::Domain("invalid temperature or density".into()));
+    }
+    let rows = segment_view(p);
+    let f = &p.fixed;
+    if x.len() != p.segment_count.len()
+        || f.charge_number.len() != x.len()
+        || (!rows.grouped()
+            && (p.sigma_constant.len() != x.len() || p.dispersion_energy_over_k.len() != x.len()))
+    {
+        return Err(Failure::Shape("segment parameters"));
+    }
+    g.t = t;
+    g.rho = rho;
+    g.mode = mode;
+    g.r = rho * c(NUMBER_DENSITY_PER_ANGSTROM3);
+    g.x.clear();
+    g.x.extend_from_slice(x);
+    g.sigma.clear();
+    if let Some(groups) = &f.groups {
+        g.sigma.extend(groups.rows.iter().map(|r| c(r.sigma)))
+    } else {
+        g.sigma.extend_from_slice(&p.sigma_constant);
+        for (k, &i) in f.sigma_term_component.iter().enumerate() {
+            g.sigma[i as usize] +=
+                p.sigma_term_amplitude[k] * (c(f.sigma_term_exponent[k]) * t).exp();
+        }
+    }
+    g.d.clear();
+    g.m_moments = [S::ZERO; 4];
+    for i in 0..rows.size() {
+        let a = rows.owner(i);
+        let d = if f.charge_number[a] == 0 || molecular_ion(p, a) {
+            g.sigma[i] * (S::ONE - c(0.12) * (c(-3.) * rows.energy(i) / t).exp())
+        } else {
+            *p.packing_diameter_angstrom
+                .get(a)
+                .ok_or(Failure::Shape("ionic diameter"))?
+        };
+        g.d.push(d);
+        let segments = x[a] * rows.count(i);
+        g.m_moments[0] += segments;
+        let mut power = S::ONE;
+        for moment in &mut g.m_moments[1..] {
+            power *= d;
+            *moment += segments * power;
+        }
+    }
+    let m = g.m_moments;
+    if rows.grouped()
+        && [m[0], m[3]]
+            .iter()
+            .any(|v| !v.is_finite() || v.center() <= S::Real::ZERO)
+    {
+        return Err(Failure::Domain(
+            "invalid grouped packing moment M0 or M3".into(),
+        ));
+    }
+    g.mean_count = m[0];
+    g.ratio = m[2] / m[3];
+    let factor = c(PI) / c(6.);
+    g.zeta = m.map(|v| factor * g.r * v);
+    g.eta = factor * rho * c(NUMBER_DENSITY_PER_ANGSTROM3) * m[3];
+    g.zeta[3] = g.eta;
+    if !g.eta.is_finite() || g.eta.center() >= S::Real::from_f64(CLOSE_PACKING_FRACTION.value) {
+        return Err(Failure::Domain(
+            "packing fraction outside the fluid domain".into(),
+        ));
+    }
+    fill_laws(t, p, &mut g.laws)?;
+    g.pathway_weights = (!p.pathway_weight.is_empty())
+        .then(|| pathway_weights(t, x, p))
+        .transpose()?;
+    Ok(())
+}
