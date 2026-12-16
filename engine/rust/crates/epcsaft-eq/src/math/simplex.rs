@@ -62,6 +62,12 @@ pub struct SimplexResult {
     pub basis: Vec<BasisStatus>,
 }
 
+// Scale a cancellation test by the terms before summation. A single
+// nonzero term cannot cancel, regardless of its physical units.
+fn dot_scale(a: &[f64], x: &[f64]) -> f64 {
+    a.iter().zip(x).map(|(a, x)| (a * x).abs()).sum()
+}
+
 impl LinearProgram<'_> {
     pub fn solve(&self, controls: SimplexControls) -> SimplexResult {
         let mut result = SimplexResult {
@@ -102,15 +108,16 @@ impl LinearProgram<'_> {
         }) && (0..self.a.rows).all(|i| {
             let row = self.a.row(i);
             // Even a tiny row can rule out recession if its terms do not cancel.
-            let size = row.iter().zip(d).map(|(a, v)| (a * v).abs()).sum::<f64>();
-            residual(0.0, row, d).abs() <= tol * size.min(1.0)
-        }) && residual(0.0, self.c, d) > tol
+            let size = dot_scale(row, d);
+            size.is_finite() && residual(0.0, row, d).abs() <= tol * size
+        }) && residual(0.0, self.c, d) > tol * dot_scale(self.c, d)
     }
 
     fn check_farkas(&self, y: &[f64], tol: f64) -> bool {
         let mut support = Vec::new();
         for j in 0..self.a.cols {
-            let w = -residual(0.0, &self.a.column(j), y);
+            let column = self.a.column(j);
+            let w = -residual(0.0, &column, y);
             let end = if w > 0.0 {
                 self.upper[j]
             } else {
@@ -121,32 +128,37 @@ impl LinearProgram<'_> {
             }
             if end.is_finite() {
                 support.push((w, end));
-            } else if w != 0.0 {
-                // An infinite endpoint makes the support unbounded even
-                // when its nonzero coefficient is below the pricing tolerance.
-                return false;
+            } else {
+                let scale = dot_scale(&column, y);
+                if !scale.is_finite() || w.abs() > tol * scale {
+                    return false;
+                }
             }
         }
         let gap = defect(-residual(0.0, self.b, y), support.into_iter());
         gap.is_finite() && gap > tol
     }
 
-    fn check_optimum(&self, out: &SimplexResult, tol: f64) -> bool {
+    fn check_optimum(&self, out: &SimplexResult, tol: f64, cost_scale: f64) -> bool {
         let mut bound_terms = Vec::new();
         for (j, &r) in out.reduced_costs.iter().enumerate() {
             let (lo, hi) = (self.lower[j], self.upper[j]);
+            // Restore the pricing floor to original cost units as well.
+            let cost_tol = tol
+                * (self.c[j].abs() + dot_scale(&self.a.column(j), &out.y)).max(cost_scale.recip());
             let valid = match out.basis[j] {
-                BasisStatus::Basic | BasisStatus::Free => r.abs() <= tol,
-                BasisStatus::Lower => r >= -tol,
-                BasisStatus::Upper => r <= tol,
+                BasisStatus::Basic | BasisStatus::Free => r.abs() <= cost_tol,
+                BasisStatus::Lower => r >= -cost_tol,
+                BasisStatus::Upper => r <= cost_tol,
                 BasisStatus::Fixed => true,
             };
-            if !r.is_finite() || !valid {
+            if !r.is_finite() || !cost_tol.is_finite() || !valid {
                 return false;
             }
             let end = if r > 0.0 { lo } else { hi };
             if end.is_finite() {
-                if (r * (out.x[j] - end)).abs() > tol {
+                if (r * (out.x[j] - end)).abs() > cost_tol * out.x[j].abs().max(end.abs()).max(1.0)
+                {
                     return false;
                 }
                 bound_terms.push((r, end));
@@ -399,11 +411,14 @@ impl<'a> Workspace<'a> {
                 } else {
                     1.0
                 };
-                let r = residual(self.cost[j], &self.column(j), &y);
-                if !r.is_finite() {
+                let column = self.column(j);
+                let r = residual(self.cost[j], &column, &y);
+                // Conditioning already lifts trace costs above the unit-scale floor.
+                let scale = (self.cost[j].abs() + dot_scale(&column, &y)).max(1.0);
+                if !r.is_finite() || !scale.is_finite() {
                     return Err(MathError::NonFinite);
                 }
-                if sign * r < -self.controls.optimality_tolerance {
+                if sign * r < -self.controls.optimality_tolerance * scale {
                     entering = Some((j, sign));
                     break;
                 }
@@ -416,13 +431,17 @@ impl<'a> Workspace<'a> {
                 finite(&out.y)?;
                 return Ok(None);
             };
-            let column = lu.solve(&self.column(enter))?;
+            let mut column = lu.solve(&self.column(enter))?;
+            let pivot_tol = self.controls.lu.pivot_tolerance * max_abs(&column).max(1.0);
             let mut step = self.upper[enter];
             let mut leave = enter;
             let mut position = None;
             for (k, &j) in self.basis.iter().enumerate() {
                 let delta = -sign * column[k];
-                if delta == 0.0 {
+                if delta.abs() <= pivot_tol {
+                    // Use the same zero in the candidate ray, then verify A d
+                    // against every original row before accepting recession.
+                    column[k] = 0.0;
                     continue;
                 }
                 let slack = if delta > 0.0 {
@@ -560,7 +579,7 @@ impl<'a> Workspace<'a> {
             .collect();
         if !self
             .lp
-            .check_optimum(out, self.controls.optimality_tolerance)
+            .check_optimum(out, self.controls.optimality_tolerance, self.cost_scale)
         {
             return Err(MathError::Residual);
         }

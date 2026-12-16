@@ -515,3 +515,126 @@ fn rank_counts_a_late_pivot_after_growth_in_the_trailing_block() {
     same(&lu.kernel().unwrap().column(0), &[0., 1., 0.]);
     same(&lu.solve(&[1., 8e-15, -8e-15]).unwrap(), &[1., 0., 1.]);
 }
+
+const PIVOT_CASES: [(f64, f64, f64); 4] = [
+    (0.3, 0.7, 0.3),
+    (0.7, 0.3, 0.9),
+    (0.9, 0.7, 1.1),
+    (1.1, 0.3, 0.7),
+];
+
+#[test]
+fn proportional_column_leaves_degenerate_basic_at_zero() {
+    for (p, q, r) in PIVOT_CASES {
+        let lp = LinearProgram {
+            a: &matrix([[p, q, 1.3 * p], [q, r, 1.3 * q]]),
+            b: &[p, q],
+            c: &[0., 0., -1.],
+            lower: &[0.; 3],
+            upper: &[INF; 3],
+        };
+        same(&optimal(lp, -1. / 1.3).x, &[0., 0., 1. / 1.3]);
+    }
+}
+
+fn nonnegative_ray(lp: LinearProgram<'_>) -> Vec<f64> {
+    let out = lp.solve(CONTROLS);
+    let SimplexStatus::Unbounded { primal_ray } = out.status else {
+        panic!("{out:?}");
+    };
+    assert!(primal_ray.iter().all(|&v| v >= 0.));
+    assert!(dot(lp.c, &primal_ray) < 0.);
+    for (i, &b) in lp.b.iter().enumerate() {
+        let scale = b.abs().max(1.);
+        close(dot(lp.a.row(i), &out.x) / scale, b / scale);
+        close(dot(lp.a.row(i), &primal_ray) / scale, 0.);
+    }
+    primal_ray
+}
+
+#[test]
+fn opposite_proportional_column_has_no_blocking_basic() {
+    for (p, q, r) in PIVOT_CASES {
+        let lp = LinearProgram {
+            a: &matrix([[p, q, -1.3 * p], [q, r, -1.3 * q]]),
+            b: &[p + q, q + r],
+            c: &[0., 0., -1.],
+            lower: &[0.; 3],
+            upper: &[INF; 3],
+        };
+        let d = nonnegative_ray(lp);
+        close(d[0] / d[2], 1.3);
+        close(d[1] / d[2], 0.);
+    }
+}
+
+#[test]
+fn inconsistent_decimal_rows_certify_with_infinite_bounds() {
+    for (a, b) in [
+        (matrix([[0.3, 0.7], [0.9, 2.1]]), vec![1., 4.]),
+        (
+            matrix([[0.3, 0.7, 0.1], [0.9, 2.1, 0.3], [0.1, 0.2, 1.]]),
+            vec![1., 4., 1.],
+        ),
+    ] {
+        for lower in [0., -INF] {
+            let lp = LinearProgram {
+                a: &a,
+                b: &b,
+                c: &vec![0.; a.cols()],
+                lower: &vec![lower; a.cols()],
+                upper: &vec![INF; a.cols()],
+            };
+            let out = lp.solve(CONTROLS);
+            let SimplexStatus::Infeasible { dual_ray } = out.status else {
+                panic!("{out:?}")
+            };
+            assert!(dot(&b, &dual_ray) > T);
+            for j in 0..a.cols() {
+                close(dot(&a.column(j), &dual_ray), 0.);
+            }
+        }
+    }
+}
+
+#[test]
+fn recession_survives_large_balance_units() {
+    nonnegative_ray(LinearProgram {
+        a: &matrix([[0.3e5, 0.7e5, -1.1e5], [0.7e5, 0.3e5, -1.7e5]]),
+        b: &[1e5, 1e5],
+        c: &[0., 0., -1.],
+        lower: &[0.; 3],
+        upper: &[INF; 3],
+    });
+}
+
+#[test]
+fn trace_cost_certifies_strict_descent() {
+    nonnegative_ray(LinearProgram {
+        a: &matrix([[1., -1.]]),
+        b: &[0.],
+        c: &[-1e-16, 0.],
+        lower: &[0.; 2],
+        upper: &[INF; 2],
+    });
+}
+
+#[test]
+fn large_costs_restore_shadow_prices_and_strong_duality() {
+    let lp = LinearProgram {
+        a: &matrix([[0.3, 0.7, 1.], [0.7, 0.3, 0.5]]),
+        b: &[1., 1.],
+        c: &[-1.3e5, -2.7e5, -1.9e5],
+        lower: &[0.; 3],
+        upper: &[INF; 3],
+    };
+    let out = lp.solve(CONTROLS);
+    assert_eq!(out.status, SimplexStatus::Optimal, "{out:?}");
+    same(&out.x, &[1., 1., 0.]);
+    close(out.y[0] / -375000., 1.);
+    close(out.y[1] / -25000., 1.);
+    close(out.reduced_costs[2] / 197500., 1.);
+    let primal = dot(lp.c, &out.x);
+    close(primal / -400000., 1.);
+    close(dot(lp.b, &out.y) / primal, 1.);
+}
