@@ -1,12 +1,14 @@
 //! Admitted thermodynamic models and property calculations.
 #![forbid(unsafe_code)]
 
+pub mod actions;
 pub mod calorics;
 pub mod density;
 pub mod energy;
 pub mod model;
 pub mod parameters;
 pub mod records;
+pub mod reference;
 pub mod state;
 pub mod surface;
 pub mod thermochemistry;
