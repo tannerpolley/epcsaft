@@ -57,6 +57,15 @@ Native dependencies (not all are bundled in the source tree)
   ext/robin_map/include/tsl/robin_map.h header; retain it when redistributing.
   Source: https://github.com/Tessil/robin-map (nanobind's bundled revision).
 
+Rust native candidate dependencies
+
+* Pounce (pounce-rs 0.20.0): Eclipse Public License 2.0 (EPL-2.0).
+  Upstream: https://github.com/jkitchin/pounce
+  Corresponding source: https://crates.io/crates/pounce-rs/0.20.0
+  Pounce uses FERAL as its default linear solver. Before shipping binaries,
+  account for the licenses, notices and corresponding-source requirements
+  of FERAL and all other redistributed transitive dependencies.
+
 Build-selected transitive dependencies (not bundled in the source tree)
 
 Ipopt links BLAS/LAPACK. Distribution-provided Ceres builds can link glog and
