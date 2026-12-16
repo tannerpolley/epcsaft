@@ -1,6 +1,6 @@
 //! Implicit differentiation with a caller-owned central factorization.
 
-use crate::{Failure, Scalar};
+use crate::{Failure, Scalar, WiderFloat};
 
 pub(crate) mod sealed {
     pub trait Sealed {}
@@ -18,6 +18,28 @@ pub trait Lanes: Scalar + sealed::Sealed {
 impl sealed::Sealed for f64 {}
 
 impl Lanes for f64 {
+    const COUNT: usize = 1;
+    const DEGREE: usize = 0;
+
+    fn degree(index: usize) -> usize {
+        assert_eq!(index, 0);
+        0
+    }
+
+    fn get(self, index: usize) -> Self {
+        assert_eq!(index, 0);
+        self
+    }
+
+    fn set(&mut self, index: usize, value: Self) {
+        assert_eq!(index, 0);
+        *self = value;
+    }
+}
+
+impl sealed::Sealed for WiderFloat {}
+
+impl Lanes for WiderFloat {
     const COUNT: usize = 1;
     const DEGREE: usize = 0;
 
