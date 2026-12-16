@@ -190,10 +190,90 @@ pub(super) fn row<S: Lanes<Real = f64>>(
         | CriticalCubic
         | SpinodalMode
         | SpinodalNormalization => {
-            return Err(unavailable("critical/spinodal mode row evaluator required"));
+            // Filled together by row_kernel so all rows share the energy contractions.
+            S::ZERO
         }
         _ => return Err(invalid("unknown target row")),
     })
+}
+
+/// Complete the requested lane of the row kernel. The mode block shares a
+/// single physical path, including the independent feed normalization.
+pub(super) fn row_kernel<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    y: &[S],
+    control: &[S],
+    curvature: bool,
+) -> Result<Kernel<S>> {
+    use crate::critical::Series;
+    use crate::spinodal::{ModeKind, ModePath};
+    let mut result = kernel(c, at, y, control, curvature, false)?;
+    let kind = match c.condition() {
+        Some(Condition::Critical { .. }) => ModeKind::Critical,
+        Some(Condition::Spinodal { .. }) => ModeKind::Spinodal,
+        _ => return Ok(result),
+    };
+    let model = c.model().helmholtz().ok_or_else(|| invalid("mode model"))?;
+    let g = Geometry::new(c, y, control)?;
+    let f = &g.phases[0];
+    let start = c
+        .layout()
+        .column(Coordinate::Mode(0))
+        .ok_or_else(|| invalid("mode columns"))?;
+    let h = &at.phases[0].derivative;
+    let mixed = S::DEGREE == 2 && S::degree(2) == 1;
+    // Polarize labelled directions a,b via the ordinary paths
+    // (a ± b, ± D_ab). Half their quadratic difference is the mixed lane.
+    let coefficient = |sign: f64| -> Result<Vec<f64>> {
+        let lift = |v: S| {
+            if mixed {
+                Series::from_coefficients([v.center(), v.get(1) + sign * v.get(2), sign * v.get(3)])
+            } else {
+                Series::from_coefficients(std::array::from_fn(|j| {
+                    if j < S::COUNT { v.get(j) } else { 0. }
+                }))
+            }
+        };
+        let path = ModePath {
+            temperature: lift(g.t),
+            volume: lift(f.v),
+            x: f.x.iter().copied().map(lift).collect(),
+            mode: y[start..start + f.x.len()]
+                .iter()
+                .copied()
+                .map(lift)
+                .collect(),
+            feed: g.feed.iter().map(|&a| lift(a / g.total)).collect(),
+            parameters: g
+                .theta
+                .iter()
+                .map(|&a| lift(a - S::from_f64(a.center())))
+                .collect(),
+        };
+        let rows = if h.hessian.is_empty() {
+            path.series(model, kind, S::DEGREE)
+        } else {
+            path.series_at(model, kind, S::DEGREE, h)
+        }
+        .map_err(invalid)?;
+        rows.coefficients
+            .into_iter()
+            .nth(S::DEGREE)
+            .ok_or_else(|| unavailable(format!("{:?}: {:?}", rows.status, rows.failure)))
+    };
+    let mut values = coefficient(1.)?;
+    if mixed {
+        for (v, w) in values.iter_mut().zip(coefficient(-1.)?) {
+            *v = (*v - w) * 0.5;
+        }
+    }
+    // Layout appends the mode equations, normalization and optional cubic.
+    let first = result.rows.len() - values.len();
+    for (row, v) in result.rows[first..].iter_mut().zip(values) {
+        row.set(S::COUNT - 1, v);
+    }
+    Ok(result)
 }
 
 /// Apparent-Cp hook. Return (directional derivative of gradient, gradient)

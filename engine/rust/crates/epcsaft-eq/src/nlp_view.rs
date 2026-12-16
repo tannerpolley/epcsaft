@@ -96,13 +96,6 @@ fn physical_bounds(c: &CompiledSystem) -> Vec<(f64, f64)> {
 }
 impl EquilibriumNlpView {
     pub fn new(c: &CompiledSystem, start: &[f64], physical_amounts: bool) -> Result<Self> {
-        require(
-            !matches!(
-                c.condition(),
-                Some(Condition::Critical { .. } | Condition::Spinodal { .. })
-            ),
-            "mode evaluator required for exact curvature",
-        )?;
         let l = c.layout();
         let n = l.optimizer_size();
         let indices = l.constraint_rows().collect::<Vec<_>>();
@@ -302,7 +295,11 @@ impl EquilibriumNlpView {
                 &self.system,
                 &y,
                 PrepareOptions {
-                    gradient_only: !second,
+                    gradient_only: !second
+                        && !matches!(
+                            self.system.condition(),
+                            Some(Condition::Critical { .. } | Condition::Spinodal { .. })
+                        ),
                     ..Default::default()
                 },
             )?);

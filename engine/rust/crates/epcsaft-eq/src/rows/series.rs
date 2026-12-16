@@ -163,7 +163,7 @@ pub fn evaluate_row_series(
     );
     require(
         !state.is_empty()
-            && state.len() <= if mode { 3 } else { 4 }
+            && (mode || state.len() <= 4)
             && state[0] == at.point
             && state
                 .iter()
@@ -226,6 +226,10 @@ pub fn evaluate_row_series(
                 0 => append(c, &center, &state[0], &[], 0, &mut out),
                 1 => coefficient::<2>(c, &center, state, control, &mut out),
                 2 => coefficient::<3>(c, &center, state, control, &mut out),
+                _ if mode => Err(unavailable(format!(
+                    "{:?}",
+                    SolvedStateActionStatus::EnergyOrderUnavailable
+                ))),
                 _ => coefficient::<4>(c, &center, state, control, &mut out),
             }
         })();
@@ -264,7 +268,7 @@ fn append<S: Lanes<Real = f64>>(
     out: &mut RowSeries,
 ) -> Result<()> {
     let g = Geometry::new(c, y, control)?;
-    let result = kernel(c, at, y, control, true, false)?;
+    let result = targets::row_kernel(c, at, y, control, true)?;
     let extract = |values: Vec<S>| values.into_iter().map(|v| v.get(j)).collect::<Vec<_>>();
     out.temperature.push(g.t.get(j));
     out.pressure.push(g.p.get(j));

@@ -9,7 +9,7 @@ pub struct PointEvaluation {
     pub floor: f64,
 }
 pub fn evaluate_at(c: &CompiledSystem, at: &PhasePoint) -> Result<PointEvaluation> {
-    let a = kernel(c, at, &at.point, &[], false, false)?;
+    let a = targets::row_kernel(c, at, &at.point, &[], false)?;
     let floor = at
         .phases
         .iter()
@@ -68,7 +68,7 @@ pub fn jacobian_at(
     let mut jac = vec![0.; n * rows.len()];
     for j in 0..n {
         let y = first(at, j);
-        let a = kernel(c, at, &y, &[], false, false)?;
+        let a = targets::row_kernel(c, at, &y, &[], false)?;
         for (i, &r) in rows.iter().enumerate() {
             jac[i * n + j] = a.rows[r].mixed();
         }
@@ -136,7 +136,7 @@ pub fn constraint_hessian_at(
         return Ok(vec![0.; at.point.len().pow(2)]);
     }
     second(at, |y| {
-        let a = kernel(c, at, y, &[], c.layout().feasibility(), false)?;
+        let a = targets::row_kernel(c, at, y, &[], c.layout().feasibility())?;
         Ok(rows
             .iter()
             .zip(lambda)
