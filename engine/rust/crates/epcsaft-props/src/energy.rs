@@ -6,12 +6,13 @@ use crate::{
     with_workspace,
 };
 use epcsaft_core::{
-    Failure, Jet, Scalar,
+    Failure, Jet, Parameters, Scalar,
     convergence::{Convergence, NumericalRank},
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 use epcsaft_eos::{
     State, Terms, Workspace as Scratch, association::SiteBase, charge_graph, energy,
+    helmholtz::energy_ref,
 };
 use std::sync::{Arc, Weak};
 
@@ -94,11 +95,12 @@ impl<'a, B: SiteBase> Point<'a, B> {
     fn width(&self) -> usize {
         2 + self.n.len() + self.theta.len()
     }
-    fn sweep<const N: usize>(
+    fn sweep<'w, const N: usize>(
         &self,
         seed: impl Fn(usize, usize) -> B,
-        scratch: &mut Scratch<Jet<B, N>>,
-    ) -> Result<Terms<Jet<B, N>>, Failure> {
+        scratch: &'w mut Scratch<Jet<B, N>>,
+        fixed: Option<&Parameters<Jet<B, N>>>,
+    ) -> Result<&'w Terms<Jet<B, N>>, Failure> {
         let seeded = |i, value| {
             let mut lanes = [B::ZERO; N];
             lanes[0] = value;
@@ -116,18 +118,24 @@ impl<'a, B: SiteBase> Point<'a, B> {
                 .map(|(i, &v)| seeded(i + 2, v))
                 .collect(),
         );
-        let theta = self
-            .theta
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| seeded(i + 2 + self.n.len(), B::from_f64(v)))
-            .collect::<Vec<_>>();
-        let p = lift(
-            self.model.parameters(),
-            self.model.active_parameters(),
-            &theta,
-        );
-        let terms = energy(&s, &p, scratch)?;
+        let lifted;
+        let p = if let Some(fixed) = fixed {
+            fixed
+        } else {
+            let theta = self
+                .theta
+                .iter()
+                .enumerate()
+                .map(|(i, &v)| seeded(i + 2 + self.n.len(), B::from_f64(v)))
+                .collect::<Vec<_>>();
+            lifted = lift(
+                self.model.parameters(),
+                self.model.active_parameters(),
+                &theta,
+            );
+            &lifted
+        };
+        let terms = energy_ref(&s, p, scratch)?;
         if !terms.residual.is_finite() {
             return Err(Failure::Arithmetic(
                 "nonfinite residual Helmholtz derivative",
@@ -135,15 +143,17 @@ impl<'a, B: SiteBase> Point<'a, B> {
         }
         Ok(terms)
     }
-    fn second(
+    fn second<'w>(
         &self,
         i: usize,
         j: usize,
-        scratch: &mut Scratch<Jet<B, 4>>,
-    ) -> Result<Terms<Jet<B, 4>>, Failure> {
+        scratch: &'w mut Scratch<Jet<B, 4>>,
+        fixed: &Parameters<Jet<B, 4>>,
+    ) -> Result<&'w Terms<Jet<B, 4>>, Failure> {
         self.sweep(
             |axis, bit| if axis == [i, j][bit] { B::ONE } else { B::ZERO },
             scratch,
+            (i.max(j) < 2 + self.n.len()).then_some(fixed),
         )
     }
 }
@@ -223,23 +233,41 @@ impl HelmholtzModel {
             .record
             .residual
             .max(diagnostics.record.floor.unwrap_or(0.));
-        for &i in &columns {
-            let first = point.sweep(|axis, _| f64::from(axis == i), &mut ws.first)?;
-            out.gradient[i] = first.residual.mixed();
-            let mut sensitivity = 0.;
-            for (site, fraction) in first.site_fraction.iter().enumerate() {
-                out.site_sensitivity[site * width + i] = fraction.mixed();
-                if stationary {
-                    sensitivity += fraction.mixed().abs()
+        let second = !gradient || (deferred && !stationary);
+        // A balanced binary center can solve its first-order tangent in
+        // reduced coordinates. Preserve that arithmetic on the gradient chart.
+        let reduced = diagnostics
+            .accepted
+            .is_some_and(|a| a.strategy == epcsaft_eos::association_plan::Strategy::BalancedBinary);
+        if !second || reduced {
+            let fixed = lift(self.parameters(), &[], &[]);
+            for &i in &columns {
+                let first = point.sweep(
+                    |axis, _| f64::from(axis == i),
+                    &mut ws.first,
+                    (i < physical).then_some(&fixed),
+                )?;
+                out.record_gradient(i, first);
+                ws.counters.forward += 1;
+            }
+            ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(1);
+        }
+        if second {
+            out.hessian = hessian(&point, &columns, state, ws, (!reduced).then_some(&mut out))?;
+            out.volume_second_derivative = out.hessian[width + 1];
+        }
+        if stationary {
+            for &i in &columns {
+                let mut sensitivity = 0.;
+                for (site, &fraction) in out.site_fractions.iter().enumerate() {
+                    sensitivity += out.site_sensitivity[site * width + i].abs()
                         * n[p.fixed.site_component[site] as usize]
                         * f64::from(p.fixed.site_multiplicity[site])
-                        / out.site_fractions[site];
+                        / fraction;
                 }
+                out.gradient_floor = out.gradient_floor.max(sensitivity * defect);
             }
-            out.gradient_floor = out.gradient_floor.max(sensitivity * defect);
-            ws.counters.forward += 1;
         }
-        ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(1);
         if deferred && stationary {
             out.completion = Some(Completion {
                 owner: self.identity(),
@@ -248,9 +276,6 @@ impl HelmholtzModel {
                 amounts: n.to_vec(),
                 columns,
             });
-        } else if !gradient || deferred {
-            out.hessian = hessian(&point, &columns, state, ws)?;
-            out.volume_second_derivative = out.hessian[width + 1];
         }
         Ok(out)
     }
@@ -265,7 +290,7 @@ impl HelmholtzModel {
         {
             return Err(mismatch());
         }
-        result.hessian = with_workspace(self, |ws| hessian(&point, &c.columns, false, ws))?;
+        result.hessian = with_workspace(self, |ws| hessian(&point, &c.columns, false, ws, None))?;
         result.volume_second_derivative = result.hessian[point.width() + 1];
         result.completion = None;
         Ok(())
@@ -319,9 +344,10 @@ impl HelmholtzModel {
             }
             columns.push(i + 2);
         }
+        let fixed = lift(self.parameters(), &[], &[]);
         for (k, &i) in columns.iter().enumerate() {
             for &j in &columns[..=k] {
-                let terms = point.second(i, j, &mut scratch)?;
+                let terms = point.second(i, j, &mut scratch, &fixed)?;
                 if i == j {
                     out.value = terms.residual.center();
                     out.gradient[i] = terms.residual.lanes()[1];
@@ -356,7 +382,8 @@ impl HelmholtzModel {
             let amounts = [n];
             let point = Point::new(self, t, v, &amounts);
             let width = point.width();
-            let terms = point.second(1, 1, &mut Scratch::default())?;
+            let mut scratch = Scratch::default();
+            let terms = point.second(1, 1, &mut scratch, &lift(self.parameters(), &[], &[]))?;
             let e = terms.residual;
             let mut derivative = HelmholtzDerivatives {
                 value: e.center(),
@@ -412,7 +439,7 @@ impl HelmholtzModel {
             macro_rules! sweep {
                 ($width:literal) => {
                     point
-                        .sweep::<$width>(seed, &mut Scratch::default())?
+                        .sweep::<$width>(seed, &mut Scratch::default(), None)?
                         .residual
                         .mixed()
                 };
@@ -433,13 +460,23 @@ impl HelmholtzModel {
         })
     }
 }
+impl HelmholtzDerivatives {
+    fn record_gradient<const N: usize>(&mut self, i: usize, terms: &Terms<Jet<f64, N>>) {
+        self.gradient[i] = terms.residual.lanes()[1];
+        for (site, fraction) in terms.site_fraction.iter().enumerate() {
+            self.site_sensitivity[site * self.gradient.len() + i] = fraction.lanes()[1];
+        }
+    }
+}
 fn hessian(
     point: &Point<'_, f64>,
     columns: &[usize],
     state: bool,
     ws: &mut Workspace,
+    mut gradients: Option<&mut HelmholtzDerivatives>,
 ) -> Result<Vec<f64>, Failure> {
     let width = point.width();
+    let fixed = lift(point.model.parameters(), &[], &[]);
     let mut result = vec![0.; width * width];
     let amount = |i: usize| (2..point.n.len() + 2).contains(&i);
     for (k, &i) in columns.iter().enumerate() {
@@ -447,7 +484,15 @@ fn hessian(
             if state && amount(i) && amount(j) {
                 continue;
             }
-            let v = point.second(i, j, &mut ws.second)?.residual.mixed();
+            let terms = point.second(i, j, &mut ws.second, &fixed)?;
+            // The first label of each row already carries the corresponding
+            // gradient and site sensitivities, even for a partial state Hessian.
+            if j == columns[0]
+                && let Some(out) = &mut gradients
+            {
+                out.record_gradient(i, terms);
+            }
+            let v = terms.residual.mixed();
             result[i * width + j] = v;
             result[j * width + i] = v;
             ws.counters.forward += 1;

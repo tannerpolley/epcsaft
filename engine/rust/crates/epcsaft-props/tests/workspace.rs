@@ -207,6 +207,11 @@ fn extensive_chart_derivatives_and_deferred_completion() {
     let model = fluid();
     let (t, v, n) = (325., 0.00075, 1.3);
     let full = model.evaluate(t, v, &[n], Hessian).unwrap();
+    // One center and ten labelled pairs. Each pair also carries its
+    // first derivatives, including the active sigma column.
+    assert_eq!(model.counters().forward, 11);
+    let first = model.evaluate(t, v, &[n], Gradient).unwrap();
+    assert_eq!(full.gradient, first.gradient);
     assert_eq!(full.gradient.len(), 4);
     assert_eq!(full.hessian.len(), 16);
     // With only one molecular size, the residual depends on sigma through

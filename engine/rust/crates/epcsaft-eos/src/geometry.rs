@@ -256,9 +256,7 @@ pub fn prepare<S: Lanes>(
         return Err(Failure::Shape("segment parameters"));
     }
     g.t = t;
-    g.rho = rho;
     g.mode = mode;
-    g.r = rho * c(NUMBER_DENSITY_PER_ANGSTROM3);
     g.x.clear();
     g.x.extend_from_slice(x);
     g.sigma.clear();
@@ -311,6 +309,26 @@ pub fn prepare<S: Lanes>(
     }
     g.mean_count = m[0];
     g.ratio = m[2] / m[3];
+    update_density(rho, g)?;
+    fill_laws(t, p, &mut g.laws)?;
+    g.pathway_weights = (!p.pathway_weight.is_empty())
+        .then(|| pathway_weights(t, x, p))
+        .transpose()?;
+    Ok(())
+}
+
+/// Only the density moments change along a fixed-temperature, fixed-composition path.
+pub(crate) fn update_density<S: Scalar>(rho: S, g: &mut Geometry<S>) -> Result<(), Failure> {
+    if !rho.is_finite()
+        || rho.center() < S::Real::ZERO
+        || (g.mode == Mode::Physical && rho.center() == S::Real::ZERO)
+    {
+        return Err(Failure::Domain("invalid temperature or density".into()));
+    }
+    let c = S::from_f64;
+    let m = g.m_moments;
+    g.rho = rho;
+    g.r = rho * c(NUMBER_DENSITY_PER_ANGSTROM3);
     let factor = c(PI) / c(6.);
     g.zeta = m.map(|v| factor * g.r * v);
     g.eta = factor * rho * c(NUMBER_DENSITY_PER_ANGSTROM3) * m[3];
@@ -320,9 +338,5 @@ pub fn prepare<S: Lanes>(
             "packing fraction outside the fluid domain".into(),
         ));
     }
-    fill_laws(t, p, &mut g.laws)?;
-    g.pathway_weights = (!p.pathway_weight.is_empty())
-        .then(|| pathway_weights(t, x, p))
-        .transpose()?;
     Ok(())
 }

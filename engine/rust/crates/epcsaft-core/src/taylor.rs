@@ -65,11 +65,26 @@ impl<B: Base, const K: usize> Convolution for Taylor<B, K> {
         if !increment {
             product.coeff[0] = self.coeff[0] * rhs.coeff[0];
         }
-        for (s, coefficient) in product.coeff.iter_mut().enumerate().skip(1) {
-            for u in 0..=s - usize::from(increment) {
-                *coefficient += self.coeff[u] * rhs.coeff[s - u];
+        // Each series has at most five nonconstant coefficients. Constant
+        // degrees let the compiler remove the triangular loop bounds and
+        // vectorize independent coefficients without reassociating sums.
+        let mut coefficient = |s: usize| {
+            if s < K {
+                let mut sum = B::ZERO;
+                for u in 0..s {
+                    sum += self.coeff[u] * rhs.coeff[s - u];
+                }
+                if !increment {
+                    sum += self.coeff[s] * rhs.coeff[0];
+                }
+                product.coeff[s] = sum;
             }
-        }
+        };
+        coefficient(1);
+        coefficient(2);
+        coefficient(3);
+        coefficient(4);
+        coefficient(5);
         product
     }
 }
