@@ -8,5 +8,6 @@ pub mod layout;
 pub mod math;
 pub mod nlp;
 pub mod problem;
+pub mod sensitivity;
 pub mod solid_family;
 pub mod solid_lcp;
