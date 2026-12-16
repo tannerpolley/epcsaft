@@ -4,4 +4,9 @@
 
 pub mod charge_graph;
 pub mod dielectric;
+pub mod dispersion;
+pub mod geometry;
+pub mod hard_chain;
+pub mod ideal;
 pub mod msa;
+pub mod multipole;
