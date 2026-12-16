@@ -469,18 +469,10 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                     }
                 };
                 if let Some(point) = trial {
-                    let change = self.current.cost - point.cost;
-                    if small_step || change.abs() <= c.function_tolerance * self.current.cost {
-                        converged = true;
-                        roundoff_stop = !small_step
-                            && self.current.cost > 0.0
-                            && change.abs()
-                                <= c.roundoff_per_row
-                                    * self.current.residuals.len() as f64
-                                    * self.current.cost;
-                        self.record(false, radius);
-                        break;
-                    }
+                    let previous_cost = self.current.cost;
+                    let change = previous_cost - point.cost;
+                    let roundoff =
+                        c.roundoff_per_row * self.current.residuals.len() as f64 * previous_cost;
                     let ratio = change / predicted;
                     if ratio > c.min_gain {
                         let join = bounds
@@ -498,7 +490,18 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                         if contact || join {
                             break;
                         }
+                        if small_step || change <= c.function_tolerance * previous_cost {
+                            converged = true;
+                            roundoff_stop = change <= roundoff;
+                            break;
+                        }
                         continue;
+                    }
+                    if previous_cost > 0.0 && change.abs() <= roundoff && predicted <= roundoff {
+                        converged = true;
+                        roundoff_stop = true;
+                        self.record(false, radius);
+                        break;
                     }
                 }
                 self.record(false, radius);

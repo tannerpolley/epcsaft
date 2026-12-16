@@ -82,6 +82,13 @@ pub fn inverse_information(
     };
     let p = svd(&block(true), controls)?;
     let n = block(false);
+    if n.rows() == 0 {
+        if p.rank < j.cols() || p.rank == 0 {
+            return Err(Error::Singular);
+        }
+        let s = p.scaled_right();
+        return s.product(&s.transpose());
+    }
     if p.rank < j.cols() {
         let null = Matrix::from_fn(j.cols(), j.cols() - p.rank, |i, k| p.v[(i, k + p.rank)]);
         if svd(&n.product(&null)?, controls)?.norm() > roundoff * svd(&n, controls)?.norm() {

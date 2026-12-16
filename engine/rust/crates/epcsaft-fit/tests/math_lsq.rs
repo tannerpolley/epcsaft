@@ -1,11 +1,13 @@
 use epcsaft_fit::{
     bounds::BoxChart,
+    covariance::inverse_information,
     linear::Matrix,
     lm::{
         Evaluation, EvaluationError, GaussianPrior, LeastSquaresProblem, LmControls, Objective,
         RowLoss, Termination, solve, solve_with_clock,
     },
     loss::Loss,
+    spectral::SpectralControls,
 };
 use std::time::Duration;
 
@@ -438,4 +440,63 @@ fn exact_linear_model_expands_radius_on_acceptance() {
     assert!(r.iterations.iter().all(|i| i.accepted));
     assert_eq!(r.iterations[1].radius, 3.);
     assert!((r.x[0] - 1.75).abs() < 1e-12);
+}
+
+#[test]
+fn nearly_equal_cost_overshoot_rejects_then_converges() {
+    let target = 4.99940008;
+    let mut problem = Problem(|x: &[f64]| {
+        Ok(Evaluation {
+            residuals: vec![x[0].powi(2) - target],
+            jacobian: matrix(1, 1, &[2. * x[0]]),
+        })
+    });
+    // First relative reduction is about 0.00090, below both thresholds.
+    let controls = LmControls {
+        function_tolerance: 1e-3,
+        ..LmControls::ceres(50)
+    };
+    let r = solve(&mut problem, &[1.], &quadratic(&unbounded(1)), controls).unwrap();
+    assert_eq!(r.termination, Termination::Settled);
+    assert!(!r.iterations[0].accepted);
+    assert_eq!(r.iterations[0].cost, r.initial_cost);
+    assert!(r.iterations.len() > 1);
+    assert!(r.iterations[1].radius < r.iterations[0].radius);
+    let tolerance = 1e-12;
+    assert!((r.x[0] - target.sqrt()).abs() <= tolerance);
+    assert!(r.projected_gradient <= controls.gradient_tolerance);
+}
+
+#[test]
+fn positive_information_needs_only_full_rank() {
+    let roundoff = f64::EPSILON;
+    let controls = SpectralControls {
+        tolerance: roundoff,
+        max_sweeps: 10,
+        relative_cutoff: roundoff / 2.,
+    };
+    let j = matrix(2, 2, &[1., 0., 0., roundoff]);
+    let inverse = inverse_information(&j, &[1., 1.], controls, roundoff).unwrap();
+    assert_eq!(inverse.values(), &[1., 0., 0., roundoff.powi(-2)]);
+}
+
+#[test]
+fn function_tolerance_keeps_the_accepted_point() {
+    let mut problem = Problem(|x: &[f64]| {
+        Ok(Evaluation {
+            residuals: vec![x[0], 100.],
+            jacobian: matrix(2, 1, &[1., 0.]),
+        })
+    });
+    let controls = LmControls {
+        initial_radius: 1.,
+        function_tolerance: 1e-4,
+        ..LmControls::ceres(10)
+    };
+    let r = solve(&mut problem, &[1.], &quadratic(&unbounded(1)), controls).unwrap();
+    assert_eq!(r.termination, Termination::Settled);
+    assert_eq!(r.iterations.len(), 1);
+    assert!(r.iterations[0].accepted);
+    let tolerance = 1e-12;
+    assert!((r.x[0] - 0.5).abs() <= tolerance);
 }
