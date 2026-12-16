@@ -1,6 +1,6 @@
 //! Thread-confined EOS scratch and shared immutable reference snapshots.
 use crate::{HelmholtzDerivatives, HelmholtzModel, parameters::invalid};
-use epcsaft_core::{Failure, Jet, identity::bitwise_equal};
+use epcsaft_core::{Failure, Jet, Taylor, identity::bitwise_equal};
 use epcsaft_eos::Workspace as Scratch;
 use std::{
     any::Any,
@@ -36,6 +36,10 @@ pub struct Workspace {
     pub center: Scratch<f64>,
     pub first: Scratch<Jet<f64, 2>>,
     pub second: Scratch<Jet<f64, 4>>,
+    pub third: Scratch<Jet<f64, 8>>,
+    pub fourth: Scratch<Jet<f64, 16>>,
+    pub fifth: Scratch<Jet<f64, 32>>,
+    pub taylor: Scratch<Taylor<f64, 6>>,
     pub density: crate::density::DensityWorkspace,
 }
 #[derive(Default)]
