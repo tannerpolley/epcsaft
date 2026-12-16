@@ -1,0 +1,104 @@
+"""Planted changes to the property timing gate and a real prepared-image control."""
+import json
+import math
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1]
+SCRIPT = TOOLS / "time-key-properties"
+
+
+@pytest.fixture(scope="module")
+def gate():
+    with pytest.MonkeyPatch.context() as patch:
+        patch.syspath_prepend(str(TOOLS))
+        yield runpy.run_path(str(SCRIPT))
+
+
+def test_frozen_inputs(gate):
+    fixture = json.loads(gate["FIXTURE"].read_bytes())
+    assert fixture["schema"] == 1 and fixture["repeats"] > 0
+    assert set(fixture["cases"]) == {
+        "neutral-liquid", "neutral-vapor", "dipolar", "quadrupolar", "associating", "electrolyte"
+    }
+    for name, case in fixture["cases"].items():
+        document = json.loads(gate["packet"](case).read_bytes())
+        assert set(case["components"]) <= {row["component_id"] for row in document["components"]}
+        assert len(case["components"]) == len(case["x"])
+        assert min(case["x"]) > 0 and math.fsum(case["x"]) == 1
+        assert case["T_K"] > 0 and case["P_Pa"] > 0
+        assert case["phase"] in {"vapor", "liquid"}
+        if name == "electrolyte":
+            assert case["reference"]["molality_mol_kg"] > 0 and case["x"][1] == case["x"][2]
+        else:
+            assert len(set(case["rho_mol_m3"])) == 2 and min(case["rho_mol_m3"]) > 0
+
+
+def test_work_before_values(gate):
+    compare = gate["compare"]
+    a = {"work": {"roots": 1, "evaluations": 7}, "values": {"gamma": 0.5}}
+    b = {"work": {"roots": 1, "evaluations": 8}, "values": {}}
+    with pytest.raises(ValueError, match="evaluations"):
+        compare(a, b, False)
+    b["work"]["evaluations"] = 6
+    with pytest.raises(ValueError, match="missing property"):
+        compare(a, b, False)
+    b["values"] = {"gamma": 0.5 + 4.9e-13}
+    compare(a, b, False)
+    with pytest.raises(ValueError, match="evaluations"):
+        compare(a, b, True)
+    for changed in (0.5 + 5.1e-13, math.inf, math.nan):
+        b["values"]["gamma"] = changed
+        with pytest.raises(ValueError, match="gamma"):
+            compare(a, b, False)
+
+
+def test_balanced_spread(gate):
+    def result(*times):
+        return gate["spread"]([{"A": {"wall": 100}, "B": {"wall": t}} for t in times], "wall")
+
+    noisy = result(90, 100, 110, 110)
+    assert noisy["zero_within_spread"]
+    assert noisy["median_change_percent"] == pytest.approx(2.5)
+    assert noisy["mad_percent"] == pytest.approx(7.5)
+    assert not result(110, 110, 115, 115)["zero_within_spread"]
+    with pytest.raises(ValueError, match="invalid wall"):
+        result(0, 100)
+
+
+def test_control_identity(gate):
+    summary = dict(host="host", cpu=1, inputs={"packet": "sha"}, threads=1, images={"A": "old", "B": "new"})
+    control = dict(summary, passed=True, same_image=True, images={"A": "old", "B": "old"})
+    gate["check_control"](control, summary)
+    for change in ({"host": "other"}, {"passed": False}, {"images": summary["images"]}, {"inputs": {}}):
+        with pytest.raises(ValueError, match="control"):
+            gate["check_control"]({**control, **change}, summary)
+    identity = dict(prepared_stage="editable", source_revision="commit")
+    for provenance in (("commit", False), ("other", True)):
+        with pytest.raises(ValueError, match="editable"):
+            gate["verify"](identity, provenance)
+
+
+def test_live_control():
+    root = TOOLS.parent
+    python = root / ".venv" / ("Scripts/python.exe" if sys.platform == "win32" else "bin/python")
+    if not python.is_file() or subprocess.run(
+        [python, "-c", "from importlib.metadata import version; version('epcsaft')"], capture_output=True
+    ).returncode:
+        pytest.skip("checkout has no prepared Engine")
+    from tempfile import TemporaryDirectory
+
+    (root / "build").mkdir(exist_ok=True)
+    with TemporaryDirectory(dir=root / "build") as out:
+        subprocess.run([python, SCRIPT, python, python, "--pairs", "1", "--out", out], check=True)
+        summary = json.loads((Path(out) / "summary.json").read_bytes())
+        assert summary["passed"] and summary["same_image"]
+        assert summary["images"]["A"]["native_library_sha256"]
+        assert summary["cases"]["electrolyte"]["replay"]["A"]["values"]["gamma_pm"] > 0
+        for case in summary["cases"].values():
+            assert case["replay"]["A"]["work"]["evaluations"] > 0
+            assert [list(block) for block in case["blocks"]] == [["A", "B"], ["B", "A"]]
