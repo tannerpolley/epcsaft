@@ -1,0 +1,204 @@
+"""Candidate installation evidence and offline dependency/ABI checks."""
+import base64
+import hashlib
+import json
+import platform
+import shutil
+import subprocess
+import sys
+from importlib import import_module, metadata
+from pathlib import Path
+from types import SimpleNamespace
+from zipfile import ZipFile
+
+import pytest
+
+TOOLS = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(TOOLS))
+identity = import_module("engine_identity")
+
+audit = import_module("qualify-rust.audit")
+
+
+@pytest.fixture
+def installed(tmp_path, monkeypatch):
+    package = tmp_path / "epcsaft"
+    package.mkdir()
+    info = tmp_path / "epcsaft-1.dist-info"
+    info.mkdir()
+    (info / "METADATA").write_bytes(b"Name: epcsaft\nVersion: 1\n")
+    (info / "WHEEL").write_bytes(b"Generator: maturin (1.9)\n")
+    core = package / "_core.so"
+    asl = package / identity.ASL
+    init = package / "__init__.py"
+    wheel = tmp_path / "epcsaft-1-cp313-cp313-manylinux_2_28_x86_64.whl"
+    rows = []
+    with ZipFile(wheel, "w") as archive:
+        for image in (init, core, asl):
+            image.write_bytes(image.name.encode())
+            name = "epcsaft/" + image.name
+            archive.write(image, name)
+            sha = base64.urlsafe_b64encode(hashlib.sha256(image.read_bytes()).digest()).decode().rstrip("=")
+            rows.append(f"{name},sha256={sha},{image.stat().st_size}")
+    (info / "RECORD").write_text("\n".join(rows), encoding="utf-8")
+    direct = {"url": wheel.as_uri(), "archive_info": {"hashes": {"sha256": identity.digest(wheel)}}}
+    (info / "direct_url.json").write_text(json.dumps(direct), encoding="utf-8")
+    monkeypatch.delenv("EPCSAFT_BUILD_DIR", raising=False)
+    monkeypatch.delenv("EPCSAFT_SOURCE_ROOT", raising=False)
+    monkeypatch.setattr(metadata, "distribution", lambda name: metadata.PathDistribution(info))
+    monkeypatch.setitem(sys.modules, "epcsaft", SimpleNamespace(__file__=str(init)))
+    monkeypatch.setitem(sys.modules, "epcsaft._core", SimpleNamespace(__file__=str(core)))
+    modules = [core]
+    monkeypatch.setattr(identity, "loaded_images", lambda: modules)
+    monkeypatch.setattr(identity, "_mapped", lambda path, mappings: path)
+    return info, modules, asl, wheel
+
+
+def test_maturin_identity(installed):
+    _, modules, asl, wheel = installed
+    result = identity.loaded_identity()
+    assert result == identity.loaded_identity()
+    assert result["backend"] == "rust"
+    assert result["native_library"] == result["extension"] == str(modules[0])
+    assert result["asl_library_sha256"] == identity.digest(asl)
+    assert result["wheel_sha256"] == identity.digest(wheel)
+
+
+def test_explicit_backend_and_incumbent(installed, monkeypatch):
+    info, modules, asl, _ = installed
+    (info / "WHEEL").write_bytes(b"Generator: meson-python\n")
+    module = sys.modules["epcsaft._core"]
+    monkeypatch.setattr(module, "backend", "rust", raising=False)
+    assert identity.loaded_identity()["backend"] == "rust"
+    monkeypatch.delattr(module, "backend")
+    monkeypatch.setattr(module, "linear_solver", lambda: "mumps", raising=False)
+    native = asl.with_name(identity.NATIVE)
+    native.write_bytes(b"incumbent")
+    modules.append(native)
+    result = identity.loaded_identity()
+    assert result["backend"] == "cpp" and result["linear_solver"] == "mumps"
+    assert result["native_library_sha256"] == identity.digest(native)
+
+
+def test_prepared_requires_source_archive(installed, monkeypatch):
+    result = identity.loaded_identity()
+    result["source_revision"] = "a" * 40
+    monkeypatch.setattr(subprocess, "check_output", lambda *args, **kwargs: json.dumps(result))
+    with pytest.raises(ValueError, match="source archive"):
+        identity.prepared(sys.executable)
+    result["source_archive_sha256"] = "b" * 64
+    assert identity.prepared(sys.executable)[2]["wheel_sha256"] == result["wheel_sha256"]
+
+
+@pytest.mark.parametrize("fault", ["swapped", "record", "wheel", "legacy", "alternate"])
+def test_mixed_install_refused(installed, fault):
+    info, modules, asl, wheel = installed
+    if fault == "swapped":
+        asl.write_bytes(b"wrong")
+    elif fault == "record":
+        (info / "RECORD").unlink()
+    elif fault == "wheel":
+        wheel.write_bytes(b"wrong")
+    else:
+        modules.append(info / (identity.NATIVE if fault == "legacy" else identity.ASL))
+    with pytest.raises(RuntimeError, match="RECORD|wheel|mixed"):
+        identity.loaded_identity()
+
+
+@pytest.mark.parametrize("dep", ["libgfortran.so.5", "libipopt.so", "libquadmath.so", "libdmumps.so",
+                                 "libceres.so", "libhighs.so", "libepcsaft_native.so", "libstdc++.so.6"])
+def test_dependency_rejection(tmp_path, monkeypatch, dep):
+    image = tmp_path / "libepcsaft_asl.so"
+    image.touch()
+    monkeypatch.setattr(audit, "run", lambda tool, *args: (
+        f"(NEEDED) Shared library: [{dep}]\n(FLAGS_1) Flags: NODELETE" if tool == "readelf"
+        else "0000 T funcadd_ASL" if "--defined-only" in args else ""))
+    with pytest.raises(ValueError, match="forbidden dependency"):
+        audit.audit_image(image, "manylinux_2_28_x86_64", "cp313")
+
+
+@pytest.mark.parametrize("tool", ["otool", "dumpbin", "llvm-objdump"])
+def test_foreign_export_tables(tmp_path, monkeypatch, tool):
+    mac = tool == "otool"
+    image = tmp_path / ("libepcsaft_asl.dylib" if mac else "epcsaft_asl.dll")
+    image.touch()
+    monkeypatch.setattr(shutil, "which", lambda name: tool if tool == "dumpbin" else None)
+    outputs = {
+        "-L": "image:\n\t@rpath/libepcsaft_asl.dylib (compatibility version 1)\n"
+              "\t/usr/lib/libSystem.B.dylib (compatibility version 1)",
+        "-D": "image:\n@rpath/libepcsaft_asl.dylib\n",
+        "-gUj": "_funcadd_ASL", "-guj": "_malloc",
+        "/imports": "    KERNEL32.dll", "/exports": "    1    0 00001000 funcadd_ASL",
+        "llvm-objdump": "DLL Name: KERNEL32.dll\nExport Table:\n DLL name: epcsaft_asl.dll\nOrdinal RVA Name\n1 0x1000 funcadd_ASL",
+    }
+    monkeypatch.setattr(audit, "run", lambda command, *args: outputs.get(args[0], outputs.get(command, outputs.get(args[-2]))))
+    target = "macosx_arm64" if mac else "win_amd64"
+    audit.audit_image(image, target, "cp313")
+    key = "-gUj" if mac else "/exports" if tool == "dumpbin" else tool
+    outputs[key] = outputs[key].replace("funcadd_ASL", "wrong")
+    with pytest.raises(ValueError, match="sole export"):
+        audit.audit_image(image, target, "cp313")
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux") or not shutil.which("cc"), reason="ELF fixture")
+@pytest.mark.parametrize("fault", ["NODELETE", "sole export", "Python", None])
+def test_real_elf(tmp_path, fault):
+    image = tmp_path / "libepcsaft_asl.so"
+    source = "void funcadd_ASL(void) {}"
+    if fault == "sole export":
+        source += "void extra(void) {}"
+    elif fault == "Python":
+        source = "extern void Py_Initialize(void); void funcadd_ASL(void) {Py_Initialize();}"
+    flags = ["cc", "-x", "c", "-shared", "-fPIC", "-"]
+    if fault != "NODELETE":
+        flags.append("-Wl,-z,nodelete")
+    subprocess.run([*flags, "-o", image], input=source, text=True, check=True)
+    if fault:
+        with pytest.raises(ValueError, match=fault):
+            audit.audit(image)
+        return
+    core = tmp_path / "_core.so"
+    subprocess.run([*flags, "-o", core], input="void PyInit__core(void) {}", text=True, check=True)
+    wheel = tmp_path / f"epcsaft-1-cp313-cp313-manylinux_2_28_{platform.machine()}.whl"
+    with ZipFile(wheel, "w") as archive:
+        for member in (image, core):
+            archive.write(member, "epcsaft/" + member.name)
+    subprocess.run([sys.executable, audit.__file__, wheel], check=True)
+    wrong = "aarch64" if platform.machine() == "x86_64" else "x86_64"
+    other = wheel.with_name(wheel.name.replace(platform.machine(), wrong))
+    shutil.copyfile(wheel, other)
+    with pytest.raises(ValueError, match="architecture"):
+        audit.audit(other)
+    with ZipFile(wheel, "a") as archive:
+        archive.write(core, "extra.bin")
+    with pytest.raises(ValueError, match="adjacent"):
+        audit.audit(wheel)
+
+
+def test_macos_core_dylib_self_id_allowed(tmp_path, monkeypatch):
+    image = tmp_path / "_core.cpython-313-darwin.so"
+    image.touch()
+    outputs = {
+        "-L": "image:\n\t@rpath/_core.cpython-313-darwin.so (compatibility version 0)\n"
+              "\t/usr/lib/libSystem.B.dylib (compatibility version 1)",
+        "-D": "image:\n@rpath/_core.cpython-313-darwin.so\n",
+        "-gUj": "_PyInit__core",
+        "-guj": "_PyModule_Create2",
+    }
+    monkeypatch.setattr(audit, "run", lambda command, *args: outputs[args[0]])
+    audit.audit_image(image, "macosx_15_0_arm64", "cp313")
+
+
+def test_windows_asl_delay_loaded_python_rejected(tmp_path, monkeypatch):
+    wheel = tmp_path / "epcsaft-0.2.2-cp313-cp313-win_amd64.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("epcsaft/_core.cp313-win_amd64.pyd", b"MZ\x00\x00")
+        archive.writestr("epcsaft/epcsaft_asl.dll", b"MZ\x00\x00")
+    monkeypatch.setattr(
+        audit.wheel_native,
+        "dependencies",
+        lambda data, platform, name: ["kernel32.dll", "python313.dll"] if name.endswith("epcsaft_asl.dll") else ["kernel32.dll"],
+    )
+    monkeypatch.setattr(audit, "audit_image", lambda image, platform, abi: None)
+    with pytest.raises(ValueError, match="references Python"):
+        audit.audit(wheel)
