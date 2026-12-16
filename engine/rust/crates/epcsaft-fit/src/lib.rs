@@ -2,11 +2,15 @@
 
 #![forbid(unsafe_code)]
 
+pub mod api;
 pub mod bootstrap;
 pub mod bounds;
+pub mod coordinates;
 pub mod covariance;
 pub mod design;
+pub mod fit_measurement;
 pub mod global_search;
+pub mod hydration;
 pub mod information;
 pub mod linear;
 pub mod lm;
