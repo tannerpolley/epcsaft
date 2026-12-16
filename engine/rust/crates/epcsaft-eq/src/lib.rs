@@ -3,6 +3,7 @@
 //! Equilibrium problem compilation, solution, stability, continuation and solver adapters.
 
 pub mod boundary_event;
+pub mod characteristic;
 pub mod declared;
 pub mod feed;
 pub mod inventory;
