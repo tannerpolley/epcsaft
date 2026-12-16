@@ -184,14 +184,14 @@ use root::surface::Parameters;
 #[test]
 fn unsafe_and_ffi() {
     let w = Workspace::new();
-    w.package("eq", "");
+    w.package("py", "");
     w.package("core", "");
     w.package("oracle", "");
-    w.source("eq", "lib.rs", "#[allow(unsafe_code)] mod adapter {}");
+    w.source("py", "lib.rs", "#[allow(unsafe_code)] mod adapter {}");
     w.source("oracle", "tools.rs", "fn step1(x:f64)->bool{x<0.5}");
     w.check(&[]);
     w.source("oracle", "lib.rs", "");
-    w.source("eq", "lib.rs", "#![allow(unsafe_code)]");
+    w.source("py", "lib.rs", "#![allow(unsafe_code)]");
     w.source(
         "core",
         "bad.rs",

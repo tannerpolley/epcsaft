@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Compare prepared Engine property workloads. See time-key-properties.md."""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import platform
+import statistics
+import subprocess
+import sys
+import time
+from contextlib import ExitStack
+from typing import Any
+
+from engine_identity import digest, loaded_identity, prepared  # type: ignore[import-not-found]
+from timing_lock import acquire  # type: ignore[import-not-found]
+
+TOOLS = Path(__file__).resolve().parent
+FIXTURE = TOOLS / "fixtures/property-workloads.json"
+LINUX = sys.platform == "linux"
+FIELDS = ("molar_density", "pressure", "residual_helmholtz",
+          "residual_isobaric_heat_capacity", "residual_isochoric_heat_capacity")
+
+
+def packet(case):
+    return TOOLS.parent / "data/packets" / case["packet"] / "parameters/parameters.json"
+
+
+def inventory(fixture):
+    return {str(path.relative_to(TOOLS.parent)): digest(path)
+            for path in (FIXTURE, Path(__file__).resolve(), *(packet(c) for c in fixture["cases"].values()))}
+
+
+def verify(identity, provenance):
+    source, evidence = provenance
+    if identity["prepared_stage"] == "editable":
+        if evidence is not True or source != identity["source_revision"]:
+            raise ValueError("dirty or mismatched editable Engine")
+    elif identity["wheel_sha256"]:
+        if evidence != identity["wheel_sha256"] or Path(source).resolve() != Path(identity["wheel"]).resolve():
+            raise ValueError("wheel provenance mismatch")
+    elif not (identity["conda_package"] and str(source).startswith("conda:") and evidence):
+        raise ValueError("unverified distribution provenance")
+
+
+def evaluate(engine, model, case):
+    t, x = case["T_K"], case["x"]
+    root = model.state(t, P=case["P_Pa"], phase=case["phase"], x=x)
+    if root.density_convergence.stop != engine.Stop.converged:
+        raise ValueError("density did not converge")
+    rows = {"root": root}
+    values = {}
+    if "rho_mol_m3" in case:
+        rho = case["rho_mol_m3"]
+        rows["scalar"] = model.state(t, rho=rho[0], x=x)
+        batch = model.states([t] * len(rho), rho=rho, x=x, workers=1)
+        if batch.status != [engine.StateStatus.Available] * len(rho) or len(batch.rows) != len(rho):
+            raise ValueError(f"incomplete batch: {batch.cause}")
+        rows.update({f"batch{i}": row for i, row in enumerate(batch.rows)})
+    if "reference" in case:
+        spec = case["reference"]
+        ref = model.reference(t, case["P_Pa"], solvent_fractions=spec["solvent_fractions"],
+                              ions=case["components"][1:], stoichiometry=spec["stoichiometry"])
+        activity = ref.activity(spec["molality_mol_kg"])
+        values["gamma_pm"] = activity.mean_ionic_molality_scale
+    for name, row in rows.items():
+        for field in FIELDS:
+            values[f"{name}.{field}"] = getattr(row, field)
+    return values
+
+
+def sample(engine, model, case, repeats, replay):
+    if replay:
+        with engine.trace() as capture:
+            values = evaluate(engine, model, case)
+        roots = [span.convergence for span in capture.spans if span.name == "solve_density"]
+        if not roots or any(r.stop != engine.Stop.converged for r in roots):
+            raise ValueError("missing or unsuccessful density trace")
+        return {"values": values, "work": {"roots": len(roots),
+                "evaluations": sum(r.evaluations for r in roots),
+                "iterations": sum(r.iterations for r in roots)}}
+    wall, cpu = time.perf_counter(), time.process_time()
+    results = [evaluate(engine, model, case) for _ in range(repeats)]
+    elapsed, consumed = time.perf_counter() - wall, time.process_time() - cpu
+    if any(row != results[0] for row in results):
+        raise ValueError("nonrepeatable timed values")
+    return {"wall": elapsed, "cpu": consumed, "values": results[0], "completed": len(results)}
+
+
+def worker(fixture):
+    replies = os.fdopen(os.dup(1), "w")
+    os.dup2(2, 1)
+    import epcsaft as engine  # type: ignore[import-not-found]
+
+    identity = loaded_identity()
+    provenance = engine.provenance()
+    verify(identity, provenance)
+    models = {}
+    for name, case in fixture["cases"].items():
+        constructor = engine.Pure if len(case["x"]) == 1 else engine.Mixture
+        models[name] = constructor(engine.Parameters.from_json(packet(case), components=case["components"]))
+    print(json.dumps([identity, provenance, inventory(fixture)], default=str), file=replies, flush=True)
+    for line in sys.stdin:
+        name, replay = json.loads(line)
+        result = sample(engine, models[name], fixture["cases"][name], fixture["repeats"], replay)
+        print(json.dumps(result, allow_nan=False), file=replies, flush=True)
+
+
+def compare(a, b, control):
+    if not a["work"] or a["work"].keys() != b["work"].keys():
+        raise ValueError("missing work counts")
+    for key, count in a["work"].items():
+        other = b["work"][key]
+        if other > count or ((control or key == "roots") and other != count):
+            raise ValueError(f"{key} work mismatch: {count} vs {other}")
+    left, right = a["values"], b["values"]
+    if not left or left.keys() != right.keys():
+        raise ValueError("missing property values")
+    for key, x in left.items():
+        y = right[key]
+        if not (math.isfinite(x) and math.isfinite(y) and abs(x-y) <= 1e-12 * max(abs(x), abs(y))):
+            raise ValueError(f"{key} mismatch: {x} vs {y}")
+
+
+def spread(blocks, metric):
+    times = {arm: [block[arm][metric] for block in blocks] for arm in "AB"}
+    if any(not math.isfinite(t) or t <= 0 for series in times.values() for t in series):
+        raise ValueError(f"invalid {metric} timing")
+    changes = [100 * (b/a - 1) for a, b in zip(times["A"], times["B"], strict=True)]
+    balanced = [statistics.mean(changes[i:i+2]) for i in range(0, len(changes), 2)]
+    median = statistics.median(balanced)
+    deviations = [abs(v - median) for v in balanced]
+    return {"median_seconds": {k: statistics.median(v) for k, v in times.items()},
+            "range_seconds": {k: [min(v), max(v)] for k, v in times.items()},
+            "median_change_percent": median, "range_percent": [min(balanced), max(balanced)],
+            "mad_percent": statistics.median(deviations), "zero_within_spread": abs(median) <= max(deviations)}
+
+
+def check_control(control, summary):
+    if (not control.get("passed") or not control.get("same_image")
+            or any(control[k] != summary[k] for k in ("host", "cpu", "inputs", "threads"))
+            or any(control["images"][k] != summary["images"]["A"] for k in "AB")):
+        raise ValueError("need passing same-host A=A control for prepared A")
+
+
+def run(args, fixture, summary, stack):
+    if LINUX:
+        lock = acquire()
+        stack.callback(os.close, lock)
+    cpu = min(os.sched_getaffinity(0)) if LINUX else None
+    summary.update(host=platform.node(), cpu=cpu, inputs=inventory(fixture), threads=1,
+                   pairs=args.pairs, repeats=fixture["repeats"], images={}, provenance={}, cases={})
+    processes = {}
+    for label, path in zip("AB", (args.A, args.B), strict=True):
+        python, env, expected = prepared(path)
+        prefix = ["taskset", "-c", str(cpu), "nice", "-n", "10"] if LINUX else []
+        process = stack.enter_context(subprocess.Popen(
+            [*prefix, str(python), str(Path(__file__).resolve()), "--worker"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True))
+        processes[label] = process
+        message = process.stdout.readline()
+        if not message:
+            raise RuntimeError(f"{label} worker failed during identity or model admission")
+        identity, provenance, inputs = json.loads(message)
+        if identity != expected or inputs != summary["inputs"]:
+            raise ValueError(f"{label} worker identity or fixture mismatch")
+        summary["images"][label] = identity
+        summary["provenance"][label] = provenance
+    same = summary["same_image"] = summary["images"]["A"] == summary["images"]["B"]
+    if not same:
+        if not args.control:
+            raise ValueError("A/B requires --control")
+        control = json.loads(args.control.read_bytes())
+        check_control(control, summary)
+        summary["control_sha256"] = digest(args.control)
+
+    def call(label, name, replay=False):
+        proc = processes[label]
+        proc.stdin.write(json.dumps([name, replay]) + "\n")
+        proc.stdin.flush()
+        line = proc.stdout.readline()
+        if not line:
+            raise RuntimeError(f"{label} worker failed on {name}")
+        return json.loads(line)
+
+    for name in fixture["cases"]:
+        case = summary["cases"][name] = {"replay": {}, "blocks": []}
+        for arm in "AB":
+            case["replay"][arm] = call(arm, name, True)
+        compare(case["replay"]["A"], case["replay"]["B"], same)
+        if not same:
+            compare(control["cases"][name]["replay"]["A"], case["replay"]["A"], True)
+    for name, case in summary["cases"].items():
+        for order in ["AB"] + ["AB", "BA"] * args.pairs:
+            block = {}
+            case["blocks"].append(block)
+            for arm in order:
+                result = block[arm] = call(arm, name)
+                if result["completed"] != fixture["repeats"] or result["values"] != case["replay"][arm]["values"]:
+                    raise ValueError(f"{name} {arm} timed work or values differ from replay")
+        case["warmup"] = case["blocks"].pop(0)
+        for metric in ("wall", "cpu"):
+            case[metric] = spread(case["blocks"], metric)
+        print(name, case["replay"]["A"]["work"], case["wall"], flush=True)
+
+
+def main() -> int:
+    fixture = json.loads(FIXTURE.read_bytes())
+    if sys.argv[1:] == ["--worker"]:
+        worker(fixture)
+        return 0
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("A", type=Path)
+    parser.add_argument("B", type=Path)
+    parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--pairs", type=int, default=1)
+    parser.add_argument("--control", type=Path)
+    args = parser.parse_args()
+    if args.pairs < 1 or (args.out.exists() and any(args.out.iterdir())):
+        parser.error("use positive --pairs and a new or empty --out")
+    args.out.mkdir(parents=True, exist_ok=True)
+    summary: dict[str, Any] = {"passed": False}
+    try:
+        with ExitStack() as stack:
+            run(args, fixture, summary, stack)
+        summary["passed"] = True
+    except (ValueError, RuntimeError, OSError, subprocess.CalledProcessError, KeyError) as error:
+        summary["error"] = str(error)
+        print(error, file=sys.stderr)
+    finally:
+        (args.out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    return int(not summary["passed"])
+
+
+if __name__ == "__main__":
+    sys.exit(main())
