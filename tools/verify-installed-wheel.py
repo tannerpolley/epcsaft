@@ -140,6 +140,8 @@ def verify(wheel: Path, *, public: bool = True) -> None:
         raise SystemExit(f"ASL library is outside the installed wheel: {installed_asl}")
     if rust and any((installed_root / name).resolve() != installed_root / name for name in native):
         raise SystemExit("redirected Rust native image")
+    if rust:
+        before_import = set(engine_identity.loaded_images())
     origins = []
     for name in (*PUBLIC_MODULES, "epcsaft._core"):
         module = import_module(name)
@@ -154,7 +156,6 @@ def verify(wheel: Path, *, public: bool = True) -> None:
         raise SystemExit("installed Engine backend differs from wheel")
     if rust:
         # Hold the adapter open through the module snapshot, including on Windows.
-        before_asl = set(engine_identity.loaded_images())
         adapter = ctypes.CDLL(str(installed_asl))
         loaded = engine_identity.loaded_identity()
         expected = {installed_root / name for name in native}
@@ -166,7 +167,7 @@ def verify(wheel: Path, *, public: bool = True) -> None:
             if path.name.lower() in basenames or "epcsaft" in path.name.lower()
             or path.parent.name.lower() in {"epcsaft", "epcsaft.libs"}
             or path.is_relative_to(installed_root / "epcsaft")
-            or (path not in before_asl and audit.FORBIDDEN.search(path.name))
+            or (path not in before_import and audit.FORBIDDEN.search(path.name))
         }
         if (loaded["backend"] != "rust" or loaded["wheel"] != str(wheel)
                 or loaded["extension"] != str(installed_root / members["core"])

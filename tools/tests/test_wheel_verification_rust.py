@@ -4,7 +4,7 @@ import struct
 import sys
 from importlib import import_module, metadata
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 from zipfile import ZipFile
 
 import pytest
@@ -108,6 +108,21 @@ def test_candidate_installed(installed: tuple[Path, list[Path]]) -> None:
     wheel, images = installed
     verify.verify(wheel)
     assert images == [wheel.parent / core, wheel.parent / asl]
+
+
+def test_core_import_dependencies(installed: tuple[Path, list[Path]], monkeypatch: pytest.MonkeyPatch) -> None:
+    wheel, images = installed
+    images.append(Path("/system/libblas.so"))
+
+    def load_module(name: str) -> ModuleType:
+        if name == "epcsaft._core":
+            images.append(Path("/system/libipopt.so"))
+        return import_module(name)
+
+    monkeypatch.setattr(verify, "import_module", load_module)
+    with pytest.raises(SystemExit, match="loaded images differ.*libipopt") as error:
+        verify.verify(wheel)
+    assert "libblas" not in str(error.value)
 
 
 @pytest.mark.parametrize(("fault", "message"), [
