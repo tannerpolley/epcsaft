@@ -4,6 +4,7 @@ pub mod core_cases;
 pub mod protocol;
 pub mod report;
 pub mod sha256;
+pub mod stage2;
 use compare::{Disposition, Expected, Key, Row, compare};
 use protocol::{Batch, RequestCase};
 use std::path::Path;
