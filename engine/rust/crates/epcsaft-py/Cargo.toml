@@ -17,4 +17,6 @@ crate-type = ["rlib", "cdylib"]
 extension-module = ["dep:pyo3", "pyo3/extension-module"]
 
 [dependencies]
+epcsaft-core = { path = "../epcsaft-core" }
+epcsaft-props = { path = "../epcsaft-props" }
 pyo3 = { version = "0.30", optional = true }

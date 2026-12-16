@@ -185,6 +185,10 @@ dependencies = [
 [[package]]
 name = "epcsaft-asl"
 version = "0.0.0"
+dependencies = [
+ "epcsaft-core",
+ "epcsaft-props",
+]
 
 [[package]]
 name = "epcsaft-core"
@@ -232,6 +236,8 @@ dependencies = [
 name = "epcsaft-py"
 version = "0.0.0"
 dependencies = [
+ "epcsaft-core",
+ "epcsaft-props",
  "pyo3",
 ]
 

@@ -351,7 +351,13 @@ impl HelmholtzModel {
         x: &[f64],
     ) -> Result<crate::density::DensityDomain, Failure> {
         crate::workspace::with_workspace(self, |ws| {
-            crate::density::density_bounds(self.parameters(), t, target_pressure, x, &mut ws.density)
+            crate::density::density_bounds(
+                self.parameters(),
+                t,
+                target_pressure,
+                x,
+                &mut ws.density,
+            )
         })
     }
     pub fn density_diagnostics(
