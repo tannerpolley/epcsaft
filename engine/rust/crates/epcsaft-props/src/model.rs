@@ -337,12 +337,78 @@ impl HelmholtzModel {
             if f.local_field_orientation_law
                 .contains(&OrientationLaw::WaterReference)
             {
-                return Err(Failure::Domain(
-                    "R8-97 requires orientation domain isolation".into(),
-                ));
+                let mut ws = crate::density::DensityWorkspace::default();
+                let domain = crate::density::density_bounds(p, t, 1.0, x, &mut ws)?;
+                cap = cap.min(domain.offered.upper);
             }
         }
         Ok(cap)
+    }
+    pub fn density_bounds(
+        &self,
+        t: f64,
+        target_pressure: f64,
+        x: &[f64],
+    ) -> Result<crate::density::DensityDomain, Failure> {
+        crate::workspace::with_workspace(self, |ws| {
+            crate::density::density_bounds(self.parameters(), t, target_pressure, x, &mut ws.density)
+        })
+    }
+    pub fn density_diagnostics(
+        &self,
+        t: f64,
+        target_pressure: f64,
+        x: &[f64],
+        request: &crate::density::DensityDiagnosticRequest,
+    ) -> Result<crate::density::DensityDiagnostics, Failure> {
+        crate::workspace::with_workspace(self, |ws| {
+            crate::density::density_diagnostics(
+                self.parameters(),
+                self.solver_options(),
+                t,
+                target_pressure,
+                x,
+                request,
+                &mut ws.density,
+            )
+        })
+    }
+    pub fn density_root(
+        &self,
+        t: f64,
+        target_pressure: f64,
+        x: &[f64],
+        request: crate::density::DensityRequest,
+    ) -> Result<crate::density::DensityRoot, crate::density::DensityError> {
+        crate::workspace::with_workspace_result(self, |ws| {
+            crate::density::density_root(
+                self.parameters(),
+                self.solver_options(),
+                t,
+                target_pressure,
+                x,
+                request,
+                &mut ws.density,
+            )
+        })
+    }
+    pub fn density_root_with_workspace(
+        &self,
+        t: f64,
+        target_pressure: f64,
+        x: &[f64],
+        request: crate::density::DensityRequest,
+        ws: &mut crate::workspace::Workspace,
+    ) -> Result<crate::density::DensityRoot, crate::density::DensityError> {
+        crate::density::density_root(
+            self.parameters(),
+            self.solver_options(),
+            t,
+            target_pressure,
+            x,
+            request,
+            &mut ws.density,
+        )
     }
 }
 fn symmetric<T: PartialEq>(a: &[T], n: usize) -> bool {

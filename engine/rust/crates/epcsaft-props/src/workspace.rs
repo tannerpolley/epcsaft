@@ -36,6 +36,7 @@ pub struct Workspace {
     pub center: Scratch<f64>,
     pub first: Scratch<Jet<f64, 2>>,
     pub second: Scratch<Jet<f64, 4>>,
+    pub density: crate::density::DensityWorkspace,
 }
 #[derive(Default)]
 struct WorkspaceRegistry {
@@ -78,6 +79,14 @@ pub fn with_workspace<T>(
     model: &HelmholtzModel,
     run: impl FnOnce(&mut Workspace) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
+    with_workspace_result(model, run)
+}
+
+/// Generic lease helper for operations returning a richer error type convertible from `Failure`.
+pub fn with_workspace_result<T, E: From<Failure>>(
+    model: &HelmholtzModel,
+    run: impl FnOnce(&mut Workspace) -> Result<T, E>,
+) -> Result<T, E> {
     let key = model.identity();
     let mut scratch = REGISTRY
         .try_with(|registry| {
@@ -96,7 +105,8 @@ pub fn with_workspace<T>(
             registry.active.push(key);
             Ok(scratch)
         })
-        .unwrap_or_else(|_| Ok(Box::default()))?;
+        .unwrap_or_else(|_| Ok(Box::default()))
+        .map_err(E::from)?;
     scratch.counters = SweepCounters::default();
     let mut lease = Lease {
         model,
