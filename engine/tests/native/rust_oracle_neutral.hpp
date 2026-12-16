@@ -206,8 +206,8 @@ Results<S> calculate(const Request &r, const std::vector<S> &v) {
   const auto m = composition_moments(x, p, d),
              z = packing_moments(rho, x, p, d, &m);
   if (r.op == "neutral_geometry") {
-    const auto laws = temperature_law_values(t, p),
-               weights = pathway_weights(t, x, p);
+    const auto laws = temperature_law_values(t, p);
+    const auto weights = pathway_weights(t, x, p);
     const View units[] = {"1", "A", "A2", "A3"},
                inverse[] = {"per_A3", "per_A2", "per_A", "1"};
     for (unsigned i = 0; i < 4; ++i) {
