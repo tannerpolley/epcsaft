@@ -1,0 +1,342 @@
+//! One equilibrium driver. Coordinates and persisted duals are always physical.
+//! A caller passing a work ledger must reuse it in every nested solve.
+mod attempt;
+mod endpoint;
+mod polish;
+mod recovery;
+
+use crate::{
+    compile::{CompiledSystem, lu_controls},
+    layout::{Coordinate, RowKind},
+    math::*,
+    nlp::{self, Dual, NlpBackend, PounceBackend, SolveOutcome, Status, Stop},
+    nlp_view::EquilibriumNlpView,
+    problem::*,
+    rows::{self, PhasePoint, PrepareOptions},
+    sensitivity::{self, SensitivityPolicy},
+    solids,
+};
+use epcsaft_core::numerical_policy as policy;
+use std::time::{Duration, Instant};
+
+pub use attempt::{cold_start, newton_eligible};
+pub use endpoint::{NullMode, TopologyEvent, admit_null_mode, check_topology};
+pub use epcsaft_core::convergence::WorkLimit;
+pub use recovery::{SourceRecovery, continue_compiled, solve_compiled_with_recovery};
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Work {
+    pub attempts: usize,
+    pub iterations: usize,
+    pub evaluations: usize,
+    pub hessian_calls: usize,
+}
+impl Work {
+    fn since(self, previous: Self) -> Self {
+        Self {
+            attempts: self.attempts - previous.attempts,
+            iterations: self.iterations - previous.iterations,
+            evaluations: self.evaluations - previous.evaluations,
+            hessian_calls: self.hessian_calls - previous.hessian_calls,
+        }
+    }
+}
+#[derive(Debug)]
+pub struct DriverLimits {
+    pub remaining: Work,
+    pub consumed: Work,
+    pub deadline: Option<Instant>,
+    pub first_defect: Option<nlp::DriverDefect>,
+    recovering: bool,
+}
+impl Default for DriverLimits {
+    fn default() -> Self {
+        Self::new(&Default::default())
+    }
+}
+impl DriverLimits {
+    pub fn new(l: &EquilibriumWorkLimits) -> Self {
+        Self {
+            remaining: Work {
+                attempts: l.attempts.unwrap_or(usize::MAX),
+                iterations: l.iterations.unwrap_or(usize::MAX),
+                evaluations: usize::MAX,
+                hessian_calls: usize::MAX,
+            },
+            deadline: l
+                .seconds
+                .and_then(|x| Duration::try_from_secs_f64(x).ok())
+                .and_then(|d| Instant::now().checked_add(d)),
+            consumed: Work::default(),
+            first_defect: None,
+            recovering: false,
+        }
+    }
+    pub fn work_limit(&self) -> WorkLimit {
+        if self.expired() {
+            WorkLimit::Deadline
+        } else if self.remaining.iterations == 0 {
+            WorkLimit::Iterations
+        } else if self.remaining.evaluations == 0 {
+            WorkLimit::Evaluations
+        } else if self.remaining.hessian_calls == 0 {
+            WorkLimit::HessianCalls
+        } else if self.remaining.attempts == 0 {
+            WorkLimit::Attempts
+        } else {
+            WorkLimit::None
+        }
+    }
+    pub fn expired(&self) -> bool {
+        self.deadline.is_some_and(|d| Instant::now() >= d)
+    }
+    pub fn exhausted(&self) -> bool {
+        self.work_limit() != WorkLimit::None
+    }
+    pub fn charge(&mut self, w: Work) {
+        for (left, used, count) in [
+            (
+                &mut self.remaining.attempts,
+                &mut self.consumed.attempts,
+                w.attempts,
+            ),
+            (
+                &mut self.remaining.iterations,
+                &mut self.consumed.iterations,
+                w.iterations,
+            ),
+            (
+                &mut self.remaining.evaluations,
+                &mut self.consumed.evaluations,
+                w.evaluations,
+            ),
+            (
+                &mut self.remaining.hessian_calls,
+                &mut self.consumed.hessian_calls,
+                w.hessian_calls,
+            ),
+        ] {
+            *left = left.saturating_sub(count);
+            *used = used.saturating_add(count);
+        }
+    }
+    fn evaluate(&mut self) -> Result<()> {
+        if self.expired() || self.remaining.evaluations == 0 {
+            return Err(DeclaredError::Budget(None));
+        }
+        self.charge(Work {
+            evaluations: 1,
+            ..Default::default()
+        });
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SolveOrigin {
+    #[default]
+    Declaration,
+    OrderedStart,
+    Coordinate,
+    Nested,
+    Recovery,
+    Discovery,
+    WarmFallback,
+}
+#[derive(Clone, Debug, Default)]
+pub struct StartPoint {
+    pub coordinates: Vec<f64>,
+    pub warm: Option<Dual>,
+    pub origin: SolveOrigin,
+    /// Previous densities (mol/m³) when correcting an anchored branch.
+    pub anchors: Vec<f64>,
+}
+impl StartPoint {
+    pub fn coordinates(coordinates: Vec<f64>) -> Self {
+        Self {
+            coordinates,
+            origin: SolveOrigin::Coordinate,
+            ..Default::default()
+        }
+    }
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttemptKind {
+    Newton,
+    Cold,
+    Warm,
+    PhysicalAmounts,
+}
+#[derive(Clone, Debug)]
+pub struct Attempt {
+    pub kind: AttemptKind,
+    pub origin: SolveOrigin,
+    pub work: Work,
+    pub limit: WorkLimit,
+    pub solver_settings: Option<SolverSettings>,
+    pub status: Option<Status>,
+    pub topology_event: TopologyEvent,
+    pub residual_norm: f64,
+    pub failure: Option<DeclaredError>,
+}
+#[derive(Clone, Debug)]
+pub struct SolverSettings {
+    pub options: nlp::Options,
+    pub bound_push: f64,
+    pub warm_mu: Option<f64>,
+}
+#[derive(Clone, Debug)]
+pub struct ClampedSpecies {
+    pub phase: usize,
+    pub species: usize,
+    pub fraction: f64,
+    pub affinity: f64,
+    pub violation: f64,
+}
+#[derive(Clone)]
+pub struct EquilibriumResult {
+    pub compiled: CompiledSystem,
+    pub success: bool,
+    pub converged: bool,
+    pub converged_to_floor: bool,
+    pub requested_tolerance_met: bool,
+    pub raw_point: Vec<f64>,
+    pub state: Option<PhasePoint>,
+    pub raw_residuals: Vec<f64>,
+    pub numerical_residuals: Vec<f64>,
+    pub classified_residuals: Vec<f64>,
+    pub residual_norm: f64,
+    pub objective: f64,
+    pub floor: f64,
+    pub correction: Vec<f64>,
+    pub correction_floor: Vec<f64>,
+    pub estimate_failure: Option<DeclaredError>,
+    pub active_solids: Vec<bool>,
+    pub solid_candidate: Option<solids::SolidCandidate>,
+    pub clamped_species: Vec<ClampedSpecies>,
+    pub reduced_hessian_ok: bool,
+    pub reduced_hessian_minimum: Option<f64>,
+    pub reduced_hessian_equilibrated: Option<f64>,
+    pub reduced_hessian_band: Option<f64>,
+    pub mechanical_slope_ok: bool,
+    pub unstable: bool,
+    pub topology_event: TopologyEvent,
+    pub vanished_phase: Option<(usize, f64, Vec<f64>)>,
+    pub attempts: Vec<Attempt>,
+    pub solver_settings: Option<SolverSettings>,
+    pub work_consumed: Work,
+    pub optimizer_outcome: Option<SolveOutcome>,
+    pub dual: Option<Dual>,
+    pub first_failure: Option<DeclaredError>,
+    pub failure: Option<DeclaredError>,
+}
+impl EquilibriumResult {
+    fn empty(c: &CompiledSystem) -> Self {
+        Self {
+            compiled: c.clone(),
+            success: false,
+            converged: false,
+            converged_to_floor: false,
+            requested_tolerance_met: false,
+            raw_point: vec![],
+            state: None,
+            raw_residuals: vec![],
+            numerical_residuals: vec![],
+            classified_residuals: vec![],
+            residual_norm: f64::INFINITY,
+            objective: f64::NAN,
+            floor: 0.,
+            correction: vec![],
+            correction_floor: vec![],
+            estimate_failure: None,
+            active_solids: vec![],
+            solid_candidate: None,
+            clamped_species: vec![],
+            reduced_hessian_ok: false,
+            reduced_hessian_minimum: None,
+            reduced_hessian_equilibrated: None,
+            reduced_hessian_band: None,
+            mechanical_slope_ok: false,
+            unstable: false,
+            topology_event: TopologyEvent::None,
+            vanished_phase: None,
+            attempts: vec![],
+            solver_settings: None,
+            work_consumed: Work::default(),
+            optimizer_outcome: None,
+            dual: None,
+            first_failure: None,
+            failure: None,
+        }
+    }
+    pub fn tie_groups(&self) -> &[solids::TieGroup] {
+        self.solid_candidate
+            .as_ref()
+            .map_or(&[], |s| s.ties.as_slice())
+    }
+    pub fn coordinates(&self) -> &[f64] {
+        self.state.as_ref().map_or(&self.raw_point, |s| &s.point)
+    }
+    pub fn warm_start(&self) -> StartPoint {
+        StartPoint {
+            coordinates: self.coordinates().to_vec(),
+            warm: self.dual.clone().filter(|d| {
+                self.success
+                    && self.requested_tolerance_met
+                    && self.clamped_species.is_empty()
+                    && d.z_l.iter().chain(&d.z_u).all(|&z| nonnegative(z))
+                    && self.optimizer_outcome.as_ref().is_some_and(|o| {
+                        o.status == Status::SolveSucceeded
+                            && !o
+                                .evidence
+                                .iterations
+                                .iter()
+                                .any(|i| i.mode == nlp::Mode::Restoration)
+                    })
+            }),
+            origin: SolveOrigin::Coordinate,
+            anchors: vec![],
+        }
+    }
+}
+fn refusal(e: impl std::fmt::Debug) -> DeclaredError {
+    DeclaredError::RefusedOperation {
+        operation: RefusedOperation::SolvedStateAction,
+        detail: format!("{e:?}"),
+    }
+}
+fn norm(v: &[f64]) -> f64 {
+    v.iter()
+        .map(|x| {
+            if x.is_finite() {
+                x.abs()
+            } else {
+                f64::INFINITY
+            }
+        })
+        .fold(0., f64::max)
+}
+fn sensitivity_policy(j: &Matrix) -> SensitivityPolicy {
+    SensitivityPolicy {
+        lu: lu_controls(j),
+        action_backward_error: policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value,
+        condition_limit: None,
+        polish_correction_limit: policy::EQUILIBRIUM_POLISH_CORRECTION.value,
+    }
+}
+pub fn solve_compiled(c: &CompiledSystem) -> Result<EquilibriumResult> {
+    try_solve_compiled(
+        c,
+        &StartPoint::default(),
+        &mut PounceBackend,
+        &mut DriverLimits::new(&c.inputs().limits),
+    )
+}
+pub fn try_solve_compiled(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+) -> Result<EquilibriumResult> {
+    solve_compiled_with_recovery(c, start, backend, limits, None)
+}

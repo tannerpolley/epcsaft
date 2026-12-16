@@ -1,0 +1,427 @@
+use super::*;
+use epcsaft_props::density::{DensityBranch, DensityRequest};
+use nlp::{NlpProblem, Trial};
+use std::{cell::RefCell, rc::Rc};
+
+pub(super) fn branch(kind: PhaseKind) -> DensityBranch {
+    match kind {
+        PhaseKind::Vapor => DensityBranch::Vapor,
+        PhaseKind::Liquid => DensityBranch::Liquid,
+    }
+}
+/// Lift declared guesses to the physical chart. Unspecified densities come
+/// from the property owner's branch search at the seed T and P.
+pub fn cold_start(c: &CompiledSystem) -> Result<Vec<f64>> {
+    seed_from(c, None)
+}
+pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Result<Vec<f64>> {
+    let mut y = c.generic_point()?;
+    if c.inputs().model.is_ideal_solution() {
+        return Ok(y);
+    }
+    let free = c.layout().free_amounts().count();
+    let pinned = c
+        .phases()
+        .iter()
+        .map(|p| match p.amount {
+            AmountKind::Free => 0.,
+            AmountKind::Pinned(x) => x,
+        })
+        .sum::<f64>();
+    let mut source_index = 0;
+    for (p, (spec, b)) in c.phases().iter().zip(c.layout().phases()).enumerate() {
+        let incipient = spec.amount == AmountKind::Pinned(0.);
+        let source =
+            present.and_then(|state| state.phases.get(if incipient { 0 } else { source_index }));
+        source_index += usize::from(!incipient);
+        let mut x = vec![0.; c.inputs().species.len()];
+        for (k, &i) in spec.support.iter().enumerate() {
+            let guess = if p == 0 && c.inputs().prescribed_liquid_composition.is_some() {
+                c.inputs().prescribed_liquid_composition.as_ref().unwrap()[i]
+            } else if let Some(f) = source
+                && (!incipient || spec.composition_guess.is_empty())
+            {
+                f.composition[i]
+            } else if !spec.composition_guess.is_empty() {
+                spec.composition_guess[k]
+            } else {
+                c.feed_composition().get(i).copied().unwrap_or_default()
+            };
+            x[i] = if guess > 0. {
+                guess
+            } else {
+                policy::EQUILIBRIUM_COMPOSITION_BOX.value
+            };
+        }
+        let sum = x.iter().sum::<f64>();
+        for (j, &i) in b.composition.clone().zip(&spec.support) {
+            x[i] /= sum;
+            y[j] = x[i].ln()
+        }
+        if let Some(j) = b.amount {
+            y[j] = c.feed_total() * (1. - pinned) / free as f64
+        }
+        if let Some(j) = b.volume
+            && let Some(m) = c.model().helmholtz()
+            && !m.parameters().fixed.ideal_gas
+        {
+            let eta = if let Some(guess) = spec.packing_guess {
+                guess
+            } else {
+                let root = m
+                    .density_root(
+                        c.seed_temperature(),
+                        c.seed_pressure(),
+                        &x,
+                        DensityRequest {
+                            branch: branch(spec.kind),
+                            ..Default::default()
+                        },
+                    )
+                    .map_err(refusal)?;
+                root.molar_density
+                    * m.packing_fraction_coefficient(c.seed_temperature(), &x)
+                        .map_err(refusal)?
+            };
+            y[j] = eta.ln();
+        }
+    }
+    Ok(y)
+}
+pub fn newton_eligible(c: &CompiledSystem) -> bool {
+    let [a, b] = c.phases() else { return false };
+    let s = &c.inputs().specification;
+    if c.condition().is_some()
+        || c.model().helmholtz().is_none()
+        || !c.inputs().reactions.is_empty()
+        || !c.solids().is_empty()
+        || !s.targets.is_empty()
+        || c.inputs().species.iter().any(|s| s.charge != 0)
+        || c.layout().unknown_count() != c.layout().rows().len()
+    {
+        return false;
+    }
+    use AmountKind::*;
+    if c.layout().feasibility() {
+        return a.kind != b.kind
+            && s.temperature.is_free() != s.pressure.is_free()
+            && matches!(
+                (a.amount, b.amount),
+                (Free, Pinned(0.)) | (Pinned(0.), Free)
+            );
+    }
+    !s.temperature.is_free()
+        && !s.pressure.is_free()
+        && c.inputs().source_reference.is_none()
+        && a.amount == Free
+        && b.amount == Free
+        && a.support == b.support
+        && a.support.len() >= 2
+        && (a.kind != PhaseKind::Vapor || b.kind != PhaseKind::Vapor)
+        && c.n_feed()
+            .iter()
+            .enumerate()
+            .all(|(i, x)| (*x > 0.) == a.support.contains(&i))
+}
+pub(super) fn multipliers(c: &CompiledSystem, point: &mut Vec<f64>) -> Result<()> {
+    let l = c.layout();
+    let n = l.primal_size();
+    if point.len() != n || l.unknown_count() == n {
+        return Ok(());
+    }
+    point.resize(l.unknown_count(), 0.);
+    let at = rows::prepare_point(c, point, Default::default())?;
+    let values = rows::evaluate_at(c, &at)?.values;
+    let mut rhs = vec![];
+    let mut a = vec![];
+    for (r, row) in l.rows().iter().enumerate() {
+        if row.kind != RowKind::Chemical {
+            continue;
+        }
+        let p = row.phase;
+        let i = row.index;
+        let f = &at.phases[p];
+        let w = f.amount * f.composition[i] / at.feed_total;
+        rhs.push(w * values[r]);
+        for j in n..point.len() {
+            let coefficient = if j < n + c.rank() {
+                c.b()[(j - n, i)]
+            } else if l.phases()[p].charge_dual == Some(j) {
+                c.inputs().species[i].charge as f64
+            } else {
+                0.
+            };
+            a.push(w * coefficient)
+        }
+    }
+    let a = Matrix::new(rhs.len(), point.len() - n, a).map_err(refusal)?;
+    let fit = PivotedQr::factor(&a, lu_controls(&a))
+        .and_then(|qr| qr.minimum_norm(&rhs))
+        .map_err(refusal)?;
+    point[n..].copy_from_slice(&fit);
+    Ok(())
+}
+
+// Limit the actual callbacks, including line searches and restoration. The
+// backend checks work before every evaluation, even between observations.
+struct BoundedView {
+    view: EquilibriumNlpView,
+    cap: Work,
+    deadline: Option<Instant>,
+}
+impl NlpProblem for BoundedView {
+    fn layout(&self) -> nlp::Layout {
+        self.view.layout()
+    }
+    fn f(&mut self, x: &[f64]) -> Trial<f64> {
+        self.view.f(x)
+    }
+    fn grad_f(&mut self, x: &[f64], out: &mut [f64]) -> Trial {
+        self.view.grad_f(x, out)
+    }
+    fn g(&mut self, x: &[f64], out: &mut [f64]) -> Trial {
+        self.view.g(x, out)
+    }
+    fn jac_g(&mut self, x: &[f64], out: &mut [f64]) -> Trial {
+        self.view.jac_g(x, out)
+    }
+    fn h(&mut self, x: &[f64], factor: f64, lambda: &[f64], out: &mut [f64]) -> Trial {
+        self.view.h(x, factor, lambda, out)
+    }
+    fn check_work(&mut self) -> std::result::Result<Option<Stop>, nlp::DriverDefect> {
+        let w = &self.view.work;
+        if w.evaluations[0] >= self.cap.evaluations
+            || w.evaluations[4] >= self.cap.hessian_calls
+            || self.deadline.is_some_and(|d| Instant::now() >= d)
+        {
+            return Ok(Some(Stop::WorkLimit));
+        }
+        self.view.check_work()
+    }
+    fn observe(
+        &mut self,
+        it: nlp::IterationObservation<'_>,
+    ) -> std::result::Result<Option<Stop>, nlp::DriverDefect> {
+        self.view.observe(it)
+    }
+}
+pub(super) fn correct(status: Status) -> bool {
+    use Status::*;
+    matches!(
+        status,
+        SolveSucceeded
+            | SolvedToAcceptableLevel
+            | SearchDirectionBecomesTooSmall
+            | FeasiblePointFound
+            | RestorationFailed
+            | MaximumIterationsExceeded
+            | MaximumCpuTimeExceeded
+            | MaximumWallTimeExceeded
+    )
+}
+
+pub(super) fn run(
+    c: &CompiledSystem,
+    seed: &[f64],
+    start: &StartPoint,
+    kind: AttemptKind,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+) -> Result<EquilibriumResult> {
+    let before = limits.consumed;
+    let remaining = limits.remaining.iterations;
+    let deadline = limits.deadline;
+    if let Some(local) = c
+        .inputs()
+        .limits
+        .attempt_seconds
+        .and_then(|t| Duration::try_from_secs_f64(t).ok())
+        .and_then(|t| Instant::now().checked_add(t))
+    {
+        limits.deadline = Some(deadline.map_or(local, |end| end.min(local)));
+    }
+    limits.charge(Work {
+        attempts: 1,
+        ..Default::default()
+    });
+    let mut result = EquilibriumResult::empty(c);
+    result.raw_point = seed.to_vec();
+    let outcome = (|| {
+        let view = EquilibriumNlpView::new(c, seed, kind == AttemptKind::PhysicalAmounts)?;
+        let bounds = view.physical_bounds();
+        let newton = kind == AttemptKind::Newton;
+        let mut can_correct = true;
+        if !newton {
+            let warm = start.warm.as_ref().filter(|_| kind == AttemptKind::Warm);
+            let initial = view.start(seed, warm)?;
+            let mut options = view.options();
+            options.max_iter = options
+                .max_iter
+                .min(i32::try_from(limits.remaining.iterations).unwrap_or(i32::MAX));
+            if let Some(deadline) = limits.deadline {
+                let seconds = deadline
+                    .saturating_duration_since(Instant::now())
+                    .as_secs_f64();
+                if seconds <= 0. {
+                    return Err(DeclaredError::Budget(None));
+                }
+                options.seconds = Some(options.seconds.map_or(seconds, |s| s.min(seconds)));
+            }
+            // Pounce 0.20's default cold bound_push. Options installs the
+            // matching warm settings and both amount watchdog safeguards.
+            result.solver_settings = Some(SolverSettings {
+                options: options.clone(),
+                bound_push: if warm.is_some() {
+                    policy::EQUILIBRIUM_WARM_PUSH.value
+                } else {
+                    1e-2
+                },
+                warm_mu: warm.map(|_| policy::EQUILIBRIUM_WARM_MU.value),
+            });
+            let cell = Rc::new(RefCell::new(BoundedView {
+                view,
+                cap: limits.remaining,
+                deadline: limits.deadline,
+            }));
+            let solved = backend.solve(cell.clone(), &initial, &options);
+            let ev = match &solved {
+                Ok(out) => &out.evidence,
+                Err(e) => &e.evidence,
+            };
+            let current = cell.borrow();
+            let v = &current.view;
+            limits.charge(Work {
+                iterations: v
+                    .work
+                    .iterations
+                    .max(ev.iterations.last().map_or(0, |i| i.iter.max(0) as usize)),
+                evaluations: ev.evals[0].max(v.work.evaluations[0]),
+                hessian_calls: ev.evals[4].max(v.work.evaluations[4]),
+                attempts: 0,
+            });
+            let out = solved.map_err(|e| {
+                DeclaredError::DriverDefect(limits.first_defect.get_or_insert(e).clone())
+            })?;
+            can_correct = correct(out.status) && out.stop.is_none();
+            if let (Some(at), Some(rows)) = (v.last_prepared(), v.last_rows()) {
+                result.raw_residuals = rows.values.clone();
+                result.numerical_residuals = rows::numerical_rows(c, at, &rows.values, 1);
+                result.classified_residuals = rows::classified_residuals(c, at, &rows.values);
+                result.residual_norm = norm(&result.classified_residuals);
+                result.floor = rows.floor;
+                result.objective = rows.objective;
+            }
+            result.optimizer_outcome = Some(out);
+            if let Some(end) = &result.optimizer_outcome.as_ref().unwrap().evidence.endpoint {
+                if end.x.len() != c.layout().optimizer_size()
+                    || end.dual.z_l.len() != end.x.len()
+                    || end.dual.z_u.len() != end.x.len()
+                    || end.dual.lambda.len() != v.constraint_rows().len()
+                {
+                    let defect = nlp::DriverDefect {
+                        cause: nlp::Cause::Callback("equilibrium endpoint dimensions".into()),
+                        evidence: Box::new(
+                            result.optimizer_outcome.as_ref().unwrap().evidence.clone(),
+                        ),
+                    };
+                    return Err(DeclaredError::DriverDefect(
+                        limits.first_defect.get_or_insert(defect).clone(),
+                    ));
+                }
+                result.raw_point = v.physical_point(&end.x)?;
+                result.dual = Some(v.persisted_dual(&end.dual)?);
+            } else {
+                can_correct = false;
+                if let Some(last) = v.last_prepared() {
+                    result.raw_point = last.point.clone()
+                }
+            }
+        }
+        if limits.expired()
+            || limits.remaining.evaluations == 0
+            || limits.remaining.hessian_calls == 0
+        {
+            return Err(DeclaredError::Budget(
+                result.optimizer_outcome.clone().map(Box::new),
+            ));
+        }
+        let mut full = result.raw_point.clone();
+        if !c.layout().feasibility() {
+            full.truncate(c.layout().primal_size());
+            multipliers(c, &mut full)?;
+        }
+        let event = check_topology(c, &full)?;
+        result.topology_event = event;
+        if newton && event != TopologyEvent::None {
+            return Err(refusal(event));
+        }
+        let spec = &c.inputs().specification;
+        let vanished = !c.inputs().reactions.is_empty()
+            && c.phases().len() > 1
+            && !spec.temperature.is_free()
+            && !spec.pressure.is_free()
+            && matches!(event, TopologyEvent::PhaseDisappearance(_));
+        limits.evaluate()?;
+        let mut point = polish::Point::new(c, full, PrepareOptions::default())?;
+        if can_correct && !vanished {
+            let corrected = polish::correct(c, &mut point, kind, &bounds, &mut result, limits);
+            if let Err(error) = corrected {
+                endpoint::retain(c, &point, &mut result);
+                return Err(error);
+            }
+        }
+        endpoint::qualify(c, point, start, can_correct, limits, &mut result)
+    })();
+    let timed_out = limits.expired();
+    limits.deadline = deadline;
+    if let Err(error) = outcome {
+        if matches!(error, DeclaredError::DriverDefect(_)) {
+            return Err(error);
+        }
+        result.first_failure = Some(error.clone());
+        result.failure = Some(error)
+    }
+    result.work_consumed = limits.consumed.since(before);
+    let status = result.optimizer_outcome.as_ref().map(|o| o.status);
+    let cap = result
+        .solver_settings
+        .as_ref()
+        .map(|s| s.options.max_iter as usize);
+    let limit = if timed_out
+        || matches!(
+            status,
+            Some(Status::MaximumCpuTimeExceeded | Status::MaximumWallTimeExceeded)
+        ) {
+        WorkLimit::Deadline
+    } else if limits.remaining.evaluations == 0 {
+        WorkLimit::Evaluations
+    } else if limits.remaining.hessian_calls == 0 {
+        WorkLimit::HessianCalls
+    } else if status == Some(Status::MaximumIterationsExceeded)
+        || result
+            .optimizer_outcome
+            .as_ref()
+            .is_some_and(|o| o.stop == Some(Stop::WorkLimit))
+        || (kind == AttemptKind::Newton && matches!(result.failure, Some(DeclaredError::Budget(_))))
+    {
+        if cap == Some(remaining) || limits.remaining.iterations == 0 {
+            WorkLimit::Iterations
+        } else {
+            WorkLimit::AttemptIterations
+        }
+    } else {
+        WorkLimit::None
+    };
+    result.attempts.push(Attempt {
+        limit,
+        solver_settings: result.solver_settings.clone(),
+        kind,
+        origin: start.origin,
+        work: result.work_consumed,
+        status,
+        topology_event: result.topology_event,
+        residual_norm: result.residual_norm,
+        failure: result.failure.clone(),
+    });
+    Ok(result)
+}
