@@ -23,18 +23,20 @@ import argparse
 import copy
 import csv
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+import importlib.util
+import io
 import json
 import math
 import os
 import runpy
 import shutil
-from pathlib import Path
 import subprocess
 import sys
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext, redirect_stdout
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -54,28 +56,29 @@ MATRIX_REPORTED = REPORTED | {'I', 'E', 'H', 'dx', 'dq', 'drho', 'dT', 'dP', 'df
 # failures are CSV line numbers of default-start-comparisons.csv; neutral successes are initial
 # pressures (Pa) by temperature (K); replay success and requested_tolerance_met count True rows, and keys
 # is the SHA-256 prefix of the sorted "case,quantity" lines. The fit inventory omits iteration-cost samples.
-ACCEPTED = dict(
-    cameretti=dict(states=1800, default_successes=1800, declared_all_succeeded=True),
-    gross=dict(rows=724, failed_lines=[558, 722, 723]),
+ACCEPTED = {
+    "cameretti": {"states": 1800, "default_successes": 1800, "declared_all_succeeded": True},
+    "gross": {"rows": 724, "failed_lines": [558, 722, 723]},
     # #565: the neutral recovery adds 38 rows at 240-265.95 K. FeOs 0.10.1 bubble points at identical parameters agree
     # within 3.1e-10 (240-265 K) and, from an initial guess, 1.1e-10 (265.5 K). At 265.95 K, 0.02 K below the mixture
     # critical point, the default 1e-10 row criterion leaves about 2e-8 in P, 6e-6 in y and 3e-5 in the vapor density;
     # tightening the Engine's own tolerance to 1e-13 converges onto FeOs (1.1e-9 in P), so the gap is the tolerance, not
     # a code disagreement (build/issue-565/delivered-review-r1.md). This check compares B against A; it claims no accuracy.
     # #611: 266.5 K is above the z = 0.5 critical temperature; its 5 MPa row was the upper dew point with L and V swapped.
-    neutral=dict(rows=70, successes={**{T: [1e5, 1e6, 2.02606e6, 3e6, 5e6, 6.75e6, 7e6]
-                                        for T in (240, 250, 255, 260, 262, 264, 265, 265.5, 265.95)}, 266.5: []}),
-    matrix=dict(rows=42, passes=42),
-    replay=dict(declared=dict(rows=1847, cases=263, success=6, requested_tolerance_met=6, keys='11cba60ff4310589'),
-                continuation=dict(rows=845, cases=86, success=8, requested_tolerance_met=7, keys='224947d11f3063e3'),
-                fitting=dict(rows=189, cases=3, success=0, requested_tolerance_met=0, keys='b048af3357743038'),
-                asl=dict(rows=1479, cases=31, success=1, requested_tolerance_met=4, keys='77a70ac426a96fdb')))
+    "neutral": {"rows": 70, "successes": {**{T: [1e5, 1e6, 2.02606e6, 3e6, 5e6, 6.75e6, 7e6]
+                                        for T in (240, 250, 255, 260, 262, 264, 265, 265.5, 265.95)}, 266.5: []}},
+    "matrix": {"rows": 42, "passes": 42},
+    "replay": {"declared": {"rows": 1847, "cases": 263, "success": 6, "requested_tolerance_met": 6, "keys": '11cba60ff4310589'},
+                "continuation": {"rows": 845, "cases": 86, "success": 8, "requested_tolerance_met": 7, "keys": '224947d11f3063e3'},
+                "fitting": {"rows": 189, "cases": 3, "success": 0, "requested_tolerance_met": 0, "keys": 'b048af3357743038'},
+                "asl": {"rows": 1479, "cases": 31, "success": 1, "requested_tolerance_met": 4, "keys": '77a70ac426a96fdb'}}}
 
 
-REPLAY_RESULT_INVENTORIES = dict(
-    declared=dict(rows=1793, keys='ae2df993e9d3bc6d'),
-    continuation=dict(rows=810, keys='68f377a1da110661'),
-    asl=dict(rows=1471, keys='5612f9e7334cedd8'),)
+REPLAY_RESULT_INVENTORIES = {
+    "declared": {"rows": 1793, "keys": 'ae2df993e9d3bc6d'},
+    "continuation": {"rows": 810, "keys": '68f377a1da110661'},
+    "asl": {"rows": 1471, "keys": '5612f9e7334cedd8'},
+}
 
 RETAINED_INPUTS = (
     'engine/tests/cases/2001-gross/results/tables/table-002/source/table-002.csv',
@@ -107,26 +110,31 @@ def values(text):
 
 def differences(a_rows, b_rows, reported=REPORTED, operands=None, comparisons=None):
     """Rows of B that differ from A outside the comparison above."""
-    from epcsaft.equilibrium import (ComparisonEligibility, ComparisonMode, NumericalEstimate, Quantity,
-                                      compare_equilibrium_quantity)
+    from epcsaft.equilibrium import (
+        ComparisonEligibility,
+        ComparisonMode,
+        NumericalEstimate,
+        Quantity,
+        compare_equilibrium_quantity,
+    )
     estimate, eligibility = NumericalEstimate(), ComparisonEligibility()
     operands = operands or {}
-    found = [dict(row=i, reason='row missing') for i in range(min(len(a_rows), len(b_rows)), max(len(a_rows), len(b_rows)))]
+    found = [{"row": i, "reason": 'row missing'} for i in range(min(len(a_rows), len(b_rows)), max(len(a_rows), len(b_rows)))]
     for i, (a, b) in enumerate(zip(a_rows, b_rows)):
         for key in sorted((set(a) | set(b)) - reported):
             x, y = a.get(key), b.get(key)
             u, v = values(x), values(y)
             if not all(math.isfinite(w) for w in (u or []) + (v or [])):
-                found.append(dict(row=i, key=key, a=x, b=y, reason='non-finite'))
+                found.append({"row": i, "key": key, "a": x, "b": y, "reason": 'non-finite'})
                 continue
             if type(x) is not type(y):
-                found.append(dict(row=i, key=key, a=x, b=y, reason='kind changed'))
+                found.append({"row": i, "key": key, "a": x, "b": y, "reason": 'kind changed'})
                 continue
             if u is None or v is None:
                 if x != y:
-                    found.append(dict(row=i, key=key, a=x, b=y))
+                    found.append({"row": i, "key": key, "a": x, "b": y})
             elif len(u) != len(v):
-                found.append(dict(row=i, key=key, a=x, b=y, reason='shape changed'))
+                found.append({"row": i, "key": key, "a": x, "b": y, "reason": 'shape changed'})
             else:
                 for j, (p, q) in enumerate(zip(u, v)):
                     quantity, ea, eb, admitted, mode = operands.get(
@@ -134,21 +142,26 @@ def differences(a_rows, b_rows, reported=REPORTED, operands=None, comparisons=No
                     allowance = max(1e-12, 1e-10 * max(abs(p), abs(q)))
                     result = compare_equilibrium_quantity(quantity, p, q, allowance, ea, eb, admitted, mode)
                     if comparisons is not None:
-                        comparisons.append(dict(row=i, key=key, index=j, a=p, b=q, allowance=allowance,
-                            error_a=ea.absolute, error_b=eb.absolute, chart_a=ea.chart, chart_b=eb.chart,
-                            available_a=ea.available, available_b=eb.available, resolved_a=ea.resolved, resolved_b=eb.resolved,
-                            cause_a=ea.cause, cause_b=eb.cause,
-                            prerequisites={k:getattr(admitted,k) for k in ('declaration','branch','phase_matching','inventory',
+                        comparisons.append({"row": i, "key": key, "index": j, "a": p, "b": q, "allowance": allowance,
+                            "error_a": ea.absolute, "error_b": eb.absolute, "chart_a": ea.chart, "chart_b": eb.chart,
+                            "available_a": ea.available, "available_b": eb.available, "resolved_a": ea.resolved, "resolved_b": eb.resolved,
+                            "cause_a": ea.cause, "cause_b": eb.cause,
+                            "prerequisites": {k:getattr(admitted,k) for k in ('declaration','branch','phase_matching','inventory',
                                 'residual_a','residual_b','admission_a','admission_b')},
-                            judgment=result.judgment, cause=result.cause, difference=result.difference,
-                            chart_difference=result.chart_difference, radius_sum=result.radius_sum))
+                            "judgment": result.judgment, "cause": result.cause, "difference": result.difference,
+                            "chart_difference": result.chart_difference, "radius_sum": result.radius_sum})
                     if result.judgment == 'failed':
-                        found.append(dict(row=i, key=key, entry=j, a=p, b=q, reason=result.cause))
+                        found.append({"row": i, "key": key, "entry": j, "a": p, "b": q, "reason": result.cause})
     return found
 
 
 def neutral_comparison_operands(a_rows, b_rows):
-    from epcsaft.equilibrium import ComparisonEligibility, ComparisonMode, NumericalEstimate, Quantity
+    from epcsaft.equilibrium import (
+        ComparisonEligibility,
+        ComparisonMode,
+        NumericalEstimate,
+        Quantity,
+    )
     operands = {}
     # #861 authority covers the original #853 rows 49-62; other comparisons remain strict.
     for i in range(49, min(63, len(a_rows), len(b_rows))):
@@ -199,17 +212,17 @@ def family_differences(a_rows, b_rows):
     quantities = {'amounts': 2, 'mole_fractions': 18, 'molar_densities': 2}
     for label, rows in (('A', a_rows), ('B', b_rows)):
         if [r['index'] for r in rows] != list(range(73)):
-            found.append(dict(image=label, reason='family inventory differs from 73 ordered states'))
+            found.append({"image": label, "reason": 'family inventory differs from 73 ordered states'})
         for r in rows:
             if r.get('success') is not True or r.get('met') is not True or not 0 <= r.get('residual', math.inf) <= 1e-10:
-                found.append(dict(image=label, row=r['index'], reason='family state unavailable or row criterion unmet'))
+                found.append({"image": label, "row": r['index'], "reason": 'family state unavailable or row criterion unmet'})
             for key, size in quantities.items():
                 values = r.get(key, [])
                 if len(values) != size or not all(math.isfinite(v) for v in values):
-                    found.append(dict(image=label, row=r['index'], key=key, reason='unavailable physical quantities'))
+                    found.append({"image": label, "row": r['index'], "key": key, "reason": 'unavailable physical quantities'})
     for a, b in zip(a_rows, b_rows):
         if any(a[k] != b[k] for k in ('index', 'loading', 'T', 'P')):
-            found.append(dict(row=a['index'], reason='family declaration differs'))
+            found.append({"row": a['index'], "reason": 'family declaration differs'})
         if a.get('success') is not True or b.get('success') is not True:
             continue
         for key, size in quantities.items():
@@ -218,13 +231,13 @@ def family_differences(a_rows, b_rows):
                 continue
             for j, metric in enumerate(scaled_state_differences(left, right)):
                 if metric > STATE_TOLERANCE:
-                    found.append(dict(row=a['index'], key=key, entry=j, a=left[j], b=right[j], metric=metric))
+                    found.append({"row": a['index'], "key": key, "entry": j, "a": left[j], "b": right[j], "metric": metric})
     return found
 
 
 def accepted(name, observed, expected):
     """Observed results that differ from the accepted ones."""
-    return [dict(corpus=name, key=k, observed=v, accepted=expected[k]) for k, v in observed.items() if v != expected[k]]
+    return [{"corpus": name, "key": k, "observed": v, "accepted": expected[k]} for k, v in observed.items() if v != expected[k]]
 
 
 def unmet(name, rows, success, residual, criterion):
@@ -238,7 +251,7 @@ def unmet(name, rows, success, residual, criterion):
     for i, r in enumerate(rows):
         c, x = number(r, criterion), number(r, lambda r: r[residual])
         if not 0 < c < math.inf or r[success] in (True, 'True') and not 0 <= x <= c:
-            found.append(dict(corpus=name, row=i, reason=f'{residual} {r.get(residual)}, criterion {c}'))
+            found.append({"corpus": name, "row": i, "reason": f'{residual} {r.get(residual)}, criterion {c}'})
     return found
 
 
@@ -249,7 +262,7 @@ def neutral_problems(a_rows, b_rows, comparisons):
             successes.setdefault(row['T'], [])
             if row['success'] is True:
                 successes[row['T']].append(row['P0'])
-        return dict(rows=len(rows), successes=successes)
+        return {"rows": len(rows), "successes": successes}
 
     expected = ACCEPTED['neutral']
     a, b = inventory(a_rows), inventory(b_rows)
@@ -267,17 +280,17 @@ def neutral_problems(a_rows, b_rows, comparisons):
             p, rho, x = values(right.get('P')), values(right.get('rho')), values(right.get('x'))
             bad = []
             if right.get('criterion') != left.get('criterion') or not (0 <= float(right['residual']) <= float(left['criterion'])):
-                bad.append(dict(corpus='B neutral', row=i, key='criterion', a=left.get('criterion'), b=right.get('criterion'),
-                                reason='criterion changed on restored state'))
+                bad.append({"corpus": 'B neutral', "row": i, "key": 'criterion', "a": left.get('criterion'), "b": right.get('criterion'),
+                                "reason": 'criterion changed on restored state'})
             if not (isinstance(right.get('P'), list) and p is not None and len(p) == 1 and 0 < p[0] < math.inf):
-                bad.append(dict(corpus='B neutral', row=i, key='P', value=right.get('P'), reason='invalid restored state'))
+                bad.append({"corpus": 'B neutral', "row": i, "key": 'P', "value": right.get('P'), "reason": 'invalid restored state'})
             if not (isinstance(right.get('rho'), list) and rho is not None and len(rho) == 2
                     and all(0 < v < math.inf for v in rho) and rho[0] > rho[1]):
-                bad.append(dict(corpus='B neutral', row=i, key='rho', value=right.get('rho'), reason='invalid restored state'))
+                bad.append({"corpus": 'B neutral', "row": i, "key": 'rho', "value": right.get('rho'), "reason": 'invalid restored state'})
             if not (isinstance(right.get('x'), list) and x is not None and len(x) == 4
                     and all(0 <= v <= 1 and math.isfinite(v) for v in x)
                     and abs(x[0] + x[1] - 1.0) <= 1e-10 and abs(x[2] + x[3] - 1.0) <= 1e-10):
-                bad.append(dict(corpus='B neutral', row=i, key='x', value=right.get('x'), reason='invalid restored state'))
+                bad.append({"corpus": 'B neutral', "row": i, "key": 'x', "value": right.get('x'), "reason": 'invalid restored state'})
             return bad
 
         kept = []
@@ -292,11 +305,88 @@ def neutral_problems(a_rows, b_rows, comparisons):
     return found + differences(a_rows, b_rows, operands=operands, comparisons=comparisons)
 
 
+def verify_identity(identity):
+    """Additional evidence required by both equilibrium gates, including offline collections."""
+    backend = identity.get('backend')
+    if backend not in ('cpp', 'rust') or identity.get('prepared_stage') not in ('prepared', 'editable'):
+        raise ValueError('unknown Engine backend or prepared stage')
+    if not identity.get('source_revision'):
+        raise ValueError('missing Engine source revision')
+    for key in ('extension', 'native_library', 'asl_library'):
+        if not identity.get(key) or not identity.get(key + '_sha256'):
+            raise ValueError(f'missing Engine {key} path or hash')
+    package = identity.get('wheel_sha256') or any(p.get('sha256') for p in identity.get('conda_package', []))
+    if not identity.get('meson_build_dir') and any(
+            Path(identity[key]).parent != Path(identity['extension']).parent for key in ('native_library', 'asl_library')):
+        raise ValueError('loaded libraries outside the installed Engine package')
+    if backend == 'rust':
+        if (not package or not identity.get('source_archive_sha256') or identity.get('prepared_stage') != 'prepared'
+                or any(identity.get(k) for k in ('meson_build_dir', 'meson_configuration_sha256',
+                                                 'build_configuration', 'build_configuration_sha256'))
+                or identity['extension'] != identity['native_library']
+                or identity['extension_sha256'] != identity['native_library_sha256']):
+            raise ValueError('inconsistent Rust package or loaded images')
+    elif not identity.get('linear_solver') or identity['extension'] == identity['native_library']:
+        raise ValueError('missing C++ solver or distinct native image')
+    elif identity.get('meson_build_dir') or identity['prepared_stage'] == 'editable' or not package:
+        if not all(identity.get(key) for key in ('meson_build_dir', 'meson_configuration_sha256', 'lock_sha256',
+                                                  'build_configuration', 'build_configuration_sha256')):
+            raise ValueError('incomplete C++ Meson configuration or lock')
+    elif not identity.get('wheel_sha256') and not identity.get('source_archive_sha256'):
+        raise ValueError('missing C++ conda source archive')
+
+
+def replay_identity_failures(directory, identity, sections):
+    failures = []
+    for section in sections:
+        try:
+            record = json.loads((directory / 'replay' / f'{section}.json').read_text())
+            if record['failure'] or any(record['identity'][k] != v for k, v in identity.items()):
+                failures.append(f'{directory.name} {section} failed or loaded a different Engine')
+        except (OSError, ValueError, KeyError) as error:
+            failures.append(f'{directory.name} {section} missing replay evidence: {error}')
+    return failures
+
+
+def compare_replay(out, sections):
+    script = TPD / 'replay_compare.py'
+    target = out / 'replay-compare.json'
+    command = [script, out / 'A/replay', out / 'B/replay', target]
+    if 'fitting' in sections:
+        if subprocess.run([sys.executable, *command], stdout=subprocess.DEVNULL, check=False).returncode:
+            raise ValueError('replay_compare.py failed')
+        report = json.loads(target.read_text())
+    else:
+        # The existing comparator iterates all four names. Give its excluded arm no
+        # rows on either side, without writing or reading any fitting evidence.
+        spec = importlib.util.spec_from_file_location('replay_compare', script)
+        comparator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(comparator)
+        load = comparator.load
+        comparator.load = lambda path, failures: {} if path.name == 'fitting.csv' else load(path, failures)
+        argv = sys.argv
+        try:
+            sys.argv = list(map(str, command))
+            with redirect_stdout(io.StringIO()):
+                comparator.main()
+        finally:
+            sys.argv = argv
+        report = json.loads(target.read_text())
+        if report['fitting']['rows'] or report['fitting']['failures']:
+            raise ValueError('unexpected fitting evidence in partial replay')
+        del report['fitting']
+        target.write_text(json.dumps(report, indent=2) + '\n')
+    if set(report) != set(sections):
+        raise ValueError('replay comparison section inventory differs')
+    return [failure for section in report.values() for failure in section['failures']]
+
+
 def main():
     from engine_identity import prepared, prepared_python
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('prepared_a', nargs='?', help='prepared interpreter, virtual environment, or build-tree root')
     parser.add_argument('prepared_b', nargs='?')
+    parser.add_argument('--equilibrium-only', action='store_true', help='partial gate excluding fitting replay')
     parser.add_argument('--collect-only', action='store_true')
     parser.add_argument('--compare-only', nargs=2, type=Path)
     parser.add_argument('--out', type=Path, default=ROOT / f'build/equilibrium-corpora/{time.strftime("%Y%m%dT%H%M%S")}')
@@ -310,20 +400,33 @@ def main():
     if not os.environ.get("EPCSAFT_CORPORA_RELAUNCHED") and (
             Path(os.path.abspath(sys.executable)) != comparison_python or os.name == "nt" and not sys.flags.utf8_mode):
         return subprocess.run([str(comparison_python), str(Path(__file__).resolve()), *sys.argv[1:]],
-                              env={**comparison_env, "EPCSAFT_CORPORA_RELAUNCHED": "1"}).returncode
+                              check=False, env={**comparison_env, "EPCSAFT_CORPORA_RELAUNCHED": "1"}).returncode
     out = args.out.resolve()
     if out.is_relative_to(ROOT) and not out.is_relative_to(ROOT / 'build'):
         parser.error('--out must be outside the tracked tree (use build/)')
     out.mkdir(parents=True, exist_ok=False)
+    excluded = ['fitting'] if args.equilibrium_only else []
+    sections = [s for s in SECTIONS if s not in excluded]
+    manifest = {"scope": 'equilibrium-only' if excluded else 'complete', "excluded_sections": excluded,
+                    "expected_sections": sections, "expected_cases": ['cameretti', 'gross', 'neutral', 'matrix', 'mea-family']}
+    (out / 'scope.json').write_text(json.dumps(manifest, indent=2) + '\n')
+    if excluded:
+        print('PARTIAL equilibrium-only gate, fitting replay excluded', flush=True)
     began = time.perf_counter()
     selections, interpreters, environments, identities = {}, {}, {}, {}
     if args.compare_only:
         failures, inventories = [], {}
         for label, directory in zip('AB', args.compare_only):
             directory = directory.resolve()
+            scope = directory / 'scope.json'
+            collected = json.loads(scope.read_text()) if scope.exists() else None
+            if (collected is not None or args.equilibrium_only) and collected != manifest:
+                parser.error('collected corpus scope differs')
             failures.extend(json.loads((directory / 'collection-failures.json').read_text()))
             shutil.copytree(directory / 'A', out / label)
             identities[label] = json.loads((directory / 'environment-identities.json').read_text())['A']
+            verify_identity(identities[label])
+            failures.extend(replay_identity_failures(out / label, identities[label], sections))
             inventories[label] = json.loads((directory / 'accepted-inventories.json').read_text())['A']
             selections[label] = str(directory)
         if (json.loads((args.compare_only[0] / 'input-inventory.json').read_text()) !=
@@ -336,10 +439,14 @@ def main():
             (out / label).mkdir()
             try:
                 python, selected_env, identity = prepared(value)
+                verify_identity(identity)
             except ValueError as error:
                 parser.error(f'{label}: {error}')
             selections[label], interpreters[label], environments[label], identities[label] = value, python, selected_env, identity
         inventories = {label: copy.deepcopy(ACCEPTED) for label in identities}
+        for inventory in inventories.values():
+            for section in excluded:
+                del inventory['replay'][section]
         if sys.platform != 'linux':
             for inventory in inventories.values():
                 inventory['replay_work_histories'] = 'reported'
@@ -351,10 +458,13 @@ def main():
         # Cameretti and Gross each use every CPU; run them one at a time beside the single-process jobs.
         parallel = threading.Lock()
 
+        completed = {label: [] for label in selections}
+
         def run(label, name, *command):
             with (out / label / f'{name}.log').open('w') as log, (parallel if name in ('cameretti', 'gross') else nullcontext()):
-                code = subprocess.run([str(interpreters[label]), *map(str, command)], cwd=ROOT, env=environments[label],
+                code = subprocess.run([str(interpreters[label]), *map(str, command)], cwd=ROOT, check=False, env=environments[label],
                                       stdout=log, stderr=subprocess.STDOUT).returncode
+            completed[label].append(name)
             return None if code == 0 else f'{label} {name} exit {code} ({out / label / name}.log)'
 
         reference = out / 'A/matrix-reference'
@@ -364,7 +474,7 @@ def main():
             jobs += [(label, 'cameretti', ROOT / 'engine/tests/cases/2005-cameretti/scripts/run.py', d / 'cameretti'),
                      (label, 'gross', ROOT / 'engine/tests/cases/2002-gross/scripts/calculate.py', d / 'gross'),
                      (label, 'neutral', TPD / 'neutral.py', d / 'neutral.json')]
-            jobs += [(label, f'replay-{s}', TPD / 'baseline.py', '--section', s, '--output', d / 'replay') for s in SECTIONS]
+            jobs += [(label, f'replay-{s}', TPD / 'baseline.py', '--section', s, '--output', d / 'replay') for s in sections]
             jobs += [(label, 'mea-family', ROOT / 'engine/tests/cases/mea-flash-family-seed/scripts/family.py', label, d / 'mea-family.jsonl')]
         with ThreadPoolExecutor(len(jobs) + 1) as pool:
             matrix = pool.submit(run, 'A', 'matrix-reference', TPD / 'physical_comparison.py', reference)
@@ -375,12 +485,19 @@ def main():
                                                        '--reference', reference / 'original-states.json'), selections)
         failures = [f for f in failures if f]
         for label in selections:
+            expected = manifest['expected_cases'] + [f'replay-{s}' for s in sections]
+            if label == 'A':
+                expected.append('matrix-reference')
+            if sorted(completed[label]) != sorted(expected):
+                failures.append(f'{label} completed corpus job inventory differs')
             current = json.loads(subprocess.check_output(
                 [str(interpreters[label]), str(ROOT / 'tools/engine_identity.py')], env=environments[label]
             ))
             if current != identities[label]:
                 failures.append(f'{label} Engine identity changed during corpora runs')
 
+        for label, identity in identities.items():
+            failures.extend(replay_identity_failures(out / label, identity, sections))
         if args.collect_only:
             inputs = {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
                       for directory in ('tools', 'data/packets', 'engine/data/reference', 'engine/tests/cases', 'analyses')
@@ -390,7 +507,7 @@ def main():
             inputs.update({name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in RETAINED_INPUTS})
             (out / 'input-inventory.json').write_text(json.dumps(inputs, sort_keys=True, indent=2))
             (out / 'collection-failures.json').write_text(json.dumps(failures))
-            print(json.dumps(dict(inputs=inputs, identities=identities, failures=failures), indent=2))
+            print(json.dumps({"inputs": inputs, "identities": identities, "failures": failures}, indent=2))
             return bool(failures)
     rows, found = [], {}
 
@@ -413,10 +530,10 @@ def main():
             d = out / label / 'cameretti'
             summary = table(d / 'default-start-summary.csv')
             states = sum(int(r['states']) for r in summary)
-            found += accepted(f'{label} Cameretti', dict(
-                states=states, default_successes=states - sum(int(r['default_failures']) for r in summary),
-                declared_all_succeeded=all(r['declared_all_succeeded'] == 'True' for r in summary)), ACCEPTED['cameretti'])
-            found += [dict(corpus=f'{label} Cameretti', file=f, reason='no rows') for f in camerettis
+            found += accepted(f'{label} Cameretti', {
+                "states": states, "default_successes": states - sum(int(r['default_failures']) for r in summary),
+                "declared_all_succeeded": all(r['declared_all_succeeded'] == 'True' for r in summary)}, ACCEPTED['cameretti'])
+            found += [{"corpus": f'{label} Cameretti', "file": f, "reason": 'no rows'} for f in camerettis
                       if f != 'default-start-failures' and not table(d / f'{f}.csv')]
             found += [dict(corpus=f'{label} Cameretti', reason='criterion violation', **r)
                       for r in table(d / 'criterion-violations.csv')]
@@ -439,9 +556,9 @@ def main():
         found = []
         for label in selections:
             tolerance = json.loads((out / label / 'gross/calculation.json').read_text())['row_tolerance']
-            found += accepted(f'{label} Gross', dict(rows=len(gross(out / label)), failed_lines=[
-                i + 2 for i, r in enumerate(gross(out / label)) if r['success'] != 'True']), ACCEPTED['gross'])
-            found += unmet(f'{label} Gross', gross(out / label), 'success', 'residual', lambda r: tolerance)
+            found += accepted(f'{label} Gross', {"rows": len(gross(out / label)), "failed_lines": [
+                i + 2 for i, r in enumerate(gross(out / label)) if r['success'] != 'True']}, ACCEPTED['gross'])
+            found += unmet(f'{label} Gross', gross(out / label), 'success', 'residual', lambda r, tolerance=tolerance: tolerance)
         return found + differences(gross(out / 'A'), gross(out / 'B'), GROSS_REPORTED)
     corpus('Gross 2002 default start', lambda d: f"{sum(r['success'] == 'True' for r in gross(d))}/{len(gross(d))}",
            gross_problems)
@@ -462,12 +579,12 @@ def main():
         found = []
         keys = {label: [(r['case'], r['lane'], r['N']) for r in matrix(out / label)] for label in selections}
         for label in selections:
-            found += accepted(f'{label} matrix', dict(rows=len(set(keys[label])), passes=sum(
-                r['passes'] == 'True' for r in matrix(out / label))), ACCEPTED['matrix'])
-            found += [dict(corpus=f'{label} matrix', key=k, reason='duplicate') for k in set(keys[label])
+            found += accepted(f'{label} matrix', {"rows": len(set(keys[label])), "passes": sum(
+                r['passes'] == 'True' for r in matrix(out / label))}, ACCEPTED['matrix'])
+            found += [{"corpus": f'{label} matrix', "key": k, "reason": 'duplicate'} for k in set(keys[label])
                       if keys[label].count(k) > 1]
         if keys['A'] != keys['B']:
-            found.append(dict(corpus='matrix', reason='case/lane/feed inventories differ'))
+            found.append({"corpus": 'matrix', "reason": 'case/lane/feed inventories differ'})
         return found + differences(matrix(out / 'A'), matrix(out / 'B'), MATRIX_REPORTED)
     corpus('#243 matrix', lambda d: f"{sum(r['passes'] == 'True' for r in matrix(d))}/{len(matrix(d))}", matrix_problems)
 
@@ -478,21 +595,18 @@ def main():
                               work_reported=inventories[label].get('replay_work_histories') == 'reported')
 
     def replay():
-        if subprocess.run([sys.executable, TPD / 'replay_compare.py', out / 'A/replay', out / 'B/replay',
-                           out / 'replay-compare.json'], stdout=subprocess.DEVNULL).returncode:
-            raise ValueError('replay_compare.py failed')
-        found = [f for section in json.loads((out / 'replay-compare.json').read_text()).values() for f in section['failures']]
+        found = compare_replay(out, sections)
         for label in selections:
-            for s in SECTIONS:
+            for s in sections:
                 rows = replay_rows(label, s)
-                true = lambda q: sum(r['quantity'] == q and r['value'] == 'True' for r in rows)
+                true = lambda q, rows=rows: sum(r['quantity'] == q and r['value'] == 'True' for r in rows)
                 keys = '\n'.join(sorted(f"{r['case']},{r['quantity']}" for r in rows))
-                found += accepted(f'{label} replay {s}', dict(
-                    rows=len(rows), cases=len({r['case'] for r in rows}), success=true('success'),
-                    requested_tolerance_met=true('requested_tolerance_met'),
-                    keys=hashlib.sha256(keys.encode()).hexdigest()[:16]), inventories[label]['replay'][s])
+                found += accepted(f'{label} replay {s}', {
+                    "rows": len(rows), "cases": len({r['case'] for r in rows}), "success": true('success'),
+                    "requested_tolerance_met": true('requested_tolerance_met'),
+                    "keys": hashlib.sha256(keys.encode()).hexdigest()[:16]}, inventories[label]['replay'][s])
         return found
-    corpus('replay rows (4 sections)', lambda d: f"{sum(len(replay_rows(d.name, s)) for s in SECTIONS):,}", replay)
+    corpus(f'replay rows ({len(sections)} sections)', lambda d: f"{sum(len(replay_rows(d.name, s)) for s in sections):,}", replay)
 
     family = lambda d: [json.loads(line) for line in (d / 'mea-family.jsonl').read_text().splitlines()]
     corpus('MEA flash family', lambda d: f"{sum(r['success'] for r in family(d))}/{len(family(d))}",
