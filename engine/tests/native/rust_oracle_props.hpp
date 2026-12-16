@@ -465,7 +465,9 @@ inline void evaluate(Rows a, const Point &q, View op) {
   auto m = q.model();
   auto &f = m.parameters();
   const auto &x = q.x;
-  auto [t, r, p] = std::tuple{q.t, q.r, q.p};
+  const double t = q.t;
+  const double r = q.r;
+  const double p = q.p;
   auto b = q.branch;
   auto n = q.order;
   const double v = 1. / r;
