@@ -94,12 +94,16 @@ Use Numerical Verification-Driven Development:
 
 ## Engine runtime shape
 
-- `engine/` is the sole `epcsaft` runtime: one Python build, one Meson graph,
-  one version, one Python-free native shared library and one extension. ASL is
+- `engine/` is the sole `epcsaft` runtime. The shipped C++ incumbent has
+  one Python build, one Meson graph, one version, one Python-free native
+  shared library and one extension. ASL is
   the only shipped consumer of a private archive from the same PIC objects;
   uninstalled executables registered as Meson tests may link it to reach hidden
   symbols. Follow `ARCHITECTURE.yaml`
   dependency direction.
+- [ADR 0020](docs/scientific/decisions/0020-rust-native-engine-succession.md)
+  permits an unshipped Cargo workspace at `engine/rust/` during migration.
+  At cutover Rust replaces C++ atomically as the sole shipped owner.
 - Compatibility imports, alternate package identities, hidden physical defaults
   and a public C++ ABI each need an approved scope change and a real external
   consumer.

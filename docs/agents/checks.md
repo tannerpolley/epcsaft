@@ -4,8 +4,12 @@
 
 ## Environment
 
-Each checkout or extracted source tree owns its `.venv`; `uv.lock` is the only
-dependency lock; declarations and lock changes land together (rerun setup).
+Each checkout or extracted source tree owns its `.venv`. `uv.lock` locks Python
+dependencies and `engine/rust/Cargo.lock` locks Rust dependencies. Land
+declarations and lock changes together. Rerun setup for Python changes.
+
+Run Cargo from `engine/rust/` so `rust-toolchain.toml` selects Rust 1.96.1
+with the minimal profile, `rustfmt` and `clippy`.
 
 - `bash tools/setup.sh --native`: internal Engine work; locked environment and
   `build/engine-meson/shared`, no Python extension.
@@ -34,6 +38,8 @@ CPU allowance); new Ninja trees link one target at a time.
 
 ## Check
 
+- Run `bash tools/check-rust.sh` from the repository root after native setup
+  for the Rust workspace checks and live comparison with the C++ oracle.
 - `bash tools/check-affected.sh [base]`: source checks and affected C++ cases,
   with a `clang-18` pre-check of changed native files. `--all` for source
   archives; `--python` adds PR-tier Python tests and linked-image checks.
