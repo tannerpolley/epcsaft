@@ -231,6 +231,47 @@ impl HelmholtzModel {
         fixed: bool,
         capacities: PartialHeatCapacities,
     ) -> Result<State, DensityError> {
+        let (mut out, r) = self.closed_state(
+            ws,
+            t,
+            p,
+            x,
+            branch,
+            anchor_density,
+            derived,
+            fixed,
+            capacities,
+        )?;
+
+        out.density_convergence = Some(r.convergence);
+        out.density_pressure_closure = Some(r.pressure_closure);
+        out.density_branch = r.branch;
+        out.requested_density_branch = r.requested_branch;
+        out.stable_root_count = r.stable_root_count;
+        out.density_loop = r.density_loop;
+        retain_first(
+            &mut out.first_numerical_failure,
+            r.first_numerical_failure,
+            true,
+        );
+        for rank in r.rank_records {
+            retain_rank(&mut out.rank_records, &rank, &[], None)
+        }
+        Ok(out)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn closed_state(
+        &self,
+        ws: &mut Workspace,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        branch: DensityBranch,
+        anchor_density: Option<f64>,
+        derived: bool,
+        fixed: bool,
+        capacities: PartialHeatCapacities,
+    ) -> Result<(State, DensityRoot), DensityError> {
         self.validate_composition(x)?;
         let mut request = DensityRequest {
             branch,
@@ -280,17 +321,11 @@ impl HelmholtzModel {
                 }
                 root.pressure_closure = closure;
             }
-            return Ok(self.assemble_state(
-                ws,
-                t,
-                rho,
-                x,
-                derived,
-                capacities,
-                fixed,
-                Some(root),
-                d,
-            )?);
+            let state =
+                self.assemble_state(ws, t, rho, x, derived, capacities, fixed, Some(&root), d)?;
+            root.pressure_density_derivative = state.pressure_density_derivative;
+            root.pressure_residual = root.pressure_closure.signed_residual_pa;
+            return Ok((state, root));
         }
     }
     fn pressure_sample(&self, t: f64, rho: f64, d: &HelmholtzDerivatives) -> PressurePoint {
@@ -418,7 +453,7 @@ impl HelmholtzModel {
         derived: bool,
         capacities: PartialHeatCapacities,
         fixed: bool,
-        root: Option<DensityRoot>,
+        root: Option<&DensityRoot>,
         derivatives: StateDerivatives,
     ) -> Result<State, Failure> {
         let StateDerivatives {
@@ -440,7 +475,7 @@ impl HelmholtzModel {
                 self.solver_options().value(SolverOption::Density),
             )
         {
-            if let Some(r) = &root {
+            if let Some(r) = root {
                 if r.pressure_replayed {
                     p = r.pressure_closure.achieved_pressure_pa;
                     slope = r.pressure_density_derivative;
@@ -521,23 +556,7 @@ impl HelmholtzModel {
         if !params.pathway_weight.is_empty() {
             out.pathway_weight = Some(geometry::pathway_weights(t, x, params)?[0])
         }
-        if let Some(r) = root {
-            out.requested_pressure = Some(r.pressure_closure.target_pressure_pa);
-            out.density_convergence = Some(r.convergence);
-            out.density_pressure_closure = Some(r.pressure_closure);
-            out.density_branch = r.branch;
-            out.requested_density_branch = r.requested_branch;
-            out.stable_root_count = r.stable_root_count;
-            out.density_loop = r.density_loop;
-            retain_first(
-                &mut out.first_numerical_failure,
-                r.first_numerical_failure,
-                true,
-            );
-            for rank in r.rank_records {
-                retain_rank(&mut out.rank_records, &rank, &[], None)
-            }
-        }
+        out.requested_pressure = root.map(|r| r.pressure_closure.target_pressure_pa);
         let mut mass = 0.;
         for (i, &xi) in x.iter().enumerate().filter(|&(_, v)| *v > 0.) {
             let m = f.molar_mass_kg_per_mol[i];

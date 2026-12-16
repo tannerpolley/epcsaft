@@ -281,6 +281,28 @@ fn liquid_osmotic_closure_and_derivatives() {
     );
     let a = close(0.01, OsmoticRequest::Exact);
     assert_eq!(a.status, OsmoticPressureStatus::Available, "{a:?}");
+    let state = m
+        .state_at_pressure(
+            T,
+            P,
+            &x(0.01),
+            Liquid,
+            None,
+            false,
+            true,
+            epcsaft_props::PartialHeatCapacities::Omit,
+        )
+        .unwrap();
+    let reference = a.solution.as_ref().unwrap();
+    assert_eq!(
+        reference.root.pressure_density_derivative,
+        state.pressure_density_derivative
+    );
+    assert_eq!(
+        reference.root.pressure_closure.achieved_pressure_pa,
+        state.pressure
+    );
+    assert_eq!(reference.root.pressure_residual, state.pressure - P);
     let b = a.candidate().unwrap();
     assert!(
         b.residual_j_per_mol.abs() <= a.chemical_tolerance_j_per_mol

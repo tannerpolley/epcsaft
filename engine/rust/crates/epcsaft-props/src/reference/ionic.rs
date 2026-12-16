@@ -832,7 +832,11 @@ impl HelmholtzModel {
                 .results;
             let caloric = |i: usize| {
                 let row = &rows[i];
-                let Some((a, slope)) = row.value.zip(row.action) else {
+                let center = [s.residual_enthalpy, s.residual_cp][i];
+                let Some(a) = center else {
+                    return A::missing(Status::CentralPropertyUnavailable);
+                };
+                let Some(slope) = row.action else {
                     return A::missing(row.status);
                 };
                 let scale = if i == 0 {
@@ -843,7 +847,9 @@ impl HelmholtzModel {
                 };
                 A::measured(
                     a,
-                    dp * slope.abs() + policy::DENSITY_STRUCTURE_ROUNDOFF.value * scale,
+                    dp * slope.abs()
+                        + (policy::DENSITY_STRUCTURE_ROUNDOFF.value * scale)
+                            .max(row.value.map_or(0., |v| (v - a).abs())),
                 )
             };
             [

@@ -8,9 +8,7 @@ use crate::{
         ParameterActionDirection, PressureActionDirection as Direction,
         PropertyActionStatus as Status, PropertyObservable::*,
     },
-    density::{
-        DensityBranch as Branch, DensityRequest, DensityRoot, DensityStart, reported_density_branch,
-    },
+    density::{DensityBranch as Branch, DensityRoot, reported_density_branch},
     parameters::{invalid, positive, require},
 };
 use epcsaft_core::{
@@ -41,6 +39,7 @@ pub struct ReferenceState {
     pub pressure: f64,
     pub composition: Vec<f64>,
     pub root: DensityRoot,
+    residual_mu: Vec<Option<f64>>,
     pub log_phi: Vec<Option<f64>>,
     pub residual_enthalpy: Option<f64>,
     pub residual_cp: Option<f64>,
@@ -56,7 +55,7 @@ impl ReferenceState {
             && self.composition == x
     }
     fn raw(&self, i: usize) -> Option<f64> {
-        Some(self.log_phi[i]? + (self.pressure / (R * self.temperature)).ln())
+        Some(self.residual_mu[i]? - (1. / self.density()).ln())
     }
     fn pressure_error(&self) -> f64 {
         let rt = R * self.temperature;
@@ -184,12 +183,21 @@ impl HelmholtzModel {
                 "ideal gas has no liquid branch",
             ));
         }
-        let request = DensityRequest {
-            branch: side,
-            start: anchor.map_or(DensityStart::Automatic, DensityStart::Anchor),
-            ..Default::default()
-        };
-        let root = match self.density_root(t, p, x, request) {
+        // Reference properties share State's publication replay, pressure
+        // closure and slope, including on an anchored osmotic path.
+        let (state, root) = match crate::workspace::with_workspace_result(self, |ws| {
+            self.closed_state(
+                ws,
+                t,
+                p,
+                x,
+                side,
+                anchor,
+                false,
+                true,
+                crate::PartialHeatCapacities::Omit,
+            )
+        }) {
             Ok(q) => q,
             Err(e) => {
                 let status = match e {
@@ -222,29 +230,33 @@ impl HelmholtzModel {
         } else {
             MixingReference::new(side, Available, "")
         };
-        let rows = self
-            .at_root(
-                t,
-                p,
-                x,
-                &[
-                    LogFugacityCoefficient,
-                    ResidualEnthalpy,
-                    ResidualIsobaricHeatCapacity,
-                ],
-                &[],
-                &root,
-            )
-            .results;
+        let residual_enthalpy = state.caloric(crate::PropertyObservable::ResidualEnthalpy);
+        let residual_cp = state.caloric(crate::PropertyObservable::ResidualIsobaricHeatCapacity);
+        let mut log_phi = state
+            .log_fugacity_coefficient
+            .unwrap_or_else(|| vec![None; x.len()]);
+        let mut residual_mu = state.residual_chemical_potential_over_rt;
+        // An ion-free state may refuse a transverse State derivative while
+        // the regular, single-insertion reference still exists.
+        for (i, &xi) in x.iter().enumerate() {
+            if xi == 0.
+                && residual_mu[i].is_none()
+                && let Ok(raw) = self.reference_column(t, p, x, &[], &root, &unit(x.len(), i))
+            {
+                residual_mu[i] = Some(raw + (1. / root.molar_density).ln());
+                log_phi[i] = Some(raw - (p / (R * t)).ln());
+            }
+        }
         out.state = Some(ReferenceState {
             owner: self.identity(),
             temperature: t,
             pressure: p,
             composition: x.to_vec(),
             root,
-            log_phi: rows[..x.len()].iter().map(|r| r.value).collect(),
-            residual_enthalpy: rows[x.len()].value,
-            residual_cp: rows[x.len() + 1].value,
+            residual_enthalpy,
+            residual_cp,
+            residual_mu,
+            log_phi,
         });
         Ok(out)
     }
@@ -338,7 +350,7 @@ impl HelmholtzModel {
             .filter(|&&v| v > 0.)
             .map(|v| v * v.ln())
             .sum::<f64>();
-        let g = sum(|s, i| s.log_phi[i]).map(|v| v * R * t);
+        let g = sum(|s, i| s.log_phi[i]).map(|v| v * (R * t));
         let h = sum(|s, _| s.residual_enthalpy);
         let v = sum(|s, _| Some(1. / s.density()));
         let cp = sum(|s, _| s.residual_cp);

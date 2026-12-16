@@ -119,11 +119,10 @@ impl HelmholtzModel {
             return Ok(out.refuse(refuse(mixture.status), mixture.cause));
         };
         out.solution = Some(solution.clone());
-        let mu = |a: &ReferenceState| Some(a.log_phi[s]? + (a.pressure / (rt * a.density())).ln());
         let endpoint = |state: &ReferenceState| {
             let rho = state.density();
             let residual = rt
-                * ((mu(state)? - mu(solution)?)
+                * ((state.residual_mu[s]? - solution.residual_mu[s]?)
                     + ((rho - solution.density()) / solution.density()).ln_1p()
                     - x[s].ln());
             let projected = finite(residual.abs() * rho)?;

@@ -120,7 +120,7 @@ impl HelmholtzModel {
         // Cancel the common density gauge before combining reaction terms.
         let v = J::ONE / a.rho;
         let mask = (1 << d.len()) - 1;
-        let value = mu.lanes()[mask] - weights.iter().sum::<f64>() * v.log().lanes()[mask];
+        let value = mu.lanes()[mask] + weights.iter().sum::<f64>() * a.rho.log().lanes()[mask];
         let volume = v.lanes()[mask];
         (value.is_finite() && volume.is_finite())
             .then_some((value, volume))
