@@ -1,0 +1,1075 @@
+//! Immutable compilation of the admitted declaration. Effective supports and
+//! reduced balances belong to the compiled system, never to the source request.
+use crate::{
+    activities::{self, NeutralReferenceReactionDiagnostic, StandardTerm},
+    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology, validate_common},
+    feed::resolve_feed,
+    inventory::{Inventory, InventoryError, Quantity, inventory_bounds},
+    layout::{BalanceShape, Condition, Coordinate, Layout, RowKind},
+    math::{FullPivLU, LuControls, Matrix, SimplexControls},
+    problem::*,
+    stoichiometry::{Stoichiometry, StoichiometryControls, product},
+};
+use epcsaft_core::{
+    identity::exact_zero_dot,
+    numerical_policy as policy,
+    parameters::{PermittivityForm, density_temperature_ion_suppression},
+    physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
+};
+use epcsaft_props::{HelmholtzModel, actions::PropertyActionStatus};
+use std::sync::Arc;
+
+#[derive(Clone)]
+pub enum CompiledModel {
+    Helmholtz(HelmholtzModel),
+    IdealGas,
+    IdealMoleFraction,
+    IdealMolarity {
+        solution_volume_m3: f64,
+        solvent_index: Option<usize>,
+    },
+}
+impl CompiledModel {
+    pub fn helmholtz(&self) -> Option<&HelmholtzModel> {
+        if let Self::Helmholtz(m) = self {
+            Some(m)
+        } else {
+            None
+        }
+    }
+    pub fn kind(&self) -> ModelKind {
+        match self {
+            Self::Helmholtz(m) if !m.parameters().fixed.ideal_gas => ModelKind::Helmholtz,
+            Self::IdealGas | Self::Helmholtz(_) => ModelKind::IdealGas,
+            Self::IdealMoleFraction => ModelKind::IdealMoleFraction,
+            Self::IdealMolarity { .. } => ModelKind::IdealMolarity,
+        }
+    }
+    pub(crate) fn admits_charged_vapor(&self) -> bool {
+        self.helmholtz().is_some_and(|m| {
+            let form = m.parameters().fixed.permittivity_form;
+            form.is(PermittivityForm::DensityTemperature)
+                || form.is(PermittivityForm::DensityTemperatureSusceptibilitySuppression)
+        })
+    }
+    pub fn standard_state_id(&self) -> &'static str {
+        match self {
+            Self::IdealMoleFraction => activities::IDEAL_MOLE_FRACTION_STANDARD_STATE_ID,
+            Self::IdealMolarity { .. } => activities::IDEAL_MOLARITY_STANDARD_STATE_ID,
+            _ => activities::EOS_STANDARD_STATE_ID,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct CompiledSolid {
+    pub column: Option<usize>,
+    pub balance: Vec<f64>,
+    pub log_k: f64,
+    pub log_k_slope: Option<f64>,
+    pub present: bool,
+    pub reference: NeutralReferenceReactionDiagnostic,
+}
+
+#[derive(Clone)]
+pub struct CompiledSystem {
+    model: CompiledModel,
+    problem: Option<DeclaredProblem>,
+    inputs: DeclaredInputs,
+    topology: DeclaredTopology,
+    condition: Option<Condition>,
+    reaction_relaxed_split: bool,
+    n_feed: Vec<f64>,
+    feed_composition: Vec<f64>,
+    feed_total: f64,
+    stoichiometry: Arc<Stoichiometry>,
+    b: Matrix,
+    balance: Vec<f64>,
+    conserves_total_moles: bool,
+    inventory_restrictions: Vec<Vec<f64>>,
+    inventory_upper_bounds: Vec<f64>,
+    declared_supports: Vec<Vec<usize>>,
+    removed_species: Vec<usize>,
+    conserved_traces: Vec<(usize, usize)>,
+    layout: Layout,
+    log_charge_rows: Vec<(usize, usize)>,
+    charge_row: Vec<Option<usize>>,
+    solids: Vec<CompiledSolid>,
+    standard_gibbs: Vec<f64>,
+    fixed_standard: Option<StandardTerm>,
+    reference_diagnostics: Vec<NeutralReferenceReactionDiagnostic>,
+    molar_targets: Vec<(TargetKind, f64)>,
+    ideal_log_k: Vec<f64>,
+}
+
+fn invalid(cause: impl std::fmt::Debug) -> DeclaredError {
+    DeclaredError::InvalidInput(format!("{cause:?}"))
+}
+pub(crate) fn lu_controls(matrix: &Matrix) -> LuControls {
+    LuControls {
+        pivot_tolerance: f64::EPSILON * matrix.rows().max(matrix.cols()) as f64,
+        residual_tolerance: policy::COMPOSITION_SUM_TOLERANCE.value,
+    }
+}
+fn rank(m: &Matrix) -> Result<usize> {
+    Ok(FullPivLU::factor(m, lu_controls(m))
+        .map_err(invalid)?
+        .rank())
+}
+
+fn check_model(
+    model: &CompiledModel,
+    a: &DeclaredInputs,
+    topology: &DeclaredTopology,
+) -> Result<()> {
+    require(model.kind() == a.model, "model kind mismatch")?;
+    require(
+        a.species
+            .iter()
+            .all(|s| s.molar_mass_kg_per_mol.is_none_or(positive)),
+        "invalid molar mass",
+    )?;
+    if let Some(m) = model.helmholtz() {
+        let f = &m.parameters().fixed;
+        require(
+            a.species.len() == m.parameters().component_count()
+                && a.species.iter().enumerate().all(|(i, s)| {
+                    f.charge_number.get(i) == Some(&s.charge)
+                        && s.molar_mass_kg_per_mol.is_none_or(|v| {
+                            f.molar_mass_kg_per_mol
+                                .get(i)
+                                .is_none_or(|&w| !positive(w) || (w - v).abs() <= f64::EPSILON * w)
+                        })
+                }),
+            "model component order, charges or molar masses disagree",
+        )?;
+        if !model.admits_charged_vapor() {
+            require(
+                !topology.phases().iter().any(|p| {
+                    p.kind == PhaseKind::Vapor && p.support.iter().any(|&i| f.charge_number[i] != 0)
+                }),
+                "charged vapor outside permittivity domain",
+            )?;
+        }
+    }
+    if let CompiledModel::IdealMolarity {
+        solution_volume_m3,
+        solvent_index,
+    } = model
+    {
+        require(
+            positive(*solution_volume_m3)
+                && solvent_index.is_none_or(|i| a.species.get(i).is_some_and(|s| s.charge == 0)),
+            "invalid molarity volume or solvent",
+        )?;
+    }
+    Ok(())
+}
+
+// Recover a candidate rational functional only if the original, unscaled
+// reaction equations certify it exactly (stoichiometry.cpp).
+fn conserved(mut row: Vec<f64>, reactions: &[ReactionSpec]) -> Result<Vec<f64>> {
+    let valid = |v: &[f64]| {
+        reactions
+            .iter()
+            .all(|r| exact_zero_dot(&r.stoichiometry, v).unwrap_or(false))
+    };
+    if !valid(&row) {
+        let cutoff = f64::EPSILON.sqrt() * row.iter().map(|v| v.abs()).fold(0., f64::max);
+        let scale = row
+            .iter()
+            .map(|v| v.abs())
+            .filter(|&v| v > cutoff)
+            .fold(f64::INFINITY, f64::min);
+        require(positive(scale), "invalid conserved functional")?;
+        for v in &mut row {
+            *v = (*v / scale).round();
+        }
+        require(valid(&row), "uncertified conserved functional")?;
+    }
+    Ok(row)
+}
+
+fn inventory_limits(
+    a: &DeclaredInputs,
+    b: &Matrix,
+    n: &[f64],
+    total: f64,
+    x: &[f64],
+    supported: &[bool],
+) -> Result<(Vec<f64>, Vec<usize>)> {
+    if a.reactions.is_empty() {
+        return Ok((x.to_vec(), (0..n.len()).filter(|&j| n[j] == 0.).collect()));
+    }
+    let indices: Vec<_> = (0..n.len()).filter(|&i| supported[i]).collect();
+    let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
+    let controls = SimplexControls {
+        lu: lu_controls(b),
+        feasibility_tolerance: tol,
+        optimality_tolerance: tol,
+        ray_tolerance: tol,
+        row_scale_cap: tol.recip(),
+        max_iterations: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
+    };
+    let totals = product(b, n);
+    let bounds = inventory_bounds(
+        Inventory {
+            balances: b,
+            totals_mol: &totals,
+            feed_total_mol: total,
+            supported,
+        },
+        &indices,
+        Quantity::Amount,
+        controls,
+    )
+    .map_err(invalid)?;
+    let mut upper = vec![0.; n.len()];
+    let mut removed = vec![];
+    for bound in bounds.bounds {
+        let i = bound.species;
+        let limit = match bound.maximum {
+            Ok(v) => v,
+            Err(InventoryError::Unbounded(_)) if !a.model.is_ideal_solution() => {
+                upper[i] = 1.;
+                continue;
+            }
+            Err(e) => return Err(invalid(e)),
+        };
+        upper[i] = limit.witness[i];
+        if limit.value == 0. {
+            let proof = limit
+                .conserved_functional
+                .ok_or_else(|| invalid("missing inventory certificate"))?;
+            let proof = conserved(proof, &a.reactions)?;
+            require(
+                proof[i] > 0.
+                    && proof.iter().copied().all(nonnegative)
+                    && exact_zero_dot(&proof, n).map_err(invalid)?,
+                "uncertified zero inventory",
+            )?;
+            require(
+                !a.model.is_ideal_solution()
+                    || a.reactions.iter().all(|r| r.stoichiometry[i] == 0.),
+                "reacting ideal species forced absent",
+            )?;
+            removed.push(i);
+        }
+    }
+    removed.extend((0..n.len()).filter(|&i| !supported[i]));
+    removed.sort_unstable();
+    Ok((upper, removed))
+}
+
+/// Pivot only on surviving species, retaining the full width of every
+/// functional so future control directions can be tested on this face.
+fn restrict_balances(
+    b: &Matrix,
+    reactions: &[ReactionSpec],
+    active: &[usize],
+    n: &[f64],
+    restrictions: &mut Vec<Vec<f64>>,
+) -> Result<Matrix> {
+    let mut cols = active.to_vec();
+    let reduced = Matrix::from_fn(b.rows(), cols.len(), |i, j| b[(i, cols[j])]);
+    let count = rank(&reduced)?;
+    let mut rows: Vec<_> = (0..b.rows()).map(|i| b.row(i).to_vec()).collect();
+    for k in 0..count {
+        let (mut pivot, mut pos, mut largest) = (k, 0, 0.);
+        for (i, row) in rows.iter().enumerate().skip(k) {
+            for (j, &col) in cols.iter().enumerate() {
+                if row[col].abs() > largest {
+                    (pivot, pos, largest) = (i, j, row[col].abs());
+                }
+            }
+        }
+        require(positive(largest), "rank-deficient inventory face")?;
+        let col = cols.remove(pos);
+        rows.swap(k, pivot);
+        let d = rows[k][col];
+        for v in &mut rows[k] {
+            *v /= d;
+        }
+        let pivot = rows[k].clone();
+        for (i, row) in rows.iter_mut().enumerate() {
+            if i == k {
+                continue;
+            }
+            let f = row[col];
+            for (v, u) in row.iter_mut().zip(&pivot) {
+                *v -= f * u;
+            }
+            row[col] = 0.;
+        }
+    }
+    for row in rows.drain(count..) {
+        let row = conserved(row, reactions)?;
+        require(
+            active.iter().all(|&i| row[i] == 0.) && exact_zero_dot(&row, n).map_err(invalid)?,
+            "infeasible discarded state balance",
+        )?;
+        restrictions.push(row);
+    }
+    Ok(Matrix::from_fn(count, b.cols(), |i, j| rows[i][j]))
+}
+
+fn effective_topology(
+    topology: &DeclaredTopology,
+    a: &DeclaredInputs,
+    removed: &[usize],
+) -> Result<DeclaredTopology> {
+    let mut phases = topology.phases().to_vec();
+    let saturation = phases.len() == 2
+        && phases[0].kind != phases[1].kind
+        && phases.iter().any(|p| p.amount == AmountKind::Free)
+        && !a.specification.temperature.is_free()
+        && a.specification.pressure.is_free();
+    for (j, p) in phases.iter_mut().enumerate() {
+        if let Some(x) = &a.prescribed_liquid_composition {
+            if j == 0 {
+                p.composition_guess = p.support.iter().map(|&i| x[i]).collect();
+            } else if p.composition_guess.len() == x.len() {
+                p.composition_guess = p.support.iter().map(|&i| p.composition_guess[i]).collect();
+            }
+            continue;
+        }
+        // resolve_support orders the chart in model order. Carry each guess
+        // with its species when the input support was permuted.
+        if !p.support.is_sorted() {
+            if !p.composition_guess.is_empty() {
+                let mut pairs: Vec<_> = p
+                    .support
+                    .iter()
+                    .copied()
+                    .zip(&p.composition_guess)
+                    .collect();
+                pairs.sort_unstable_by_key(|v| v.0);
+                p.composition_guess = pairs.into_iter().map(|(_, v)| *v).collect();
+            }
+            p.support.sort_unstable();
+        }
+        let original = p.support.clone();
+        p.support.retain(|i| !removed.contains(i));
+        if original.len() != p.support.len() {
+            if p.amount == AmountKind::Pinned(0.) {
+                require(
+                    saturation && p.support.iter().all(|&i| a.species[i].charge == 0),
+                    "invalid zero-inventory incipient support",
+                )?;
+            }
+            if !p.composition_guess.is_empty() {
+                let mut guess: Vec<_> = original
+                    .iter()
+                    .zip(&p.composition_guess)
+                    .filter_map(|(i, &v)| (!removed.contains(i)).then_some(v))
+                    .collect();
+                let sum = guess.iter().sum::<f64>();
+                require(positive(sum), "guess has no surviving species")?;
+                for v in &mut guess {
+                    *v /= sum;
+                }
+                p.composition_guess = guess;
+            }
+        }
+    }
+    DeclaredTopology::new(phases.remove(0), phases)
+}
+
+pub fn compile_declared(
+    model: &CompiledModel,
+    problem: &DeclaredProblem,
+) -> Result<CompiledSystem> {
+    compile(
+        model,
+        problem.topology(),
+        problem.inputs(),
+        Some(problem),
+        None,
+        false,
+    )
+}
+/// Internal split declaration used by the stability driver.
+pub fn compile_reaction_relaxed_split(
+    model: &CompiledModel,
+    problem: &DeclaredProblem,
+) -> Result<CompiledSystem> {
+    require(
+        model.kind() == ModelKind::Helmholtz && !problem.inputs().reactions.is_empty(),
+        "reaction-relaxed split requires a reacting EOS",
+    )?;
+    compile(
+        model,
+        problem.topology(),
+        problem.inputs(),
+        Some(problem),
+        None,
+        true,
+    )
+}
+
+pub fn compile_special(
+    model: &CompiledModel,
+    topology: &DeclaredTopology,
+    inputs: &DeclaredInputs,
+    condition: &Condition,
+) -> Result<CompiledSystem> {
+    compile(model, topology, inputs, None, Some(condition), false)
+}
+pub fn refresh_compiled(c: &CompiledSystem, next: &DeclaredProblem) -> Result<CompiledSystem> {
+    require(
+        c.problem.as_ref().is_some_and(|p| p.can_refresh_from(next)),
+        "changed declaration requires recompilation",
+    )?;
+    let fresh = compile(
+        &c.model,
+        next.topology(),
+        next.inputs(),
+        Some(next),
+        None,
+        c.reaction_relaxed_split,
+    )?;
+    require(
+        c.layout.columns() == fresh.layout.columns() && c.layout.rows() == fresh.layout.rows(),
+        "inventory face changed during refresh",
+    )?;
+    Ok(fresh)
+}
+
+fn compile(
+    model: &CompiledModel,
+    source: &DeclaredTopology,
+    inputs: &DeclaredInputs,
+    problem: Option<&DeclaredProblem>,
+    condition: Option<&Condition>,
+    reaction_relaxed_split: bool,
+) -> Result<CompiledSystem> {
+    let (x, total) = if let Some(p) = problem {
+        (
+            p.feed_composition().unwrap_or_default().to_vec(),
+            p.total_mol(),
+        )
+    } else {
+        let inventory = validate_common(source, inputs)?;
+        crate::layout::validate_specification(source, inputs, &inventory.0, condition)?;
+        inventory
+    };
+    check_model(model, inputs, source)?;
+    if let Some(m) = model.helmholtz() {
+        m.validate_electroneutrality(
+            inputs
+                .prescribed_liquid_composition
+                .as_deref()
+                .unwrap_or(&x),
+        )
+        .map_err(invalid)?;
+    }
+    let mut a = inputs.clone();
+    let n = a.species.len();
+    let prescribed = a.prescribed_liquid_composition.is_some();
+    let fixed = !a.specification.temperature.is_free() && !a.specification.pressure.is_free();
+    let t = a.specification.temperature.seed().unwrap_or(300.);
+    let mut molar_targets = vec![];
+    for (kind, value) in &mut a.specification.targets {
+        if let TargetValue::Molar(v) = value {
+            molar_targets.push((*kind, *v));
+        }
+        let extensive = value.extensive(total)?;
+        *value = TargetValue::Extensive(extensive);
+        if *kind == TargetKind::Volume && a.specification.pressure == Intensive::Free(None) {
+            a.specification.pressure = Intensive::Free(Some(total * R * t / extensive));
+        }
+    }
+    let p = a.specification.pressure.seed().unwrap_or(1e5);
+    require(positive(p), "invalid pressure seed")?;
+    let charges: Vec<_> = a.species.iter().map(|s| s.charge).collect();
+    let nu = activities::reaction_matrix(&a);
+    let stoichiometry = Stoichiometry::new(
+        &nu,
+        &charges,
+        StoichiometryControls {
+            lu: lu_controls(&nu),
+            charge_tolerance: a.policy.tolerances.reaction_charge,
+            zero_tolerance: f64::EPSILON.sqrt(),
+        },
+    )
+    .map_err(invalid)?;
+    // A redundant equation can have a consistent minimum-norm standard but
+    // cannot supply an independent defining row (native balance_basis).
+    require(
+        stoichiometry.independent().rows() == nu.rows(),
+        "dependent reaction set",
+    )?;
+    let mut b = stoichiometry.balances().clone();
+    if matches!(condition, Some(Condition::Azeotrope)) {
+        for j in 0..n {
+            b[(n - 1, j)] = 1.;
+        }
+    }
+    let mut supported = vec![false; n];
+    for phase in source.phases() {
+        for &i in &phase.support {
+            supported[i] = true;
+        }
+    }
+    let mut restrictions = vec![];
+    let mut traces = vec![];
+    let (n_feed, upper, removed) = if prescribed {
+        let support = &source.phases()[0].support;
+        b = Matrix::from_fn(support.len(), n, |i, j| f64::from(support[i] == j));
+        (vec![], vec![], vec![])
+    } else {
+        let mut amounts = resolve_feed(&a.species, &a.feed, &a.policy.tolerances)?;
+        // Preserve exact input amounts unless feed_inventory corrected a charge excess.
+        if amounts.iter().zip(&x).any(|(v, &y)| v / total != y) {
+            amounts = x.iter().map(|v| v * total).collect();
+        }
+        let (upper, removed) = inventory_limits(&a, &b, &amounts, total, &x, &supported)?;
+        if !removed.is_empty() {
+            let active: Vec<_> = (0..n).filter(|i| !removed.contains(i)).collect();
+            b = restrict_balances(&b, &a.reactions, &active, &amounts, &mut restrictions)?;
+            if fixed && !a.model.is_ideal_solution() {
+                for &i in &removed {
+                    if a.reactions.iter().any(|r| r.stoichiometry[i] != 0.)
+                        || a.solids
+                            .iter()
+                            .any(|s| s.dissolution.stoichiometry[i] != 0.)
+                    {
+                        continue;
+                    }
+                    let mut destinations = source.phases().iter().enumerate().filter(|(_, ph)| {
+                        ph.amount != AmountKind::Pinned(0.) && ph.support.contains(&i)
+                    });
+                    if let Some((j, _)) = destinations.next()
+                        && destinations.next().is_none()
+                    {
+                        traces.push((i, j));
+                    }
+                }
+            }
+        }
+        (amounts, upper, removed)
+    };
+    let topology = effective_topology(source, &a, &removed)?;
+    let phases = topology.phases();
+    if let CompiledModel::IdealMolarity {
+        solvent_index: Some(i),
+        ..
+    } = model
+    {
+        require(
+            phases[0].support.contains(i),
+            "unit-activity solvent absent",
+        )?;
+    }
+    let active: Vec<_> = (0..n)
+        .filter(|i| phases.iter().any(|p| p.support.contains(i)))
+        .collect();
+    let augmented = Matrix::from_fn(b.rows() + 1, active.len(), |i, j| {
+        if i == b.rows() {
+            1. / (active.len() as f64).sqrt()
+        } else {
+            b[(i, active[j])]
+        }
+    });
+    let conserves_total_moles = rank(&augmented)? == b.rows();
+    require(
+        conserves_total_moles || molar_targets.is_empty(),
+        "molar targets require conserved total moles",
+    )?;
+    let charged = |p: &PhaseSpec| p.support.iter().any(|&i| charges[i] != 0);
+    if !a.reactions.is_empty()
+        && a.solids.is_empty()
+        && phases.iter().any(charged)
+        && phases
+            .iter()
+            .all(|p| !charged(p) || p.amount == AmountKind::Pinned(0.))
+    {
+        let z: Vec<_> = charges.iter().map(|&v| f64::from(v)).collect();
+        let omit = if removed.is_empty() {
+            stoichiometry
+                .redundant_charge_row(&n_feed)
+                .map_err(invalid)?
+        } else if exact_zero_dot(&z, &n_feed).map_err(invalid)? {
+            let w = FullPivLU::factor(&b.transpose(), lu_controls(&b))
+                .map_err(invalid)?
+                .solve(&z);
+            w.ok().and_then(|v| {
+                (0..v.len()).reduce(|i, j| if v[j].abs() > v[i].abs() { j } else { i })
+            })
+        } else {
+            None
+        };
+        if let Some(k) = omit {
+            b = Matrix::from_fn(b.rows() - 1, n, |i, j| b[(i + usize::from(i >= k), j)]);
+            restrictions.push(z);
+        }
+    }
+    let balance = if prescribed {
+        vec![]
+    } else {
+        product(&b, &n_feed)
+    };
+    require(balance.iter().all(|v| v.is_finite()), "nonfinite balance")?;
+    let shape = BalanceShape {
+        rank: b.rows(),
+        conserves_total_moles,
+    };
+    let layout = if let Some(condition) = condition {
+        require(
+            b.rows() == phases[0].support.len(),
+            "special condition support rank",
+        )?;
+        Layout::special(&topology, &a, condition)?
+    } else if let Some(original) =
+        problem.filter(|p| removed.is_empty() && p.topology() == &topology)
+    {
+        Layout::new(original, shape)?
+    } else {
+        // A reaction on a certified absent face has no active mass-action row.
+        // Retain all source laws for the unreduced standard-state calculation.
+        let mut effective = a.clone();
+        effective
+            .reactions
+            .retain(|r| removed.iter().all(|&i| r.stoichiometry[i] == 0.));
+        Layout::new(&DeclaredProblem::new(topology.clone(), effective)?, shape)?
+    };
+    let mut charge_row = vec![None; phases.len()];
+    let mut log_charge_rows = vec![];
+    for (ordinal, (row, r)) in layout
+        .rows()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.kind == RowKind::Electro)
+        .enumerate()
+    {
+        charge_row[r.phase] = Some(ordinal);
+        if phases[r.phase].kind == PhaseKind::Vapor {
+            log_charge_rows.push((row, r.phase));
+        }
+    }
+    let series = activities::reaction_standard_series(model, &a, t, p, 0)?;
+    let ideal_log_k = if a.model.is_ideal_solution() {
+        series.targets[0].iter().map(|g| -g / (R * t)).collect()
+    } else {
+        vec![]
+    };
+    let mut solids = vec![];
+    for (i, s) in a.solids.iter().enumerate() {
+        let mut law = activities::solid_log_k_and_slope(
+            model
+                .helmholtz()
+                .ok_or_else(|| invalid("solid requires EOS"))?,
+            a.source_reference
+                .as_ref()
+                .ok_or_else(|| invalid("missing solid reference"))?,
+            s,
+            t,
+            p,
+        )?;
+        law.reference.reaction_index = i;
+        solids.push(CompiledSolid {
+            column: layout.column(Coordinate::SolidAmount(i)),
+            balance: product(&b, &s.dissolution.stoichiometry),
+            log_k: law.log_k,
+            log_k_slope: law.log_k_slope,
+            present: false,
+            reference: law.reference,
+        });
+    }
+    let system = CompiledSystem {
+        model: model.clone(),
+        problem: problem.cloned(),
+        inputs: a,
+        topology,
+        condition: condition.cloned(),
+        reaction_relaxed_split,
+        n_feed,
+        feed_composition: x,
+        feed_total: total,
+        stoichiometry: Arc::new(stoichiometry),
+        b,
+        balance,
+        conserves_total_moles,
+        inventory_restrictions: restrictions,
+        inventory_upper_bounds: upper,
+        declared_supports: source.phases().iter().map(|p| p.support.clone()).collect(),
+        removed_species: removed,
+        conserved_traces: traces,
+        layout,
+        log_charge_rows,
+        charge_row,
+        solids,
+        standard_gibbs: series.gibbs[0].clone(),
+        reference_diagnostics: series.standard.reference_diagnostics.clone(),
+        fixed_standard: fixed.then_some(series.standard),
+        molar_targets,
+        ideal_log_k,
+    };
+    system.generic_point()?;
+    Ok(system)
+}
+
+impl CompiledSystem {
+    pub fn model(&self) -> &CompiledModel {
+        &self.model
+    }
+    pub fn problem(&self) -> Option<&DeclaredProblem> {
+        self.problem.as_ref()
+    }
+    /// Effective declaration with targets converted to extensive SI units.
+    pub fn inputs(&self) -> &DeclaredInputs {
+        &self.inputs
+    }
+    pub fn topology(&self) -> &DeclaredTopology {
+        &self.topology
+    }
+    pub fn phases(&self) -> &[PhaseSpec] {
+        self.topology.phases()
+    }
+    pub fn condition(&self) -> Option<&Condition> {
+        self.condition.as_ref()
+    }
+    pub fn reaction_relaxed_split(&self) -> bool {
+        self.reaction_relaxed_split
+    }
+    pub fn n_feed(&self) -> &[f64] {
+        &self.n_feed
+    }
+    pub fn feed_total(&self) -> f64 {
+        self.feed_total
+    }
+    pub fn feed_composition(&self) -> &[f64] {
+        &self.feed_composition
+    }
+    pub fn stoichiometry(&self) -> &Stoichiometry {
+        &self.stoichiometry
+    }
+    /// Effective balance matrix, after support and charge reduction.
+    pub fn b(&self) -> &Matrix {
+        &self.b
+    }
+    pub fn balance(&self) -> &[f64] {
+        &self.balance
+    }
+    pub fn rank(&self) -> usize {
+        self.b.rows()
+    }
+    pub fn conserves_total_moles(&self) -> bool {
+        self.conserves_total_moles
+    }
+    pub fn inventory_restrictions(&self) -> &[Vec<f64>] {
+        &self.inventory_restrictions
+    }
+    pub fn inventory_upper_bounds(&self) -> &[f64] {
+        &self.inventory_upper_bounds
+    }
+    pub fn declared_supports(&self) -> &[Vec<usize>] {
+        &self.declared_supports
+    }
+    pub fn removed_species(&self) -> &[usize] {
+        &self.removed_species
+    }
+    pub fn conserved_traces(&self) -> &[(usize, usize)] {
+        &self.conserved_traces
+    }
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+    pub fn log_charge_rows(&self) -> &[(usize, usize)] {
+        &self.log_charge_rows
+    }
+    pub fn charge_row(&self) -> &[Option<usize>] {
+        &self.charge_row
+    }
+    pub fn solids(&self) -> &[CompiledSolid] {
+        &self.solids
+    }
+    pub fn standard_gibbs(&self) -> &[f64] {
+        &self.standard_gibbs
+    }
+    pub fn fixed_standard(&self) -> Option<&StandardTerm> {
+        self.fixed_standard.as_ref()
+    }
+    pub fn reference_diagnostics(&self) -> &[NeutralReferenceReactionDiagnostic] {
+        &self.reference_diagnostics
+    }
+    pub fn molar_targets(&self) -> &[(TargetKind, f64)] {
+        &self.molar_targets
+    }
+    pub fn ideal_log_k(&self) -> &[f64] {
+        &self.ideal_log_k
+    }
+    pub fn seed_temperature(&self) -> f64 {
+        self.inputs.specification.temperature.seed().unwrap_or(300.)
+    }
+    pub fn seed_pressure(&self) -> f64 {
+        self.inputs.specification.pressure.seed().unwrap_or(1e5)
+    }
+
+    pub fn at_temperature(&self, temperature: f64) -> Result<Self> {
+        let a = &self.inputs;
+        let phases = self.phases();
+        require(
+            positive(temperature)
+                && self.condition.is_none()
+                && a.model == ModelKind::Helmholtz
+                && a.species.len() == 1
+                && a.source_reference.is_none()
+                && a.loading.is_none()
+                && a.reactions.is_empty()
+                && a.solids.is_empty()
+                && !a.specification.temperature.is_free()
+                && a.specification.pressure.is_free()
+                && phases.len() == 2
+                && phases[0].kind != phases[1].kind
+                && phases.iter().any(|p| p.amount == AmountKind::Pinned(0.))
+                && phases.iter().any(|p| p.amount == AmountKind::Free),
+            "at_temperature requires pure fixed-T liquid-vapor saturation",
+        )?;
+        let original = self
+            .problem
+            .as_ref()
+            .ok_or_else(|| invalid("missing saturation declaration"))?;
+        let mut next = original.inputs().clone();
+        next.specification.temperature = Intensive::Fixed(temperature);
+        refresh_compiled(
+            self,
+            &DeclaredProblem::new(original.topology().clone(), next)?,
+        )
+    }
+
+    pub fn phase_offsets(&self) -> Vec<usize> {
+        self.layout
+            .phases()
+            .iter()
+            .map(|p| p.composition.start)
+            .collect()
+    }
+    pub fn coordinate_labels(&self) -> Vec<String> {
+        use Coordinate::*;
+        let name = |i: usize| &self.phases()[i].name;
+        self.layout
+            .columns()
+            .iter()
+            .map(|&c| match c {
+                LogMoleFraction { phase, species } => {
+                    format!("ln x[{},component {species}]", name(phase))
+                }
+                LogRelativeAmount(i) => format!("ln(n[component {i}]/N_feed)"),
+                Amount(i) => format!("n[{}] / mol", name(i)),
+                LogPacking(i) => format!("ln eta[{}]", name(i)),
+                LogDensity(i) => format!("ln rho[{}] / (mol/m3)", name(i)),
+                SolidAmount(i) => {
+                    format!("n_solid[{}] / mol", self.inputs.solids[i].dissolution.name)
+                }
+                Mode(i) => format!("u[component {i}]"),
+                Loading => "loading".into(),
+                Temperature => "T / K".into(),
+                Pressure => "P / Pa".into(),
+                MoietyDual(i) => format!("lambda[moiety {i}]"),
+                ChargeDual(i) => format!("phi[charge row {}]", self.charge_row[i].unwrap()),
+            })
+            .collect()
+    }
+
+    /// Control order begins with T, P, then one feed direction per species.
+    pub fn feed_support_status(&self, control: &[f64]) -> Result<PropertyActionStatus> {
+        use PropertyActionStatus::*;
+        let n = self.n_feed.len();
+        require(
+            control.len() >= n + 2 && control.iter().all(|v| v.is_finite()),
+            "invalid control direction",
+        )?;
+        let mut feed = control[2..n + 2].to_vec();
+        for &(i, _) in &self.conserved_traces {
+            feed[i] = 0.;
+        }
+        if !self.inventory_restrictions.is_empty()
+            && self
+                .inventory_restrictions
+                .iter()
+                .all(|r| exact_zero_dot(r, &feed).unwrap_or(false))
+        {
+            return Ok(Available);
+        }
+        let mut status = Available;
+        for &i in &self.removed_species {
+            if feed[i] != 0. {
+                if self.inputs.species[i].charge != 0 {
+                    return Ok(IonicInsertion);
+                }
+                status = SupportChange;
+            }
+        }
+        Ok(status)
+    }
+
+    /// A deterministic nonsymmetric point for rank inspection only.
+    pub fn generic_point(&self) -> Result<Vec<f64>> {
+        use Coordinate::*;
+        let a = &self.inputs;
+        let t = self.seed_temperature();
+        let p = self.seed_pressure();
+        let n = a.species.len();
+        let mut weights = vec![];
+        let mut packing = vec![];
+        for (j, phase) in self.phases().iter().enumerate() {
+            let mut w = vec![0.; n];
+            let mut eta =
+                (0.25 + 0.05 * j as f64).clamp(a.policy.packing_floor, a.policy.packing_ceiling);
+            for (i, &species) in phase.support.iter().enumerate() {
+                let k = i as f64;
+                w[species] = if a.model.is_ideal_solution() {
+                    phase.composition_guess.get(i).copied().unwrap_or(
+                        self.inventory_upper_bounds[species] / phase.support.len() as f64,
+                    )
+                } else {
+                    1. + 0.37 * k
+                        + 0.11 * j as f64
+                        + if j > 1 { 0.05 * k.powi(j as i32) } else { 0. }
+                };
+            }
+            if !a.model.is_ideal_solution() {
+                if let Some(m) = self.model.helmholtz() {
+                    adjust_probe(m, &mut w);
+                }
+                let total = w.iter().sum::<f64>();
+                for v in &mut w {
+                    *v /= total;
+                }
+                if let Some(m) = self
+                    .model
+                    .helmholtz()
+                    .filter(|m| !m.parameters().contact_distance_angstrom.is_empty())
+                {
+                    (w, eta) = self.pair_probe(m, phase, w, eta)?;
+                }
+            }
+            weights.push(w);
+            packing.push(eta);
+        }
+        self.layout.pack(|c| match c {
+            LogRelativeAmount(i) => weights[0][i],
+            LogMoleFraction { phase, species } => weights[phase][species],
+            Amount(_) => 1.,
+            LogPacking(j) => packing[j],
+            LogDensity(_) => p / (R * t),
+            SolidAmount(_) | MoietyDual(_) | ChargeDual(_) => 0.,
+            Mode(i) => (1. + 0.29 * i as f64) / (n + 1) as f64,
+            Loading => a.loading.as_ref().unwrap().seed,
+            Temperature => t,
+            Pressure => p,
+        })
+    }
+
+    fn pair_probe(
+        &self,
+        m: &HelmholtzModel,
+        phase: &PhaseSpec,
+        generic: Vec<f64>,
+        eta: f64,
+    ) -> Result<(Vec<f64>, f64)> {
+        let probe = |x: &[f64]| {
+            let domain = m
+                .density_bounds(self.seed_temperature(), self.seed_pressure(), x)
+                .ok()?;
+            let k = domain.packing_coefficient;
+            let range = domain.intervals.first()?;
+            if domain
+                .intervals
+                .iter()
+                .any(|r| eta > k * r.lower && eta < k * r.upper)
+            {
+                return Some(eta);
+            }
+            let v = k
+                * (range.lower
+                    + (range.upper - range.lower) * eta / policy::CLOSE_PACKING_FRACTION.value);
+            (self.inputs.policy.packing_floor..=self.inputs.policy.packing_ceiling)
+                .contains(&v)
+                .then_some(v)
+        };
+        if let Some(v) = probe(&generic) {
+            return Ok((generic, v));
+        }
+        let mut anchors = vec![];
+        if !phase.composition_guess.is_empty() {
+            let mut guess = vec![0.; generic.len()];
+            for (&i, &x) in phase.support.iter().zip(&phase.composition_guess) {
+                guess[i] = x;
+            }
+            anchors.push(guess);
+        }
+        if !self.feed_composition.is_empty() {
+            anchors.push(
+                generic
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &x)| if x > 0. { self.feed_composition[i] } else { 0. })
+                    .collect(),
+            );
+        }
+        anchors.push(
+            generic
+                .iter()
+                .zip(&self.inputs.species)
+                .map(|(&v, s)| if s.charge == 0 { v } else { 0. })
+                .collect(),
+        );
+        for mut anchor in anchors {
+            let sum = anchor.iter().sum::<f64>();
+            if sum == 0. {
+                continue;
+            }
+            for v in &mut anchor {
+                *v /= sum;
+            }
+            if probe(&anchor).is_none() {
+                continue;
+            }
+            let mut f = 0.5;
+            while f > 0. {
+                let x: Vec<_> = anchor
+                    .iter()
+                    .zip(&generic)
+                    .map(|(a, b)| (1. - f) * a + f * b)
+                    .collect();
+                if !phase.support.iter().all(|&i| x[i] > 0.) {
+                    break;
+                }
+                if let Some(v) = probe(&x) {
+                    return Ok((x, v));
+                }
+                f *= 0.5;
+            }
+        }
+        Err(invalid("no admitted ion-pair rank probe"))
+    }
+}
+
+fn adjust_probe(m: &HelmholtzModel, w: &mut [f64]) {
+    let params = m.parameters();
+    let form = params.fixed.permittivity_form;
+    if !(form.is(PermittivityForm::IonSuppression) || density_temperature_ion_suppression(form)) {
+        return;
+    }
+    let total = w.iter().sum::<f64>();
+    let mut solute = 0.;
+    let mut suppression = 0.;
+    for (i, &v) in w.iter().enumerate() {
+        if params.fixed.charge_number[i] != 0 {
+            solute += v;
+            suppression += v / total * params.ion_suppression_coefficient[i];
+        }
+    }
+    let margin = policy::RANK_PROBE_PERMITTIVITY_DENOMINATOR.value;
+    if total > solute && 1. + suppression < margin {
+        let scale =
+            (1. - margin) * (total - solute) / (-suppression * total - (1. - margin) * solute);
+        for (i, v) in w.iter_mut().enumerate() {
+            if params.fixed.charge_number[i] != 0 {
+                *v *= scale;
+            }
+        }
+    }
+}
