@@ -76,20 +76,17 @@ impl<B: Base, const N: usize> Lanes for Jet<B, N> {
 impl<B: Base, const N: usize> Convolution for Jet<B, N> {
     fn product(self, rhs: Self, increment: bool) -> Self {
         let mut product = Self::ZERO;
+        // Enumerate the nonempty right subsets in the same order as
+        // the descending left masks. The first term is absent for a
+        // formal increment, even when the left coefficient is infinite.
         for (s, lane) in product.lanes.iter_mut().enumerate() {
+            if !increment {
+                *lane = self.lanes[s] * rhs.lanes[0];
+            }
             let mut u = s;
-            loop {
-                if u == s {
-                    if !increment {
-                        *lane = self.lanes[s] * rhs.lanes[0];
-                    }
-                } else {
-                    *lane += self.lanes[u] * rhs.lanes[s ^ u];
-                }
-                if u == 0 {
-                    break;
-                }
+            while u != 0 {
                 u = (u - 1) & s;
+                *lane += self.lanes[u] * rhs.lanes[s ^ u];
             }
         }
         product

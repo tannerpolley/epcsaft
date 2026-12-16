@@ -342,7 +342,8 @@ impl HelmholtzModel {
                 capacities(partial_heat_capacities),
             )
         })?;
-        self.point(py, v.view(py)?, x, temperature, Some(v.pressure))
+        let pressure = v.pressure;
+        self.point(py, state::owned(py, v)?, x, temperature, Some(pressure))
     }
     #[pyo3(signature=(temperature,pressure,mole_fractions,branch,anchor_density=None,derived_properties=false,partial_heat_capacities=false))]
     fn state_at_pressure(
@@ -371,7 +372,7 @@ impl HelmholtzModel {
                 capacities(partial_heat_capacities),
             )
             .map_err(errors::density)?;
-        self.point(py, v.view(py)?, x, temperature, Some(pressure))
+        self.point(py, state::owned(py, v)?, x, temperature, Some(pressure))
     }
     #[pyo3(signature=(temperature,input,composition,at_pressure,branch,derived_properties,workers=1,partial_heat_capacities=false))]
     fn states(
@@ -401,20 +402,7 @@ impl HelmholtzModel {
                 )
             })
         })?;
-        if self.bounds.is_none() {
-            return state::batch(py, batch);
-        }
-        let points = batch.rows.iter().enumerate().filter_map(|(i, row)| {
-            row.as_ref().map(|v| {
-                (
-                    i,
-                    v.composition.as_slice(),
-                    v.temperature,
-                    v.requested_pressure.or(Some(v.pressure)),
-                )
-            })
-        });
-        domains::report(py, self, state::batch(py, batch.clone())?, points)
+        state::batch(py, self, batch)
     }
     fn log_fugacity_terms(
         &self,

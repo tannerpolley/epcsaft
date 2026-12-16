@@ -152,7 +152,12 @@ fn composition_total<S: Scalar>(amounts: &[S], p: &Parameters<S>) -> Result<S, F
     Ok(total)
 }
 
-fn prepare<S: Lanes>(s: &State<S>, p: &Parameters<S>, w: &mut Workspace<S>) -> Result<S, Failure>
+fn prepare<S: Lanes>(
+    s: &State<S>,
+    p: &Parameters<S>,
+    w: &mut Workspace<S>,
+    fixed: Option<&Fixed<S>>,
+) -> Result<S, Failure>
 where
     S::Real: SiteBase,
 {
@@ -163,14 +168,25 @@ where
     w.contacts.clear();
     w.polar.guards.clear();
     w.polar.support.clear();
-    w.association.edges.clear();
+    if !fixed.is_some_and(|v| v.edges_ready) {
+        w.association.edges.clear();
+        w.plan = Default::default();
+    }
     w.association.sites.clear();
     w.association.diagnostics = Default::default();
     w.association.jacobian = None;
     w.association.delta.clear();
     w.association.products.q.clear();
     w.association.products.residuals.clear();
-    w.plan = Default::default();
+    if let Some(total) = fixed.and_then(|v| v.total) {
+        // Composition, support and temperature were validated on entry.
+        if !s.volume.is_finite() || s.volume.center() <= S::Real::ZERO {
+            return Err(Failure::Domain(
+                "invalid temperature, volume or amounts".into(),
+            ));
+        }
+        return Ok(total);
+    }
     let n = s.amounts.len();
     if n != p.component_count()
         || s.touched.iter().any(|&i| i >= n)
@@ -448,6 +464,51 @@ where
     Ok(())
 }
 
+// The path owns the fixed inputs and scratch so no caller can change the
+// temperature, composition or parameters underneath the prepared coefficients.
+pub struct VolumePath<S: Scalar> {
+    state: State<S>,
+    p: Parameters<S>,
+    work: Box<Workspace<S>>,
+    fixed: Fixed<S>,
+}
+struct Fixed<S> {
+    total: Option<S>,
+    edges_ready: bool,
+    dispersion: Option<dispersion::Fixed<S>>,
+    polar: [Option<multipole::Like<S>>; 2],
+}
+impl<S: Lanes> VolumePath<S>
+where
+    S::Real: SiteBase,
+{
+    pub fn new(t: S, amounts: Vec<S>, p: Parameters<S>) -> Self {
+        Self {
+            state: State::new(t, S::ONE, amounts),
+            p,
+            work: Box::default(),
+            fixed: Fixed {
+                total: None,
+                edges_ready: false,
+                dispersion: None,
+                polar: [None, None],
+            },
+        }
+    }
+    pub fn amounts(&self) -> &[S] {
+        &self.state.amounts
+    }
+    pub fn parameters(&self) -> &Parameters<S> {
+        &self.p
+    }
+    pub fn scratch(&self) -> &Workspace<S> {
+        &self.work
+    }
+    pub fn residual(&mut self, volume: S) -> Result<S, Failure> {
+        self.state.volume = volume;
+        Ok(evaluate(&self.state, &self.p, &mut self.work, Some(&mut self.fixed))?.residual)
+    }
+}
 pub fn energy<S: Lanes>(
     s: &State<S>,
     p: &Parameters<S>,
@@ -456,15 +517,39 @@ pub fn energy<S: Lanes>(
 where
     S::Real: SiteBase,
 {
-    let total = prepare(s, p, w)?;
+    energy_ref(s, p, w).cloned()
+}
+
+/// Read the completed contraction in place until the next workspace use.
+pub fn energy_ref<'a, S: Lanes>(
+    s: &State<S>,
+    p: &Parameters<S>,
+    w: &'a mut Workspace<S>,
+) -> Result<&'a Terms<S>, Failure>
+where
+    S::Real: SiteBase,
+{
+    evaluate(s, p, w, None)
+}
+
+fn evaluate<'a, S: Lanes>(
+    s: &State<S>,
+    p: &Parameters<S>,
+    w: &'a mut Workspace<S>,
+    fixed: Option<&mut Fixed<S>>,
+) -> Result<&'a Terms<S>, Failure>
+where
+    S::Real: SiteBase,
+{
+    let total = prepare(s, p, w, fixed.as_deref())?;
     let limits = support(s, p, &w.reference);
     w.availability = Some(limits.clone());
     limits.status.clone()?;
-    let result = assemble(s, p, w, total, limits);
-    match &result {
+    let result = assemble(s, p, w, total, limits, fixed);
+    match result {
         Ok(t) => {
             w.availability = Some(t.availability.clone());
-            w.last = Some(t.clone());
+            Ok(w.last.insert(t))
         }
         Err(e) => {
             if let Some(a) = &mut w.availability {
@@ -474,9 +559,9 @@ where
                 }
                 a.status = Err(e.clone());
             }
+            Err(e)
         }
     }
-    result
 }
 
 fn assemble<S: Lanes>(
@@ -485,6 +570,7 @@ fn assemble<S: Lanes>(
     w: &mut Workspace<S>,
     n: S,
     mut limits: Availability,
+    mut fixed: Option<&mut Fixed<S>>,
 ) -> Result<Terms<S>, Failure>
 where
     S::Real: SiteBase,
@@ -555,7 +641,14 @@ where
     } else {
         None
     };
-    geometry::prepare(t, rho, &w.x, p, geometry::Mode::Physical, &mut w.geometry)?;
+    if fixed.as_ref().is_some_and(|v| v.total.is_some()) {
+        geometry::update_density(rho, &mut w.geometry)?;
+    } else {
+        geometry::prepare(t, rho, &w.x, p, geometry::Mode::Physical, &mut w.geometry)?;
+        if let Some(v) = &mut fixed {
+            v.total = Some(n);
+        }
+    }
     let mut e =
         electrolyte::prepare_screening(&w.geometry, p, &w.reference, s.regular, &mut w.screening)
             .inspect_err(|error| {
@@ -647,31 +740,46 @@ where
         )?;
     }
     if p.site_count() != 0 {
-        w.active_edges.clear();
-        w.active_edges.resize(f.association_active.len(), false);
-        for slots in [
-            &p.association_energy_over_k,
-            &p.association_volume,
-            &p.contact_distance_angstrom,
-        ] {
-            for (flag, &value) in w.active_edges.iter_mut().zip(slots) {
-                *flag |= (1..S::COUNT).any(|j| value.get(j) != S::Real::ZERO);
+        let reuse = fixed.as_ref().is_some_and(|v| v.edges_ready);
+        if !reuse {
+            w.active_edges.clear();
+            w.active_edges.resize(f.association_active.len(), false);
+            for slots in [
+                &p.association_energy_over_k,
+                &p.association_volume,
+                &p.contact_distance_angstrom,
+            ] {
+                for (flag, &value) in w.active_edges.iter_mut().zip(slots) {
+                    *flag |= (1..S::COUNT).any(|j| value.get(j) != S::Real::ZERO);
+                }
             }
+            w.plan = association_plan::classify(f, &w.active_edges).checked(p);
         }
-        w.plan = association_plan::classify(f, &w.active_edges).checked(p);
-        let sites = association::evaluate(
+        out.association = association::evaluate_into(
             g,
             p,
             &w.plan,
             |slot, contact| electrolyte::pair_strength(&e, contact, &g.sigma, p, slot),
             &mut w.association,
+            reuse,
         )?;
-        out.association = sites.energy;
-        out.site_fraction = sites.sites;
+        if let Some(path) = &mut fixed {
+            path.edges_ready = true;
+        }
+        out.site_fraction = w.association.sites.clone();
     }
     out.hard_chain = hard_chain::evaluate(x, p, g)?.chain + out.charged_bond;
-    out.dispersion = dispersion::evaluate(t, x, p, g)?.energy;
-    let polar = multipole::evaluate(t, x, p, g, &mut w.polar)?;
+    out.dispersion = if let Some(path) = &mut fixed {
+        let prepared = match &path.dispersion {
+            Some(v) => v,
+            None => path.dispersion.insert(dispersion::Fixed::new(t, x, p, g)?),
+        };
+        prepared.evaluate(g)?
+    } else {
+        dispersion::evaluate(t, x, p, g)?
+    }
+    .energy;
+    let polar = multipole::evaluate_path(t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
     out.dd = polar.dd.value;
     out.qq = polar.qq.value;
     out.dq = polar.dq.value;

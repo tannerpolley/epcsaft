@@ -458,6 +458,11 @@ impl Lu {
             && pivots().all(|v| v > ASSOCIATION_JACOBIAN_CONDITION.value * max)
     }
     fn solve(&self, rhs: &[f64], transpose: bool) -> Vec<f64> {
+        let mut out = vec![0.; self.rows.len()];
+        self.solve_into(rhs, transpose, &mut out, &mut Vec::new());
+        out
+    }
+    fn solve_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], y: &mut Vec<f64>) {
         let n = self.rows.len();
         let (src, dst) = if transpose {
             (&self.cols, &self.rows)
@@ -465,10 +470,12 @@ impl Lu {
             (&self.rows, &self.cols)
         };
         let at = |i: usize, j: usize| self.values[if transpose { j * n + i } else { i * n + j }];
-        let mut y: Vec<_> = src.iter().map(|&a| rhs[a]).collect();
+        y.clear();
+        y.extend(src.iter().map(|&a| rhs[a]));
         for i in 0..n {
             for j in 0..i {
-                y[i] -= at(i, j) * y[j];
+                let delta = at(i, j) * y[j];
+                y[i] -= delta;
             }
             if transpose {
                 y[i] /= at(i, i);
@@ -476,17 +483,16 @@ impl Lu {
         }
         for i in (0..n).rev() {
             for j in i + 1..n {
-                y[i] -= at(i, j) * y[j];
+                let delta = at(i, j) * y[j];
+                y[i] -= delta;
             }
             if !transpose {
                 y[i] /= at(i, i);
             }
         }
-        let mut out = vec![0.; n];
         for (i, &a) in dst.iter().enumerate() {
             out[a] = y[i];
         }
-        out
     }
 }
 
@@ -987,42 +993,51 @@ where
     let mut residual = vec![S::ZERO; accepted.len()];
     let mut rhs = vec![S::Real::ZERO; accepted.len()];
     let scales = vec![std::cell::Cell::new(1.); S::COUNT];
-    let mut rows = Products::default();
-
+    let rows = &mut w.products;
+    let mut b = std::mem::take(&mut w.rhs);
+    let mut solution = std::mem::take(&mut w.step);
+    solution.resize(accepted.len(), 0.);
+    let mut y = std::mem::take(&mut w.next);
     let mut ordered = (1..=S::DEGREE)
         .flat_map(|d| (1..S::COUNT).filter(move |&i| S::degree(i) == d))
         .peekable();
     // The core lift solves and checks lanes in increasing degree, then mask.
     let mut solving = ordered.clone();
-    implicit::lift(
+    let result = implicit::lift(
         &mut w.sites,
         &mut residual,
         &mut rhs,
         |sites, out| {
-            inputs.rows(sites, &mut rows);
+            inputs.rows(sites, rows);
             out.copy_from_slice(&rows.residuals);
             Ok(())
         },
         |rhs| {
-            let b = rhs
-                .iter()
-                .map(|v| v.binary())
-                .collect::<Result<Vec<_>, _>>()?;
+            b.clear();
+            for &v in rhs.iter() {
+                b.push(v.binary()?);
+            }
             let lane = solving
                 .next()
                 .ok_or(Failure::Shape("implicit lane ordering"))?;
             scales[lane].set(norm(&b).max(1.));
-            let mut solution = vec![0.; b.len()];
+
             if !(lane == 1
                 && S::COUNT == S::DEGREE + 1
                 && w.diagnostics
                     .accepted
                     .is_some_and(|a| a.symmetric_tangent(&b, &mut solution)))
             {
-                solution = factor.solve(&b);
+                if factor.absent.is_empty() {
+                    factor
+                        .supported
+                        .solve_into(&b, false, &mut solution, &mut y);
+                } else {
+                    solution = factor.solve(&b);
+                }
             }
 
-            for (v, z) in rhs.iter_mut().zip(solution) {
+            for (v, &z) in rhs.iter_mut().zip(&solution) {
                 *v = S::Real::from_f64(z);
             }
             Ok(())
@@ -1039,7 +1054,11 @@ where
             }
             Ok(())
         },
-    )
+    );
+    w.rhs = b;
+    w.step = solution;
+    w.next = y;
+    result
 }
 
 pub fn refine_wider<S: Lanes>(
@@ -1177,13 +1196,38 @@ pub fn evaluate<S: Lanes>(
 where
     S::Real: SiteBase,
 {
+    let value = evaluate_into(g, p, plan, pair_strengths, work, false)?;
+    Ok(AssociationResult {
+        sites: work.sites.clone(),
+        products: work.products.clone(),
+        delta: work.delta.clone(),
+        energy: value,
+        diagnostics: work.diagnostics.clone(),
+    })
+}
+
+pub(crate) fn evaluate_into<S: Lanes>(
+    g: &Geometry<S>,
+    p: &Parameters<S>,
+    plan: &Plan,
+    pair_strengths: impl FnMut(usize, S) -> Result<S, Failure>,
+    work: &mut Work<S>,
+    reuse_edges: bool,
+) -> Result<S, Failure>
+where
+    S::Real: SiteBase,
+{
     // A rejected edge or callback must not expose a previous state's root.
     work.sites.clear();
     work.products.q.clear();
     work.products.residuals.clear();
     work.diagnostics = Diagnostics::default();
     work.jacobian = None;
-    edges(g.t, p, g, work)?;
+    // Edge sizes and thermal strengths stay fixed along a volume path.
+    // Delta still includes density-dependent contacts and ion screening.
+    if !reuse_edges {
+        edges(g.t, p, g, work)?;
+    }
     delta(p, g, &work.edges, pair_strengths, &mut work.delta)?;
     let values = |v: &[S]| {
         v.iter()
@@ -1222,14 +1266,18 @@ where
     let result = lift_sites(&inputs, &accepted, work);
     work.delta = strength;
     result?;
-    products(
-        g.r,
-        &g.x,
-        &p.fixed,
-        &work.sites,
-        &work.delta,
-        &mut work.products,
-    );
+    // The last implicit residual check has already populated the
+    // products at the completed binary64 site jet.
+    if S::DEGREE == 0 || S::Real::EPSILON < S::Real::from_f64(f64::EPSILON) {
+        products(
+            g.r,
+            &g.x,
+            &p.fixed,
+            &work.sites,
+            &work.delta,
+            &mut work.products,
+        );
+    }
     if g.pathway_weights.is_none() && p.fixed.site_pathway.iter().any(|&v| v != 0) {
         return Err(Failure::Shape("missing pathway weights"));
     }
@@ -1243,11 +1291,5 @@ where
     if !value.is_finite() {
         return Err(Failure::Arithmetic("nonfinite association energy"));
     }
-    Ok(AssociationResult {
-        sites: work.sites.clone(),
-        products: work.products.clone(),
-        delta: work.delta.clone(),
-        energy: value,
-        diagnostics: work.diagnostics.clone(),
-    })
+    Ok(value)
 }
