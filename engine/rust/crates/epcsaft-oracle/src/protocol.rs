@@ -1,40 +1,159 @@
-use crate::{CASES, MOLAR_MASS, compare::Row};
+use crate::compare::{Expected, Row};
 use std::{
-    io::{self, Read, Write},
+    collections::{HashMap, HashSet},
+    fs,
+    io::Write,
     path::Path,
     process::{Command, Stdio},
     thread,
 };
 
+#[derive(Clone, Debug)]
+pub struct RequestCase {
+    pub id: String,
+    pub op: String,
+    pub payload: Vec<String>,
+    pub rows: Vec<Expected>,
+}
+
+pub fn encode_f64(value: f64) -> String {
+    format!("{:016x}", value.to_bits())
+}
+fn token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
+}
+fn tuple(order: u8, s: &str) -> bool {
+    if order == 0 {
+        return s == "-";
+    }
+    let mut prev = None;
+    let mut count = 0;
+    for field in s.split('.') {
+        let Ok(i) = field.parse::<usize>() else {
+            return false;
+        };
+        if i.to_string() != field || prev.is_some_and(|p| p >= i) {
+            return false;
+        }
+        prev = Some(i);
+        count += 1;
+    }
+    count == order
+}
+fn validate(cases: &[RequestCase]) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    let mut keys = HashMap::new();
+    if cases.is_empty() {
+        return Err("empty suite".into());
+    }
+    for c in cases {
+        if !token(&c.id)
+            || !ids.insert(&c.id)
+            || !token(&c.op)
+            || c.payload.is_empty()
+            || c.payload.iter().any(|s| !token(s))
+            || c.rows.is_empty()
+        {
+            return Err(format!("invalid case {}", c.id));
+        }
+        for e in &c.rows {
+            let r = &e.candidate;
+            let k = &r.key;
+            if k.case != c.id
+                || !token(&k.observable)
+                || keys.insert(k, e).is_some()
+                || (matches!(c.op.as_str(), "core_wide" | "core_wide_ref")
+                    && e.mode != crate::compare::Mode::ExactBits)
+                || k.order > 6
+                || !tuple(k.order, &k.indices)
+                || !matches!(
+                    k.unit.as_str(),
+                    "Pa" | "1"
+                        | "mol"
+                        | "A"
+                        | "A2"
+                        | "A3"
+                        | "per_A"
+                        | "per_A2"
+                        | "per_A3"
+                        | "K"
+                        | "J_per_mol"
+                        | "J_per_mol_K"
+                        | "kg_per_mol"
+                        | "C"
+                        | "F_per_m"
+                        | "J_per_K"
+                        | "per_mol"
+                        | "C_per_mol"
+                        | "m_per_s"
+                        | "m_per_A"
+                        | "C_m_per_D"
+                        | "J_A3_per_D2"
+                        | "Aneg3_per_mol_mneg3"
+                )
+                || match r.value {
+                    Some(x) => !x.is_finite() || r.cause != "-" || k.order > 5,
+                    None => !token(&r.cause) || r.cause == "-",
+                }
+                || e.natural_scale.is_some_and(|s| !s.is_finite() || s <= 0.)
+            {
+                return Err(format!("invalid manifest row {k:?}"));
+            }
+        }
+    }
+    for e in cases.iter().flat_map(|c| &c.rows) {
+        let k = &e.candidate.key;
+        for replay in &e.replays {
+            if keys
+                .get(replay)
+                .is_none_or(|r| !r.replays.is_empty() || r.candidate.value.is_none())
+                || replay.case == k.case
+                || replay.order != k.order
+                || replay.unit != k.unit
+                || replay.observable != k.observable
+                || replay.indices != k.indices
+                || !matches!(k.order, 4 | 5)
+            {
+                return Err(format!("invalid replay {replay:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct Batch {
     pub revision: String,
-    pub rows: [Option<Row>; CASES.len()],
+    pub rows: Vec<Row>,
 }
-
-fn request(mut input: impl Write) -> io::Result<()> {
-    writeln!(input, "EPCSAFT_ORACLE_V1\tREQUEST")?;
-    for case in &CASES {
-        writeln!(
-            input,
-            "CASE\t{}\tideal_state_pressure\t{:016x}\t{:016x}\t{:016x}",
-            case.id,
-            case.temperature.to_bits(),
-            case.density.to_bits(),
-            MOLAR_MASS.to_bits()
-        )?;
-    }
-    writeln!(input, "END\t{}", CASES.len())
-}
-
-fn drain(mut pipe: impl Read) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    pipe.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
 impl Batch {
-    pub fn run(&mut self, path: &Path) -> Result<(), String> {
+    pub fn run(
+        &mut self,
+        path: &Path,
+        cases: &[RequestCase],
+        directory: &Path,
+    ) -> Result<(), String> {
+        *self = Self::default();
+        fs::create_dir_all(directory).map_err(|e| e.to_string())?;
+        let save = |name: &str, bytes: &[u8]| {
+            fs::write(directory.join(name), bytes).map_err(|e| e.to_string())
+        };
+        let mut request = String::from("EPCSAFT_ORACLE_V1\tREQUEST\n");
+        for c in cases {
+            request.push_str(&format!(
+                "CASE\t{}\t{}\t{}\n",
+                c.id,
+                c.op,
+                c.payload.join("\t")
+            ))
+        }
+        request.push_str(&format!("END\t{}\n", cases.len()));
+        save("request.tsv", request.as_bytes())?;
+        save("response.tsv", &[])?;
+        save("stderr.log", &[])?;
+        validate(cases)?;
         if !path.is_absolute() {
             return Err("oracle path must be absolute".into());
         }
@@ -45,28 +164,24 @@ impl Batch {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| format!("{}: {e}", path.display()))?;
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
-        let output = thread::spawn(move || drain(stdout));
-        let diagnostics = thread::spawn(move || drain(stderr));
-        let sent = request(child.stdin.take().unwrap());
-        let status = child.wait();
-        let bytes = output.join().expect("stdout reader");
-        let errors = diagnostics.join().expect("stderr reader");
-        let parsed = self.parse(&bytes.map_err(|e| e.to_string())?);
-        let errors = errors.map_err(|e| e.to_string())?;
-        let status = status.map_err(|e| e.to_string())?;
-        if !status.success() {
+        let mut input = child.stdin.take().unwrap();
+        let writer = thread::spawn(move || input.write_all(request.as_bytes()));
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let sent = writer.join().expect("stdin writer");
+        save("response.tsv", &output.stdout)?;
+        save("stderr.log", &output.stderr)?;
+        let parsed = self.parse(&output.stdout, cases);
+        if !output.status.success() {
             return Err(format!(
-                "oracle {status}: {}",
-                String::from_utf8_lossy(&errors)
+                "oracle {}: {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr)
             ));
         }
         sent.map_err(|e| e.to_string())?;
         parsed
     }
-
-    fn parse(&mut self, bytes: &[u8]) -> Result<(), String> {
+    fn parse(&mut self, bytes: &[u8], cases: &[RequestCase]) -> Result<(), String> {
         let mut lines = bytes.split_inclusive(|&b| b == b'\n');
         let mut next = || {
             let line = lines
@@ -75,75 +190,62 @@ impl Batch {
                 .ok_or("truncated response")?;
             std::str::from_utf8(line).map_err(|e| e.to_string())
         };
-        let rev = next()?
-            .strip_prefix("EPCSAFT_ORACLE_V1\tRESPONSE\t")
-            .ok_or("invalid response header")?;
-        if rev.is_empty()
-            || !rev
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
-        {
-            return Err("invalid revision".into());
+        if next()? != "EPCSAFT_ORACLE_V1\tRESPONSE\tepcsaft-cpp" {
+            return Err("invalid response header".into());
         }
-        self.revision = rev.into();
-        // v1 emits one pressure in request order. Match the entire manifest,
-        // including each terminator, before accepting the batch.
-        let mut availability = Ok(());
-        for (case, slot) in CASES.iter().zip(&mut self.rows) {
-            let fields = next()?.split('\t').collect::<Vec<_>>();
-            let key = case.key();
-            let ["ROW", id, observable, "0", "-", unit, status, value, cause] = fields.as_slice()
-            else {
-                return Err(format!("malformed or missing row for {}", case.id));
-            };
-            if (*id, *observable, *unit) != (key.case, key.observable, key.unit) {
-                return Err(format!("unexpected row for {}", case.id));
-            }
-            let row = match (*status, *value, *cause) {
-                ("available", hex, "-")
-                    if hex.len() == 16
-                        && hex
-                            .bytes()
-                            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+        self.revision = "epcsaft-cpp".into();
+        for c in cases {
+            for e in &c.rows {
+                let k = &e.candidate.key;
+                let fields = next()?.split('\t').collect::<Vec<_>>();
+                let ["ROW", id, name, order, indices, unit, status, bits, cause] =
+                    fields.as_slice()
+                else {
+                    return Err(format!("invalid row for {k:?}"));
+                };
+                if *id != k.case
+                    || *name != k.observable
+                    || *order != k.order.to_string()
+                    || *indices != k.indices
+                    || *unit != k.unit
                 {
-                    let value =
-                        f64::from_bits(u64::from_str_radix(hex, 16).map_err(|e| e.to_string())?);
-                    if !value.is_finite() {
-                        return Err(format!("nonfinite pressure for {id}"));
-                    }
-                    Row {
-                        key,
-                        value: Some(value),
-                        cause: "-",
-                    }
+                    return Err(format!("unexpected row for {k:?}"));
                 }
-                ("unavailable", "-", reason @ ("nonfinite_pressure" | "pressure_unavailable")) => {
-                    let cause = if reason == "nonfinite_pressure" {
-                        "nonfinite_pressure"
-                    } else {
-                        "pressure_unavailable"
-                    };
-                    availability = Err(format!("{id}: {cause}"));
-                    Row {
-                        key,
-                        value: None,
-                        cause,
+                let value = match (*status, *bits, *cause) {
+                    ("available", hex, "-")
+                        if hex.len() == 16
+                            && hex
+                                .bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) =>
+                    {
+                        let x = f64::from_bits(
+                            u64::from_str_radix(hex, 16).map_err(|e| e.to_string())?,
+                        );
+                        if !x.is_finite() || k.order > 5 {
+                            return Err(format!("invalid value for {k:?}"));
+                        }
+                        Some(x)
                     }
-                }
-                _ => return Err(format!("invalid pressure payload for {id}")),
-            };
-            *slot = Some(row);
-            if next()? != format!("CASE_END\t{id}\t1") {
-                return Err(format!("invalid CASE_END for {id}"));
+                    ("unavailable", "-", why) if why != "-" && token(why) => None,
+                    _ => return Err(format!("invalid status for {k:?}")),
+                };
+                self.rows.push(Row {
+                    key: k.clone(),
+                    value,
+                    cause: (*cause).into(),
+                });
+            }
+            if next()? != format!("CASE_END\t{}\t{}", c.id, c.rows.len()) {
+                return Err(format!("invalid CASE_END for {}", c.id));
             }
         }
-        if next()? != format!("END\t{0}\t{0}", CASES.len()) || lines.next().is_some() {
+        if next()? != format!("END\t{}\t{}", cases.len(), self.rows.len()) || lines.next().is_some()
+        {
             return Err("invalid END or trailing data".into());
         }
-        availability
+        Ok(())
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,9 +261,14 @@ mod tests {
     #[test]
     fn complete_pressure_manifest() {
         let mut batch = Batch::default();
-        batch.parse(valid().as_bytes()).unwrap();
+        batch
+            .parse(valid().as_bytes(), &crate::smoke_cases(1.))
+            .unwrap();
         assert_eq!(batch.revision, "epcsaft-cpp");
-        assert_eq!(batch.rows.map(|r| r.unwrap().value), [Some(1.), Some(1.)]);
+        assert_eq!(
+            batch.rows.iter().map(|r| r.value).collect::<Vec<_>>(),
+            [Some(1.), Some(1.)]
+        );
     }
 
     #[test]
@@ -172,9 +279,40 @@ mod tests {
             1,
         );
         let mut batch = Batch::default();
-        assert!(batch.parse(response.as_bytes()).is_err());
-        assert_eq!(batch.rows[0].unwrap().cause, "pressure_unavailable");
-        assert_eq!(batch.rows[1].unwrap().value, Some(1.));
+        assert!(
+            batch
+                .parse(response.as_bytes(), &crate::smoke_cases(1.))
+                .is_ok()
+        );
+        assert_eq!(batch.rows[0].cause, "pressure_unavailable");
+        assert_eq!(batch.rows[1].value, Some(1.));
+    }
+
+    #[test]
+    fn ordered_multirow_manifest() {
+        let mut cases = crate::smoke_cases(1.);
+        let mut extra = cases[0].rows[0].clone();
+        extra.candidate.key.order = 2;
+        extra.candidate.key.indices = "0.2".into();
+        cases[0].rows.push(extra.clone());
+        validate(&cases).unwrap();
+        let second = FIRST.replace("pressure\t0\t-", "pressure\t2\t0.2");
+        let response = valid()
+            .replace(FIRST, &format!("{FIRST}{second}"))
+            .replace("1mol\t1\n", "1mol\t2\n")
+            .replace("END\t2\t2", "END\t2\t3");
+        let mut batch = Batch::default();
+        batch.parse(response.as_bytes(), &cases).unwrap();
+        assert_eq!(batch.rows.len(), 3);
+        for bad in [
+            response.replace(&second, FIRST),
+            response.replace("0.2", "2.0"),
+            response.replace("END\t2\t3", "END\t2\t2"),
+        ] {
+            assert!(Batch::default().parse(bad.as_bytes(), &cases).is_err());
+        }
+        cases[0].rows.push(extra);
+        assert!(validate(&cases).is_err());
     }
 
     #[test]
@@ -197,7 +335,12 @@ mod tests {
             good.replace("END\t2\t2", "END\t2\t3"),
             format!("{good}{FIRST}"),
         ] {
-            assert!(Batch::default().parse(bad.as_bytes()).is_err(), "{bad}");
+            assert!(
+                Batch::default()
+                    .parse(bad.as_bytes(), &crate::smoke_cases(1.))
+                    .is_err(),
+                "{bad}"
+            );
         }
         for hex in [
             "1",
@@ -209,7 +352,10 @@ mod tests {
         ] {
             assert!(
                 Batch::default()
-                    .parse(good.replace("3ff0000000000000", hex).as_bytes())
+                    .parse(
+                        good.replace("3ff0000000000000", hex).as_bytes(),
+                        &crate::smoke_cases(1.)
+                    )
                     .is_err(),
                 "{hex}"
             );

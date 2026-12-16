@@ -193,6 +193,9 @@ version = "0.0.0"
 [[package]]
 name = "epcsaft-eos"
 version = "0.0.0"
+dependencies = [
+ "epcsaft-core",
+]
 
 [[package]]
 name = "epcsaft-eq"
@@ -212,6 +215,8 @@ dependencies = [
 name = "epcsaft-oracle"
 version = "0.0.0"
 dependencies = [
+ "epcsaft-core",
+ "epcsaft-eos",
  "proc-macro2",
  "serde",
  "serde_json",
