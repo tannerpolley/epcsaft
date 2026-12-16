@@ -1,0 +1,176 @@
+//! Physical defining equations and derivatives. The solver chart lives in nlp_view.
+pub mod classification;
+pub mod phase;
+pub mod reaction;
+pub mod series;
+pub mod targets;
+
+pub use classification::*;
+pub use phase::{PhaseEvaluation, PhasePoint, PrepareOptions, prepare_point};
+pub use reaction::{solid_affinity, solid_gibbs};
+pub use series::{
+    RowSeries, control_width, evaluate_row_series, extended_control_width, target_control,
+};
+pub use targets::enthalpy_adjoint;
+
+use crate::{
+    compile::{CompiledModel, CompiledSystem},
+    layout::{Condition, Coordinate, EnvelopeCoordinate, RowKind},
+    problem::*,
+};
+use epcsaft_core::{
+    Jet, Scalar, Taylor, implicit::Lanes, numerical_policy as policy,
+    physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
+};
+use epcsaft_props::{DerivativeOrder, HelmholtzDerivatives, ideal};
+use phase::Geometry;
+
+fn invalid(msg: impl std::fmt::Debug) -> DeclaredError {
+    DeclaredError::InvalidInput(format!("{msg:?}"))
+}
+fn unavailable(msg: impl Into<String>) -> DeclaredError {
+    DeclaredError::RefusedOperation {
+        operation: RefusedOperation::SolvedStateAction,
+        detail: msg.into(),
+    }
+}
+fn dot<S: Scalar>(a: &[f64], x: &[S]) -> S {
+    a.iter()
+        .zip(x)
+        .fold(S::ZERO, |s, (&a, &x)| s + S::from_f64(a) * x)
+}
+fn sum<S: Scalar>(x: &[S]) -> S {
+    x.iter().fold(S::ZERO, |s, &x| s + x)
+}
+
+struct Kernel<S> {
+    rows: Vec<S>,
+    objective: S,
+    enthalpy: S,
+    entropy: S,
+    internal: S,
+    volume: S,
+    solid_gibbs: Vec<S>,
+    affinity: Vec<S>,
+    plane: Vec<S>,
+}
+/// The row algebra is shared by value, labelled state derivatives and ordinary
+/// Taylor coefficients. Only the residual energy partials need EOS contractions.
+fn kernel<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    y: &[S],
+    control: &[S],
+    curvature: bool,
+    calorics: bool,
+) -> Result<Kernel<S>> {
+    let k = S::from_f64;
+    let geo = Geometry::new(c, y, control)?;
+    let rt = k(R) * geo.t;
+    let standards = reaction::standards(c, at, &geo, control)?;
+    let plane = standards
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| v - reaction::species_plane(c, y, i))
+        .collect::<Vec<_>>();
+    let mut out = Kernel {
+        rows: vec![],
+        objective: S::ZERO,
+        enthalpy: S::ZERO,
+        entropy: S::ZERO,
+        internal: S::ZERO,
+        volume: S::ZERO,
+        solid_gibbs: vec![],
+        affinity: vec![],
+        plane,
+    };
+    let mut gradients = vec![];
+    let isochoric = c
+        .inputs()
+        .specification
+        .targets
+        .iter()
+        .any(|(kind, _)| *kind == TargetKind::Volume);
+    let thermal = calorics || phase::has_calorics(c);
+    for (p, f) in geo.phases.iter().enumerate() {
+        if c.inputs().model.is_ideal_solution() {
+            continue;
+        }
+        let (a, g) = series::energy(c, at, &geo, p, curvature, thermal)?;
+        // Row forcing at an absent conserved species does not consume the
+        // singular ideal insertion derivative of the objective.
+        if control.is_empty() {
+            let ideal = ideal::mechanical(&f.x, f.v, S::ONE, false).map_err(invalid)?;
+            out.objective += f.amount
+                * (a + ideal
+                    + if isochoric { S::ZERO } else { geo.p * f.v / rt }
+                    + dot_scalar(&standards, &f.x));
+        }
+        out.volume += f.amount * f.v;
+        if thermal {
+            targets::caloric(c, &geo, p, a, &g, control, &mut out)?;
+        }
+        gradients.push(g);
+    }
+    reaction::solids(c, &geo, y, &standards, control, &mut out)?;
+    if isochoric
+        && c.inputs()
+            .specification
+            .targets
+            .iter()
+            .any(|(kind, _)| *kind == TargetKind::InternalEnergy)
+    {
+        out.objective = -out.entropy / k(R);
+    }
+    for (r, row) in c.layout().rows().iter().enumerate() {
+        let i = row.index;
+        let p = row.phase;
+        let f = &geo.phases[p];
+        let v = if let Some(col) = at.clamped[r] {
+            y[col] - k(policy::EQUILIBRIUM_TRACE_FRACTION.value.ln())
+        } else {
+            match row.kind {
+                RowKind::Chemical => {
+                    let electric = c.layout().phases()[p]
+                        .charge_dual
+                        .and_then(|j| y.get(j))
+                        .copied()
+                        .unwrap_or(S::ZERO);
+                    f.x[i].log() - f.v.log() + gradients[p][2 + i] + out.plane[i]
+                        - k(c.inputs().species[i].charge as f64) * electric
+                }
+                RowKind::Pressure => {
+                    let ideal = if c.model().kind() == ModelKind::IdealGas {
+                        sum(&f.x)
+                    } else {
+                        S::ONE
+                    };
+                    ideal - f.v * (gradients[p][1] + geo.p / rt)
+                }
+                RowKind::SolidAffinity => {
+                    if at.present[i] {
+                        -out.affinity[i]
+                    } else {
+                        y[c.solids()[i]
+                            .column
+                            .ok_or_else(|| invalid("missing solid column"))?]
+                    }
+                }
+                RowKind::ReactionMassAction | RowKind::ReactionMolarity => {
+                    reaction::mass_action(c, i, y)?
+                }
+                _ => targets::row(c, row, y, control, &geo, &out)?,
+            }
+        };
+        require(v.is_finite(), "nonfinite equilibrium row")?;
+        out.rows.push(v);
+    }
+    require(
+        out.objective.is_finite(),
+        "nonfinite thermodynamic objective",
+    )?;
+    Ok(out)
+}
+fn dot_scalar<S: Scalar>(a: &[S], x: &[S]) -> S {
+    a.iter().zip(x).fold(S::ZERO, |s, (&a, &x)| s + a * x)
+}
