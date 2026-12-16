@@ -345,6 +345,13 @@ check_kwargs = {
   'build_by_default': false,
 }
 
+rust_oracle = executable(
+  'rust_oracle',
+  'tests/native/rust_oracle.cpp',
+  dependencies: [ipopt_headers_dep, eigen_dep, cppad_headers_dep],
+  kwargs: check_kwargs,
+)
+
 # Static-linked checks still need the solver libraries to resolve their Engine objects.
 private_check_deps = [
   threads_dep,
