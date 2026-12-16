@@ -1,7 +1,8 @@
 //! Layouts follow build/subprojects/packagefiles/asl/funcadd.h.
-#![allow(non_snake_case)]
+#![allow(unsafe_code, non_snake_case)]
+#![deny(unsafe_op_in_unsafe_fn)]
 
-use crate::registry::{self, Registration};
+use crate::{Request, Row, packed, registry};
 use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_int, c_long, c_void};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -111,44 +112,202 @@ thread_local! {
     static ERROR: RefCell<CString> = RefCell::default();
 }
 
-pub trait Evaluation {
-    fn run(args: &mut Arglist) -> Result<f64, String>;
+const MAX_REAL: usize = 130;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// # Safety
+/// A nonnull pointer must be readable up to its NUL terminator or the record limit plus one.
+unsafe fn text<'a>(ptr: *const c_char) -> Result<&'a str, String> {
+    if ptr.is_null() {
+        return Err("missing string argument".into());
+    }
+    for len in 0..=MAX_BYTES {
+        // SAFETY: Only inspect the next byte while within the bounded string.
+        if unsafe { *ptr.add(len) } == 0 {
+            // SAFETY: These bytes were just read and the host retains them for the call.
+            let bytes = unsafe { std::slice::from_raw_parts(ptr.cast(), len) };
+            return std::str::from_utf8(bytes).map_err(|_| "invalid UTF-8".into());
+        }
+    }
+    Err("equilibrium record exceeds 4 MiB".into())
 }
 
-/// The host may read Errmsg until the next evaluation on this thread.
-///
+fn selector(s: &str) -> Result<usize, String> {
+    if s.bytes().all(|v| v.is_ascii_digit())
+        && let Ok(i) = s.parse()
+    {
+        return Ok(i);
+    }
+    Err("invalid observable selector".into())
+}
+
+// SAFETY contract of callback applies to all output storage.
+unsafe fn write(args: &Arglist, live: &[bool], row: Option<&Row>) {
+    for (j, &used) in live.iter().enumerate() {
+        if !used {
+            continue;
+        }
+        if !args.derivs.is_null() {
+            let v = row
+                .and_then(|r| r.gradient.get(j))
+                .copied()
+                .unwrap_or(f64::NAN);
+            // SAFETY: j is below the validated real count.
+            unsafe { args.derivs.add(j).write(v) }
+        }
+        if !args.hes.is_null() {
+            for (i, &used) in live[..=j].iter().enumerate() {
+                if used {
+                    let k = packed(i, j);
+                    let v = row
+                        .and_then(|r| r.hessian.get(k))
+                        .copied()
+                        .unwrap_or(f64::NAN);
+                    // SAFETY: i <= j < nr bounds this packed Hessian index.
+                    unsafe { args.hes.add(k).write(v) }
+                }
+            }
+        }
+    }
+}
+
 /// # Safety
-/// A non-null pointer must identify an exclusive, initialized ASL argument list.
-#[allow(unsafe_code)]
-pub unsafe extern "C" fn callback<E: Evaluation>(args: *mut Arglist) -> f64 {
-    // SAFETY: The caller grants exclusive access for this invocation.
-    let Some(args) = (unsafe { args.as_mut() }) else {
+/// A non-null argument list must be exclusive, with initialized input arrays of
+/// the declared lengths, bounded C strings and disjoint writable output arrays.
+pub(crate) unsafe extern "C" fn callback<
+    const IONIC: bool,
+    const CALORIC: bool,
+    const FIRST: bool,
+>(
+    ptr: *mut Arglist,
+) -> f64 {
+    // SAFETY: The host grants exclusive access for this invocation.
+    let Some(args) = (unsafe { ptr.as_mut() }) else {
         return f64::NAN;
     };
-    evaluate(args, E::run)
+    // SAFETY: Forward the host's buffer contract unchanged.
+    unsafe {
+        evaluate(args, IONIC, FIRST, |request| {
+            registry::evaluate(request, IONIC, CALORIC)
+        })
+    }
 }
 
-fn evaluate(args: &mut Arglist, run: impl FnOnce(&mut Arglist) -> Result<f64, String>) -> f64 {
+unsafe fn evaluate(
+    args: &mut Arglist,
+    ionic: bool,
+    first: bool,
+    run: impl FnOnce(&Request<'_>) -> Result<Row, String>,
+) -> f64 {
     args.Errmsg = null_mut();
-    let result = contain(|| match run(args) {
-        Ok(value) => Some(value),
-        Err(mut message) => {
-            if !args.hes.is_null() {
-                message.insert(0, '"');
-            } else if !args.derivs.is_null() {
-                message.insert(0, '\'');
+    let mut mask = [false; MAX_REAL];
+    let mut validated = 0;
+    let result = contain(|| {
+        let call = || -> Result<Row, String> {
+            let strings = if ionic { 2 } else { 3 };
+            if !(1..=MAX_REAL as c_int).contains(&args.nr)
+                || args.n != args.nr + strings
+                || args.at.is_null()
+                || args.ra.is_null()
+                || args.sa.is_null()
+            {
+                return Err("invalid argument count or buffers".into());
             }
-            let text = CString::new(message).ok()?;
-            args.Errmsg = ERROR.with(|slot| {
-                *slot.borrow_mut() = text;
-                slot.borrow().as_ptr().cast_mut()
-            });
-            None
+            let nr = args.nr as usize;
+            for (i, used) in mask[..nr].iter_mut().enumerate() {
+                // SAFETY: The host supplies nr dig entries when non-null.
+                *used = args.dig.is_null() || unsafe { *args.dig.add(i) == 0 };
+            }
+            validated = nr;
+            for i in 0..args.n {
+                // SAFETY: The host supplies n map entries and n was validated.
+                if unsafe { *args.at.add(i as usize) }
+                    != if i < args.nr { i } else { args.nr - 1 - i }
+                {
+                    return Err("invalid argument map".into());
+                }
+            }
+            // SAFETY: nr and the string count are validated. All input storage
+            // remains readable for the duration of run.
+            let (q, record, row, phase) = unsafe {
+                (
+                    std::slice::from_raw_parts(args.ra, nr),
+                    text(*args.sa)?,
+                    selector(text(*args.sa.add(1))?)?,
+                    if ionic {
+                        0
+                    } else {
+                        selector(text(*args.sa.add(2))?)?
+                    },
+                )
+            };
+            if phase > 1 || ionic && row > 1 {
+                return Err("invalid observable selector".into());
+            }
+            if ionic && nr != 2 {
+                return Err("ionic reference requires exactly two real arguments".into());
+            }
+            if q.iter().any(|x| !x.is_finite()) || q.iter().take(2).any(|&x| x <= 0.) {
+                return Err("T and P must be finite and positive, other coordinates finite".into());
+            }
+            let order = if !first && !args.hes.is_null() {
+                2
+            } else {
+                usize::from(!args.derivs.is_null())
+            };
+            run(&Request {
+                record,
+                q,
+                live: &mask[..nr],
+                selector: row,
+                phase,
+                order,
+            })
+        };
+        match call() {
+            Ok(row) => {
+                // SAFETY: Only validated slots with live endpoints are written.
+                unsafe { write(args, &mask[..validated], Some(&row)) };
+                Some(row.value)
+            }
+            Err(reason) => {
+                let message = if ionic {
+                    format!("epcsaft_ionic_reference:{reason}")
+                } else if reason.starts_with("epcsaft_property:") {
+                    reason
+                } else {
+                    format!("epcsaft_property:invalid_input:{reason}")
+                };
+                let prefix = if !args.hes.is_null() {
+                    "\""
+                } else if !args.derivs.is_null() {
+                    "'"
+                } else {
+                    ""
+                };
+                // SAFETY: validated is zero until the real buffer is checked.
+                let controls = if validated == 0 {
+                    &[][..]
+                } else {
+                    // SAFETY: The host guarantees nr real values for this call.
+                    unsafe { std::slice::from_raw_parts(args.ra, validated) }
+                };
+                let kind = if ionic { "ionic_reference" } else { "property" };
+                eprintln!("epcsaft_{kind} failure: {message} controls={controls:?}");
+                let text = CString::new(format!("{prefix}{message}")).ok()?;
+                args.Errmsg = ERROR.with(|slot| {
+                    *slot.borrow_mut() = text;
+                    slot.borrow().as_ptr().cast_mut()
+                });
+                None
+            }
         }
     });
     if let Some(Some(value)) = result {
         return value;
     }
+    // SAFETY: validated is zero until all live slots have been determined.
+    unsafe { write(args, &mask[..validated], None) };
     if args.Errmsg.is_null() {
         let fallback = if !args.hes.is_null() {
             c"\"ASL callback failed"
@@ -165,34 +324,71 @@ fn evaluate(args: &mut Arglist, run: impl FnOnce(&mut Arglist) -> Result<f64, St
 /// # Safety
 /// A non-null host must provide a readable Addfunc slot and, when present,
 /// a valid registration function accepting the original host pointer.
-#[allow(unsafe_code)]
-pub unsafe fn install(ae: *mut AmplExports, entries: &[Registration]) {
-    if ae.is_null() {
-        return;
-    }
-    // SAFETY: Read only the required prefix, even for older ASL hosts.
-    if let Some(add) = unsafe { (*ae).Addfunc } {
-        registry::register(entries, |entry, flags| {
-            // SAFETY: The host owns ae and the name and callback are static.
-            unsafe {
-                add(
-                    entry.name.as_ptr(),
-                    entry.callback,
-                    flags,
-                    entry.nargs,
-                    null_mut(),
-                    ae,
-                )
-            }
-        });
-    }
-}
-
-/// # Safety
-/// The host must satisfy the contract of [install].
-#[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn funcadd_ASL(ae: *mut AmplExports) {
-    // SAFETY: The entry point forwards the host pointer unchanged.
-    contain(|| unsafe { install(ae, registry::FUNCTIONS) });
+    contain(|| {
+        if ae.is_null() {
+            return;
+        }
+        // SAFETY: Read only the required prefix, even for older ASL hosts.
+        if let Some(add) = unsafe { (*ae).Addfunc } {
+            for entry in registry::FUNCTIONS {
+                // SAFETY: The host owns ae and the name and callback are static.
+                unsafe {
+                    add(
+                        entry.name.as_ptr(),
+                        entry.callback,
+                        1,
+                        entry.nargs,
+                        null_mut(),
+                        ae,
+                    )
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn panic_and_unformattable_errors_invalidate_only_live_entries() {
+    let mut map = [0, 1, -1, -2];
+    let mut q = [300., 1e5];
+    let mut strings = [c"record".as_ptr(), c"0".as_ptr()];
+    let mut gradient = [9.; 2];
+    let mut hessian = [9.; 3];
+    let mut dig = [0, 1];
+    let mut args = Arglist {
+        n: 4,
+        nr: 2,
+        at: map.as_mut_ptr(),
+        ra: q.as_mut_ptr(),
+        sa: strings.as_mut_ptr(),
+        derivs: gradient.as_mut_ptr(),
+        hes: hessian.as_mut_ptr(),
+        dig: dig.as_mut_ptr(),
+        ..Default::default()
+    };
+    for panic in [true, false] {
+        gradient.fill(9.);
+        hessian.fill(9.);
+        // SAFETY: The arrays above have the declared widths and outlive the call.
+        unsafe {
+            assert!(
+                evaluate(&mut args, true, false, |_| {
+                    if panic {
+                        panic!("test panic")
+                    }
+                    Err("bad\0error".into())
+                })
+                .is_nan()
+            );
+            assert_eq!(
+                std::ffi::CStr::from_ptr(args.Errmsg),
+                c"\"ASL callback failed"
+            );
+        }
+        assert!(gradient[0].is_nan() && hessian[0].is_nan());
+        assert_eq!(gradient[1], 9.);
+        assert_eq!(hessian[1..], [9., 9.]);
+    }
 }

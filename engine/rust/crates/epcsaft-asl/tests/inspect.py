@@ -26,13 +26,16 @@ def audit(library):
         raise RuntimeError(f"NODELETE missing: {flags}")
     print(flags.strip())
     needed = re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic)
+    resolved = output("ldd", library)
+    if "not found" in resolved:
+        raise RuntimeError(resolved)
     if any(
         re.search(
-            "python|epcsaft_native|fortran|ifcore|ifport|ipopt|blas|lapack|mumps",
+            "python|epcsaft_native|fortran|ifcore|ifport|ipopt|blas|lapack|mumps|pounce|highs|sundials|gurobi|cplex|quadmath|flang",
             dep,
             re.I,
         )
-        for dep in needed
+        for dep in needed + resolved.splitlines()
     ):
         raise RuntimeError(f"forbidden dependency in {needed}")
     print("NEEDED:", ", ".join(needed))
@@ -56,7 +59,15 @@ def probe(library, directory):
         ],
         check=True,
     )
-    rows = output(binary, library).splitlines()
+    prop = (RUST.parent / "tests/fixtures/asl/property.v5.txt").read_text()
+    # Use the same serialized model for the two wire envelopes.
+    model = prop.removeprefix("23:epcsaft.asl.property.v5,1:0,").removesuffix("6:solids,1:0,")
+    ionic = (
+        "30:epcsaft.asl.ionic_reference.v1," + model
+        + "17:solvent_fractions,1:3,6:0x1p+0,6:0x0p+0,6:0x0p+0,"
+        "4:ions,1:2,1:1,1:2,13:stoichiometry,1:2,1:1,1:1,"
+    )
+    rows = output(binary, library, prop, ionic).splitlines()
     # Compile C's measured sizes, alignments and offsets as Rust const assertions.
     checks = ["use epcsaft_asl::ffi::{AmplExports, Arglist as arglist};"]
     for row in rows:
@@ -74,6 +85,8 @@ def probe(library, directory):
             "--edition=2024",
             "--crate-type=lib",
             "--emit=metadata",
+            "-L",
+            f"dependency={library.parent / 'deps'}",
             "--extern",
             f"epcsaft_asl={library.with_suffix('.rlib')}",
             "--out-dir",
@@ -85,7 +98,7 @@ def probe(library, directory):
         text=True,
         check=True,
     )
-    print("dlopen/dlsym/funcadd_ASL: PASS (0 registrations)")
+    print("dlopen/dlsym/funcadd_ASL: PASS (5 registrations and live calls)")
     for name in ("AmplExports", "arglist"):
         layout = [row.split() for row in rows if row.startswith(name + " ")]
         _, size, alignment = layout[0]
