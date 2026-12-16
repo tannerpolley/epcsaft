@@ -1,7 +1,16 @@
 #![forbid(unsafe_code)]
 
 //! Equilibrium problem compilation, solution, stability, continuation and solver adapters.
+
+pub mod boundary_event;
+pub mod declared;
+pub mod feed;
 pub mod inventory;
+pub mod layout;
 pub mod math;
 pub mod nlp;
+pub mod problem;
+pub mod sensitivity;
+pub mod solid_family;
+pub mod solid_lcp;
 pub mod stoichiometry;
