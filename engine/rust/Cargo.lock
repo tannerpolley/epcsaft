@@ -223,6 +223,10 @@ dependencies = [
 [[package]]
 name = "epcsaft-props"
 version = "0.0.0"
+dependencies = [
+ "epcsaft-core",
+ "epcsaft-eos",
+]
 
 [[package]]
 name = "epcsaft-py"
