@@ -1,4 +1,17 @@
-//! Linear actions on a supplied defining Jacobian, after branch admission.
+//! Implicit equilibrium actions, admission, numerical estimates and one-sided limits.
+pub mod actions;
+pub mod admission;
+pub mod caloric;
+pub mod limits;
+pub mod prepared;
+pub mod projection;
+pub use crate::problem::{SolvedStateActionStatus, SolvedStateObservableKind};
+pub use actions::*;
+pub use admission::QualifiedState;
+pub use caloric::SolvedStateCaloricCenter;
+pub use limits::*;
+pub use prepared::PreparedSensitivity;
+
 pub mod estimates;
 pub mod factor;
 pub mod tangent;
