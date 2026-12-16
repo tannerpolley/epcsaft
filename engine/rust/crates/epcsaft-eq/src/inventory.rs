@@ -34,6 +34,17 @@ fn optimal(result: SimplexResult) -> Outcome<SimplexResult> {
     })
 }
 
+// Work in the solver's normalized coordinates and preserve the raw certificate.
+fn clamp_nonnegative(x: &mut [f64], controls: SimplexControls) -> bool {
+    for v in x {
+        if !v.is_finite() || *v < -controls.feasibility_tolerance {
+            return false;
+        }
+        *v = v.max(0.0);
+    }
+    true
+}
+
 fn finite(a: &Matrix) -> bool {
     (0..a.rows()).all(|i| a.row(i).iter().all(|v| v.is_finite()))
 }
@@ -94,11 +105,21 @@ pub fn frozen_assemblage(
     )?;
     let mut x = certificate.x.clone();
     let value = dot(&x, &cost);
+    if !clamp_nonnegative(&mut x, controls) {
+        return Err(InventoryError::NumericalFailure(Box::new(certificate)));
+    }
     // Strictly priced columns cannot enter the optimal face. Maximize each
     // remaining amount with the primary cost and earlier optima fixed.
     let mut face = Vec::new();
     for (j, &r) in certificate.reduced_costs.iter().enumerate() {
-        if r == 0.0 || x[j] > 0.0 {
+        let dual_scale: f64 = certificate
+            .y
+            .iter()
+            .enumerate()
+            .map(|(i, y)| (columns[(i, j)] * y).abs())
+            .sum();
+        if x[j] > 0.0 || r <= controls.optimality_tolerance * (cost[j].abs() + dual_scale).max(1.0)
+        {
             face.push(j);
         } else {
             upper[j] = 0.0;
@@ -127,7 +148,10 @@ pub fn frozen_assemblage(
                 }
                 .solve(controls),
             )?;
-            x = tie.x;
+            x = tie.x.clone();
+            if !clamp_nonnegative(&mut x, controls) {
+                return Err(InventoryError::NumericalFailure(Box::new(tie)));
+            }
             lower[j] = x[j];
             upper[j] = x[j];
         }
@@ -281,7 +305,19 @@ pub fn donor_transfer(
         }
         .solve(controls),
     )?;
-    let fraction = certificate.x[beta];
+    let mut x = certificate.x.clone();
+    if !clamp_nonnegative(&mut x, controls) {
+        return Err(InventoryError::NumericalFailure(Box::new(certificate)));
+    }
+    if x != certificate.x
+        && (0..a.rows()).any(|k| {
+            let residual = dot(a.row(k), &x);
+            !residual.is_finite() || residual.abs() > tol
+        })
+    {
+        return Err(InventoryError::NumericalFailure(Box::new(certificate)));
+    }
+    let fraction = x[beta];
     let capacity_mol = fraction * total;
     let mut per_mole = vec![Vec::new(); phases];
     let mut sum = vec![0.0; n];
@@ -291,7 +327,7 @@ pub fn donor_transfer(
             let mut take = vec![0.0; n];
             for i in 0..n {
                 if !isolated[i] {
-                    take[i] = certificate.x[cell] / fraction;
+                    take[i] = x[cell] / fraction;
                     cell += 1;
                 } else if trial[i] > 0.0 {
                     take[i] = trial[i] * (supply[(p, i)] / available[i]);
@@ -419,7 +455,8 @@ pub fn inventory_bounds(
         rhs.iter()
             .filter(|&&v| v != 0.0)
             .map(|v| v.abs())
-            .fold(1.0, f64::min)
+            .reduce(f64::max)
+            .unwrap_or(1.0)
     } else {
         1.0
     };
@@ -500,8 +537,11 @@ pub fn inventory_bounds(
                 *v += d;
             }
         }
+        if !clamp_nonnegative(&mut x, controls) {
+            return Err(InventoryError::NumericalFailure(Box::new(result)));
+        }
         x[n] /= tau_scale;
-        if diagnose(&x) > controls.feasibility_tolerance || x[n] < 0.0 {
+        if diagnose(&x) > controls.feasibility_tolerance {
             return Err(InventoryError::NumericalFailure(Box::new(result)));
         }
         if x[n] == 0.0 {
@@ -513,6 +553,9 @@ pub fn inventory_bounds(
     let extremum = |i, sign| {
         let certificate = optimal(solve(i, sign))?;
         let mut x = certificate.x.clone();
+        if !clamp_nonnegative(&mut x, controls) {
+            return Err(InventoryError::NumericalFailure(Box::new(certificate)));
+        }
         if fraction {
             x[n] /= tau_scale;
         }
@@ -522,7 +565,6 @@ pub fn inventory_bounds(
         let amounts_mol =
             (tau > 0.0).then(|| x[..n].iter().map(|&v| v * total / tau).collect::<Vec<_>>());
         if max_residual > controls.feasibility_tolerance
-            || tau < 0.0
             || !value.is_finite()
             || amounts_mol.iter().flatten().any(|v| !v.is_finite())
         {

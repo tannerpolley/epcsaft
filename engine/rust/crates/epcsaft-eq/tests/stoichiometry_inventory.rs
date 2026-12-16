@@ -428,3 +428,57 @@ fn isolated_capacity_uses_the_smallest_supply_ratio() {
     same(&transfer.per_mole[0], &[0.5, 0.]);
     same(&transfer.per_mole[1], &[0., 0.5]);
 }
+
+#[test]
+fn non_dyadic_assemblage_tie_preserves_declaration_order() {
+    // The middle column costs exactly as much as its two constituents.
+    let cols = matrix([[1., 0.01, 0.], [0., 0.02, 1.]]);
+    let solve = |cost| frozen_assemblage(&[1., 1.], &cols, &[-1., cost, -1.], LP).unwrap();
+    same(&solve(-0.03).amounts_mol, &[1., 0., 1.]);
+    same(&solve(-0.03 - 1e-11).amounts_mol, &[0.5, 50., 0.]);
+}
+
+#[test]
+fn degenerate_basic_amount_is_zero_after_restoring_units() {
+    let cols = matrix([[0.37, 0.01], [0.83, 0.05]]);
+    let totals = [0.01, 0.05];
+    let result = frozen_assemblage(&totals, &cols, &[], LP).unwrap();
+    assert_eq!(result.amounts_mol, [0., 1.]);
+    let inventory = Inventory {
+        balances: &cols,
+        totals_mol: &totals,
+        feed_total_mol: 0.05,
+        supported: &[true; 2],
+    };
+    let bounds = inventory_bounds(inventory, &[0], Quantity::Amount, LP).unwrap();
+    for bound in bounds.bounds {
+        for point in [bound.minimum.unwrap(), bound.maximum.unwrap()] {
+            assert_eq!(point.value, 0.);
+            assert_eq!(point.amounts_mol.unwrap(), [0., 1.]);
+            assert!(point.max_residual <= LP.feasibility_tolerance);
+        }
+    }
+}
+
+#[test]
+fn fraction_bounds_preserve_trace_alongside_major_components() {
+    let identity = Matrix::from_fn(3, 3, |i, j| f64::from(i == j));
+    for trace in [1e-15, 1e-300] {
+        let totals = [0.5, 0.5, trace];
+        let inventory = Inventory {
+            balances: &identity,
+            totals_mol: &totals,
+            feed_total_mol: 1.,
+            supported: &[true; 3],
+        };
+        let result =
+            inventory_bounds(inventory, &[0, 1, 2], Quantity::Fraction { floor: 0. }, LP).unwrap();
+        assert_eq!(result.tau_scale, 0.5);
+        let sum = totals.iter().sum::<f64>();
+        for (bound, amount) in result.bounds.into_iter().zip(totals) {
+            for point in [bound.minimum.unwrap(), bound.maximum.unwrap()] {
+                close(point.value / (amount / sum), 1.);
+            }
+        }
+    }
+}
