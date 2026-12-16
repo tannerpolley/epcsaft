@@ -415,6 +415,39 @@ inline void references(Rows a, const Point &q, View op,
   } else
     throw std::invalid_argument("unsupported property operation");
 }
+// Replay the neutral binary Cv pressure curvature with native extended
+// Taylor arithmetic. The directions are relative T and rho, so f_ij below
+// includes T^i rho^j. Polarization separates partials without differencing.
+inline double wide_cv_pp(const HelmholtzModel &m, const Point &q, double dp) {
+  using W = WiderScalar;
+  using S = Taylor<5, W>;
+  require(q.fixture == "props.binary.v1" || q.fixture == "props.reverse.v1");
+  const auto &p = m.parameters();
+  require(!p.site_count() && m.active_parameters().empty());
+  const W t(q.t),
+      rho(m.state_at_pressure(q.t, q.p, q.x, q.branch).molar_density);
+  const auto parameters = detail::make_tape_parameters<S>(p, {}, {});
+  const std::vector<S> x(q.x.begin(), q.x.end());
+  const auto path = [&](int dt, int dr) {
+    S temperature(t), density(rho);
+    temperature.c[1] = t * dt;
+    density.c[1] = rho * dr;
+    const auto sigma = segment_sigma(temperature, parameters);
+    const auto d = segment_diameter(temperature, parameters, sigma);
+    const auto terms = residual_helmholtz(temperature, density, x, parameters,
+                                          sigma, d, {}, {});
+    return (terms.hard_chain + terms.dispersion).c;
+  };
+  const auto a = path(1, 0), b = path(0, 1), u = path(1, 1), w = path(1, -1);
+  const W f11 = (u[2] - w[2]) / 2, f21 = u[3] - w[3] - 2 * b[3],
+          f12 = u[3] + w[3] - 2 * a[3],
+          f22 = 2 * (u[4] + w[4] - 2 * (a[4] + b[4]));
+  const W r(GAS_CONSTANT_J_PER_MOL_K),
+      pr = r * t * rho * (1 + 2 * b[1] + 2 * b[2]),
+      prr = r * t * rho * (2 * b[1] + 8 * b[2] + 6 * b[3]), dr = W(dp) / pr;
+  return double(-r * dr * dr * (2 * f12 + f22 - (2 * f11 + f21) * prr / pr));
+}
+
 inline void evaluate(Rows a, const Point &q, View op) {
   if (op == "admit_document" && q.fixture == "props.bad_unit.v1") {
     try {
@@ -659,6 +692,9 @@ inline void evaluate(Rows a, const Point &q, View op) {
                  batches[i].results[j]);
   } else if (op == "density_derivatives")
     a.dense(m.density_derivatives(t, r, x, obs, {dt, dr}, true));
+  else if (op == "pressure_cv_wide")
+    a.add("H.2.1.1.action", 4, "J_per_mol_K", wide_cv_pp(m, q, pp.pressure),
+          "-");
   else if (op == "pressure_derivatives")
     a.dense(m.pressure_derivatives(t, p, x, b, obs, {pt, pp}, true));
   else if (op == "log_fugacity_amount_jacobian")

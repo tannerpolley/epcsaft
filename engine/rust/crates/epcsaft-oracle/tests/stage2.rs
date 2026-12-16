@@ -29,14 +29,42 @@ fn property_manifest() {
             "{id}"
         );
     }
-    for order in [4, 5] {
+    for (name, twin) in [("binary", "reverse"), ("reverse", "binary")] {
+        let case = cases
+            .iter()
+            .find(|c| c.id == format!("props.{name}.pressure_derivatives.0"))
+            .unwrap();
+        let cv_pp = case
+            .rows
+            .iter()
+            .find(|r| r.candidate.key.observable == "H.2.1.1.action")
+            .unwrap();
+        assert!(
+            cv_pp
+                .replays
+                .iter()
+                .any(|k| k.case == format!("props.{twin}.pressure_derivatives.0"))
+        );
+        assert!(
+            cv_pp
+                .replays
+                .iter()
+                .any(|k| k.case == format!("props.{name}.pressure_cv_wide.0"))
+        );
         assert!(
             cases
                 .iter()
+                .filter(|c| c.id.starts_with(&format!("props.{name}.")))
                 .flat_map(|c| &c.rows)
-                .any(|r| r.candidate.key.order == order && r.replays.len() == 1)
+                .any(|r| r.candidate.key.order == 5 && r.replays.len() == 1)
         );
     }
+    assert!(
+        cases
+            .iter()
+            .flat_map(|c| &c.rows)
+            .all(|r| r.replays.is_empty() || matches!(r.candidate.key.order, 4 | 5))
+    );
 }
 #[cfg(feature = "live-oracle")]
 #[test]

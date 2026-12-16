@@ -134,10 +134,9 @@ fn validate(cases: &[RequestCase]) -> Result<(), String> {
     for e in cases.iter().flat_map(|c| &c.rows) {
         let k = &e.candidate.key;
         for replay in &e.replays {
-            if keys
-                .get(replay)
-                .is_none_or(|r| !r.replays.is_empty() || r.candidate.value.is_none())
-                || replay.case == k.case
+            if keys.get(replay).is_none_or(|r| {
+                r.candidate.value.is_none() || (!r.replays.is_empty() && !r.replays.contains(k))
+            }) || replay.case == k.case
                 || replay.order != k.order
                 || replay.unit != k.unit
                 || replay.observable != k.observable

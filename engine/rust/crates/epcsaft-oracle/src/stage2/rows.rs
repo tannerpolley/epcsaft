@@ -534,6 +534,13 @@ pub(super) fn evaluate(id: &str, q: &Point, op: &str, order: u8) -> Vec<Expected
                     .unwrap(),
             );
         }
+        "pressure_cv_wide" => a.add(
+            "H.2.1.1.action",
+            4,
+            "J_per_mol_K",
+            Some(super::replay::wide_cv_pp(&m, q, pp.pressure)),
+            "-",
+        ),
         "pressure_derivatives" => a.dense(
             m.pressure_derivatives(t, p, x, b, &obs, &[pt, pp], true)
                 .unwrap(),
