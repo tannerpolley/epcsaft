@@ -16,8 +16,10 @@ pub mod linear;
 pub mod lm;
 pub mod loss;
 pub mod minimax;
+pub mod observations;
 pub mod pareto;
 pub mod profile;
+pub mod residual;
 pub mod spectral;
 pub mod workers;
 
