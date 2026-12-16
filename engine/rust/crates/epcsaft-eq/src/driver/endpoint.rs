@@ -1,0 +1,621 @@
+use super::*;
+use epcsaft_props::density::{DensityRequest, DensitySide, DensityStart};
+use polish::Point;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TopologyEvent {
+    #[default]
+    None,
+    PhaseDisappearance(usize),
+    Coalescence(usize, usize),
+    SolidChange(usize),
+}
+pub fn check_topology(c: &CompiledSystem, y: &[f64]) -> Result<TopologyEvent> {
+    require(
+        y.len() >= c.layout().primal_size(),
+        "topology coordinate width",
+    )?;
+    if c.inputs().model.is_ideal_solution() {
+        return Ok(TopologyEvent::None);
+    }
+    let mut phases = vec![];
+    for (p, b) in c.layout().phases().iter().enumerate() {
+        if b.amount
+            .is_some_and(|j| y[j] / c.feed_total() <= c.inputs().policy.phase_disappearance_amount)
+        {
+            return Ok(TopologyEvent::PhaseDisappearance(p));
+        }
+        let mut x = vec![0.; c.inputs().species.len()];
+        for (j, &i) in b.composition.clone().zip(&c.phases()[p].support) {
+            x[i] = y[j].exp()
+        }
+        let sum = x.iter().sum::<f64>();
+        require(positive(sum), "invalid topology composition")?;
+        for xi in &mut x {
+            *xi /= sum
+        }
+        phases.push((x, y[b.volume.unwrap()]));
+    }
+    for (i, (x, v)) in phases.iter().enumerate() {
+        for (j, (other, u)) in phases.iter().enumerate().skip(i + 1) {
+            let distance = x
+                .iter()
+                .zip(other)
+                .map(|(a, b)| (a - b).abs())
+                .fold((v - u).abs(), f64::max);
+            if distance <= policy::PHASE_COINCIDENCE_DISTANCE.value {
+                return Ok(TopologyEvent::Coalescence(i, j));
+            }
+        }
+    }
+    Ok(TopologyEvent::None)
+}
+pub(super) fn retain(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) {
+    r.state = Some(p.at.clone());
+    r.objective = p.rows.objective;
+    r.raw_residuals = p.rows.values.clone();
+    r.numerical_residuals = p.numerical.clone();
+    r.classified_residuals = p.classified.clone();
+    r.residual_norm = norm(&p.classified);
+    r.floor = p.rows.floor;
+    r.requested_tolerance_met = r.residual_norm <= c.inputs().policy.tolerances.row;
+    r.active_solids = p.at.present.clone();
+}
+fn controls() -> JacobiControls {
+    JacobiControls {
+        tolerance: f64::EPSILON,
+        max_sweeps: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
+    }
+}
+fn has(c: &CompiledSystem, kind: TargetKind) -> bool {
+    c.inputs().specification.targets.iter().any(|x| x.0 == kind)
+}
+fn branches(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    start: &StartPoint,
+    r: &mut EquilibriumResult,
+    limits: &mut DriverLimits,
+) -> Result<()> {
+    let Some(m) = c
+        .model()
+        .helmholtz()
+        .filter(|m| !m.parameters().fixed.ideal_gas)
+    else {
+        r.mechanical_slope_ok = true;
+        return Ok(());
+    };
+    require(
+        start.anchors.is_empty() || start.anchors.len() == at.phases.len(),
+        "anchor count",
+    )?;
+    for (i, f) in at.phases.iter().enumerate() {
+        let kind = c.phases()[i].kind;
+        let policy = &c.inputs().policy;
+        require(
+            (policy.packing_floor..=policy.packing_ceiling).contains(&f.eta),
+            "packing domain",
+        )?;
+        if kind == PhaseKind::Liquid {
+            require(
+                at.phases
+                    .iter()
+                    .zip(c.phases())
+                    .all(|(other, spec)| spec.kind != PhaseKind::Vapor || f.eta > other.eta),
+                "swapped phase labels",
+            )?
+        }
+        let sum = f.composition.iter().sum::<f64>();
+        let x = f.composition.iter().map(|v| v / sum).collect::<Vec<_>>();
+        let rho = sum / f.volume;
+        let h = &f.derivative;
+        let slope = sum + f.volume.powi(2) * h.hessian[h.gradient.len() + 1];
+        if !positive(slope) {
+            r.unstable = slope < 0.;
+            return Err(refusal(("mechanical slope / RT", i, slope / sum)));
+        }
+        let anchor = start.anchors.get(i).copied();
+        limits.evaluate()?;
+        let root = m
+            .density_root(
+                at.temperature,
+                at.pressure,
+                &x,
+                DensityRequest {
+                    branch: attempt::branch(kind),
+                    start: anchor.map_or(DensityStart::Automatic, DensityStart::Anchor),
+                    ..Default::default()
+                },
+            )
+            .map_err(refusal)?;
+        let reference = anchor.unwrap_or(root.molar_density);
+        let window = policy::DENSITY_ANCHOR_LOG_WINDOW.value;
+        require(
+            root.convergence
+                .criterion
+                .is_some_and(|tol| root.convergence.residual <= tol.value)
+                && (rho / reference).ln().abs() <= window
+                && (root.molar_density / reference).ln().abs() <= window,
+            "density outside anchored branch",
+        )?;
+        if anchor.is_none() {
+            require(
+                !matches!(
+                    (kind, root.density_side()),
+                    (PhaseKind::Liquid, DensitySide::Vapor)
+                        | (PhaseKind::Vapor, DensitySide::Liquid)
+                ),
+                "density side mismatch",
+            )?;
+        }
+        if has(c, TargetKind::InternalEnergy) {
+            let state = m
+                .state(at.temperature, rho, &x, true, Default::default())
+                .map_err(refusal)?;
+            require(
+                state
+                    .caloric(epcsaft_props::PropertyObservable::TotalIsochoricHeatCapacity)
+                    .is_some_and(positive),
+                "nonpositive UV heat capacity",
+            )?
+        }
+        if (!c.inputs().specification.targets.is_empty()
+            || c.phases()
+                .iter()
+                .any(|p| p.amount == AmountKind::Pinned(0.)))
+            && c.inputs().reactions.is_empty()
+            && c.inputs().species.iter().all(|s| s.charge == 0)
+            && x.iter().copied().all(positive)
+        {
+            let spectrum =
+                crate::spinodal::HelmholtzSpectrum::from_hessian(h, &x, &x, None, controls())
+                    .map_err(refusal)?;
+            if spectrum.lowest_eigenvalue() < -spectrum.band {
+                r.unstable = true;
+                return Err(refusal((
+                    "local phase instability",
+                    i,
+                    spectrum.lowest_eigenvalue(),
+                    spectrum.band,
+                )));
+            }
+        }
+    }
+    r.mechanical_slope_ok = true;
+    Ok(())
+}
+fn magnitude(a: &Matrix) -> f64 {
+    (0..a.rows())
+        .flat_map(|i| a.row(i))
+        .copied()
+        .fold(0., f64::hypot)
+}
+fn reduce(h: &Matrix, a: &Matrix) -> Result<(f64, f64)> {
+    let svd = Svd::factor(a, controls()).map_err(refusal)?;
+    let scale = svd.values.first().copied().unwrap_or_default();
+    let rank = svd
+        .values
+        .iter()
+        .filter(|&&v| v > scale * lu_controls(a).pivot_tolerance)
+        .count();
+    let n = h.rows();
+    if rank == n {
+        return Ok((1., 1.));
+    }
+    let z = &svd.v;
+    let hz = Matrix::from_fn(n, n - rank, |i, j| {
+        (0..n).map(|k| h[(i, k)] * z[(k, j + rank)]).sum()
+    });
+    let reduced = Matrix::from_fn(n - rank, n - rank, |i, j| {
+        let (i, j) = (i.min(j), i.max(j));
+        (0..n).map(|k| z[(k, i + rank)] * hz[(k, j)]).sum()
+    });
+    let (eigen, _) = symmetric_eigen(&reduced, controls()).map_err(refusal)?;
+    Ok((
+        eigen[0],
+        if rank == 0 {
+            1.
+        } else {
+            scale / svd.values[rank - 1]
+        },
+    ))
+}
+struct Curvature {
+    physical_minimum: f64,
+    minimum: f64,
+    band: f64,
+    scale: Vec<f64>,
+    magnitude: f64,
+    weights: Vec<f64>,
+}
+fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Result<Curvature> {
+    let uv = has(c, TargetKind::InternalEnergy);
+    let volume = has(c, TargetKind::Volume);
+    // PH and PS are judged on the fixed-TP manifold. At fixed V the
+    // pressure term is the Lagrange multiplier of the volume row.
+    let fixed;
+    let state;
+    let (base, p) = if c.layout().feasibility() && !uv {
+        let mut inputs = c.inputs().clone();
+        inputs.specification = Specification {
+            temperature: Intensive::Fixed(at.temperature),
+            pressure: Intensive::Fixed(at.pressure),
+            targets: vec![],
+        };
+        fixed = crate::compile::compile_declared(
+            c.model(),
+            &crate::declared::DeclaredProblem::new(c.topology().clone(), inputs)?,
+        )?;
+        let mut y = at.point[..fixed.layout().primal_size()].to_vec();
+        attempt::multipliers(&fixed, &mut y)?;
+        state = rows::prepare_point(&fixed, &y, Default::default())?;
+        (&fixed, &state)
+    } else {
+        (c, at)
+    };
+    let n = base.layout().primal_size() - usize::from(uv);
+    let jac = rows::jacobian_at(c, at, false)?;
+    let indices = c
+        .layout()
+        .rows()
+        .iter()
+        .enumerate()
+        .filter_map(|(i, row)| {
+            use RowKind::*;
+            match row.kind {
+                SolidAffinity if !at.present[row.index] => Some(i),
+                Enthalpy | Entropy => None,
+                InternalEnergy if !uv => None,
+                Volume if !volume => None,
+                k if k.stationarity() => None,
+                _ => Some(i),
+            }
+        })
+        .collect::<Vec<_>>();
+    let constraints = Matrix::from_fn(indices.len(), n, |i, j| {
+        jac[indices[i] * at.point.len() + j]
+    });
+    let weights = base
+        .layout()
+        .constraint_rows()
+        .map(|i| {
+            let row = base.layout().rows()[i];
+            match row.kind {
+                RowKind::Moiety => -p.feed_total * p.point[base.layout().primal_size() + row.index],
+                RowKind::Electro if !volume => {
+                    -p.phases[row.phase].amount
+                        * p.point[base.layout().phases()[row.phase].charge_dual.unwrap()]
+                }
+                _ => 0.,
+            }
+        })
+        .collect::<Vec<_>>();
+    let (objective, weighted) = if uv {
+        (
+            rows::entropy_hessian_at(c, at)?,
+            vec![0.; at.point.len().pow(2)],
+        )
+    } else {
+        (
+            rows::objective_hessian_at(base, p)?,
+            rows::constraint_hessian_at(base, p, &weights)?,
+        )
+    };
+    let width = p.point.len();
+    let mag = Matrix::from_fn(n, n, |i, j| {
+        objective[i * width + j].abs() + weighted[i * width + j].abs()
+    });
+    let d = frozen.map_or_else(
+        || {
+            (0..n)
+                .map(|i| {
+                    if mag[(i, i)] > 0. {
+                        mag[(i, i)].sqrt().recip()
+                    } else {
+                        1.
+                    }
+                })
+                .collect::<Vec<_>>()
+        },
+        |v| v.to_vec(),
+    );
+    let h = Matrix::from_fn(n, n, |i, j| {
+        d[i] * (objective[i * width + j] + weighted[i * width + j]) * d[j]
+    });
+    let a = Matrix::from_fn(indices.len(), n, |i, j| constraints[(i, j)] * d[j]);
+    let size = magnitude(&Matrix::from_fn(n, n, |i, j| d[i] * mag[(i, j)] * d[j]));
+    let (minimum, kappa) = reduce(&h, &a)?;
+    let unscaled = Matrix::from_fn(n, n, |i, j| {
+        objective[i * width + j] + weighted[i * width + j]
+    });
+    let physical_minimum = reduce(&unscaled, &constraints)?.0;
+    let band = f64::EPSILON * (n as f64 * size + 2. * kappa * magnitude(&h));
+    Ok(Curvature {
+        physical_minimum,
+        minimum,
+        band,
+        scale: d,
+        magnitude: size,
+        weights,
+    })
+}
+fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<()> {
+    let at = &p.at;
+    let (j, scale, floors) = p.linearization(c)?;
+    let n = j.rows();
+    let policy = sensitivity_policy(&j);
+    let required_rank = r.active_solids.iter().any(|x| *x)
+        || c.inputs().model.is_ideal_solution()
+        || c.inputs().prescribed_liquid_composition.is_some()
+        || !c.inputs().specification.targets.is_empty()
+        || !r.clamped_species.is_empty();
+    if required_rank {
+        let factor = sensitivity::EquilibratedFactor::new(&j, policy).map_err(refusal)?;
+        let clamps = at
+            .clamped
+            .iter()
+            .enumerate()
+            .filter_map(|(row, &col)| {
+                col.map(|component| sensitivity::ClampedRow {
+                    row,
+                    component,
+                    solvent_ratio_phase: None,
+                })
+            })
+            .collect::<Vec<_>>();
+        factor
+            .probe_clamps(&clamps, c.layout().primal_size(), &scale)
+            .map_err(refusal)?;
+    }
+    let numerical = rows::numerical_rows(
+        c,
+        at,
+        &(0..n).flat_map(|i| j.row(i)).copied().collect::<Vec<_>>(),
+        n,
+    );
+    let nj = Matrix::new(n, n, numerical).map_err(refusal)?;
+    if !c.log_charge_rows().is_empty() {
+        require(
+            FullPivLU::factor(&nj, lu_controls(&nj))
+                .map_err(refusal)?
+                .rank()
+                == n,
+            "singular log-charge equations",
+        )?;
+    }
+    // The optional projection is not the assembly floor used for admission.
+    // Retain a refused projection separately, including the unscaled correction.
+    let estimates = floors.and_then(|f| {
+        sensitivity::linear_error(&nj, &scale, &p.numerical, &f, &Matrix::identity(n), policy)
+            .map_err(refusal)
+    });
+    match estimates {
+        Ok(e) => {
+            r.correction = e.correction;
+            r.correction_floor = e.floor
+        }
+        Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+        Err(e) => {
+            r.estimate_failure = Some(e);
+            let rhs = p.numerical.iter().map(|v| -v).collect::<Vec<_>>();
+            if let Ok(d) = FullPivLU::factor(&nj, lu_controls(&nj)).and_then(|lu| lu.solve(&rhs)) {
+                r.correction = d
+            }
+        }
+    }
+    let split = !has(c, TargetKind::Volume)
+        && !c.inputs().specification.targets.is_empty()
+        && c.phases().len() > c.rank();
+    if !c.layout().feasibility() || (!c.inputs().specification.targets.is_empty() && !split) {
+        let cur = curvature(c, at, None)?;
+        let mut band = cur.band;
+        if !r.correction.is_empty() {
+            let step = r
+                .correction
+                .iter()
+                .zip(&scale)
+                .take(c.layout().primal_size())
+                .map(|(x, s)| x.abs() / s)
+                .fold(0., f64::max);
+            let moved = at
+                .point
+                .iter()
+                .zip(&r.correction)
+                .map(|(x, d)| x + d)
+                .collect::<Vec<_>>();
+            let weight_error = if norm(&cur.weights) > 0. {
+                norm(&r.correction[c.layout().primal_size()..]) * at.feed_total / norm(&cur.weights)
+            } else {
+                0.
+            };
+            if cur.minimum.abs() <= band + cur.magnitude * (step + weight_error) {
+                let next = rows::prepare_point(c, &moved, p.options())?;
+                band += (cur.minimum - curvature(c, &next, Some(&cur.scale))?.minimum).abs();
+            }
+        }
+        r.reduced_hessian_minimum = Some(cur.physical_minimum);
+        r.reduced_hessian_equilibrated = Some(cur.minimum);
+        r.reduced_hessian_band = Some(band);
+        if !cur.minimum.is_finite() || cur.minimum <= band {
+            r.unstable = cur.minimum < -band;
+            return Err(refusal((
+                "reduced Hessian minimum and band",
+                cur.minimum,
+                band,
+            )));
+        }
+    }
+    r.reduced_hessian_ok = true;
+    Ok(())
+}
+pub(super) fn qualify(
+    c: &CompiledSystem,
+    p: Point,
+    start: &StartPoint,
+    correct: bool,
+    limits: &mut DriverLimits,
+    r: &mut EquilibriumResult,
+) -> Result<()> {
+    retain(c, &p, r);
+    r.topology_event = check_topology(c, &p.at.point)?;
+    if let TopologyEvent::PhaseDisappearance(i) = r.topology_event {
+        let f = &p.at.phases[i];
+        r.vanished_phase = Some((i, f.amount, f.composition.clone()));
+    }
+    if limits.expired() || limits.remaining.evaluations == 0 || limits.remaining.hessian_calls == 0
+    {
+        return Err(DeclaredError::Budget(
+            r.optimizer_outcome.clone().map(Box::new),
+        ));
+    }
+    let p = Point::new(c, p.at.point.clone(), p.options())?;
+    retain(c, &p, r);
+    r.converged = correct && r.requested_tolerance_met;
+    r.converged_to_floor = correct
+        && !r.converged
+        && r.floor.is_finite()
+        && r.residual_norm <= policy::FLOOR_MARGIN.value * r.floor;
+    if r.topology_event != TopologyEvent::None {
+        return Err(refusal(r.topology_event));
+    }
+    if !(r.converged
+        || r.converged_to_floor
+            && r.optimizer_outcome
+                .as_ref()
+                .is_some_and(|o| o.status == Status::SolveSucceeded))
+    {
+        return Err(match &r.optimizer_outcome {
+            Some(o)
+                if o.stop == Some(Stop::WorkLimit)
+                    || matches!(
+                        o.status,
+                        Status::MaximumIterationsExceeded
+                            | Status::MaximumCpuTimeExceeded
+                            | Status::MaximumWallTimeExceeded
+                    ) =>
+            {
+                DeclaredError::Budget(Some(Box::new(o.clone())))
+            }
+            Some(o) => DeclaredError::NumericalStop(Box::new(o.clone())),
+            None => refusal(("defining residual", r.residual_norm)),
+        });
+    }
+    if !c.solids().is_empty() {
+        let system =
+            solids::admit_solids(c, solids::SolidRequest::PureEquilibrium).map_err(refusal)?;
+        let base = c.layout().primal_size();
+        for (i, s) in c.solids().iter().enumerate() {
+            let row = system
+                .row(
+                    i,
+                    s.column.map_or(0., |j| p.at.point[j]),
+                    p.at.present[i],
+                    &p.at.point[base..base + c.rank()],
+                )
+                .map_err(refusal)?;
+            require(
+                row.violation <= c.inputs().policy.tolerances.row,
+                "solid complementarity after selection",
+            )?;
+        }
+    }
+    if let Some(x) = &c.inputs().prescribed_liquid_composition {
+        let tol = c.inputs().policy.tolerances.composition_sum;
+        require(
+            p.at.phases[0]
+                .composition
+                .iter()
+                .zip(x)
+                .all(|(a, b)| (a - b).abs() <= tol),
+            "prescribed composition",
+        )?;
+        for f in &p.at.phases {
+            require(
+                f.composition
+                    .iter()
+                    .zip(&c.inputs().species)
+                    .map(|(v, s)| v * s.charge as f64)
+                    .sum::<f64>()
+                    .abs()
+                    <= tol,
+                "prescribed charge",
+            )?
+        }
+    }
+    certify(c, &p, r)?;
+    branches(c, &p.at, start, r, limits)?;
+    if limits.expired() {
+        return Err(DeclaredError::Budget(None));
+    }
+    r.success = true;
+    Ok(())
+}
+
+/// Evidence for a critical or diffusive spinodal candidate. The augmented
+/// evaluator supplies its exact Jacobian and rows in the compiled chart.
+#[derive(Clone, Debug)]
+pub enum NullMode {
+    Critical(crate::critical::CriticalRecord),
+    Spinodal(Box<crate::spinodal::SpinodalRecord>),
+}
+impl NullMode {
+    pub fn accepted(&self, density: f64) -> bool {
+        match self {
+            Self::Critical(r) => r.accepted(),
+            Self::Spinodal(r) => r.accepted(density),
+        }
+    }
+}
+pub fn admit_null_mode(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    augmented: &Matrix,
+    raw: &[f64],
+    search: Option<crate::spinodal::SpinodalSearch>,
+) -> Result<NullMode> {
+    use crate::{
+        critical::{CriticalRecord, HelmholtzModeRecord},
+        layout::Condition,
+        spinodal::{HelmholtzSpectrum, SpinodalRecord},
+    };
+    let n = c.layout().unknown_count();
+    require(
+        augmented.rows() == n
+            && augmented.cols() == n
+            && raw.len() == n
+            && at.point.len() == n
+            && at.phases.len() == 1,
+        "augmented endpoint dimensions",
+    )?;
+    let offset = c
+        .layout()
+        .column(Coordinate::Mode(0))
+        .ok_or_else(|| refusal("no null mode"))?;
+    let f = &at.phases[0];
+    let spectrum = HelmholtzSpectrum::from_hessian(
+        &f.derivative,
+        &f.composition,
+        c.feed_composition(),
+        None,
+        controls(),
+    )
+    .map_err(refusal)?;
+    let diagnostics = HelmholtzModeRecord::evaluate(
+        &spectrum,
+        &at.point[offset..offset + c.rank()],
+        augmented,
+        controls(),
+    )
+    .map_err(refusal)?;
+    match c.condition() {
+        Some(Condition::Critical { .. }) => Ok(NullMode::Critical(CriticalRecord {
+            diagnostics,
+            cubic: raw[n - 1],
+        })),
+        Some(Condition::Spinodal { .. }) => Ok(NullMode::Spinodal(Box::new(SpinodalRecord::new(
+            diagnostics,
+            search.ok_or_else(|| refusal("missing spinodal bracket"))?,
+        )))),
+        _ => Err(refusal("expected critical or spinodal declaration")),
+    }
+}

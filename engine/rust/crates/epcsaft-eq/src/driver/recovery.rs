@@ -1,0 +1,378 @@
+use super::*;
+/// The source search receives the failed candidate (including its topology)
+/// and the same backend and bounded work ledger. None means no source.
+pub type SourceRecovery<'a> = dyn FnMut(
+        &CompiledSystem,
+        &EquilibriumResult,
+        &mut dyn NlpBackend,
+        &mut DriverLimits,
+    ) -> Result<Option<EquilibriumResult>>
+    + 'a;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Retry {
+    None,
+    Physical,
+    Source,
+}
+fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
+    use Status::*;
+    let Some(last) = r.attempts.last() else {
+        return Retry::None;
+    };
+    let Some(out) = &r.optimizer_outcome else {
+        return Retry::None;
+    };
+    if r.success
+        || matches!(
+            last.kind,
+            AttemptKind::Newton | AttemptKind::PhysicalAmounts
+        )
+        || out.stop == Some(Stop::Cancelled)
+    {
+        return Retry::None;
+    }
+    let status = out.status;
+    let event = r.topology_event;
+    let none = event == TopologyEvent::None;
+    let disappeared = matches!(event, TopologyEvent::PhaseDisappearance(_));
+    let coalesced = matches!(event, TopologyEvent::Coalescence(..));
+    let step = status == ErrorInStepComputation;
+    let local = matches!(
+        status,
+        MaximumIterationsExceeded | MaximumCpuTimeExceeded | MaximumWallTimeExceeded
+    ) || out.stop == Some(Stop::WorkLimit);
+    let stalled = !r.converged && !r.converged_to_floor && !local;
+    let s = &c.inputs().specification;
+    if !c.inputs().reactions.is_empty() {
+        if status == InfeasibleProblemDetected && none {
+            return Retry::Source;
+        }
+        if c.layout().feasibility() || !c.solids().is_empty() {
+            return Retry::None;
+        }
+        let extra = step
+            && stalled
+            && none
+            && last.origin == SolveOrigin::Declaration
+            && last.kind == AttemptKind::Cold
+            && c.problem().is_some()
+            && !s.temperature.is_free()
+            && !s.pressure.is_free()
+            && c.phases().len() == 2
+            && c.layout().free_amounts().count() == 2;
+        if (attempt::correct(status)
+            && ((status == RestorationFailed && stalled) || local || disappeared))
+            || (local && status == UserRequestedStop)
+            || (step && disappeared)
+            || extra
+        {
+            return Retry::Physical;
+        }
+    } else if !disappeared {
+        let pinned = !s.temperature.is_free()
+            && s.pressure.is_free()
+            && c.phases()
+                .iter()
+                .any(|p| p.kind == PhaseKind::Vapor && p.amount == AmountKind::Pinned(0.));
+        if matches!(
+            status,
+            InfeasibleProblemDetected | MaximumIterationsExceeded
+        ) || (step && (coalesced || (none && stalled && pinned)))
+            || (matches!(
+                status,
+                SolveSucceeded | SolvedToAcceptableLevel | FeasiblePointFound
+            ) && (coalesced || r.unstable))
+        {
+            return Retry::Source;
+        }
+    }
+    Retry::None
+}
+fn source_eligible(c: &CompiledSystem) -> bool {
+    if !c.inputs().reactions.is_empty() {
+        return true;
+    }
+    c.n_feed().len() > 1
+        && newton_eligible(c)
+        && c.phases()[0].kind != c.phases()[1].kind
+        && c.inputs().source_reference.is_none()
+        && c.model()
+            .helmholtz()
+            .is_some_and(|m| m.parameters().fixed.site_component.is_empty())
+        && c.phases()
+            .iter()
+            .all(|p| p.support.len() == c.n_feed().len())
+        && c.n_feed().iter().copied().all(positive)
+}
+fn combine(mut first: EquilibriumResult, mut selected: EquilibriumResult) -> EquilibriumResult {
+    selected.first_failure = first
+        .first_failure
+        .or(first.failure)
+        .or(selected.first_failure);
+    first.attempts.append(&mut selected.attempts);
+    selected.attempts = first.attempts;
+    if selected.vanished_phase.is_none() {
+        selected.vanished_phase = first.vanished_phase
+    }
+    selected
+}
+fn recover(
+    c: &CompiledSystem,
+    primary: EquilibriumResult,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+    hook: &mut SourceRecovery<'_>,
+) -> Result<EquilibriumResult> {
+    let saved = limits.remaining;
+    let before = limits.consumed;
+    let work = policy::EQUILIBRIUM_RECOVERY_WORK.value as usize;
+    limits.remaining = Work {
+        attempts: saved.attempts.min(work),
+        iterations: saved.iterations.min(work),
+        evaluations: saved
+            .evaluations
+            .min(policy::EQUILIBRIUM_RECOVERY_EVALUATIONS.value as usize),
+        hessian_calls: saved
+            .hessian_calls
+            .min(policy::EQUILIBRIUM_RECOVERY_HESSIAN_CALLS.value as usize),
+    };
+    limits.recovering = true;
+    let outcome = hook(c, &primary, backend, limits);
+    limits.recovering = false;
+    let delta = limits.consumed.since(before);
+    limits.remaining = saved;
+    limits.consumed = before;
+    limits.charge(delta);
+    if let Some(d) = &limits.first_defect {
+        return Err(DeclaredError::DriverDefect(d.clone()));
+    }
+    let outcome = outcome.map_err(|err| match err {
+        DeclaredError::DriverDefect(d) => {
+            DeclaredError::DriverDefect(limits.first_defect.get_or_insert(d).clone())
+        }
+        other => other,
+    })?;
+    match outcome {
+        Some(next) if next.success => Ok(combine(primary, next)),
+        Some(next) => {
+            let mut r = primary;
+            r.attempts.extend(next.attempts);
+            Ok(r)
+        }
+        None => Ok(primary),
+    }
+}
+pub fn solve_compiled_with_recovery(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+    source: Option<&mut SourceRecovery<'_>>,
+) -> Result<EquilibriumResult> {
+    let before = limits.consumed;
+    let mut result = continue_compiled(c, start, backend, limits)?;
+    if let Some(source) = source
+        && !limits.exhausted()
+        && !limits.recovering
+        && retry(c, &result) == Retry::Source
+        && source_eligible(c)
+    {
+        result = recover(c, result, backend, limits, source)?;
+    }
+    result.work_consumed = limits.consumed.since(before);
+    Ok(result)
+}
+// At fixed T, the present phases at the pressure seed give the
+// reactive boundary composition. This is a genuine nested solve with the
+// same budget, including all failed work and the first callback defect.
+fn speciate(
+    c: &CompiledSystem,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+) -> Result<Option<EquilibriumResult>> {
+    let a = c.inputs();
+    if a.reactions.is_empty()
+        || a.specification.temperature.is_free()
+        || !a.specification.pressure.is_free()
+        || a.loading.is_some()
+        || c.condition().is_some()
+        || a.prescribed_liquid_composition.is_some()
+    {
+        return Ok(None);
+    }
+    let mut phases = c
+        .phases()
+        .iter()
+        .filter(|p| p.amount != AmountKind::Pinned(0.))
+        .cloned()
+        .collect::<Vec<_>>();
+    if phases.is_empty() || phases.len() == c.phases().len() {
+        return Ok(None);
+    }
+    let topology = crate::declared::DeclaredTopology::new(phases.remove(0), phases)?;
+    let mut inputs = a.clone();
+    inputs.specification.pressure = Intensive::Fixed(c.seed_pressure());
+    let declaration = crate::declared::DeclaredProblem::new(topology, inputs)?;
+    let present = crate::compile::compile_declared(c.model(), &declaration)?;
+    let nested = StartPoint {
+        origin: SolveOrigin::Nested,
+        ..Default::default()
+    };
+    continue_compiled(&present, &nested, backend, limits).map(Some)
+}
+/// Run the local driver, including a single warm fallback and any eligible
+/// physical-amount restart. Source searches are dispatched by the caller.
+pub fn continue_compiled(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+) -> Result<EquilibriumResult> {
+    if let Some(error) = &limits.first_defect {
+        return Err(DeclaredError::DriverDefect(error.clone()));
+    }
+    // Tighten an injected ledger to the declaration, preserving any work
+    // already charged by ordered starts, nested solves and source searches.
+    let declared = DriverLimits::new(&c.inputs().limits);
+    limits.remaining.attempts = limits.remaining.attempts.min(
+        declared
+            .remaining
+            .attempts
+            .saturating_sub(limits.consumed.attempts),
+    );
+    limits.remaining.iterations = limits.remaining.iterations.min(
+        declared
+            .remaining
+            .iterations
+            .saturating_sub(limits.consumed.iterations),
+    );
+    if let Some(end) = declared.deadline {
+        limits.deadline = Some(limits.deadline.map_or(end, |d| d.min(end)))
+    }
+    if limits.exhausted() {
+        return Err(DeclaredError::Budget(None));
+    }
+    let before = limits.consumed;
+    if start.warm.is_some()
+        && limits.remaining.iterations == usize::MAX
+        && c.inputs().limits.iterations.is_none()
+    {
+        // The native warm/cold pair shares one default iteration allowance.
+        limits.remaining.iterations = policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize;
+    }
+    let nested = if start.coordinates.is_empty() && start.warm.is_none() {
+        match speciate(c, backend, limits) {
+            Ok(candidate) => candidate,
+            Err(e @ (DeclaredError::DriverDefect(_) | DeclaredError::Budget(_))) => return Err(e),
+            Err(e) => {
+                let mut refused = EquilibriumResult::empty(c);
+                refused.failure = Some(e);
+                Some(refused)
+            }
+        }
+    } else {
+        None
+    };
+    if limits.exhausted() {
+        let mut result = EquilibriumResult::empty(c);
+        result.failure = Some(DeclaredError::Budget(None));
+        if let Some(nested) = nested {
+            result.attempts = nested.attempts
+        }
+        result.work_consumed = limits.consumed.since(before);
+        return Ok(result);
+    }
+    let seed = if start.coordinates.is_empty() {
+        attempt::seed_from(
+            c,
+            nested
+                .as_ref()
+                .filter(|s| s.success)
+                .and_then(|s| s.state.as_ref()),
+        )?
+    } else {
+        start.coordinates.clone()
+    };
+    require(
+        (seed.len() == c.layout().unknown_count() || seed.len() == c.layout().optimizer_size())
+            && seed.iter().all(|v| v.is_finite()),
+        "start layout",
+    )?;
+    if limits.expired() {
+        return Err(DeclaredError::Budget(None));
+    }
+    let warm = start.warm.is_some();
+    let fast = if !warm
+        && start.coordinates.is_empty()
+        && start.origin == SolveOrigin::Declaration
+        && newton_eligible(c)
+    {
+        let result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
+        if result.success || limits.exhausted() {
+            return Ok(result);
+        }
+        Some(result)
+    } else {
+        None
+    };
+    let kind = if warm {
+        AttemptKind::Warm
+    } else {
+        AttemptKind::Cold
+    };
+    let mut result = attempt::run(c, &seed, start, kind, backend, limits)?;
+    if let Some(previous) = nested {
+        let preferred = previous.success;
+        result = combine(previous, result);
+        if preferred && !result.success && !limits.exhausted() {
+            result = combine(
+                result,
+                attempt::run(
+                    c,
+                    &cold_start(c)?,
+                    start,
+                    AttemptKind::Cold,
+                    backend,
+                    limits,
+                )?,
+            )
+        }
+    }
+    if let Some(fast) = fast {
+        result = combine(fast, result)
+    }
+    if warm
+        && !result.success
+        && !limits.exhausted()
+        && result
+            .optimizer_outcome
+            .as_ref()
+            .is_none_or(|o| o.stop != Some(Stop::Cancelled))
+    {
+        let cold = StartPoint {
+            origin: SolveOrigin::WarmFallback,
+            warm: None,
+            ..start.clone()
+        };
+        result = combine(
+            result,
+            attempt::run(c, &seed, &cold, AttemptKind::Cold, backend, limits)?,
+        )
+    }
+    if !limits.exhausted() && retry(c, &result) == Retry::Physical {
+        result = combine(
+            result,
+            attempt::run(
+                c,
+                &seed,
+                start,
+                AttemptKind::PhysicalAmounts,
+                backend,
+                limits,
+            )?,
+        )
+    }
+    result.work_consumed = limits.consumed.since(before);
+    Ok(result)
+}

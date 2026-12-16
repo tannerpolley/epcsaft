@@ -8,6 +8,7 @@ pub mod characteristic;
 pub mod compile;
 pub mod critical;
 pub mod declared;
+pub mod driver;
 pub mod feed;
 pub mod inventory;
 pub mod layout;
