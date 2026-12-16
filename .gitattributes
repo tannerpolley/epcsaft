@@ -15,9 +15,11 @@ data/packets/**/parameters/parameters.json                      -diff linguist-g
 *.h     diff=cpp
 *.py    diff=python
 *.pyi   diff=python
+*.rs    diff=rust
 
 # Keep line endings sane and let git detect text properly.
 * text=auto
+engine/rust/Cargo.lock text eol=lf linguist-generated=true
 
 # Packet manifests bind the exact bytes, including in Windows checkouts.
 data/packets/** -text
