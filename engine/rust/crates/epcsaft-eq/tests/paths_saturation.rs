@@ -110,7 +110,8 @@ use epcsaft_eq::{
     characteristic::{ContinuationOptions, ContinuationStop},
     compile::*,
     continuation::*,
-    declared::*,
+    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
+    problem::*,
     source::*,
 };
 fn phase(kind: PhaseKind, amount: AmountKind, support: &[usize]) -> PhaseSpec {

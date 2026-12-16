@@ -1,7 +1,13 @@
 //! Physical endpoint, work and fault contracts of One Driver.
 use AmountKind::{Free, Pinned};
 use PhaseKind::{Liquid, Vapor};
-use epcsaft_eq::{compile::*, declared::*, driver::*, nlp::*};
+use epcsaft_eq::{
+    compile::*,
+    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
+    driver::*,
+    nlp::*,
+    problem::*,
+};
 use epcsaft_props::{
     HelmholtzModel, ThermochemistryRecord,
     ideal::{Anchor, Correlation, Form, Interval},

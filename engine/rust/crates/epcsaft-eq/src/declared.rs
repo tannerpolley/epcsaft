@@ -378,3 +378,364 @@ fn validate_law(a: &DeclaredInputs, r: &ReactionSpec, covered: &[bool], solid: b
     };
     require(valid, "invalid reaction target or temperature interval")
 }
+
+pub use crate::compile::CompiledModel;
+pub use crate::driver::{Attempt, DriverLimits, Work};
+pub use crate::loading::SaturationSearch;
+pub use crate::rows::PhasePoint;
+pub use crate::sensitivity::{
+    EquilibriumNumericalEstimates, SolvedStateActionBatch, SolvedStateActionDirection,
+    SolvedStateActionValue, SolvedStateCaloricCenter, SolvedStateObservable,
+};
+pub use crate::stability::{
+    ObservationTrials, PreparedSuppliedTrials, StabilityMeasure, StabilityReport,
+    same_stability_options,
+};
+use crate::{compile, driver, loading, nlp::NlpBackend, sensitivity, stability};
+use std::sync::Arc;
+
+/// Only a declaration can create this system. Refresh preserves the coordinate layout.
+/// ```compile_fail
+/// use epcsaft_eq::{compile::CompiledSystem, declared::DeclaredSystem};
+/// fn convert(raw: CompiledSystem) -> DeclaredSystem { raw.into() }
+/// ```
+pub struct DeclaredSystem {
+    inner: compile::CompiledSystem,
+    lineage: Arc<()>,
+}
+impl DeclaredSystem {
+    pub fn problem(&self) -> &DeclaredProblem {
+        self.inner.problem().expect("compiled declaration")
+    }
+    pub fn phases(&self) -> &[PhaseSpec] {
+        self.inner.phases()
+    }
+    pub fn feed_total(&self) -> f64 {
+        self.inner.feed_total()
+    }
+    pub fn coordinate_labels(&self) -> Vec<String> {
+        self.inner.coordinate_labels()
+    }
+    pub fn coordinate_start(&self, coordinates: Vec<f64>) -> Result<DeclaredStart> {
+        require(
+            coordinates.len() == self.inner.layout().unknown_count()
+                && coordinates.iter().all(|x| x.is_finite()),
+            "invalid declared start",
+        )?;
+        Ok(DeclaredStart {
+            inner: driver::StartPoint::coordinates(coordinates),
+            lineage: self.lineage.clone(),
+        })
+    }
+}
+pub struct DeclaredStart {
+    inner: driver::StartPoint,
+    lineage: Arc<()>,
+}
+pub fn compile_problem(model: &CompiledModel, p: &DeclaredProblem) -> Result<DeclaredSystem> {
+    Ok(DeclaredSystem {
+        inner: compile::compile_declared(model, p)?,
+        lineage: Arc::new(()),
+    })
+}
+pub fn refresh_problem(c: &DeclaredSystem, p: &DeclaredProblem) -> Result<DeclaredSystem> {
+    Ok(DeclaredSystem {
+        inner: compile::refresh_compiled(&c.inner, p)?,
+        lineage: c.lineage.clone(),
+    })
+}
+
+/// The driver retains the exact compiled identity alongside the classified point.
+pub struct DeclaredResult {
+    inner: driver::EquilibriumResult,
+    lineage: Arc<()>,
+}
+/// Only a successful driver endpoint can supply an observation.
+/// ```compile_fail
+/// use epcsaft_eq::declared::{DeclaredResult, SolvedDeclared};
+/// fn forge(r: &DeclaredResult) -> SolvedDeclared<'_> { SolvedDeclared { result: r } }
+/// ```
+pub struct SolvedDeclared<'a> {
+    result: &'a DeclaredResult,
+}
+impl DeclaredResult {
+    pub fn success(&self) -> bool {
+        self.inner.success
+    }
+    pub fn state(&self) -> Option<&PhasePoint> {
+        self.inner.state.as_ref()
+    }
+    pub fn coordinates(&self) -> &[f64] {
+        self.inner.coordinates()
+    }
+    pub fn residual_norm(&self) -> f64 {
+        self.inner.residual_norm
+    }
+    pub fn requested_tolerance_met(&self) -> bool {
+        self.inner.requested_tolerance_met
+    }
+    pub fn attempts(&self) -> &[Attempt] {
+        &self.inner.attempts
+    }
+    pub fn work_consumed(&self) -> Work {
+        self.inner.work_consumed
+    }
+    pub fn first_failure(&self) -> Option<&DeclaredError> {
+        self.inner.first_failure.as_ref()
+    }
+    pub fn failure(&self) -> Option<&DeclaredError> {
+        self.inner.failure.as_ref()
+    }
+    pub fn warm_start(&self) -> DeclaredStart {
+        DeclaredStart {
+            inner: self.inner.warm_start(),
+            lineage: self.lineage.clone(),
+        }
+    }
+    pub fn qualified(&self) -> Result<SolvedDeclared<'_>> {
+        if !self.success() || self.state().is_none() {
+            return Err(self.failure().cloned().unwrap_or_else(|| {
+                DeclaredError::RefusedOperation {
+                    operation: RefusedOperation::CentralSolve,
+                    detail: "unqualified equilibrium endpoint".into(),
+                }
+            }));
+        }
+        Ok(SolvedDeclared { result: self })
+    }
+}
+impl<'a> SolvedDeclared<'a> {
+    pub fn state(&self) -> &'a PhasePoint {
+        self.result.state().expect("qualified endpoint")
+    }
+    fn descriptor(&self) -> sensitivity::QualifiedState<'a> {
+        let r = &self.result.inner;
+        let mut q = sensitivity::QualifiedState::new(&r.compiled, r.coordinates());
+        q.classified_residual_norm = r.residual_norm;
+        q.raw_residual_norm = r.raw_residuals.iter().map(|v| v.abs()).fold(0.0, f64::max);
+        q.active_solids = r.active_solids.clone();
+        q.ties = r.tie_groups().to_vec();
+        if let Some(face) = &r.solid_candidate {
+            q.weak_solids = face.weak.iter().map(|w| w.solid).collect();
+        }
+        q.clamped_rows = self
+            .state()
+            .clamped
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.map(|_| i))
+            .collect();
+        q
+    }
+}
+pub fn try_solve_compiled(
+    b: &mut dyn NlpBackend,
+    c: &DeclaredSystem,
+    start: Option<&DeclaredStart>,
+    work: &mut DriverLimits,
+) -> Result<DeclaredResult> {
+    let cold = driver::StartPoint::default();
+    let start = if let Some(s) = start {
+        require(
+            Arc::ptr_eq(&c.lineage, &s.lineage),
+            "start from another declaration",
+        )?;
+        &s.inner
+    } else {
+        &cold
+    };
+    Ok(DeclaredResult {
+        inner: driver::try_solve_compiled(&c.inner, start, b, work)?,
+        lineage: c.lineage.clone(),
+    })
+}
+pub fn recover_from_source(
+    b: &mut dyn NlpBackend,
+    c: &DeclaredSystem,
+    work: &mut DriverLimits,
+) -> Result<DeclaredResult> {
+    let inner = crate::source::recover_from_source(b, &c.inner, work)?.ok_or_else(|| {
+        DeclaredError::RefusedOperation {
+            operation: RefusedOperation::SourceRecovery,
+            detail: "no admissible source".into(),
+        }
+    })?;
+    Ok(DeclaredResult {
+        inner,
+        lineage: c.lineage.clone(),
+    })
+}
+
+// Loading records own separate compiled cells. Keep their raw driver results private.
+pub struct LoadingReport {
+    pub nodes: Vec<LoadingNode>,
+    pub candidates: Vec<LoadingCandidate>,
+    pub groups: Vec<Vec<usize>>,
+    pub brackets: Vec<[usize; 2]>,
+    pub unresolved: Vec<DeclaredError>,
+    pub rejected: Vec<DeclaredResult>,
+    pub complete: bool,
+    pub accepted: Option<usize>,
+}
+pub struct LoadingNode {
+    pub loading: f64,
+    pub state: DeclaredResult,
+    pub mismatch: f64,
+    pub slope: f64,
+    pub pressure_error: f64,
+    pub loading_error: f64,
+}
+pub struct LoadingCandidate {
+    pub state: DeclaredResult,
+    pub loading: f64,
+    pub radius: Vec<f64>,
+    pub admitted: bool,
+}
+pub fn search_loading(
+    b: &mut dyn NlpBackend,
+    c: &DeclaredSystem,
+    search: &SaturationSearch,
+    work: &mut DriverLimits,
+) -> Result<LoadingReport> {
+    let r = loading::search_loading(b, &c.inner, search, work)?;
+    let wrap = |inner| DeclaredResult {
+        inner,
+        lineage: Arc::new(()),
+    };
+    Ok(LoadingReport {
+        nodes: r
+            .nodes
+            .into_iter()
+            .map(|n| LoadingNode {
+                loading: n.loading,
+                state: wrap(n.state),
+                mismatch: n.mismatch,
+                slope: n.slope,
+                pressure_error: n.pressure_error,
+                loading_error: n.loading_error,
+            })
+            .collect(),
+        candidates: r
+            .candidates
+            .into_iter()
+            .map(|n| LoadingCandidate {
+                state: wrap(n.state),
+                loading: n.loading,
+                radius: n.radius,
+                admitted: n.admitted,
+            })
+            .collect(),
+        groups: r.groups,
+        brackets: r.brackets,
+        unresolved: r.unresolved,
+        rejected: r.rejected.into_iter().map(wrap).collect(),
+        complete: r.complete,
+        accepted: r.accepted,
+    })
+}
+pub fn equilibrium_numerical_estimates(
+    s: &SolvedDeclared<'_>,
+) -> Result<EquilibriumNumericalEstimates> {
+    sensitivity::equilibrium_numerical_estimates(&s.descriptor()).map_err(|status| {
+        DeclaredError::RefusedOperation {
+            operation: RefusedOperation::SolvedStateAction,
+            detail: format!("{status:?}"),
+        }
+    })
+}
+/// Results are direction-major, in requested row order within each direction.
+pub fn solved_state_first_actions<'a>(
+    s: &SolvedDeclared<'a>,
+    rows: &[SolvedStateObservable],
+    dirs: &[SolvedStateActionDirection],
+    cache: &mut SolvedStateCaloricCenter<'a>,
+) -> Result<SolvedStateActionBatch> {
+    require(!dirs.is_empty(), "missing first action direction")?;
+    let mut batches =
+        sensitivity::solved_state_first_actions(&s.descriptor(), rows, dirs, cache)?.into_iter();
+    let mut batch = batches.next().expect("one batch per direction");
+    for next in batches {
+        batch.results.extend(next.results);
+        batch.maximum_backward_error = batch
+            .maximum_backward_error
+            .max(next.maximum_backward_error);
+        batch.used_adjoint |= next.used_adjoint;
+    }
+    Ok(batch)
+}
+/// A mixed derivative uses one direction per order.
+pub fn solved_state_actions<'a>(
+    s: &SolvedDeclared<'a>,
+    rows: &[SolvedStateObservable],
+    dirs: &[SolvedStateActionDirection],
+    order: usize,
+    cache: &mut SolvedStateCaloricCenter<'a>,
+) -> Result<SolvedStateActionBatch> {
+    require(
+        order == dirs.len(),
+        "action order and direction count differ",
+    )?;
+    if order == 1 {
+        return solved_state_first_actions(s, rows, dirs, cache);
+    }
+    sensitivity::solved_state_actions(&s.descriptor(), rows, dirs)
+}
+pub fn prepare_supplied_trials(
+    model: &CompiledModel,
+    t: f64,
+    trials: &[PhaseSpec],
+) -> Result<PreparedSuppliedTrials> {
+    stability::prepare_supplied_trials(
+        model.helmholtz().ok_or_else(|| {
+            DeclaredError::InvalidInput("stability requires Helmholtz model".into())
+        })?,
+        t,
+        trials,
+    )
+}
+pub fn stability_measure(
+    b: &mut dyn NlpBackend,
+    s: &SolvedDeclared<'_>,
+    o: &ObservationTrials,
+    work: &mut DriverLimits,
+) -> Result<StabilityMeasure> {
+    let r = &s.result.inner;
+    stability::stability_measure(b, &r.compiled, r, o, work)
+}
+pub fn supplied_trial_measure(
+    s: &SolvedDeclared<'_>,
+    trials: &PreparedSuppliedTrials,
+    standard_uncertainty_over_rt: &[f64],
+) -> Result<(StabilityReport, bool)> {
+    let r = &s.result.inner;
+    stability::supplied_trial_measure(&r.compiled, r, trials, standard_uncertainty_over_rt)
+}
+pub fn reaction_rank(
+    species: &[Species],
+    reactions: &[ReactionSpec],
+    policy: &EquilibriumPolicy,
+) -> Result<usize> {
+    use crate::stoichiometry::{Stoichiometry, StoichiometryControls};
+    require(
+        !species.is_empty()
+            && reactions
+                .iter()
+                .all(|r| r.stoichiometry.len() == species.len()),
+        "invalid reaction dimensions",
+    )?;
+    let nu = crate::math::Matrix::from_fn(reactions.len(), species.len(), |i, j| {
+        reactions[i].stoichiometry[j]
+    });
+    let charges: Vec<_> = species.iter().map(|s| s.charge).collect();
+    let basis = Stoichiometry::new(
+        &nu,
+        &charges,
+        StoichiometryControls {
+            lu: compile::lu_controls(&nu),
+            charge_tolerance: policy.tolerances.reaction_charge,
+            zero_tolerance: f64::EPSILON.sqrt(),
+        },
+    )
+    .map_err(|e| DeclaredError::InvalidInput(format!("{e:?}")))?;
+    Ok(basis.independent().rows())
+}

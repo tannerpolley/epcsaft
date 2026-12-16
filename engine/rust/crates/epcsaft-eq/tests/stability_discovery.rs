@@ -2,7 +2,13 @@
 use AmountKind::Free;
 use PhaseKind::{Liquid, Vapor};
 use epcsaft_eq::stability::*;
-use epcsaft_eq::{compile::*, declared::*, driver::*, nlp::*};
+use epcsaft_eq::{
+    compile::*,
+    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
+    driver::*,
+    nlp::*,
+    problem::*,
+};
 use epcsaft_props::{
     HelmholtzModel,
     surface::{ParameterDocument, ParameterEntry, build_parameters},

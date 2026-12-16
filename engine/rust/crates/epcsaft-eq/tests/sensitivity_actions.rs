@@ -7,10 +7,11 @@ use SolvedStateObservable as O;
 use SolvedStateObservableKind as K;
 use epcsaft_eq::{
     compile::*,
-    declared::*,
+    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
     math::*,
     nlp::{NlpBackend, PounceBackend, Status},
     nlp_view::EquilibriumNlpView,
+    problem::*,
     rows::*,
     sensitivity::*,
 };
