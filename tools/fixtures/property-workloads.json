@@ -1,0 +1,37 @@
+{
+  "schema": 1,
+  "repeats": 8,
+  "cases": {
+    "neutral-vapor": {
+      "packet": "gross-2001-methane-ethane/3",
+      "components": ["methane", "ethane"], "x": [0.5, 0.5],
+      "T_K": 180, "P_Pa": 100000, "phase": "vapor", "rho_mol_m3": [65, 70]
+    },
+    "neutral-liquid": {
+      "packet": "gross-2001-methane-ethane/3",
+      "components": ["methane", "ethane"], "x": [0.5, 0.5],
+      "T_K": 180, "P_Pa": 100000, "phase": "liquid", "rho_mol_m3": [21000, 22000]
+    },
+    "dipolar": {
+      "packet": "gross-vrabec-2006/1",
+      "components": ["acetone"], "x": [1],
+      "T_K": 300, "P_Pa": 100000, "phase": "liquid", "rho_mol_m3": [13310, 13400]
+    },
+    "quadrupolar": {
+      "packet": "gross-2005/1",
+      "components": ["carbon-dioxide"], "x": [1],
+      "T_K": 320, "P_Pa": 10000000, "phase": "vapor", "rho_mol_m3": [10000, 11000]
+    },
+    "associating": {
+      "packet": "feos-gross-sadowski-2002/1",
+      "components": ["water"], "x": [1],
+      "T_K": 300, "P_Pa": 100000, "phase": "liquid", "rho_mol_m3": [51120, 51200]
+    },
+    "electrolyte": {
+      "packet": "figiel-2025-chloride-activity-refit/2",
+      "components": ["water", "sodium-cation", "chloride-anion"], "x": [0.98, 0.01, 0.01],
+      "T_K": 298.15, "P_Pa": 100000, "phase": "liquid",
+      "reference": {"solvent_fractions": [1, 0, 0], "stoichiometry": [1, 1], "molality_mol_kg": 1}
+    }
+  }
+}
