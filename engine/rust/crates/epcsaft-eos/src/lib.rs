@@ -2,6 +2,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod association;
+pub mod association_plan;
 pub mod charge_graph;
 pub mod dielectric;
 pub mod dispersion;
