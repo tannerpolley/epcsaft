@@ -1,6 +1,6 @@
 //! Thread-confined EOS scratch and shared immutable reference snapshots.
 use crate::{HelmholtzDerivatives, HelmholtzModel, parameters::invalid};
-use epcsaft_core::{Failure, Jet, Taylor, identity::bitwise_equal};
+use epcsaft_core::{Failure, Jet, Taylor, identity::bitwise_equal, trace as core_trace};
 use epcsaft_eos::Workspace as Scratch;
 use std::{
     any::Any,
@@ -8,6 +8,7 @@ use std::{
     collections::VecDeque,
     ops::Range,
     sync::{Arc, Mutex, Weak},
+    time::Instant,
 };
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -47,7 +48,135 @@ struct WorkspaceRegistry {
     active: Vec<Weak<()>>,
     idle: VecDeque<(Weak<()>, Box<Workspace>)>,
 }
-thread_local! {static REGISTRY:RefCell<WorkspaceRegistry>=RefCell::default();}
+thread_local! {
+    static REGISTRY: RefCell<WorkspaceRegistry> = RefCell::default();
+    static ACTIVE_TRACE: RefCell<Vec<Weak<Mutex<core_trace::Trace>>>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn push_trace(trace: Weak<Mutex<core_trace::Trace>>) {
+    ACTIVE_TRACE.with_borrow_mut(|stack| {
+        stack.retain(|v| v.strong_count() > 0);
+        stack.push(trace);
+    });
+}
+
+pub fn pop_trace(trace: &Arc<Mutex<core_trace::Trace>>) {
+    ACTIVE_TRACE.with_borrow_mut(|stack| {
+        if let Some(pos) = stack
+            .iter()
+            .rposition(|v| v.upgrade().is_some_and(|w| Arc::ptr_eq(&w, trace)))
+        {
+            stack.remove(pos);
+        }
+        stack.retain(|v| v.strong_count() > 0);
+    });
+}
+
+fn active_trace() -> Option<Arc<Mutex<core_trace::Trace>>> {
+    ACTIVE_TRACE.with_borrow(|stack| stack.iter().rev().find_map(Weak::upgrade))
+}
+
+struct TraceSpanGuard {
+    trace: Arc<Mutex<core_trace::Trace>>,
+    index: usize,
+    parent: Option<u32>,
+    start: Instant,
+    finished: bool,
+}
+
+impl TraceSpanGuard {
+    fn start(name: &'static str) -> Option<Self> {
+        let trace = active_trace()?;
+        let (index, parent) = {
+            let mut guard = trace.lock().ok()?;
+            let index = guard.spans.len();
+            let id = u32::try_from(index).ok()?;
+            let parent = guard.current.replace(id);
+            guard.spans.push(core_trace::Span {
+                name,
+                parent,
+                ..Default::default()
+            });
+            (index, parent)
+        };
+        Some(Self {
+            trace,
+            index,
+            parent,
+            start: Instant::now(),
+            finished: false,
+        })
+    }
+
+    fn finish(
+        mut self,
+        completed: bool,
+        convergence: Option<epcsaft_core::convergence::Convergence>,
+        failure: Option<&Failure>,
+    ) {
+        self.finished = true;
+        if let Ok(mut guard) = self.trace.lock() {
+            guard.current = self.parent;
+            if let Some(span) = guard.spans.get_mut(self.index) {
+                span.wall_us = self.start.elapsed().as_secs_f64() * 1e6;
+                span.completed = completed;
+                if let Some(record) = convergence {
+                    span.convergence = Some(record);
+                } else if let Some(err) = failure {
+                    core_trace::retain_failure(&mut span.convergence, err, span.name);
+                }
+            }
+        }
+    }
+}
+
+impl Drop for TraceSpanGuard {
+    fn drop(&mut self) {
+        if !self.finished
+            && let Ok(mut guard) = self.trace.lock()
+        {
+            guard.current = self.parent;
+            if let Some(span) = guard.spans.get_mut(self.index) {
+                span.wall_us = self.start.elapsed().as_secs_f64() * 1e6;
+                span.completed = false;
+            }
+        }
+    }
+}
+
+pub fn with_trace_span<T>(
+    name: &'static str,
+    body: impl FnOnce() -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let guard = TraceSpanGuard::start(name);
+    let result = body();
+    if let Some(span) = guard {
+        match &result {
+            Ok(_) => span.finish(true, None, None),
+            Err(err) => span.finish(false, None, Some(err)),
+        }
+    }
+    result
+}
+
+pub(crate) fn with_density_span(
+    body: impl FnOnce() -> Result<crate::density::DensityRoot, crate::density::DensityError>,
+) -> Result<crate::density::DensityRoot, crate::density::DensityError> {
+    let guard = TraceSpanGuard::start("solve_density");
+    let result = body();
+    if let Some(span) = guard {
+        match &result {
+            Ok(root) => span.finish(true, Some(root.convergence.clone()), None),
+            Err(crate::density::DensityError::Structure(err)) => {
+                span.finish(false, err.first_numerical_failure.clone(), None)
+            }
+            Err(crate::density::DensityError::DensityUnavailable(err)) => {
+                span.finish(false, None, Some(err))
+            }
+        }
+    }
+    result
+}
 struct Lease<'a> {
     model: &'a HelmholtzModel,
     workspace: Option<Box<Workspace>>,

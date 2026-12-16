@@ -4,8 +4,7 @@ use epcsaft_core::{Failure, convergence as c, numerical_policy as policy, trace 
 use errors::EosError;
 use policy::{SolverOption::*, SolverOptions};
 use std::{
-    cell::RefCell,
-    sync::{Mutex, Weak},
+    sync::Mutex,
     thread::{self, ThreadId},
 };
 
@@ -72,17 +71,8 @@ record!(Span, t::Span, [name, parent, convergence, wall_us]);
 record!(Trace,t::Trace,[spans,events,current,incomplete]
     #[getter] fn ipopt_log_error(&self)->&'static str {""}
 );
-thread_local! {static ACTIVE: RefCell<Vec<Weak<Mutex<t::Trace>>>>=const{RefCell::new(Vec::new())};}
 pub fn scope<T>(name: &'static str, body: impl FnOnce() -> Result<T, Failure>) -> PyResult<T> {
-    let active = ACTIVE.with_borrow(|stack| stack.iter().rev().find_map(Weak::upgrade));
-    match active {
-        Some(trace) => trace
-            .lock()
-            .expect("trace lock")
-            .with_span(name, |_| body()),
-        None => body(),
-    }
-    .map_err(errors::native)
+    epcsaft_props::workspace::with_trace_span(name, body).map_err(errors::native)
 }
 #[pyclass(module = "epcsaft._core")]
 struct Capture {
@@ -128,10 +118,7 @@ impl Capture {
             diagnostics: slf.diagnostics,
             ..Default::default()
         }));
-        ACTIVE.with_borrow_mut(|stack| {
-            stack.retain(|v| v.strong_count() > 0);
-            stack.push(Arc::downgrade(&trace));
-        });
+        epcsaft_props::workspace::push_trace(Arc::downgrade(&trace));
         slf.active = Some(trace);
         slf.captured = None;
         Ok(slf)
@@ -149,7 +136,7 @@ impl Capture {
             .active
             .take()
             .ok_or_else(|| EosError::new_err("capture is not active"))?;
-        ACTIVE.with_borrow_mut(|s| s.retain(|v| !v.ptr_eq(&Arc::downgrade(&trace))));
+        epcsaft_props::workspace::pop_trace(&trace);
         self.captured = Some(Py::new(
             py,
             Trace(std::mem::take(&mut *trace.lock().expect("trace lock"))),

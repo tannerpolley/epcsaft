@@ -1300,6 +1300,20 @@ pub fn density_root(
     request: DensityRequest,
     ws: &mut DensityWorkspace,
 ) -> Result<DensityRoot, DensityError> {
+    crate::workspace::with_density_span(|| {
+        density_root_inner(p, options, t, target, x, request, ws)
+    })
+}
+
+fn density_root_inner(
+    p: &Parameters,
+    options: &SolverOptions,
+    t: f64,
+    target: f64,
+    x: &[f64],
+    request: DensityRequest,
+    ws: &mut DensityWorkspace,
+) -> Result<DensityRoot, DensityError> {
     let branch = request.branch;
     if let DensityStart::Anchor(v) = request.start
         && (!positive(v) || request.sibling || (!p.fixed.ideal_gas && branch == Unspecified))
