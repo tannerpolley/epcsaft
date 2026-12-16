@@ -20,7 +20,7 @@ wheel_native = import_module("wheel_native")
 FORBIDDEN = re.compile(
     r"epcsaft_(native|ipopt_lock)|ipopt|mumps|ceres|highs|gfortran|quadmath|ifcore|"
     r"libfortran|blas|lapack|accelerate\.framework|libstdc\+\+|libc\+\+|msvcp|libgomp",
-    re.I,
+    re.IGNORECASE,
 )
 PYTHON = re.compile(r"\b_*Py[A-Z_]|python\d*\.(?:dll|so|dylib)|Python\.framework")
 
@@ -54,8 +54,9 @@ def audit_image(image: Path, platform: str, abi: str) -> None:
         deps, names, symbols = windows_tables(path)
     elif mac:
         deps = [line.strip().split(" (compatibility")[0] for line in run("otool", "-L", path).splitlines()[1:]]
-        # The dylib's first load command names itself.
-        if asl and deps and Path(deps[0]).name == asl_name:
+        # Strip LC_ID_DYLIB self-id for any MH_DYLIB (including Rust _core.*.so).
+        dylib_ids = [line.strip() for line in run("otool", "-D", path).splitlines()[1:] if line.strip()]
+        if dylib_ids and deps and deps[0] == dylib_ids[0]:
             deps.pop(0)
         names = [name.removeprefix("_") for name in run("nm", "-gUj", path).splitlines()]
         symbols = run("nm", "-guj", path)
@@ -71,7 +72,7 @@ def audit_image(image: Path, platform: str, abi: str) -> None:
             raise ValueError(f"{image.name} has forbidden dependency {dep}")
     if asl and (PYTHON.search(symbols) or any("python" in dep.lower() for dep in deps)):
         raise ValueError(f"{image.name} references Python")
-    if re.search(r"(?:^|\s)(?:_+Z\w|_+cxa_(?:throw|begin_catch)|\?\w+@@)", symbols, re.M):
+    if re.search(r"(?:^|\s)(?:_+Z\w|_+cxa_(?:throw|begin_catch)|\?\w+@@)", symbols, re.MULTILINE):
         raise ValueError(f"{image.name} imports C++ symbols")
     expected = "funcadd_ASL" if asl else "PyInit__core"
     if names != [expected]:
@@ -102,6 +103,8 @@ def audit(path: Path) -> None:
             for dep in wheel_native.dependencies(data, platform, name):
                 if FORBIDDEN.search(dep) or not wheel_native.system_library(dep, platform, abi):
                     raise ValueError(f"{name} has forbidden dependency {dep}")
+                if not name.startswith("epcsaft/_core.") and "python" in dep.lower():
+                    raise ValueError(f"{name} references Python ({dep})")
             image.write_bytes(data)
             audit_image(image, platform, abi)
 

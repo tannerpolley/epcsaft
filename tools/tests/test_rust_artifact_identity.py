@@ -124,13 +124,14 @@ def test_foreign_export_tables(tmp_path, monkeypatch, tool):
     image.touch()
     monkeypatch.setattr(shutil, "which", lambda name: tool if tool == "dumpbin" else None)
     outputs = {
-        "otool": "image:\n\t@rpath/libepcsaft_asl.dylib (compatibility version 1)\n"
-                 "\t/usr/lib/libSystem.B.dylib (compatibility version 1)",
+        "-L": "image:\n\t@rpath/libepcsaft_asl.dylib (compatibility version 1)\n"
+              "\t/usr/lib/libSystem.B.dylib (compatibility version 1)",
+        "-D": "image:\n@rpath/libepcsaft_asl.dylib\n",
         "-gUj": "_funcadd_ASL", "-guj": "_malloc",
         "/imports": "    KERNEL32.dll", "/exports": "    1    0 00001000 funcadd_ASL",
         "llvm-objdump": "DLL Name: KERNEL32.dll\nExport Table:\n DLL name: epcsaft_asl.dll\nOrdinal RVA Name\n1 0x1000 funcadd_ASL",
     }
-    monkeypatch.setattr(audit, "run", lambda command, *args: outputs.get(command, outputs.get(args[-2])))
+    monkeypatch.setattr(audit, "run", lambda command, *args: outputs.get(args[0], outputs.get(command, outputs.get(args[-2]))))
     target = "macosx_arm64" if mac else "win_amd64"
     audit.audit_image(image, target, "cp313")
     key = "-gUj" if mac else "/exports" if tool == "dumpbin" else tool
@@ -171,4 +172,33 @@ def test_real_elf(tmp_path, fault):
     with ZipFile(wheel, "a") as archive:
         archive.write(core, "extra.bin")
     with pytest.raises(ValueError, match="adjacent"):
+        audit.audit(wheel)
+
+
+def test_macos_core_dylib_self_id_allowed(tmp_path, monkeypatch):
+    image = tmp_path / "_core.cpython-313-darwin.so"
+    image.touch()
+    outputs = {
+        "-L": "image:\n\t@rpath/_core.cpython-313-darwin.so (compatibility version 0)\n"
+              "\t/usr/lib/libSystem.B.dylib (compatibility version 1)",
+        "-D": "image:\n@rpath/_core.cpython-313-darwin.so\n",
+        "-gUj": "_PyInit__core",
+        "-guj": "_PyModule_Create2",
+    }
+    monkeypatch.setattr(audit, "run", lambda command, *args: outputs[args[0]])
+    audit.audit_image(image, "macosx_15_0_arm64", "cp313")
+
+
+def test_windows_asl_delay_loaded_python_rejected(tmp_path, monkeypatch):
+    wheel = tmp_path / "epcsaft-0.2.2-cp313-cp313-win_amd64.whl"
+    with ZipFile(wheel, "w") as archive:
+        archive.writestr("epcsaft/_core.cp313-win_amd64.pyd", b"MZ\x00\x00")
+        archive.writestr("epcsaft/epcsaft_asl.dll", b"MZ\x00\x00")
+    monkeypatch.setattr(
+        audit.wheel_native,
+        "dependencies",
+        lambda data, platform, name: ["kernel32.dll", "python313.dll"] if name.endswith("epcsaft_asl.dll") else ["kernel32.dll"],
+    )
+    monkeypatch.setattr(audit, "audit_image", lambda image, platform, abi: None)
+    with pytest.raises(ValueError, match="references Python"):
         audit.audit(wheel)
