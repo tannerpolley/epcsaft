@@ -1,5 +1,5 @@
 use epcsaft_core::implicit::Lanes;
-use epcsaft_core::{Base, Failure, Jet, Scalar, Taylor};
+use epcsaft_core::{Base, Failure, Jet, Scalar, Taylor, WiderFloat};
 
 // The smooth parity rule of #610. Algebraic zeros and small nonzero values
 // have no common absolute tolerance.
@@ -48,16 +48,16 @@ fn assignments(factors: &[usize], directions: &[[f64; 5]; 5], mask: usize) -> f6
     sum
 }
 
-fn monomial<const N: usize>(factors: &[usize], directions: &[[f64; 5]; 5]) {
-    let d = Jet::<f64, N>::order();
-    let mut value = Jet::<f64, N>::ONE;
+fn monomial<B: Base, const N: usize>(factors: &[usize], directions: &[[f64; 5]; 5]) {
+    let d = Jet::<B, N>::order();
+    let mut value = Jet::<B, N>::ONE;
     for &i in factors {
-        value *= Jet::seed(center(i), &directions[i][..d]);
+        value *= Jet::seed(B::from_f64(center(i)), &directions[i].map(B::from_f64)[..d]);
     }
     for (mask, &lane) in value.lanes().iter().enumerate() {
         assert_eq!(
             lane,
-            assignments(factors, directions, mask),
+            B::from_f64(assignments(factors, directions, mask)),
             "{factors:?}, mask {mask}, {directions:?}"
         );
     }
@@ -84,7 +84,7 @@ fn permutations(labels: &mut [usize], start: usize, visit: &mut impl FnMut(&[usi
     }
 }
 
-fn products<const N: usize, const K: usize>() {
+fn products<B: Base, const N: usize, const K: usize>() {
     let d = K - 1;
     let dense = core::array::from_fn(|i| core::array::from_fn(|j| ((i + 2 * j) % 3) as f64 - 1.0));
     let repeated = dense.map(|row| [row[0]; 5]);
@@ -92,18 +92,18 @@ fn products<const N: usize, const K: usize>() {
         for count in 0..=5 {
             multisets(m, &mut [0; 5][..count], 0, &mut |factors| {
                 multisets(m, &mut [0; 5][..d], 0, &mut |labels| {
-                    monomial::<N>(factors, &basis(labels));
+                    monomial::<B, N>(factors, &basis(labels));
                 });
-                monomial::<N>(factors, &dense);
-                monomial::<N>(factors, &[[0.0; 5]; 5]);
-                let mut series = Taylor::<f64, K>::ONE;
+                monomial::<B, N>(factors, &dense);
+                monomial::<B, N>(factors, &[[0.0; 5]; 5]);
+                let mut series = Taylor::<B, K>::ONE;
                 for &i in factors {
-                    series *= Taylor::seed(center(i), repeated[i][0]);
+                    series *= Taylor::seed(B::from_f64(center(i)), B::from_f64(repeated[i][0]));
                 }
                 for j in 0..K {
                     assert_eq!(
                         series.derivative(j),
-                        assignments(factors, &repeated, (1 << j) - 1)
+                        B::from_f64(assignments(factors, &repeated, (1 << j) - 1))
                     );
                 }
             });
@@ -115,22 +115,31 @@ fn products<const N: usize, const K: usize>() {
         ([0, 0, 0, 1, 1], [0, 1, 0, 1, 0]),
     ] {
         permutations(&mut labels[..d], 0, &mut |order| {
-            monomial::<N>(&factors, &basis(order))
+            monomial::<B, N>(&factors, &basis(order))
         });
     }
 }
 
 #[test]
 fn polynomial_actions_match_injective_assignments() {
-    products::<2, 2>();
-    products::<4, 3>();
-    products::<8, 4>();
-    products::<16, 5>();
-    products::<32, 6>();
+    products::<f64, 2, 2>();
+    products::<f64, 4, 3>();
+    products::<f64, 8, 4>();
+    products::<f64, 16, 5>();
+    products::<f64, 32, 6>();
+}
+
+#[test]
+fn wide_polynomial_actions_match_injective_assignments() {
+    products::<WiderFloat, 2, 2>();
+    products::<WiderFloat, 4, 3>();
+    products::<WiderFloat, 8, 4>();
+    products::<WiderFloat, 16, 5>();
+    products::<WiderFloat, 32, 6>();
 }
 
 // Ordinary derivatives with respect to x at x=2, before path substitution.
-fn functions<L: Scalar<Real = f64>>(x: L, mut check: impl FnMut(L, [f64; 6])) {
+fn functions<L: Scalar>(x: L, mut check: impl FnMut(L, [f64; 6])) {
     let z = 2.0_f64;
     let e = z.exp();
     let (s, c) = z.sin_cos();
@@ -159,7 +168,7 @@ fn functions<L: Scalar<Real = f64>>(x: L, mut check: impl FnMut(L, [f64; 6])) {
         [1., 1. / 4., -1. / 16., 3. / 64., -15. / 256., 105. / 1024.].map(|v| v * z.sqrt()),
     );
     check(
-        x.pow(L::constant(1.5)),
+        x.pow(L::from_f64(1.5)),
         [1., 3. / 4., 3. / 16., -3. / 64., 9. / 256., -45. / 1024.].map(|v| v * z.powf(1.5)),
     );
     check(x.powi(-2), [0.25, -0.25, 0.375, -0.75, 1.875, -5.625]);
@@ -183,22 +192,28 @@ fn functions<L: Scalar<Real = f64>>(x: L, mut check: impl FnMut(L, [f64; 6])) {
     );
 }
 
-fn elementary<const N: usize, const K: usize>() {
-    let dirs = &[-1.0; 5][..K - 1];
-    let x = Jet::<f64, N>::seed(2.0, dirs);
+fn elementary<B: Base, const N: usize, const K: usize>(project: fn(B) -> f64) {
+    let dirs = &[-B::ONE; 5][..K - 1];
+    let x = Jet::<B, N>::seed(B::from_f64(2.), dirs);
     functions(x, |value, derivatives| {
         for (mask, &lane) in value.lanes().iter().enumerate() {
             let j = mask.count_ones() as usize;
-            close(lane, derivatives[j] * (-1.0_f64).powi(j as i32));
+            close(project(lane), derivatives[j] * (-1.0_f64).powi(j as i32));
         }
     });
-    functions(Taylor::<f64, K>::seed(2.0, -1.0), |value, derivatives| {
-        for (j, &reference) in derivatives[..K].iter().enumerate() {
-            close(value.derivative(j), reference * (-1.0_f64).powi(j as i32));
-        }
-    });
+    functions(
+        Taylor::<B, K>::seed(B::from_f64(2.), -B::ONE),
+        |value, derivatives| {
+            for (j, &reference) in derivatives[..K].iter().enumerate() {
+                close(
+                    project(value.derivative(j)),
+                    reference * (-1.0_f64).powi(j as i32),
+                );
+            }
+        },
+    );
     let path = [2., 1., -1., 1., 0., 1.];
-    let t = Taylor::<f64, K>::from_coefficients(path[..K].try_into().unwrap());
+    let t = Taylor::<B, K>::from_coefficients(path.map(B::from_f64)[..K].try_into().unwrap());
     functions(t, |value, [f, a, b, c, d, e]| {
         // Extract coefficients after substituting t - t² + t³ + t⁵.
         let reference = [
@@ -210,18 +225,24 @@ fn elementary<const N: usize, const K: usize>() {
             e - 20. * d + 120. * c - 120. * b + 120. * a,
         ];
         for (j, &expected) in reference[..K].iter().enumerate() {
-            close(value.derivative(j), expected);
+            close(project(value.derivative(j)), expected);
         }
     });
-    assert_eq!(t.derivative(K - 1), [2., 1., -2., 6., 0., 120.][K - 1]);
+    assert_eq!(
+        project(t.derivative(K - 1)),
+        [2., 1., -2., 6., 0., 120.][K - 1]
+    );
     for small in [2.0_f64.powi(-40), -2.0_f64.powi(-40)] {
-        let jet = Jet::<f64, N>::seed(small, dirs);
-        let series = Taylor::<f64, K>::seed(small, -1.);
+        let jet = Jet::<B, N>::seed(B::from_f64(small), dirs);
+        let series = Taylor::<B, K>::seed(B::from_f64(small), -B::ONE);
         for (j, v, log) in [
             (jet.expm1(), series.expm1(), false),
             (jet.log1p(), series.log1p(), true),
         ] {
-            assert_eq!(j.center(), if log { small.ln_1p() } else { small.exp_m1() });
+            assert_eq!(
+                project(j.center()),
+                if log { small.ln_1p() } else { small.exp_m1() }
+            );
             assert_eq!(v.center(), j.center());
             for (mask, &lane) in j.lanes().iter().enumerate().skip(1) {
                 let n = mask.count_ones();
@@ -230,36 +251,45 @@ fn elementary<const N: usize, const K: usize>() {
                 } else {
                     (-1.0_f64).powi(n as i32) * small.exp()
                 };
-                close(lane, reference);
-                close(v.derivative(n as usize), reference);
+                close(project(lane), reference);
+                close(project(v.derivative(n as usize)), reference);
             }
         }
     }
-    boundaries(x);
-    boundaries(t);
+    boundaries(x, project);
+    boundaries(t, project);
 }
 
 #[test]
 fn affine_and_nonlinear_actions_match_analytic_derivatives() {
-    elementary::<2, 2>();
-    elementary::<4, 3>();
-    elementary::<8, 4>();
-    elementary::<16, 5>();
-    elementary::<32, 6>();
+    elementary::<f64, 2, 2>(|x| x);
+    elementary::<f64, 4, 3>(|x| x);
+    elementary::<f64, 8, 4>(|x| x);
+    elementary::<f64, 16, 5>(|x| x);
+    elementary::<f64, 32, 6>(|x| x);
 }
 
-fn boundaries<L: Lanes<Real = f64>>(x: L) {
+#[test]
+fn wide_affine_and_nonlinear_actions_match_analytic_derivatives() {
+    elementary::<WiderFloat, 2, 2>(|x| x.checked_f64().unwrap());
+    elementary::<WiderFloat, 4, 3>(|x| x.checked_f64().unwrap());
+    elementary::<WiderFloat, 8, 4>(|x| x.checked_f64().unwrap());
+    elementary::<WiderFloat, 16, 5>(|x| x.checked_f64().unwrap());
+    elementary::<WiderFloat, 32, 6>(|x| x.checked_f64().unwrap());
+}
+
+fn boundaries<L: Lanes>(x: L, project: fn(L::Real) -> f64) {
     let mut zero = x;
-    zero.set(0, -0.);
-    for value in [zero.abs(), zero.sqrt(), zero.pow(L::constant(0.5))] {
-        assert_eq!(value.center(), 0.);
+    zero.set(0, -L::Real::ZERO);
+    for value in [zero.abs(), zero.sqrt(), zero.pow(L::from_f64(0.5))] {
+        assert_eq!(value.center(), L::Real::ZERO);
         assert!(!value.is_finite());
         assert!((1..L::COUNT).all(|i| !value.get(i).is_finite()));
     }
-    assert_eq!(zero.abs().center().to_bits(), 0);
+    assert_eq!(project(zero.abs().center()).to_bits(), 0);
     assert!(L::ZERO.abs().is_finite() && L::ZERO.sqrt().is_finite());
     assert!(!(-x).pow(x).is_finite());
-    assert!(!(-x).pow(L::constant(0.5)).is_finite());
+    assert!(!(-x).pow(L::from_f64(0.5)).is_finite());
     assert!(!(-x).sqrt().is_finite());
 
     let mut same = -x;
@@ -276,25 +306,25 @@ fn boundaries<L: Lanes<Real = f64>>(x: L) {
         assert_eq!(less.get(i), x.get(i));
         assert_eq!(difference.get(i), x.get(i));
         assert_eq!(
-            (-x).pow(L::constant(-3.)).get(i),
+            (-x).pow(L::from_f64(-3.)).get(i),
             (-x).recip().powi(3).get(i)
         );
-        assert_eq!(zero.pow(L::constant(2.)).get(i), (zero * zero).get(i));
+        assert_eq!(zero.pow(L::from_f64(2.)).get(i), (zero * zero).get(i));
         assert_eq!(zero.powi(0).get(i), L::ONE.get(i));
     }
     let mut unit = L::ONE;
-    unit.set(1, 1.);
-    for power in [unit.powi(i32::MIN), unit.pow(L::constant(i32::MIN as f64))] {
+    unit.set(1, L::Real::ONE);
+    for power in [unit.powi(i32::MIN), unit.pow(L::from_f64(i32::MIN as f64))] {
         assert!(power.is_finite());
-        assert_eq!(power.get(1), i32::MIN as f64);
+        assert_eq!(power.get(1), L::Real::from_f64(i32::MIN as f64));
     }
     for p in [2.0_f64.powi(31), 2.0_f64.powi(64)] {
-        let power = (-unit).pow(L::constant(p));
-        assert_eq!(power.get(1), p);
-        assert!(zero.pow(L::constant(p)).is_finite());
+        let power = (-unit).pow(L::from_f64(p));
+        assert_eq!(power.get(1), L::Real::from_f64(p));
+        assert!(zero.pow(L::from_f64(p)).is_finite());
     }
     let mut bad = x;
-    bad.set(L::COUNT - 1, f64::NAN);
+    bad.set(L::COUNT - 1, L::Real::from_f64(f64::NAN));
     assert!(!bad.is_finite());
 }
 

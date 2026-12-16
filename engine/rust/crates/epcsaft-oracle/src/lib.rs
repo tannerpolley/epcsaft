@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 pub mod compare;
+pub mod core_cases;
 pub mod protocol;
 pub mod report;
 pub mod sha256;
@@ -88,7 +89,7 @@ fn run(
         .map(|(i, e)| (&e.candidate.key, i))
         .collect::<std::collections::HashMap<_, _>>();
     let reference = |i: usize| batch.rows.get(i);
-    let rows = expected
+    let mut rows = expected
         .iter()
         .enumerate()
         .map(|(i, e)| {
@@ -111,6 +112,7 @@ fn run(
             )
         })
         .collect::<Vec<_>>();
+    core_cases::compare_wide(cases, &mut rows);
     let inputs = if factor.is_some() {
         serde_json::json!(CASES.map(|c|serde_json::json!({"case_id":c.id,"temperature_K":c.temperature,"density_mol_m3":c.density,"molar_mass_kg_mol":MOLAR_MASS})))
     } else {
