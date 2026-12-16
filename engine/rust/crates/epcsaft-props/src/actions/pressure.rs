@@ -14,6 +14,9 @@ impl Path<'_> {
             return Err(PressureSingular);
         }
         let target = self.target.unwrap();
+        let center_scale = target.lanes()[0]
+            .abs()
+            .max((root.molar_density * R * self.t.lanes()[0]).abs());
         let mut worst = 0_f64;
         let mut scales = [0.; 16];
         for degree in 1..=self.k {
@@ -29,7 +32,7 @@ impl Path<'_> {
                 if !rho.is_finite() {
                     return Err(Nonfinite);
                 }
-                scales[mask] = a.abs() + b.abs() + (slope * *rho).abs();
+                scales[mask] = center_scale.max(a.abs() + b.abs() + (slope * *rho).abs());
             }
             self.rho = J::from_lanes(c);
             self.cache.get_mut().clear();
