@@ -1,14 +1,17 @@
 """Identify the loaded Engine images in an installed or prepared environment."""
 
+import base64
 import hashlib
 import json
 import os
 import subprocess
 import sys
-from importlib import metadata
+from email.parser import Parser
+from importlib import import_module, metadata
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
+from zipfile import ZipFile
 
 NATIVE, ASL = (('{}.dll' if os.name == 'nt' else 'lib{}.dylib' if sys.platform == 'darwin' else 'lib{}.so').format(name)
                for name in ('epcsaft_native', 'epcsaft_asl'))
@@ -45,6 +48,9 @@ def prepared(value):
     either its Meson build and lock, its wheel, or its conda package and source archive."""
     python, env = prepared_python(value, {**os.environ, **ONE_THREAD, "PYTHONNOUSERSITE": "1", "PYTHONPATH": ""})
     identity = json.loads(subprocess.check_output([str(python), __file__], env=env))
+    if identity.get("backend") == "rust" and not (identity["source_archive_sha256"] and (
+            identity["wheel_sha256"] or any(p.get("sha256") for p in identity["conda_package"]))):
+        raise ValueError(f"{value} lacks Rust source archive and package hashes")
     if not (identity["source_revision"] and (identity["conda_package"] and identity["source_archive_sha256"]
                                              or identity["wheel_sha256"]
                                              or identity["meson_configuration_sha256"] and identity["lock_sha256"])):
@@ -176,7 +182,7 @@ def loaded_images():
         dyld._dyld_get_image_name.restype = ctypes.c_char_p
         return sorted({Path(os.fsdecode(dyld._dyld_get_image_name(i))).resolve() for i in range(dyld._dyld_image_count())})
     if os.name != "nt":
-        fields = (line.split(maxsplit=5) for line in Path("/proc/self/maps").read_text().splitlines())
+        fields = (line.split(maxsplit=5) for line in Path("/proc/self/maps").read_text(encoding="utf-8").splitlines())
         return sorted({Path(f[5]).resolve() for f in fields if len(f) == 6 and f[5].startswith("/")})
     from ctypes import wintypes as w
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -199,18 +205,59 @@ def loaded_images():
     return sorted(paths)
 
 
+def _backend(core_module, distribution):
+    marker = getattr(core_module, "backend", None)
+    marker = marker() if callable(marker) else marker
+    wheel = Parser().parsestr(distribution.read_text("WHEEL") or "") if distribution else {}
+    declared = wheel.get("Backend") or (distribution.metadata.get("Backend") if distribution else None)
+    markers = {str(value).lower() for value in (marker, declared) if value}
+    if wheel.get("Generator", "").lower().startswith("maturin"):
+        markers.add("rust")
+    if len(markers) > 1 or markers - {"rust", "cpp", "c++"}:
+        raise RuntimeError(f"inconsistent or unknown Engine backend: {markers}")
+    return "rust" if "rust" in markers else "cpp"
+
+
+def _verify_rust_install(distribution, package, core, asl, wheel, direct):
+    if not distribution or not package or package.parent != core.parent or asl.parent != core.parent:
+        raise RuntimeError("Rust Engine requires one installed package with adjacent _core and ASL")
+    files = distribution.files or []
+    if any("epcsaft_native" in row.name.lower() or "epcsaft_ipopt_lock" in row.name.lower() for row in files):
+        raise RuntimeError("legacy native image in Rust RECORD")
+    for path in (package, core, asl):
+        name = "epcsaft/" + path.name
+        rows = [row for row in files if str(row) == name]
+        expected = base64.urlsafe_b64encode(bytes.fromhex(digest(path))).decode().rstrip("=")
+        if (len(rows) != 1 or rows[0].locate().resolve() != path or not rows[0].hash
+                or rows[0].hash.mode != "sha256" or rows[0].hash.value != expected):
+            raise RuntimeError(f"missing or mismatched Rust RECORD entry: {name}")
+    if wheel:
+        expected_hash = direct.get("archive_info", {}).get("hashes", {}).get("sha256")
+        if expected_hash != digest(wheel):
+            raise RuntimeError("Rust wheel does not match direct_url SHA256")
+        with ZipFile(wheel) as archive:
+            for path in (package, core, asl):
+                name = "epcsaft/" + path.name
+                if archive.namelist().count(name) != 1 or hashlib.sha256(archive.read(name)).hexdigest() != digest(path):
+                    raise RuntimeError(f"Rust wheel image mismatch: {name}")
+
+
 def loaded_identity():
-    import epcsaft
-    from epcsaft import _core
+    epcsaft = import_module("epcsaft")
+    _core = import_module("epcsaft._core")
 
     core = Path(_core.__file__).resolve(strict=True)
     package = Path(epcsaft.__file__).resolve(strict=True) if epcsaft.__file__ else None
     try:
-        direct = json.loads(metadata.distribution("epcsaft").read_text("direct_url.json") or "{}")
+        distribution = metadata.distribution("epcsaft")
+        direct = json.loads(distribution.read_text("direct_url.json") or "{}")
         version = metadata.version("epcsaft")
     except metadata.PackageNotFoundError:
-        direct, version = {}, None
+        distribution, direct, version = None, {}, None
+    backend = _backend(_core, distribution)
     build = _build_dir(core)
+    if backend == "rust" and build:
+        raise RuntimeError("Rust Engine cannot select a Meson build")
     build_source = _build_source(build) if build else None
     source = _source_root(direct) or build_source
     if build_source and source != build_source:
@@ -218,23 +265,26 @@ def loaded_identity():
     revision, source_diff = _source_identity(source)
     build, build_hash, lock_hash = _build_identity(build, source)
     # dyld names images by path only, so on macOS a replaced image is not detected as on Linux.
-    if os.name == "nt" or sys.platform == "darwin":
-        modules = loaded_images()
-        if core not in modules:
-            raise RuntimeError(f"extension absent from loaded modules: {core}")
+    modules = loaded_images()
+    if core not in modules:
+        raise RuntimeError(f"extension absent from loaded modules: {core}")
+    asl = _asl_path(core, build)
+    if backend == "rust":
+        unexpected = [p for p in modules if "epcsaft_native" in p.name.lower() or "epcsaft_ipopt_lock" in p.name.lower()
+                      or ("epcsaft_asl" in p.name.lower() and p != asl)
+                      or (p.parent.name == "epcsaft" and p.name.startswith("_core.") and p != core)]
+        if unexpected:
+            raise RuntimeError(f"mixed Rust Engine images: {unexpected}")
+        numerical = core
+    else:
         native = {p for p in modules if p.name == NATIVE}
         if len(native) != 1:
             raise RuntimeError(f"expected one loaded native library: {native}")
         numerical = native.pop()
-    else:
-        mappings = Path("/proc/self/maps").read_text().splitlines()
-        core = _mapped(core, mappings)
-        native = {Path(line.split(maxsplit=5)[5]).resolve() for line in mappings
-                  if len(line.split(maxsplit=5)) == 6 and line.split(maxsplit=5)[5].endswith("/" + NATIVE)}
-        if len(native) > 1:
-            raise RuntimeError(f"multiple loaded native libraries: {native}")
-        numerical = _mapped(next(iter(native), core), mappings)
-    asl = _asl_path(core, build)
+    if sys.platform.startswith("linux"):
+        mappings = Path("/proc/self/maps").read_text(encoding="utf-8").splitlines()
+        for image in {core, numerical, asl}.intersection(modules):
+            _mapped(image, mappings)
     if build:
         _verify_products(core, numerical, asl, build)
     options = build / "meson-info/intro-buildoptions.json" if build else None
@@ -242,8 +292,10 @@ def loaded_identity():
         version = json.loads((build / "meson-info/intro-projectinfo.json").read_text()).get("version")
     url = urlparse(direct.get("url", ""))
     wheel = Path(url2pathname(url.path)) if url.scheme == "file" and url.path.endswith(".whl") else None
-    return {"prepared_stage": "editable" if direct.get("dir_info", {}).get("editable") else "prepared",
-            "linear_solver": _core.linear_solver(),
+    if backend == "rust":
+        _verify_rust_install(distribution, package, core, asl, wheel, direct)
+    return {"backend": backend, "prepared_stage": "editable" if direct.get("dir_info", {}).get("editable") else "prepared",
+            "linear_solver": _core.linear_solver() if backend == "cpp" or hasattr(_core, "linear_solver") else None,
             "interpreter": sys.executable, "python": sys.version, "version": version, "direct_url": direct,
             "wheel": str(wheel) if wheel else None,
             "wheel_sha256": digest(wheel) if wheel and wheel.is_file() else None,
