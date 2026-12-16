@@ -10,4 +10,6 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+epcsaft-core = { path = "../epcsaft-core" }
+epcsaft-props = { path = "../epcsaft-props" }
 pounce-rs = "0.20.0"
