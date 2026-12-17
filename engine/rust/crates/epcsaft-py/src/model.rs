@@ -81,7 +81,7 @@ record!(DensityDiagnostics,d::DensityDiagnostics,[solver_options,samples,pressur
 macro_rules! request{
     ($($f:ident:$t:ty),*)=>{
         #[pyclass(module="epcsaft._core")]
-        struct DensityDiagnosticRequest{$(#[pyo3(get,set)]$f:$t,)* order:d::DensityEvaluationOrder}
+        pub struct DensityDiagnosticRequest{$(#[pyo3(get,set)]$f:$t,)* order:d::DensityEvaluationOrder}
         #[pymethods]
         impl DensityDiagnosticRequest{
             #[new]fn new()->Self{let r=d::DensityDiagnosticRequest::default();Self{$($f:r.$f,)*order:r.evaluation_order}}
@@ -89,7 +89,7 @@ macro_rules! request{
             #[setter]fn set_evaluation_order(&mut self,v:Arg<d::DensityEvaluationOrder>){self.order=v.0;}
         }
         impl DensityDiagnosticRequest{
-            fn native(&self)->d::DensityDiagnosticRequest{d::DensityDiagnosticRequest{$($f:self.$f.clone(),)*evaluation_order:self.order}}
+            pub fn native(&self)->d::DensityDiagnosticRequest{d::DensityDiagnosticRequest{$($f:self.$f.clone(),)*evaluation_order:self.order}}
         }
     }
 }

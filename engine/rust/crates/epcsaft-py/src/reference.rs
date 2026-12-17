@@ -185,12 +185,12 @@ record!(
     [volume, contraction, status]
 );
 #[pyclass(module = "epcsaft._core", get_all)]
-struct SpeciesActivities {
-    standard_molality_mol_per_kg: f64,
-    solvent_index: usize,
-    log_activities: Vec<Option<f64>>,
-    activities: Vec<Option<f64>>,
-    causes: Vec<&'static str>,
+pub struct SpeciesActivities {
+    pub standard_molality_mol_per_kg: f64,
+    pub solvent_index: usize,
+    pub log_activities: Vec<Option<f64>>,
+    pub activities: Vec<Option<f64>>,
+    pub causes: Vec<&'static str>,
 }
 #[pyfunction]
 fn reaction_references(
