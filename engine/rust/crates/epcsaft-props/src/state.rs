@@ -694,12 +694,12 @@ impl State {
         let mut fugacity = vec![None; n];
         for i in 0..n {
             let x = self.composition[i];
-            if x == 0. {
-                fugacity[i] = Some(0.)
-            }
             let Some(mu) = self.residual_chemical_potential_over_rt[i] else {
                 continue;
             };
+            if x == 0. {
+                fugacity[i] = Some(0.)
+            }
             let y = mu - z.ln();
             log[i] = self.optional(
                 format!("log_fugacity_coefficient[{i}]"),
@@ -748,7 +748,7 @@ impl StateStatus {
     }
 }
 impl StateBatch {
-    fn push(&mut self, result: Result<State, DensityError>) {
+    fn push(&mut self, result: Result<State, DensityError>, site_ids: &[String]) {
         let (row, status, cause, record, first) = match result {
             Ok(row) => {
                 let record = row
@@ -763,6 +763,30 @@ impl StateBatch {
                     .map_or_else(String::new, |r| r.cause.clone());
                 let first = row.first_numerical_failure.clone();
                 (Some(row), status, cause, record, first)
+            }
+            Err(DensityError::DensityUnavailable(Failure::Declaration(message, None))) => {
+                (None, StateStatus::ParameterError, message, None, None)
+            }
+            Err(DensityError::DensityUnavailable(Failure::Convergence(c)))
+                if c.rank
+                    .as_ref()
+                    .is_some_and(|rank| rank.basis == "mass_action_site_fractions")
+                    && matches!(c.stop, Stop::Singular | Stop::IllConditioned) =>
+            {
+                // A refused site linearization is an EOS failure, independent
+                // of whether the caller requested a density or pressure state.
+                let message = format!(
+                    "association at sites {}: {}",
+                    site_ids.join(", "),
+                    epcsaft_core::convergence::describe(&c)
+                );
+                (
+                    None,
+                    StateStatus::EosError,
+                    message,
+                    Some((*c).clone()),
+                    Some(*c),
+                )
             }
             Err(e) => {
                 let (record, first) = match &e {
@@ -836,11 +860,10 @@ impl HelmholtzModel {
                     let x = &composition[if composition.len() == 1 { 0 } else { k }];
                     let t = temperature[k];
                     let value = input[if input.len() == 1 { 0 } else { k }];
-                    let row = if self.validate_electroneutrality(x).is_err()
-                        || !positive(t)
-                        || !positive(value)
-                    {
-                        Err(Failure::Shape("invalid state coordinates or mole fractions").into())
+                    let row = if let Err(error) = self.validate_electroneutrality(x) {
+                        Err(error.into())
+                    } else if !positive(t) || !positive(value) {
+                        Err(Failure::Shape("invalid state coordinates").into())
                     } else if at_pressure {
                         if let Some(hit) = rows
                             .last()
@@ -865,7 +888,7 @@ impl HelmholtzModel {
         let threads = workers.max(1).min(count);
         if threads <= 1 {
             for row in run(0..count)? {
-                out.push(row)
+                out.push(row, &self.parameters().fixed.site_ids)
             }
         } else {
             thread::scope(|scope| -> Result<(), Failure> {
@@ -881,7 +904,7 @@ impl HelmholtzModel {
                         .join()
                         .map_err(|_| Failure::Arithmetic("state worker panicked"))??
                     {
-                        out.push(row)
+                        out.push(row, &self.parameters().fixed.site_ids)
                     }
                 }
                 Ok(())

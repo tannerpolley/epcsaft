@@ -750,3 +750,31 @@ fn finite_domain_tracks_requested_order_and_unavailable_edge() {
         assert!(bracket.upper <= r.geometric_cap);
     }
 }
+
+#[test]
+fn unstable_anchor_records_the_side_that_blocks_continuation() {
+    let p = fluid(&[1.6069], &[3.5206], &[191.42]);
+    let anchored = |t, pressure, start, branch| {
+        root(
+            &p,
+            t,
+            pressure,
+            &[1.],
+            DensityRequest {
+                start: DensityStart::Anchor(start),
+                ..request(branch)
+            },
+        )
+    };
+    let vapor = anchored(308.955, 5163013.447766992, 6380.98376317394, Vapor).unwrap();
+    assert!((vapor.molar_density - 6357.726).abs() < 0.0005);
+    let refused = anchored(308.955, 5163013.5706333, 6402.896643607954, Liquid).unwrap_err();
+    let DensityError::DensityUnavailable(epcsaft_core::Failure::Convergence(c)) = refused else {
+        panic!("{refused:?}")
+    };
+    assert_eq!(c.stop, Stop::Infeasible);
+    assert!(c.cause.contains("unstable witness 6402.896643607954"));
+    let liquid = anchored(308.95545, 5163058.407251953, 6393.952919, Liquid).unwrap();
+    assert!((liquid.molar_density - 6402.809).abs() < 0.0005);
+    closes(&p, 308.95545, 5163058.407251953, &[1.], &liquid);
+}

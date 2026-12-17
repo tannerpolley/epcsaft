@@ -133,58 +133,6 @@ fn anchor(
     .transpose()
 }
 
-// All workers share the same resolved center and return contiguous input ranges.
-fn first_actions(
-    m: &props::HelmholtzModel,
-    t: f64,
-    p: f64,
-    x: &[f64],
-    branch: Branch,
-    obs: &[a::PropertyObservable],
-    dirs: &[a::PressureActionDirection],
-    root: Option<d::DensityRoot>,
-    workers: usize,
-) -> Result<Vec<a::PropertyActionBatch>, epcsaft_core::Failure> {
-    let count = workers.max(1).min(dirs.len());
-    if count <= 1 {
-        return match root {
-            Some(r) => m.pressure_first_actions_at_root(t, p, x, obs, dirs, &r),
-            None => m.pressure_first_actions(t, p, x, branch, obs, dirs),
-        };
-    }
-    let root = match root {
-        Some(r) => r,
-        None => match m.density_root(
-            t,
-            p,
-            x,
-            d::DensityRequest {
-                branch,
-                ..Default::default()
-            },
-        ) {
-            Ok(r) => r,
-            // Let the property kernel retain unavailable rows and controlled pressure.
-            Err(_) => return m.pressure_first_actions(t, p, x, branch, obs, dirs),
-        },
-    };
-    let run = |chunk: &[a::PressureActionDirection]| {
-        m.pressure_first_actions_at_root(t, p, x, obs, chunk, &root)
-    };
-    std::thread::scope(|scope| {
-        let handles = dirs
-            .chunks(dirs.len().div_ceil(count))
-            .map(|chunk| scope.spawn(|| run(chunk)))
-            .collect::<Vec<_>>();
-        let mut output = Vec::with_capacity(dirs.len());
-        for h in handles {
-            output.extend(h.join().map_err(|_| {
-                epcsaft_core::Failure::Arithmetic("pressure action worker panicked")
-            })??);
-        }
-        Ok(output)
-    })
-}
 #[pyclass(module = "epcsaft._core")]
 pub struct HelmholtzModel {
     pub inner: Arc<props::HelmholtzModel>,
@@ -396,7 +344,12 @@ impl HelmholtzModel {
                 false,
                 capacities(partial_heat_capacities),
             )
-            .map_err(errors::density)?;
+            .map_err(|e| match e {
+                d::DensityError::DensityUnavailable(epcsaft_core::Failure::Domain(_)) => {
+                    pyo3::exceptions::PyValueError::new_err(e.to_string())
+                }
+                other => errors::density(other),
+            })?;
         self.point(py, state::owned(py, v)?, x, temperature, Some(pressure))
     }
     #[pyo3(signature=(temperature,input,composition,at_pressure,branch,derived_properties,workers=1,partial_heat_capacities=false))]
@@ -566,16 +519,20 @@ impl HelmholtzModel {
             .map_err(native)?;
         let m = shifted.as_ref().unwrap_or(&self.inner);
         let dirs: Vec<_> = directions.into_iter().map(|d| d.0).collect();
-        let root = anchor(m, temperature, pressure, x, branch.0, anchor_density)
-            .map_err(errors::density)?;
         let obs = values(observables);
         let b = scope("pressure_actions", || {
-            m.validate_electroneutrality(x)?;
-            match root {
-                Some(r) => m.pressure_actions_at_root(temperature, pressure, x, &obs, &dirs, &r),
-                None => m.pressure_actions(temperature, pressure, x, branch.0, &obs, &dirs),
-            }
-        })?;
+            m.pressure_action_batches(
+                temperature,
+                pressure,
+                x,
+                branch.0,
+                &obs,
+                &dirs,
+                anchor_density,
+                None,
+            )
+        })?
+        .remove(0);
         let available = b.molar_density.is_some();
         let obj = self.batch(b).into_py_any(py)?;
         if available {
@@ -601,22 +558,17 @@ impl HelmholtzModel {
         let dirs: Vec<_> = directions.into_iter().map(|d| d.0).collect();
         let obs = values(observables);
         let x = &mole_fractions;
-        let root = py
-            .detach(|| anchor(&m, temperature, pressure, x, branch.0, anchor_density))
-            .map_err(errors::density)?;
         let batches = scope("pressure_first_actions", || {
             py.detach(move || {
-                m.validate_electroneutrality(x)?;
-                first_actions(
-                    &m,
+                m.pressure_action_batches(
                     temperature,
                     pressure,
                     x,
                     branch.0,
                     &obs,
                     &dirs,
-                    root,
-                    workers,
+                    anchor_density,
+                    Some(workers),
                 )
             })
         })?;
@@ -758,7 +710,21 @@ impl HelmholtzModel {
                 &dependent,
                 &neutral_combinations,
             )
-            .map_err(native)?;
+            .map_err(|e| match e {
+                epcsaft_core::Failure::Declaration(ref message, None)
+                    if message == "neutral combination" =>
+                {
+                    errors::ParameterError::new_err("factor combination must be charge neutral")
+                }
+                epcsaft_core::Failure::Declaration(ref message, None)
+                    if message == "factor support or dependent charges" =>
+                {
+                    errors::ParameterError::new_err(
+                        "factor requires positive support and distinct dependent charges",
+                    )
+                }
+                other => native(other),
+            })?;
         if v.row_status
             .iter()
             .flatten()

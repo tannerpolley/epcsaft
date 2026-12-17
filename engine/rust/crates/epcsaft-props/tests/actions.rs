@@ -454,3 +454,72 @@ fn implicit_site_series_and_adjoint_error() {
     };
     near(f(t, 5), (f(t + 0.01, 4) - f(t - 0.01, 4)) / 0.0002, 1e-6)
 }
+
+#[test]
+fn ion_free_screening_mixed_with_diameter_has_regular_limit() {
+    use epcsaft_core::physical_constants::{NUMBER_DENSITY_PER_ANGSTROM3, PI};
+    let coordinate = ActiveParameter {
+        family: ParameterFamily::DebyeHuckelDiameter,
+        indices: vec![1],
+    };
+    let m = HelmholtzModel::new(
+        model(&[0, 1, -1], |_| {}).parameters().clone(),
+        vec![coordinate.clone()],
+    )
+    .unwrap();
+    let salt = DensityActionDirection {
+        composition: vec![-2., 1., 1.],
+        ..Default::default()
+    };
+    let diameter = DensityActionDirection {
+        composition: vec![0.; 3],
+        parameter: vec![ParameterActionDirection {
+            coordinate,
+            value: 1.,
+        }],
+        ..Default::default()
+    };
+    let (t, rho) = (310., 1000.);
+    let rows = |d: &[DensityActionDirection]| {
+        m.density_actions(t, rho, &[1., 0., 0.], &[LogFugacityCoefficient], d)
+            .unwrap()
+            .results
+    };
+    let singular = rows(std::slice::from_ref(&salt));
+    assert_eq!(singular[1].status, IonicInsertion);
+    assert!(singular[1].action.is_none() && singular[1].value.is_some());
+    // The finite-size term is pi*r*l_B^2*(x+ + x-)*(d+*x+ + d-*x-).
+    // Differentiating in d+, one ion amount, and a salt pair gives weights 3 and 1.
+    let length = epcsaft_eos::electrolyte::screening_length(t, 78.);
+    let scale = PI * rho * NUMBER_DENSITY_PER_ANGSTROM3 * length.powi(2);
+    for d in [[salt.clone(), diameter.clone()], [diameter, salt]] {
+        let mixed = rows(&d);
+        near(mixed[1].action.unwrap(), 3. * scale, 1e-12);
+        near(mixed[2].action.unwrap(), scale, 1e-12);
+    }
+}
+
+#[test]
+fn pressure_columns_share_local_refusal_without_reselecting_a_cold_root() {
+    let m = model(&[0], |_| {});
+    let dirs = [1., 2.].map(|pressure| PressureActionDirection {
+        pressure,
+        composition: vec![0.],
+        ..Default::default()
+    });
+    let obs = [Pressure, ResidualEnthalpy];
+    let call = |anchor, workers| {
+        m.pressure_action_batches(360., 1e5, &[1.], Vapor, &obs, &dirs, anchor, Some(workers))
+            .unwrap()
+    };
+    assert!(call(None, 1)[0].molar_density.is_some());
+    for workers in [1, 2] {
+        for (batch, dir) in call(Some(1e-30), workers).iter().zip(&dirs) {
+            assert!(batch.molar_density.is_none() && batch.density_action.is_empty());
+            assert_eq!(batch.density_status, DensityUnavailable);
+            assert!(batch.density_message.contains("left_domain"));
+            assert_eq!(batch.results[0].action, Some(dir.pressure));
+            assert_eq!(batch.results[1].status, DensityUnavailable);
+        }
+    }
+}
