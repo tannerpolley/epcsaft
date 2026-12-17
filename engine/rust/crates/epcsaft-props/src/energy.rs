@@ -323,7 +323,7 @@ impl HelmholtzModel {
             site_sensitivity: vec![B::ZERO; width * self.parameters().site_count()],
             ..Default::default()
         };
-        let mut scratch = Scratch::default();
+        let mut scratch: Scratch<Jet<B, 4>> = Scratch::default();
         let mut columns = vec![1];
         let f = &self.parameters().fixed;
         let charged = amounts
@@ -345,19 +345,34 @@ impl HelmholtzModel {
             columns.push(i + 2);
         }
         let fixed = lift(self.parameters(), &[], &[]);
+        // Seed a relative volume change so the implicit site equations
+        // see comparable volume and composition perturbations.
+        // Binary64 must still agree bit for bit with deferred completion.
+        let wide = B::EPSILON < B::from_f64(f64::EPSILON);
+        let scale = |axis| if wide && axis == 1 { v } else { B::ONE };
         for (k, &i) in columns.iter().enumerate() {
             for &j in &columns[..=k] {
-                let terms = point.second(i, j, &mut scratch, &fixed)?;
+                let terms = point.sweep(
+                    |axis, bit| {
+                        if axis == [i, j][bit] {
+                            scale(axis)
+                        } else {
+                            B::ZERO
+                        }
+                    },
+                    &mut scratch,
+                    Some(&fixed),
+                )?;
                 if i == j {
                     out.value = terms.residual.center();
-                    out.gradient[i] = terms.residual.lanes()[1];
+                    out.gradient[i] = terms.residual.lanes()[1] / scale(i);
                     out.site_fractions = terms.site_fraction.iter().map(|v| v.center()).collect();
                     for (site, fraction) in terms.site_fraction.iter().enumerate() {
-                        out.site_sensitivity[site * width + i] = fraction.lanes()[1];
+                        out.site_sensitivity[site * width + i] = fraction.lanes()[1] / scale(i);
                     }
                 }
-                out.hessian[i * width + j] = terms.residual.mixed();
-                out.hessian[j * width + i] = terms.residual.mixed();
+                out.hessian[i * width + j] = terms.residual.mixed() / (scale(i) * scale(j));
+                out.hessian[j * width + i] = out.hessian[i * width + j];
                 ws.counters.forward += 1;
             }
         }

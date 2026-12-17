@@ -16,7 +16,7 @@ use epcsaft_eq::{
     loading::*,
     math::{JacobiControls, Matrix},
     nlp::PounceBackend,
-    problem::{AffineLoading, Intensive, PhaseKind, SolvedStateObservableKind as K},
+    problem::{AffineLoading, DeclaredError, Intensive, PhaseKind, SolvedStateObservableKind as K},
     pure_saturation::*,
     sensitivity::*,
     solid_lcp::*,
@@ -47,8 +47,15 @@ fn run(a: &mut Rows<'_>, op: &str, name: &str, x: f64, mut f: Fixture) -> Result
         "zeno" => return zeno(a, &m, x),
         "caloric" => {
             f.inputs.specification.pressure = Intensive::Fixed(
-                m.state_pressure(x, 42441.09427799721, &f.inputs.feed.values)
-                    .ok_or("caloric pressure")?,
+                m.state(
+                    x,
+                    42441.09427799721,
+                    &f.inputs.feed.values,
+                    false,
+                    epcsaft_props::PartialHeatCapacities::Omit,
+                )
+                .map_err(debug)?
+                .pressure,
             )
         }
         "tie" => {
@@ -89,7 +96,11 @@ fn run(a: &mut Rows<'_>, op: &str, name: &str, x: f64, mut f: Fixture) -> Result
         return match compiled {
             Ok(c) => a.layout(&c, op == "stoichiometry"),
             Err(e) => {
-                a.chunks("refusal", &debug(e));
+                // The native oracle emits exception.what(), without the Rust enum wrapper.
+                match e {
+                    DeclaredError::InvalidInput(detail) => a.chunks("refusal", &detail),
+                    other => a.chunks("refusal", &debug(other)),
+                }
                 Ok(())
             }
         };
@@ -214,16 +225,29 @@ fn caloric(a: &mut Rows<'_>, r: &EquilibriumResult) -> Result<()> {
     );
     a.val("backward_error", e.coordinates.solve.backward_error, "1");
     a.vector("floor", &e.row_floor, "1");
-    // At fixed T and x the molar density is proportional to packing fraction.
-    let j = r
-        .compiled
-        .layout()
-        .column(Coordinate::LogPacking(0))
-        .ok_or("no packing coordinate")?;
-    let rho = r.state.as_ref().unwrap().phases[0].volume.recip();
-    let projection = Matrix::from_fn(1, s.point.len(), |_, k| if k == j { rho } else { 0. });
+    // Project log density through all independent coordinates, including
+    // the composition dependence of the packing coefficient.
+    let at = r.state.as_ref().unwrap();
+    let v = at.phases[0].volume;
+    let mut projection = Matrix::from_fn(1, s.point.len(), |_, _| 0.);
+    let mut path = [s.point.to_vec(), vec![0.; s.point.len()]];
+    let controls = vec![0.; epcsaft_eq::rows::control_width(s.system)];
+    for j in 0..s.point.len() {
+        path[1][j] = 1.;
+        let series =
+            epcsaft_eq::rows::evaluate_row_series(s.system, at, &path, &controls).map_err(debug)?;
+        if let Some((_, e)) = series.unavailable {
+            return Err(debug(e));
+        }
+        projection[(0, j)] = -series.phase[1][0][1] / v;
+        path[1][j] = 0.;
+    }
     let error = project_numerical_estimate(&e, &projection).map_err(debug)?;
-    a.val("rho_error.0", error.radius[0], "mol_per_m3");
+    a.val(
+        "rho_error.0",
+        (error.radius[0] + f64::EPSILON).exp_m1() / v,
+        "mol_per_m3",
+    );
     Ok(())
 }
 fn boundary(a: &mut Rows<'_>, r: &EquilibriumResult) -> Result<()> {
@@ -483,10 +507,18 @@ fn mode(a: &mut Rows<'_>, r: &mut EquilibriumResult) -> Result<()> {
     let start = c.layout().column(Coordinate::Mode(0)).ok_or("no mode")?;
     a.vector("mode", &s.point[start..start + c.rank()], "1");
     a.vector("spectrum", &spectrum.eigenvalues, "1");
+    // The null mode and critical cubic are dimensionless defining zeros.
+    if let Some(mode) =
+        a.1.iter_mut()
+            .find(|r| r.candidate.key.observable == "spectrum.0")
+    {
+        mode.natural_scale = Some(1.);
+    }
     if let Some(scan) = scan {
         a.tag("brackets", scan.brackets.len());
     } else {
-        a.val("cubic", *r.raw_residuals.last().ok_or("no cubic")?, "1")
+        a.val("cubic", *r.raw_residuals.last().ok_or("no cubic")?, "1");
+        a.1.last_mut().unwrap().natural_scale = Some(1.);
     }
     Ok(())
 }
@@ -584,7 +616,7 @@ fn callback(a: &mut Rows<'_>, f: &Fixture, r: &EquilibriumResult) -> Result<()> 
     }
     let mut slot = 0;
     for (j, dj) in d.iter().enumerate() {
-        for di in &d[..=j] {
+        for (i, di) in d[..=j].iter().enumerate() {
             let b = solved_state_actions(&s, &os, &[di.clone(), dj.clone()]).map_err(debug)?;
             let y = &b.results[0];
             a.add(
@@ -594,6 +626,14 @@ fn callback(a: &mut Rows<'_>, f: &Fixture, r: &EquilibriumResult) -> Result<()> 
                 y.action,
                 epcsaft_eq::problem::solved_state_status_name(y.status),
             );
+            // At fixed T,P the saturated solution has fixed molality.
+            // Solid moles are affine in water and neutral salt feed, so all
+            // feed/feed curvatures vanish. Scale by mol / (mol * mol).
+            if solid && i >= 2 {
+                let feed = &f.inputs.feed.values;
+                a.1.last_mut().unwrap().natural_scale =
+                    Some(r.compiled.feed_total() / (feed[i - 2] * feed[j - 2]));
+            }
             slot += 1;
         }
     }

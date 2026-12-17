@@ -312,9 +312,10 @@ pub fn continue_compiled(
         }
         let warm = start.warm.is_some();
         let fast = if !warm
-            && start.coordinates.is_empty()
-            && start.origin == SolveOrigin::Declaration
-            && newton_eligible(c)
+            && ((start.coordinates.is_empty() && start.origin == SolveOrigin::Declaration)
+                || start.origin == SolveOrigin::Discovery
+                || c.inputs().loading.is_some())
+            && attempt::eligible(c, start.origin == SolveOrigin::Discovery)
         {
             let result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
             if result.success || limits.exhausted() {
