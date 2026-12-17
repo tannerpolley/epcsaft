@@ -81,7 +81,7 @@ runs:
           ~/.cache/epcsaft/ipopt-*
           ~/.cache/epcsaft/mumps-*
           ~/.cache/epcsaft/ceres-*
-        key: native-dependencies-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ inputs.cache == 'release-tests' && 'release' || inputs.cache }}-${{ hashFiles('engine/build/subprojects/highs.wrap', 'tools/build-engine.sh', 'tools/build-ipopt.sh', 'tools/build-mumps.sh', 'tools/build-ceres.sh', 'tools/native-source-cache.sh') }}
+        key: native-dependencies-${{ runner.os }}-${{ steps.image.outputs.id }}-${{ (inputs.cache == 'release-tests' || inputs.cache == 'rust-oracle') && 'release' || inputs.cache }}-${{ hashFiles('engine/build/subprojects/highs.wrap', 'tools/build-engine.sh', 'tools/build-ipopt.sh', 'tools/build-mumps.sh', 'tools/build-ceres.sh', 'tools/native-source-cache.sh') }}
     - id: instrumented-toolchain
       if: inputs.sanitizer == 'true'
       shell: bash
@@ -138,12 +138,12 @@ runs:
         key: ccache-${{ inputs.cache }}-${{ steps.image.outputs.id }}-${{ github.sha }}
         restore-keys: |
           ccache-${{ inputs.cache }}-${{ steps.image.outputs.id }}-${{ github.event.pull_request.base.sha || github.event.before || github.sha }}
-          ${{ inputs.cache == 'release' && format('ccache-release-tests-{0}-{1}', steps.image.outputs.id, github.event.pull_request.base.sha || github.event.before || github.sha) || '' }}
-          ${{ inputs.cache == 'release-tests' && format('ccache-release-{0}-{1}', steps.image.outputs.id, github.event.pull_request.base.sha || github.event.before || github.sha) || '' }}
+          ${{ (inputs.cache == 'release' || inputs.cache == 'rust-oracle') && format('ccache-release-tests-{0}-{1}', steps.image.outputs.id, github.event.pull_request.base.sha || github.event.before || github.sha) || '' }}
+          ${{ (inputs.cache == 'release-tests' || inputs.cache == 'rust-oracle') && format('ccache-release-{0}-{1}', steps.image.outputs.id, github.event.pull_request.base.sha || github.event.before || github.sha) || '' }}
           ccache-${{ inputs.cache }}-${{ steps.image.outputs.id }}-
-          ${{ inputs.cache == 'release' && format('ccache-release-tests-{0}-', steps.image.outputs.id) || '' }}
-          ${{ inputs.cache == 'release-tests' && format('ccache-release-{0}-', steps.image.outputs.id) || '' }}
-          ccache-${{ steps.image.outputs.id }}-${{ inputs.cache == 'release-tests' && 'release' || inputs.cache }}-
+          ${{ (inputs.cache == 'release' || inputs.cache == 'rust-oracle') && format('ccache-release-tests-{0}-', steps.image.outputs.id) || '' }}
+          ${{ (inputs.cache == 'release-tests' || inputs.cache == 'rust-oracle') && format('ccache-release-{0}-', steps.image.outputs.id) || '' }}
+          ccache-${{ steps.image.outputs.id }}-${{ (inputs.cache == 'release-tests' || inputs.cache == 'rust-oracle') && 'release' || inputs.cache }}-
     - shell: bash
       run: |
         echo "CCACHE_COMPILERCHECK=content" >> "$GITHUB_ENV"

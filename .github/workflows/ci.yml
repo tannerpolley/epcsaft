@@ -207,7 +207,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/linux-engine
         with:
-          cache: release-tests
+          cache: rust-oracle
       - uses: ./.github/actions/rust-env
         with:
           cache: rust-oracle
