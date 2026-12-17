@@ -117,6 +117,17 @@ fn checked_solve_and_ill_conditioned_rank_transition() {
 }
 
 #[test]
+fn large_forcing_preserves_the_unforced_equation() {
+    // The first elimination mixes 1e9 into the zero RHS. Without refinement
+    // the unscaled second equation has a residual of about 1.1e-8.
+    let a = matrix([[3., 2., 1.], [1., 1., 0.], [1., 0., 2.]]);
+    let lu = FullPivLU::factor(&a, LU).unwrap();
+    let x = lu.solve(&[1e9, 0., 2e9]).unwrap();
+    assert!((x[0] + x[1]).abs() < 1e-14);
+    same(&x, &[0., 0., 1e9]);
+}
+
+#[test]
 fn pivoted_qr_and_minimum_norm_least_squares() {
     // Third row is the sum of the first two. The left-null component of
     // b is [1,1,-1], and minimum norm requires x[2] = x[0] + x[1].

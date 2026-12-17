@@ -411,7 +411,7 @@ pub fn compile_declared(
         problem.topology(),
         problem.inputs(),
         Some(problem),
-        None,
+        problem.topology().critical.as_ref(),
         false,
         false,
     )
@@ -468,7 +468,7 @@ pub fn refresh_compiled(c: &CompiledSystem, next: &DeclaredProblem) -> Result<Co
         next.topology(),
         next.inputs(),
         Some(next),
-        None,
+        next.topology().critical.as_ref(),
         c.reaction_relaxed_split,
         c.stability_trial,
     )?;
@@ -1048,41 +1048,15 @@ impl CompiledSystem {
         if let Some(v) = probe(&generic) {
             return Ok((generic, v));
         }
-        let mut anchors = vec![];
-        if !phase.composition_guess.is_empty() {
-            let mut guess = vec![0.; generic.len()];
-            for (&i, &x) in phase.support.iter().zip(&phase.composition_guess) {
-                guess[i] = x;
-            }
-            anchors.push(guess);
-        }
-        if !self.feed_composition.is_empty() {
-            anchors.push(
-                generic
-                    .iter()
-                    .enumerate()
-                    .map(|(i, &x)| if x > 0. { self.feed_composition[i] } else { 0. })
-                    .collect(),
-            );
-        }
-        anchors.push(
-            generic
-                .iter()
-                .zip(&self.inputs.species)
-                .map(|(&v, s)| if s.charge == 0 { v } else { 0. })
-                .collect(),
-        );
-        for mut anchor in anchors {
+        let from_anchor = |mut anchor: Vec<f64>| {
             let sum = anchor.iter().sum::<f64>();
-            if sum == 0. {
-                continue;
+            if !positive(sum) {
+                return None;
             }
             for v in &mut anchor {
                 *v /= sum;
             }
-            if probe(&anchor).is_none() {
-                continue;
-            }
+            probe(&anchor)?;
             let mut f = 0.5;
             while f > 0. {
                 let x: Vec<_> = anchor
@@ -1094,12 +1068,119 @@ impl CompiledSystem {
                     break;
                 }
                 if let Some(v) = probe(&x) {
-                    return Ok((x, v));
+                    return Some((x, v));
                 }
                 f *= 0.5;
             }
+            None
+        };
+        let mut guess = vec![0.; generic.len()];
+        for (&i, &x) in phase.support.iter().zip(&phase.composition_guess) {
+            guess[i] = x;
         }
-        Err(invalid("no admitted ion-pair rank probe"))
+        if let Some(point) = from_anchor(guess) {
+            return Ok(point);
+        }
+        if !self.feed_composition.is_empty() {
+            let mut feed = vec![0.; generic.len()];
+            for &i in &phase.support {
+                feed[i] = self.feed_composition[i];
+            }
+            if let Some(point) = from_anchor(feed) {
+                return Ok(point);
+            }
+        }
+        let fixed = &m.parameters().fixed;
+        if fixed
+            .permittivity_form
+            .is(PermittivityForm::SolventVolumeWeightingIonSuppression)
+        {
+            let solvents: Vec<_> = phase
+                .support
+                .iter()
+                .copied()
+                .filter(|&i| fixed.permittivity_solvent[i] != 0)
+                .collect();
+            let eps = m.component_permittivities(self.seed_temperature());
+            let best = solvents
+                .iter()
+                .copied()
+                .max_by(|&i, &j| eps[i].total_cmp(&eps[j]))
+                .ok_or_else(|| invalid("permittivity has no solvent denominator"))?;
+            let mut pure = vec![0.; generic.len()];
+            pure[best] = 1.;
+            if let Some(point) = from_anchor(pure.clone()) {
+                return Ok(point);
+            }
+            // b is inversely proportional to epsilon. Use the same limiting
+            // edge and contact distances as the density-domain calculation.
+            let domain = m
+                .density_bounds(self.seed_temperature(), self.seed_pressure(), &pure)
+                .map_err(invalid)?;
+            let limit = eps[best] * domain.minimum_b / policy::PAIRING_SERIES_MAX_B.value;
+            // In solvent volume shares N and each ion-vertex D are affine.
+            // Include signed solvent edges cut by N=0, then dilute the ion
+            // to put D strictly between zero and min(1, N / limit).
+            let volume = &fixed.solvent_molar_volume_m3_per_mol;
+            for &ion in phase
+                .support
+                .iter()
+                .filter(|&&i| fixed.charge_number[i] != 0)
+            {
+                let factor = |i: usize| {
+                    1. + fixed.ion_solvent_suppression_coefficient[i * generic.len() + ion]
+                };
+                for &i in solvents.iter().filter(|&&i| eps[i] > 0.) {
+                    let d = factor(i);
+                    for &j in &solvents {
+                        let share = if i == j {
+                            0.
+                        } else {
+                            if eps[j] > 0. {
+                                continue;
+                            }
+                            let cut = eps[i] / (eps[i] - eps[j]);
+                            let edge = factor(j);
+                            if (1. - cut) * d + cut * edge >= 0. {
+                                continue;
+                            }
+                            (cut + if d > 0. { d / (d - edge) } else { 0. }) / 2.
+                        };
+                        let n = (1. - share) * eps[i] + share * eps[j];
+                        let denominator = (1. - share) * d + share * factor(j);
+                        let ceiling = (n / limit).min(1.);
+                        if denominator >= ceiling {
+                            continue;
+                        }
+                        let target = (denominator.max(0.) + ceiling) / 2.;
+                        let fraction = (1. - target) / (1. - denominator);
+                        let mut anchor = vec![0.; generic.len()];
+                        anchor[i] = (1. - share) / volume[i];
+                        anchor[j] += share / volume[j];
+                        let solvent = anchor.iter().sum::<f64>();
+                        for &k in &solvents {
+                            anchor[k] *= (1. - fraction) / solvent;
+                        }
+                        anchor[ion] = fraction;
+                        if let Some(point) = from_anchor(anchor) {
+                            return Ok(point);
+                        }
+                    }
+                }
+            }
+        } else {
+            let neutral = generic
+                .iter()
+                .zip(&self.inputs.species)
+                .map(|(&v, s)| if s.charge == 0 { v } else { 0. })
+                .collect();
+            if let Some(point) = from_anchor(neutral) {
+                return Ok(point);
+            }
+        }
+        Err(invalid(
+            "no admitted ion-pair Ebeling b probe for generic rank",
+        ))
     }
 }
 
