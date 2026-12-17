@@ -111,6 +111,7 @@ void pressure_row(std::string_view id, std::string_view payload,
 #include "rust_oracle_electrolyte.hpp"
 #include "rust_oracle_energy.hpp"
 #include "rust_oracle_eq.hpp"
+#include "rust_oracle_fit.hpp"
 #include "rust_oracle_neutral.hpp"
 #include "rust_oracle_props.hpp"
 
@@ -150,6 +151,7 @@ void batch() {
     if (op == "ideal_state_pressure")
       pressure_row(id, fields, count);
     else if (!dispatch_eq(id, op, fields, count) &&
+             !dispatch_fit(id, op, fields, count) &&
              !dispatch_props(id, op, fields, count) &&
              !dispatch_core(id, op, fields, count) &&
              !dispatch_neutral(id, op, fields, count) &&
