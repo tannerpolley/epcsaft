@@ -10,17 +10,40 @@
 
 static int registrations;
 static AmplExports host;
-static rfunc callbacks[5];
+static rfunc callbacks[25];
 static const char *const names[] = {
-    "epcsaft_pressure_property", "epcsaft_pressure_property_first_order",
-    "epcsaft_pressure_caloric", "epcsaft_pressure_caloric_first_order",
-    "epcsaft_ionic_reference"
+    "epcsaft_equilibrium_phase_component_amount",
+    "epcsaft_equilibrium_system_enthalpy",
+    "epcsaft_equilibrium_solid_amount",
+    "epcsaft_equilibrium_phase_enthalpy",
+    "epcsaft_equilibrium_solid_enthalpy",
+    "epcsaft_equilibrium_solid_saturation_index",
+    "epcsaft_equilibrium_phase_component_amount_first_order",
+    "epcsaft_equilibrium_system_enthalpy_first_order",
+    "epcsaft_equilibrium_solid_amount_first_order",
+    "epcsaft_equilibrium_phase_enthalpy_first_order",
+    "epcsaft_equilibrium_solid_enthalpy_first_order",
+    "epcsaft_equilibrium_solid_saturation_index_first_order",
+    "epcsaft_equilibrium_phase_component_amount_value",
+    "epcsaft_equilibrium_system_enthalpy_value",
+    "epcsaft_equilibrium_solid_amount_value",
+    "epcsaft_equilibrium_phase_enthalpy_value",
+    "epcsaft_equilibrium_solid_enthalpy_value",
+    "epcsaft_equilibrium_solid_saturation_index_value",
+    "epcsaft_pressure_property",
+    "epcsaft_pressure_property_first_order",
+    "epcsaft_pressure_caloric",
+    "epcsaft_pressure_caloric_first_order",
+    "epcsaft_pure_saturation",
+    "epcsaft_pure_saturation_first_order",
+    "epcsaft_ionic_reference",
 };
+static const int arities[] = {-5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -7, -7, -7, -7, -3, -3, 4};
 
 static void record(const char *name, rfunc f, int flags, int nargs, void *info, AmplExports *ae) {
-    assert(registrations < 5 && name && f && ae == &host && !info);
+    assert(registrations < 25 && name && f && ae == &host && !info);
     assert(!strcmp(name, names[registrations]));
-    assert(nargs == (registrations == 4 ? 4 : -7));
+    assert(nargs == arities[registrations]);
     assert(flags == (FUNCADD_REAL_VALUED | FUNCADD_STRING_ARGS));
     callbacks[registrations] = f;
     ++registrations;
@@ -30,7 +53,7 @@ static void record(const char *name, rfunc f, int flags, int nargs, void *info, 
 #define FIELD(T, field) printf(#T " " #field " %zu\n", offsetof(T, field))
 
 int main(int argc, char **argv) {
-    assert(argc == 4);
+    assert(argc == 5);
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
         fprintf(stderr, "%s\n", dlerror());
@@ -43,7 +66,7 @@ int main(int argc, char **argv) {
     entry(&host);
     host.Addfunc = record;
     entry(&host);
-    assert(registrations == 5);
+    assert(registrations == 25);
     int map[] = {0, 1, 2, 3, 4, -1, -2, -3};
     int ion_map[] = {0, 1, -1, -2};
     const char *strings[] = {argv[2], "0", "0"};
@@ -60,7 +83,7 @@ int main(int argc, char **argv) {
         }
         g[0] = h[0] = NAN;
         g[1] = h[1] = h[2] = 9.;
-        double v = callbacks[i](&args);
+        double v = callbacks[i == 4 ? 24 : 18 + i](&args);
         if (args.Errmsg) fprintf(stderr, "%s\n", args.Errmsg);
         assert(isfinite(v) && !args.Errmsg && isfinite(g[0]));
         if (i % 2) assert(v == previous && isnan(h[0]));
@@ -68,6 +91,34 @@ int main(int argc, char **argv) {
         assert(g[1] == 9. && h[1] == 9. && h[2] == 9.);
         previous = v;
     }
+    // Water/isobutanol fixture, with only the water feed live.
+    int partition_map[] = {0, 1, 2, 3, 4, 5, -1, -2, -3};
+    double controls[] = {298.15, 1e5, .7, .3, -.0071, 257.13};
+    char fixed[] = {1, 1, 0, 1, 1, 1};
+    double grad[6] = {9.}, hess[21] = {9.};
+    const char *selectors[] = {argv[4], "0", "0"};
+    arglist split = {.n=9, .nr=6, .at=partition_map, .ra=controls, .sa=selectors,
+                     .dig=fixed, .derivs=grad, .hes=hess};
+    double left = callbacks[0](&split);
+    assert(!split.Errmsg && isfinite(left) && isfinite(grad[2]) && isfinite(hess[5]));
+    assert(grad[0] == 9. && hess[0] == 9.);
+    double slope = grad[2];
+    selectors[1] = "1";
+    double right = callbacks[6](&split);
+    assert(!split.Errmsg && fabs(left + right - controls[2]) < 1e-10);
+    assert(fabs(slope + grad[2] - 1.) < 1e-10 && isnan(hess[5]));
+    grad[2] = hess[5] = 9.;
+    assert(callbacks[12](&split) == right && !split.Errmsg);
+    assert(grad[2] == 9. && hess[5] == 9.);
+    assert(dlclose(lib) == 0);
+    lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
+    assert(lib);
+    entry = dlsym(lib, "funcadd_ASL");
+    assert(entry);
+    registrations = 0;
+    entry(&host);
+    assert(registrations == 25);
+    assert(isfinite(callbacks[24](&args)) && !args.Errmsg);
     assert(dlclose(lib) == 0);
 
     LAYOUT(AmplExports);
