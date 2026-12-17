@@ -1103,22 +1103,15 @@ struct Local<'a> {
     poll: &'a dyn Fn() -> bool,
     interrupted: bool,
 }
-impl LeastSquaresProblem for Local<'_> {
-    fn evaluate(&mut self, x: &[f64]) -> std::result::Result<lm::Evaluation, EvaluationError> {
-        let m = self.e.row_loss.len();
-        // A trial must first supply valid residuals. Only request its columns
-        // once the observation values are available, as for Ceres trial costs.
-        let trial = self.e.accepted.as_ref().is_some_and(|a| a.point != x);
-        let result = if trial {
-            self.e.evaluate_with(x, false, self.poll).map(|_| ())
-        } else {
-            Ok(())
-        };
-        match result.and_then(|()| self.e.evaluate_with(x, true, self.poll)) {
-            Ok(v) => Ok(lm::Evaluation {
-                residuals: v.weighted[..m].to_vec(),
-                jacobian: Matrix::from_fn(m, x.len(), |i, j| v.jacobian[(i, j)]),
-            }),
+impl Local<'_> {
+    fn at<T>(
+        &mut self,
+        x: &[f64],
+        columns: bool,
+        read: impl FnOnce(&Evaluation) -> T,
+    ) -> std::result::Result<T, EvaluationError> {
+        match self.e.evaluate_with(x, columns, self.poll) {
+            Ok(v) => Ok(read(v)),
             Err(FitError::Interrupted) => {
                 self.interrupted = true;
                 Err(EvaluationError::Failure("interrupted".into()))
@@ -1130,6 +1123,18 @@ impl LeastSquaresProblem for Local<'_> {
                     .map_or_else(|| format!("{e:?}"), |f| f.message.clone()),
             )),
         }
+    }
+}
+impl LeastSquaresProblem for Local<'_> {
+    fn trial_cost(&mut self, x: &[f64]) -> Option<std::result::Result<f64, EvaluationError>> {
+        Some(self.at(x, false, |v| v.cost))
+    }
+    fn evaluate(&mut self, x: &[f64]) -> std::result::Result<lm::Evaluation, EvaluationError> {
+        let m = self.e.row_loss.len();
+        self.at(x, true, |v| lm::Evaluation {
+            residuals: v.weighted[..m].to_vec(),
+            jacobian: Matrix::from_fn(m, x.len(), |i, j| v.jacobian[(i, j)]),
+        })
     }
 }
 impl profile::ProfileModel for Local<'_> {

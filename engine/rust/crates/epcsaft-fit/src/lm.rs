@@ -27,6 +27,11 @@ impl From<Error> for EvaluationError {
     }
 }
 pub trait LeastSquaresProblem {
+    /// A split evaluator can supply the complete objective (including losses
+    /// and priors) before promotion. Joint evaluators return their point once.
+    fn trial_cost(&mut self, _x: &[f64]) -> Option<std::result::Result<f64, EvaluationError>> {
+        None
+    }
     fn evaluate(&mut self, x: &[f64]) -> std::result::Result<Evaluation, EvaluationError>;
 }
 
@@ -366,6 +371,12 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
             }
             Ok(self.objective.point(x, data)?)
         });
+        self.outcome(result)
+    }
+    fn outcome<T>(
+        &mut self,
+        result: std::result::Result<T, EvaluationError>,
+    ) -> std::result::Result<Option<T>, Termination> {
         match result {
             Ok(point) => Ok(Some(point)),
             Err(e) => {
@@ -474,16 +485,28 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                 let small_step = length
                     <= c.parameter_tolerance
                         * (norm(self.current.x.iter().copied()) + c.parameter_tolerance);
-                let trial = match self.trial(x) {
-                    Ok(point) => point,
+                // A joint evaluator already has the linearization. For a split
+                // evaluator only promote the residual trial after the gain test.
+                let mut point = None;
+                let trial = if let Some(result) = self.problem.trial_cost(&x) {
+                    self.evaluations += 1;
+                    self.outcome(result)
+                } else {
+                    self.trial(x.clone()).map(|p| {
+                        point = p;
+                        point.as_ref().map(|p| p.cost)
+                    })
+                };
+                let cost = match trial {
+                    Ok(cost) => cost,
                     Err(stop) => {
                         self.record(false, radius);
                         return stop;
                     }
                 };
-                if let Some(point) = trial {
+                if let Some(cost) = cost {
                     let previous_cost = self.current.cost;
-                    let change = previous_cost - point.cost;
+                    let change = previous_cost - cost;
                     let roundoff =
                         c.roundoff_per_row * self.current.residuals.len() as f64 * previous_cost;
                     // A parameter stop at the cost floor keeps the accepted
@@ -492,9 +515,11 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                         converged = true;
                         break;
                     }
+                    // Ceres tests function tolerance before promoting a cost
+                    // trial and returns the last accepted point on convergence.
                     if previous_cost > 0.
                         && change.abs() <= c.function_tolerance * previous_cost
-                        && predicted <= roundoff
+                        && (point.is_none() || predicted <= roundoff)
                     {
                         converged = true;
                         roundoff_stop = change.abs() <= roundoff;
@@ -502,7 +527,8 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                     }
                     // Outside the cost floor a quadratic reduction can still
                     // be resolved by differencing the squares before summing.
-                    let change = if change == 0.
+                    let change = if let Some(point) = &point
+                        && change == 0.
                         && predicted > roundoff
                         && self.objective.rows.iter().all(|r| r.loss == Loss::None)
                     {
@@ -516,7 +542,18 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                         change
                     };
                     let ratio = change / predicted;
-                    if ratio > c.min_gain {
+                    if ratio > c.min_gain && point.is_none() {
+                        point = match self.trial(x) {
+                            Ok(point) => point,
+                            Err(stop) => {
+                                self.record(false, radius);
+                                return stop;
+                            }
+                        };
+                    }
+                    if ratio > c.min_gain
+                        && let Some(point) = point
+                    {
                         let join = bounds
                             .pinned(&point.x, &point.gradient)
                             .iter()

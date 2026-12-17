@@ -519,6 +519,10 @@ fn permittivity(
     }
     let endpoint = |x: &[f64], d: &Direction| -> Outcome<(f64, f64)> {
         let b = pressure(m, r, x, Liquid, &[], derivative.then_some(d))?;
+        // Valid neutral models without a dielectric law have zero response.
+        if !m.parameters().fixed.permittivity_form.declared() {
+            return Ok((0., 0.));
+        }
         let width = if derivative { 2 } else { 1 };
         let fractions = x
             .iter()

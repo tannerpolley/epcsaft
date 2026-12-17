@@ -300,18 +300,20 @@ pub(super) fn solve(
                     .attempts()
                     .iter()
                     .any(|v| v.topology_event != Default::default());
-            let absent = state.state().is_some_and(|at| {
-                p.inputs().solids.iter().enumerate().any(|(i, s)| {
-                    s.amount == AmountKind::Free
+            let absent_solid = state.state().and_then(|at| {
+                p.inputs().solids.iter().enumerate().find_map(|(i, s)| {
+                    (s.amount == AmountKind::Free
                         && (!at.present[i]
                             || c.coordinate_labels()
                                 .iter()
                                 .position(|l| {
                                     *l == format!("n_solid[{}] / mol", s.dissolution.name)
                                 })
-                                .is_none_or(|j| state.coordinates()[j] <= 0.))
+                                .is_none_or(|j| state.coordinates()[j] <= 0.)))
+                    .then_some(&s.dissolution.name)
                 })
             });
+            let absent = absent_solid.is_some();
             // A per-attempt limit describes the attempt that hit it. Other
             // endpoints report total work, including any nested initialization.
             let capped = state
@@ -357,10 +359,12 @@ pub(super) fn solve(
             } else if topology || absent {
                 out.fail(
                     Status::TopologyEvent,
-                    if r.kind == EnthalpyOfVaporization {
-                        "no coexisting density roots at the declared saturation state"
+                    if let Some(name) = absent_solid {
+                        format!("solid {name} is absent")
+                    } else if r.kind == EnthalpyOfVaporization {
+                        "no coexisting density roots at the declared saturation state".into()
                     } else {
-                        "absent or coalesced phase at equilibrium"
+                        "absent or coalesced phase at equilibrium".into()
                     },
                 )
             } else {
@@ -535,7 +539,10 @@ impl ProjectionAt<'_> {
         let center = match o.kind {
             Kind::Temperature => self.state.temperature,
             Kind::Pressure => self.state.pressure,
-            Kind::PhaseMolarDensity => 1. / self.state.phases[o.phase].volume,
+            Kind::PhaseMolarDensity => {
+                let phase = &self.state.phases[o.phase];
+                phase.composition.iter().sum::<f64>() / phase.volume
+            }
             Kind::PhaseMoleFraction => self.state.phases[o.phase].composition[o.component],
             Kind::PhaseAmount => self.state.phases[o.phase].amount,
             Kind::PhaseComponentAmount => {
