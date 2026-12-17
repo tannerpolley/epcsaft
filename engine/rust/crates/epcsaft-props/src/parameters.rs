@@ -124,7 +124,7 @@ impl ActiveParameter {
                     | SigmaTermAmplitude
             )
         {
-            return Err(invalid("group-derived parameters are fixed"));
+            return Err(invalid("group-derived parameters are fixed (#475)"));
         }
         if family == SegmentCount
             && f.charge_graph.as_ref().is_some_and(|g| {
@@ -133,7 +133,7 @@ impl ActiveParameter {
                 })
             })
         {
-            return Err(invalid("charge graph bond capacity is fixed"));
+            return Err(invalid("charge graph bond capacity is fixed (#475)"));
         }
         let bi = f.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa);
         if bi && family == MsaDiameter {
@@ -271,7 +271,7 @@ impl ActiveParameter {
                             !f.association_thermal_rule
                                 .iter()
                                 .any(|r| [r.edge, r.mirror].contains(&(k as i32))),
-                            "combining rule owns coordinate",
+                            "unconsumed law-owned coordinate",
                         )?;
                     }
                     require(
@@ -283,7 +283,7 @@ impl ActiveParameter {
                         !f.temperature_law_slot.iter().any(|&[t, j, _]| {
                             family.law().is_some_and(|l| l as i32 == t) && j as usize == k
                         }),
-                        "law owns coordinate",
+                        "unconsumed law-owned coordinate",
                     )?;
                 }
             }
@@ -360,10 +360,14 @@ pub(crate) fn validate_bimsa(p: &Parameters) -> Result<(), Failure> {
     }
     let s = p.site_count();
     require(
-        f.permittivity_form.declared()
-            && p.msa_diameter_angstrom.len() == f.charge_number.len()
-            && f.charge_number.iter().filter(|&&z| z != 0).count() == 2,
-        "symmetric-bimsa requires permittivity and two ions with explicit msa_diameter",
+        f.permittivity_form.declared() && p.msa_diameter_angstrom.len() == f.charge_number.len(),
+        "symmetric-bimsa requires permittivity and explicit msa_diameter",
+    )?;
+    require(
+        f.site_multiplicity.len() == s
+            && (f.site_pathway.is_empty() || f.site_pathway.len() == s)
+            && (f.site_correction.is_empty() || f.site_correction.len() == s),
+        "symmetric-bimsa invalid site arrays",
     )?;
     let (mut ends, mut edges) = (0, 0);
     for (i, &c) in f.site_component.iter().enumerate() {
@@ -373,10 +377,13 @@ pub(crate) fn validate_bimsa(p: &Parameters) -> Result<(), Failure> {
         }
         ends += 1;
         require(
-            f.site_multiplicity[i] == 1
-                && f.site_pathway.get(i).copied().unwrap_or(0) == 0
+            f.site_pathway.get(i).copied().unwrap_or(0) == 0
                 && f.site_correction.get(i).copied().unwrap_or(0) == 0,
-            "symmetric-bimsa requires unweighted uncorrected unit sites",
+            "symmetric-bimsa requires unweighted and uncorrected ion sites",
+        )?;
+        require(
+            f.site_multiplicity[i] == 1,
+            "symmetric-bimsa requires unit ion multiplicity",
         )?;
         for (j, &d) in f.site_component.iter().enumerate() {
             let k = i * s + j;
@@ -388,19 +395,24 @@ pub(crate) fn validate_bimsa(p: &Parameters) -> Result<(), Failure> {
             let diameter = p.msa_diameter_angstrom[c];
             require(
                 f.association_active[k] == ASSOCIATION_ION_PAIR_EDGE
-                    && i64::from(f.charge_number[c]) + i64::from(f.charge_number[d]) == 0
-                    && positive(diameter)
-                    && diameter == p.msa_diameter_angstrom[d]
-                    && p.contact_distance_angstrom
-                        .get(k)
-                        .is_some_and(|&a| a > 0. && a <= diameter),
-                "symmetric-bimsa requires equal diameters and opposite ion pair with 0 < a <= D",
+                    && i64::from(f.charge_number[c]) + i64::from(f.charge_number[d]) == 0,
+                "symmetric-bimsa requires one opposite equal-magnitude ion pair only",
+            )?;
+            require(
+                positive(diameter) && diameter == p.msa_diameter_angstrom[d],
+                "symmetric-bimsa requires equal positive msa_diameter",
+            )?;
+            require(
+                p.contact_distance_angstrom.len() == s * s
+                    && p.contact_distance_angstrom[k] > 0.
+                    && p.contact_distance_angstrom[k] <= diameter,
+                "symmetric-bimsa requires 0 < a <= D",
             )?;
         }
     }
     require(
-        ends == 2 && edges == 2,
-        "symmetric-bimsa requires one ion-pair edge",
+        f.charge_number.iter().filter(|&&z| z != 0).count() == 2 && ends == 2 && edges == 2,
+        "symmetric-bimsa requires two ions with one ion-pair edge",
     )
 }
 
@@ -506,9 +518,12 @@ fn admit_groups(p: &mut Parameters) -> Result<(), Failure> {
                 .iter()
                 .enumerate()
                 .all(|(i, &v)| v == 0 || v == 1 && f.charge_number[i] != 0)
-            && (f.electrolyte_form.declared() || f.charge_number.iter().all(|&z| z == 0))
-            && (!msa_screening(f.electrolyte_form) || p.msa_diameter_angstrom.len() == n),
+            && (f.electrolyte_form.declared() || f.charge_number.iter().all(|&z| z == 0)),
         "group ion declarations",
+    )?;
+    require(
+        !msa_screening(f.electrolyte_form) || p.msa_diameter_angstrom.len() == n,
+        "grouped MSA requires explicit molecular msa_diameter",
     )?;
     require(
         f.cation_mixing.is_empty()
@@ -617,14 +632,16 @@ fn admit_groups(p: &mut Parameters) -> Result<(), Failure> {
     }
     for (&(a, b), v) in &g.pairs {
         require(
-            a < b
-                && b < r
-                && g.rows[a].component != g.rows[b].component
-                && !excluded(f, g.rows[a].component, g.rows[b].component)
-                && v.k.is_finite()
-                && v.l.is_finite()
-                && v.l < 1.,
-            "invalid group pair",
+            a < b && b < r && g.rows[a].component != g.rows[b].component,
+            "group pair must join unlike components",
+        )?;
+        require(
+            !excluded(f, g.rows[a].component, g.rows[b].component),
+            "excluded group pair",
+        )?;
+        require(
+            v.k.is_finite() && v.l.is_finite() && v.l < 1.,
+            "group k_ij or l_ij",
         )?
     }
     for i in 0..r {
@@ -708,7 +725,7 @@ pub(crate) fn validate_mixing(p: &Parameters) -> Result<(), Failure> {
                     && row.contact == IonMixingContact::Unity
                     && row.reference_density_kg_per_m3 == 0.
                     && row.reference_packing_fraction == 0.,
-                "legacy mixing topology",
+                "cation mixing participants",
             )?;
         } else {
             require(

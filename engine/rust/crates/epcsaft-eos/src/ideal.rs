@@ -82,49 +82,63 @@ impl Interval {
 fn positive(v: f64) -> bool {
     v.is_finite() && v > 0.
 }
+fn invalid(message: &str) -> Failure {
+    Failure::Declaration(message.into(), None)
+}
 fn validate(c: &Correlation) -> Result<Option<Anchor>, Failure> {
     use Form::*;
-    let (a, anchor, ok): (&[f64], _, _) = match &c.form {
-        Polynomial(a, r) => (a, Some(*r), !a.is_empty()),
-        ScaledTemperatureEight(a, h) => (a, None, h.is_finite()),
-        DimensionlessSeven(a) => (a, None, true),
-        DimensionlessNine(a) => (a, None, true),
-        OscillatorSum(a, r) => (
-            a,
-            Some(*r),
-            a.len() >= 4
-                && a.len().is_multiple_of(2)
-                && positive(a[0])
-                && a[3..].iter().step_by(2).all(|&v| positive(v)),
-        ),
-        ScaledPolynomial(a, r) => (a, Some(*r), positive(a[2])),
-        HyperbolicFive(a, r) => (a, Some(*r), true),
+    if !positive(c.source_pressure) {
+        return Err(invalid("invalid ideal source pressure"));
+    }
+    let (a, anchor): (&[f64], _) = match &c.form {
+        Polynomial(a, r) | OscillatorSum(a, r) => (a, Some(*r)),
+        ScaledPolynomial(a, r) => (a, Some(*r)),
+        HyperbolicFive(a, r) => (a, Some(*r)),
+        ScaledTemperatureEight(a, _) => (a, None),
+        DimensionlessSeven(a) => (a, None),
+        DimensionlessNine(a) => (a, None),
     };
-    if !positive(c.source_pressure)
-        || !ok
-        || !a.iter().all(|v| v.is_finite())
-        || anchor.is_some_and(|r| !positive(r.t) || !r.h.is_finite() || !r.s.is_finite())
-    {
-        return Err(Failure::Declaration(
-            "invalid ideal correlation".into(),
-            None,
-        ));
+    if a.is_empty() {
+        return Err(invalid("missing ideal coefficients"));
+    }
+    if !a.iter().all(|v| v.is_finite()) {
+        return Err(invalid("nonfinite ideal coefficient"));
+    }
+    match &c.form {
+        OscillatorSum(a, _) => {
+            if a.len() < 4 || !a.len().is_multiple_of(2) || a[0] <= 0. {
+                return Err(invalid(
+                    "expected positive source gas constant and complete oscillator pairs",
+                ));
+            }
+            if a[3..].iter().step_by(2).any(|&v| v <= 0.) {
+                return Err(invalid("nonpositive oscillator temperature"));
+            }
+        }
+        ScaledPolynomial(a, _) if a[2] <= 0. => {
+            return Err(invalid("nonpositive Wilhoit temperature scale"));
+        }
+        ScaledTemperatureEight(_, h) if !h.is_finite() => {
+            return Err(invalid("missing Shomate formation enthalpy"));
+        }
+        _ => {}
+    }
+    if anchor.is_some_and(|r| !positive(r.t) || !r.h.is_finite() || !r.s.is_finite()) {
+        return Err(invalid("invalid ideal thermal anchor"));
     }
     Ok(anchor)
 }
 pub fn validate_intervals(intervals: &[Interval]) -> Result<(), Failure> {
-    let invalid = || Failure::Declaration("invalid ideal interval sequence or anchor".into(), None);
     if intervals.is_empty() {
-        return Err(invalid());
+        return Err(invalid("missing ideal intervals"));
     }
     let mut order = intervals.iter().collect::<Vec<_>>();
     for i in &order {
-        if !positive(i.lower)
-            || !positive(i.upper)
-            || i.upper <= i.lower
-            || validate(&i.correlation)?.is_some_and(|r| !i.contains(r.t))
-        {
-            return Err(invalid());
+        if !positive(i.lower) || !positive(i.upper) || i.upper <= i.lower {
+            return Err(invalid("invalid ideal interval"));
+        }
+        if validate(&i.correlation)?.is_some_and(|r| !i.contains(r.t)) {
+            return Err(invalid("ideal anchor outside its correlation interval"));
         }
     }
     order.sort_by(|a, b| a.lower.total_cmp(&b.lower));
@@ -132,7 +146,7 @@ pub fn validate_intervals(intervals: &[Interval]) -> Result<(), Failure> {
         .windows(2)
         .any(|w| w[0].upper != w[1].lower || w[0].upper_inclusive == w[1].lower_inclusive)
     {
-        return Err(invalid());
+        return Err(invalid("overlapping or gapped ideal intervals"));
     }
     Ok(())
 }

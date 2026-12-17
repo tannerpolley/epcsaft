@@ -121,32 +121,7 @@ impl Parameters {
 }
 #[pyfunction]
 fn build_parameters(document: ParameterDocument) -> PyResult<Parameters> {
-    let source = document.into();
-    diagnostics::scope("build_parameters", || {
-        s::build_parameters(&source).map_err(|mut err| {
-            // Add the offending source field to generic native index and
-            // magnitude errors without changing the native admission decision.
-            if let epcsaft_core::Failure::Declaration(message, None) = &mut err {
-                let entries = &source.entries;
-                if message == "invalid parameter magnitude"
-                    && let Some(v) = entries.iter().find(|v| !v.magnitude.is_finite())
-                {
-                    message.push_str(&format!(" for {}", v.field));
-                } else if message == "invalid parameter index"
-                    && entries.iter().any(|v| {
-                        v.field == "temperature_law_coefficient"
-                            && v.index
-                                .last()
-                                .is_some_and(|&power| i32::try_from(power).is_err())
-                    })
-                {
-                    *message = "invalid temperature law term: power outside integer range".into();
-                }
-            }
-            err
-        })
-    })
-    .map(Parameters)
+    diagnostics::scope("build_parameters", || s::build_parameters(&document.into())).map(Parameters)
 }
 #[pyfunction]
 fn fitted_document(start: ParameterDocument, fitted: &Parameters) -> PyResult<ParameterDocument> {
