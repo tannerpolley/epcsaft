@@ -11,14 +11,32 @@ pub(super) fn caloric<S: Lanes<Real = f64>>(
     control: &[S],
     out: &mut Kernel<S>,
 ) -> Result<()> {
+    let k = S::from_f64;
+    let rt = k(R) * g.t;
+    let f = &g.phases[p];
+    let (thermal, pressure) = thermal_reference(c, g, control)?;
+    let mut h = S::ZERO;
+    let mut s = S::ZERO;
+    for &i in &c.phases()[p].support {
+        h += f.x[i] * thermal[i][0];
+        s += f.x[i] * (thermal[i][1] - k(R) * (f.x[i] * rt / (f.v * k(pressure))).log());
+    }
+    let residual_u = -rt * g.t * gradient[0];
+    out.enthalpy += f.amount * (h + residual_u - rt * f.v * gradient[1]);
+    out.internal += f.amount * (h - rt + residual_u);
+    out.entropy += f.amount * (s - k(R) * (a + g.t * gradient[0]));
+    Ok(())
+}
+fn thermal_reference<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    g: &Geometry<S>,
+    control: &[S],
+) -> Result<(Vec<[S; 2]>, f64)> {
     let record = c
         .model()
         .helmholtz()
         .and_then(|m| m.thermochemistry())
         .ok_or_else(|| unavailable("missing thermochemistry"))?;
-    let k = S::from_f64;
-    let rt = k(R) * g.t;
-    let f = &g.phases[p];
     let mut thermal = vec![[S::ZERO; 2]; record.component_intervals.len()];
     let mut missing = vec![];
     for (i, values) in thermal.iter_mut().enumerate() {
@@ -58,19 +76,26 @@ pub(super) fn caloric<S: Lanes<Real = f64>>(
         let targets = reaction::thermal_targets(c, g, control, record.standard_pressure)?;
         anchor(c, &missing, &mut thermal, &targets)?;
     }
-    let mut h = S::ZERO;
-    let mut s = S::ZERO;
-    for &i in &c.phases()[p].support {
-        h += f.x[i] * thermal[i][0];
-        s += f.x[i]
-            * (thermal[i][1] - k(R) * (f.x[i] * rt / (f.v * k(record.standard_pressure))).log());
-    }
-    let residual_u = -rt * g.t * gradient[0];
-    out.enthalpy += f.amount * (h + residual_u - rt * f.v * gradient[1]);
-    out.internal += f.amount * (h - rt + residual_u);
-    out.entropy += f.amount * (s - k(R) * (a + g.t * gradient[0]));
-    Ok(())
+    Ok((thermal, record.standard_pressure))
 }
+
+/// Project the same completed reaction reference used by the energy rows
+/// on the normalized phase composition, including source-law directions.
+pub(crate) fn ideal_enthalpy<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    y: &[S],
+    control: &[S],
+    phase: usize,
+) -> Result<S> {
+    let g = Geometry::new(c, y, control)?;
+    let (thermal, _) = thermal_reference(c, &g, control)?;
+    let x = &g.phases[phase].x;
+    Ok(x.iter()
+        .zip(thermal)
+        .fold(S::ZERO, |h, (&xi, v)| h + xi * v[0])
+        / sum(x))
+}
+
 pub(super) fn row<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     row: &Row,

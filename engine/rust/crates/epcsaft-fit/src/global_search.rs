@@ -279,19 +279,18 @@ fn close(a: &[f64], b: &[f64], distance: f64) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| (x - y).abs() <= distance)
 }
 fn validate(start: &[f64], bounds: &GlobalBox, c: &GlobalFitControls) -> FitResult<()> {
-    if start.is_empty()
-        || start.len() != bounds.0.len()
-        || start.len() != bounds.1.len()
-        || (c.sampler == GlobalSampler::Sobol && start.len() > SEEDS.len() + 1)
-    {
+    if start.is_empty() || start.len() != bounds.0.len() || start.len() != bounds.1.len() {
         return Err(FitError::Invalid("invalid global search dimension"));
     }
-    if start.iter().enumerate().any(|(i, x)| {
+    if c.sampler == GlobalSampler::Sobol && start.len() > SEEDS.len() + 1 {
+        return Err(FitError::Invalid("Sobol exceeds the 32-dimensional limit"));
+    }
+    if let Some(i) = start.iter().enumerate().position(|(i, x)| {
         !bounds.0[i].is_finite()
             || !bounds.1[i].is_finite()
             || !(bounds.0[i]..=bounds.1[i]).contains(x)
     }) {
-        return Err(FitError::Invalid("invalid global box or start"));
+        return Err(FitError::InvalidCoordinate(i));
     }
     if !c.cluster_distance.is_finite()
         || c.cluster_distance < ZERO
@@ -336,7 +335,7 @@ impl<E: GlobalEvaluator, F: Fn(usize) -> E + Sync> Screen<'_, F> {
         left
     }
     fn generating(&mut self, i: usize) -> FitResult<bool> {
-        if i.is_multiple_of(64) {
+        if i.is_multiple_of(16) {
             self.run.check()?
         }
         Ok(self.time_left())

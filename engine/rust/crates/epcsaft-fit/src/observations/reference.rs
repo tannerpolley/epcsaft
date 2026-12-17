@@ -103,8 +103,16 @@ type FormulaKey = ([usize; 2], [i32; 2]);
 type LawKey = (String, [u64; 10]);
 
 /// One immutable model and one evaluation per worker. Rc keeps centers local.
-pub(crate) struct ReferenceCache<'a> {
-    model: &'a HelmholtzModel,
+pub struct ReferenceCache<'a> {
+    pub(super) model: &'a HelmholtzModel,
+    pub(super) previous: Option<super::Prediction>,
+    pub(super) heat: Vec<super::Prediction>,
+    pub(super) initial_heat: Vec<(
+        Option<std::sync::Arc<super::DeclaredResult>>,
+        super::Prediction,
+    )>,
+    pub(super) pressures: Vec<super::Prediction>,
+    pub(super) systems: Vec<std::sync::Arc<super::DeclaredSystem>>,
     roots: Entries<Key, DensityCenter>,
     states: Entries<(Key, bool, bool), State>,
     references: Entries<(Key, Option<FormulaKey>), InfiniteDilutionReference>,
@@ -114,9 +122,14 @@ pub(crate) struct ReferenceCache<'a> {
 }
 
 impl<'a> ReferenceCache<'a> {
-    pub(crate) fn new(model: &'a HelmholtzModel) -> Self {
+    pub fn new(model: &'a HelmholtzModel) -> Self {
         Self {
             model,
+            previous: None,
+            heat: vec![],
+            initial_heat: vec![],
+            pressures: vec![],
+            systems: vec![],
             roots: vec![],
             states: vec![],
             references: vec![],
@@ -124,6 +137,14 @@ impl<'a> ReferenceCache<'a> {
             reactions: vec![],
             columns: vec![],
         }
+    }
+
+    pub fn set_previous_initial(&mut self, previous: Option<&super::Prediction>) {
+        self.previous = previous.cloned();
+    }
+
+    pub fn clear_pressures(&mut self) {
+        self.pressures.clear();
     }
 
     pub(crate) fn regular_density(
@@ -287,6 +308,42 @@ impl<'a> ReferenceCache<'a> {
         })
     }
 
+    pub(super) fn pressure_value(
+        &mut self,
+        point: PressurePoint<'_>,
+        observables: &[PropertyObservable],
+    ) -> Result<PropertyActionBatch, Failure> {
+        let key = point.key();
+        if let Some((_, center)) = self.roots.iter().find(|(id, _)| id == &key) {
+            return self.model.pressure_actions_at_root(
+                point.temperature,
+                point.pressure,
+                point.composition,
+                observables,
+                &[],
+                center.root(),
+            );
+        }
+        let result = self.model.pressure_actions(
+            point.temperature,
+            point.pressure,
+            point.composition,
+            point.branch,
+            observables,
+            &[],
+        )?;
+        if let Some(root) = result.root.as_ref().filter(|root| root.regular()) {
+            self.roots.push((
+                key,
+                Rc::new(DensityCenter {
+                    model: self.model.clone(),
+                    key: point.key(),
+                    root: root.clone(),
+                }),
+            ));
+        }
+        Ok(result)
+    }
     pub(crate) fn pressure_columns(
         &mut self,
         point: PressurePoint<'_>,
@@ -298,7 +355,22 @@ impl<'a> ReferenceCache<'a> {
             observables: observables.to_vec(),
             directions: directions.to_vec(),
         };
+        let center = self
+            .roots
+            .iter()
+            .find(|(id, _)| id == &key.point)
+            .map(|(_, center)| center);
         cached(&mut self.columns, key, || {
+            if let Some(center) = center {
+                return self.model.pressure_first_actions_at_root(
+                    point.temperature,
+                    point.pressure,
+                    point.composition,
+                    observables,
+                    directions,
+                    center.root(),
+                );
+            }
             self.model.pressure_first_actions(
                 point.temperature,
                 point.pressure,

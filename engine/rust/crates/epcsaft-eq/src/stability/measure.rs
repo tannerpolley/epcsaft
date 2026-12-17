@@ -205,7 +205,7 @@ pub fn stability_measure(
                 (b, a)
             };
             if !coincident(a, b)
-                || a.quantities.get("density_side") != b.quantities.get("density_side")
+                || a.quantities.get("root_density_side") != b.quantities.get("root_density_side")
                 || !low
                     .phase
                     .support

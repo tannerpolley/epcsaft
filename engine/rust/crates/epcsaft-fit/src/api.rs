@@ -935,3 +935,65 @@ mod tests {
         );
     }
 }
+
+/// Native records for the declared Engine. Fixed model structure is supplied
+/// separately from the request's mutable parameter slots.
+#[derive(Clone, Debug, Default)]
+pub struct NativeFit;
+
+#[derive(Clone, Debug, Default)]
+pub struct NativeHydrationHold {
+    pub reference: crate::observations::Observation,
+    pub lower: f64,
+    pub upper: f64,
+    pub energy_tolerance: f64,
+    pub diameter_tolerance: f64,
+    pub maximum_iterations: usize,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct EvaluatedChart {
+    pub parameters: epcsaft_core::Parameters,
+    pub active: Vec<epcsaft_props::ActiveParameter>,
+    pub physical: Vec<f64>,
+    pub map: Vec<f64>,
+    pub holds: Vec<crate::hydration::HoldResult>,
+    pub reaction_laws: CalibrationLaws,
+}
+
+impl Clone for crate::fit_measurement::InputReconciliation {
+    fn clone(&self) -> Self {
+        Self {
+            values: self.values.clone(),
+            corrections: self.corrections.clone(),
+            penalties: self.penalties.clone(),
+            residuals: self.residuals.clone(),
+            jacobian: self.jacobian.clone(),
+            row_groups: self.row_groups.clone(),
+            column_groups: self.column_groups.clone(),
+            column_inputs: self.column_inputs.clone(),
+            output_cost: self.output_cost,
+            input_cost: self.input_cost,
+        }
+    }
+}
+
+impl FitTypes for NativeFit {
+    type SolverOptions = epcsaft_core::numerical_policy::SolverOptions;
+    type Thermochemistry = epcsaft_props::ThermochemistryRecord;
+    type Observation = crate::observations::Observation;
+    type Hold = NativeHydrationHold;
+    type Uncertainty = crate::fit_measurement::MeasurementUncertainty;
+    type Reconciliation = crate::fit_measurement::InputReconciliation;
+    type ParameterAction = epcsaft_props::actions::ResidualEnergyAction;
+    type Convergence = epcsaft_core::convergence::Convergence;
+    type VirialColumn = epcsaft_props::VirialParameterColumn;
+    type Prediction = crate::observations::Prediction;
+    type StabilityTrial = epcsaft_eq::declared::StabilityTrial;
+    type Rank = epcsaft_core::convergence::NumericalRank;
+    type Chart = EvaluatedChart;
+}
+pub type NativeFitRequest = FitRequest<NativeFit>;
+pub type NativeFitResult = FitResult<NativeFit>;
+pub type NativeTrialFailure = TrialFailure<NativeFit>;
+pub type NativeStabilityTransition = StabilityTransition<epcsaft_eq::declared::StabilityTrial>;

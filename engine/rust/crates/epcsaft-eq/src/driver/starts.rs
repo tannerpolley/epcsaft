@@ -312,12 +312,12 @@ fn ordered_seed(
         }
         let mut y = if complete {
             seeded.generic_point()?
-        } else if let Some(state) = nested
-            .as_ref()
-            .filter(|r| r.success)
-            .and_then(|r| r.state.as_ref())
-        {
-            attempt::seed_from(&seeded, Some(state))?
+        } else if let Some(result) = nested.as_mut().filter(|r| r.success && r.state.is_some()) {
+            attempt::seed_from(
+                &seeded,
+                result.state.as_ref(),
+                &mut result.first_numerical_failure,
+            )?
         } else {
             boundary::boundary_start(&seeded)?.coordinates
         };

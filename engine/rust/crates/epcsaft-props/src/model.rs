@@ -524,13 +524,18 @@ fn validate(p: &Parameters) -> Result<(), Failure> {
         "molecular ion size",
     )?;
     require(
-        p.segment_count
+        p.segment_count.iter().copied().all(positive),
+        "segment_count",
+    )?;
+    require(
+        p.sigma_constant.iter().copied().all(positive),
+        "sigma_constant",
+    )?;
+    require(
+        p.dispersion_energy_over_k
             .iter()
-            .chain(&p.sigma_constant)
-            .copied()
-            .all(positive)
-            && p.dispersion_energy_over_k.iter().all(|&v| v >= 0.),
-        "invalid segment geometry or energy",
+            .all(|&v| v.is_finite() && v >= 0.),
+        "dispersion_energy_over_k",
     )?;
     require(
         symmetric(&p.k_ij, n) && symmetric(&p.l_ij, n),

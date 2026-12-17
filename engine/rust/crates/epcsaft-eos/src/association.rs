@@ -77,6 +77,8 @@ pub struct Defect {
 }
 
 pub struct AssociationWorkspace<S> {
+    /// Resolved site tolerance for energy and implicit derivative evaluations.
+    pub criterion: Option<Tolerance>,
     pub edges: Vec<Edge<S>>,
     energy: Vec<S>,
     volume: Vec<S>,
@@ -106,6 +108,7 @@ pub type Work<S> = AssociationWorkspace<S>;
 impl<S> Default for Work<S> {
     fn default() -> Self {
         Self {
+            criterion: None,
             edges: vec![],
             energy: vec![],
             volume: vec![],
@@ -879,7 +882,7 @@ fn solve_into<S: Scalar>(
         Some(options) => options
             .resolved(&SolverOptions::default())?
             .criterion(SolverOption::Association),
-        None => ASSOCIATION_RESIDUAL,
+        None => w.criterion.unwrap_or(ASSOCIATION_RESIDUAL),
     };
     let budget = ASSOCIATION_MAX_ITERATIONS.value as usize;
     w.diagnostics.record.criterion = Some(tol);

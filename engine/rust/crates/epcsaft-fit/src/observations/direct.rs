@@ -17,7 +17,7 @@ use epcsaft_props::{
         ParameterActionDirection, PressureActionDirection as Direction, PropertyActionBatch,
         PropertyActionStatus as Action,
     },
-    evaluate_reaction_properties, reaction_log_value,
+    reaction_log_value,
     reference::{ElectrolyteInputDirection, Formula},
 };
 
@@ -80,7 +80,7 @@ pub(super) fn validate(r: &Observation, m: &HelmholtzModel) -> Outcome<()> {
     let x = &r.composition;
     if r.kind == LogEquilibriumConstant {
         require(r.form == ResidualForm::Difference)?;
-        return law(r, None).map(|_| ());
+        return law(r, None, &mut ReferenceCache::new(m)).map(|_| ());
     }
     require(positive(r.temperature))?;
     m.validate_electroneutrality(x).map_err(|_| Invalid)?;
@@ -165,7 +165,7 @@ pub(super) fn validate(r: &Observation, m: &HelmholtzModel) -> Outcome<()> {
     }
     Ok(())
 }
-fn law(r: &Observation, axis: Option<Axis>) -> Outcome<f64> {
+fn law(r: &Observation, axis: Option<Axis>, cache: &mut ReferenceCache<'_>) -> Outcome<f64> {
     let (t, laws) = if let Some(problem) = &r.problem {
         let Intensive::Fixed(t) = problem.inputs().specification.temperature else {
             return Err(Invalid);
@@ -195,7 +195,7 @@ fn law(r: &Observation, axis: Option<Axis>) -> Outcome<f64> {
                 temperature_max: c.temperature_max,
                 standard_state_id: c.standard_state_id.clone(),
             };
-            let v = evaluate_reaction_properties(&law, t).map_err(|_| NoThermal)?;
+            let v = cache.reaction_properties(&law, t).map_err(|_| NoThermal)?;
             (v.ln_k, v.derivative, c.reference_temperature)
         }
         _ => return Err(NoThermal),
@@ -285,33 +285,105 @@ fn fixed(d: &Direction) -> Direction {
         ..d.clone()
     }
 }
+pub(super) fn predict(
+    m: &HelmholtzModel,
+    r: &Observation,
+    cache: &mut ReferenceCache<'_>,
+    anchor: Option<f64>,
+) -> Prediction {
+    let mut p = Prediction::default();
+    if !is_pressure_closed(r.kind) {
+        p.finish(r, evaluate(m, r, None, cache));
+        return p;
+    }
+    let point = reference::PressurePoint {
+        temperature: r.temperature,
+        pressure: r.pressure,
+        composition: &r.composition,
+        branch: r.branch,
+    };
+    let property = spec(r.kind).response;
+    let continued = anchor
+        .and_then(|rho| {
+            m.density_root(
+                r.temperature,
+                r.pressure,
+                &r.composition,
+                epcsaft_props::density::DensityRequest {
+                    branch: r.branch,
+                    start: epcsaft_props::density::DensityStart::Anchor(rho),
+                    ..Default::default()
+                },
+            )
+            .ok()
+        })
+        .filter(|v| v.regular() && v.branch == r.branch);
+    let result = match continued {
+        Some(root) => m.pressure_actions_at_root(
+            r.temperature,
+            r.pressure,
+            &r.composition,
+            property.as_slice(),
+            &[],
+            &root,
+        ),
+        None => cache.pressure_value(point, property.as_slice()),
+    };
+    match result {
+        Ok(batch) => {
+            if let Some(root) = &batch.root {
+                p.convergence = Some(root.convergence.clone());
+                p.first_numerical_failure = root.first_numerical_failure.clone();
+                p.branch = Some(root.branch);
+                p.stable_root_count = root.stable_root_count;
+                p.anchor_density = root.regular().then_some(root.molar_density);
+                p.requested_tolerance_met =
+                    Some(root.convergence.stop == epcsaft_core::convergence::Stop::Converged);
+            }
+            p.finish(r, fluid_value(m, r, &batch, property.map(|_| 0), None));
+            if p.status == NoDensity {
+                p.refused_operation = Some(RefusedOperation::DensityClosure);
+                p.message = batch.density_message;
+            }
+        }
+        Err(e) => p.fail(NoDensity, format!("{e:?}")),
+    }
+    p
+}
 fn fluid(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outcome<f64> {
     let prop = spec(r.kind).response;
     let b = pressure(m, r, &r.composition, r.branch, prop.as_slice(), d)?;
-    let (value, action) = if r.kind == Density {
-        (
-            b.molar_density.ok_or(NoDensity)?,
-            b.density_action.first().copied(),
-        )
-    } else {
-        (read(&b, 0, false)?, b.results[0].action)
-    };
-    if !r.mass_basis {
-        return if d.is_some() {
-            if r.kind == Density {
-                action.ok_or(NoAction)
-            } else {
-                read(&b, 0, true)
-            }
-        } else {
-            Ok(value)
-        };
+    fluid_value(m, r, &b, prop.map(|_| 0), d)
+}
+pub(super) fn fluid_value(
+    m: &HelmholtzModel,
+    r: &Observation,
+    b: &PropertyActionBatch,
+    property: Option<usize>,
+    d: Option<&Direction>,
+) -> Outcome<f64> {
+    if b.density_status != Action::Available {
+        return Err(NoDensity);
     }
-    let mw = mass(m, &r.composition)?;
-    if let Some(d) = d {
-        Ok(action.ok_or(NoAction)? * mw + value * mass(m, &d.composition)?)
+    if let Some(j) = property {
+        return read(b, j, d.is_some());
+    }
+    let rho = b.molar_density.ok_or(NoDensity)?;
+    let mw = if r.mass_basis {
+        mass(m, &r.composition)?
     } else {
-        Ok(value * mw)
+        1.
+    };
+    if let Some(d) = d {
+        let drho = b.density_action.first().ok_or(NoAction)?;
+        let dm = if r.mass_basis {
+            mass(m, &d.composition)?
+        } else {
+            0.
+        };
+        Ok(drho * mw + rho * dm)
+    } else {
+        Ok(rho * mw)
     }
 }
 fn excess(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outcome<f64> {
@@ -377,7 +449,7 @@ fn insertion(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outc
     }
     .ok_or(NoReference)?;
     let Some(d) = d else { return Ok(y) };
-    let dl = phi(m, r, x, i, d)?;
+    let dl = phi(m, r, x, i, d).map_err(|_| NoAction)?;
     Ok(if henry {
         y * dl
     } else {
@@ -437,6 +509,7 @@ fn electrolyte(
     r: &Observation,
     d: &Direction,
     axis: Option<Axis>,
+    cache: &mut ReferenceCache<'_>,
 ) -> Outcome<f64> {
     let (t, p, x) = (r.temperature, r.pressure, &r.composition);
     if r.kind == BulkRelativePermittivity {
@@ -455,8 +528,8 @@ fn electrolyte(
     if r.kind == MixtureOsmoticCoefficient {
         let s = solvent(m, x)?;
         let solvent = pure(x.len(), s);
-        let reference = m
-            .solvent_reference(t, p, &solvent)
+        let reference = cache
+            .solvent_reference(t, p, &solvent, None)
             .map_err(|_| NoReference)?;
         let a = m
             .solvent_activity(t, p, x, &reference)
@@ -475,8 +548,9 @@ fn electrolyte(
             _ => Err(NoAction),
         };
     }
-    let reference = |x: &[f64]| {
-        m.infinite_dilution_reference(t, p, x, formula(r))
+    let mut reference = |x: &[f64]| {
+        cache
+            .solvent_reference(t, p, x, Some(formula(r)))
             .map_err(|_| NoReference)
     };
     let a = reference(x)?;
@@ -530,21 +604,27 @@ fn electrolyte(
     }
     let i = r.species[0];
     let slot = usize::from(i == r.ion_indices[1]);
-    let endpoint = |a: epcsaft_props::reference::InfiniteDilutionReference| -> Outcome<f64> {
-        let value = a.log_fugacity.ok_or(NoReference)?[slot];
-        Ok(R * match axis {
-            None => t * value,
-            Some(Parameter(j)) => t * a.parameter_derivative[j][slot].ok_or(NoAction)?,
-            Some(Input(_)) => return Err(NoAction),
-        })
-    };
+    let endpoint =
+        |a: std::rc::Rc<epcsaft_props::reference::InfiniteDilutionReference>| -> Outcome<f64> {
+            let value = a.log_fugacity.ok_or(NoReference)?[slot];
+            Ok(R * match axis {
+                None => t * value,
+                Some(Parameter(j)) => t * a.parameter_derivative[j][slot].ok_or(NoAction)?,
+                Some(Input(_)) => return Err(NoAction),
+            })
+        };
     let mut v = endpoint(a)?;
     if r.kind == TransferGibbsEnergy {
         v -= endpoint(reference(&r.reference_composition)?)?
     }
     Ok(v)
 }
-pub(super) fn evaluate(m: &HelmholtzModel, r: &Observation, axis: Option<Axis>) -> Outcome<f64> {
+pub(super) fn evaluate(
+    m: &HelmholtzModel,
+    r: &Observation,
+    axis: Option<Axis>,
+    cache: &mut ReferenceCache<'_>,
+) -> Outcome<f64> {
     let s = spec(r.kind);
     let x = &r.composition;
     let mut d = Direction {
@@ -557,6 +637,18 @@ pub(super) fn evaluate(m: &HelmholtzModel, r: &Observation, axis: Option<Axis>) 
             value: 1.,
         }),
         Some(Input(i)) => {
+            if i.reaction.is_some() && r.kind != LogEquilibriumConstant {
+                if i.temperature != 0.
+                    || i.pressure != 0.
+                    || i.molality != 0.
+                    || i.analytical_solute_molality != 0.
+                    || !i.feed.is_empty()
+                    || !i.composition.is_empty()
+                {
+                    return Err(NoAction);
+                }
+                return Ok(0.);
+            }
             if s.reference
                 || s.virial
                 || (s.electrolyte && !activity(r.kind))
@@ -589,22 +681,16 @@ pub(super) fn evaluate(m: &HelmholtzModel, r: &Observation, axis: Option<Axis>) 
             }
             d.temperature = i.temperature;
             d.pressure = i.pressure;
-            if i.reaction.is_some() && r.kind != LogEquilibriumConstant {
-                if i.temperature != 0. || i.pressure != 0. || i.molality != 0. || !dx.is_empty() {
-                    return Err(NoAction);
-                }
-                return Ok(0.);
-            }
         }
         None => {}
     }
     let dir = axis.map(|_| &d);
     match s.family {
-        Family::Law => law(r, axis),
+        Family::Law => law(r, axis, cache),
         Family::Pressure | Family::Response => fluid(m, r, dir),
         Family::Excess => excess(m, r, dir),
         Family::Insertion => insertion(m, r, dir),
-        Family::Electrolyte => electrolyte(m, r, &d, axis),
+        Family::Electrolyte => electrolyte(m, r, &d, axis, cache),
         Family::Virial => {
             let second = r.kind == SecondVirial;
             // Parameter columns are read as one batch by differentiate.
@@ -613,7 +699,7 @@ pub(super) fn evaluate(m: &HelmholtzModel, r: &Observation, axis: Option<Axis>) 
             }
             let v = m
                 .virial_coefficients(r.temperature, x, false, false)
-                .map_err(|_| NoReference)?;
+                .map_err(|_| Status::CentralSolveUnavailable)?;
             Ok(if second { v.second } else { v.third })
         }
         _ => Err(Status::NotEvaluated),
