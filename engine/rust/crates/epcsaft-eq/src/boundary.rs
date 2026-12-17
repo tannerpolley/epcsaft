@@ -215,7 +215,6 @@ fn feed_partition(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
         )
         .map_err(refused)
     };
-    let l = state(z, DensityBranch::Liquid)?;
     let gas = state(z, DensityBranch::Vapor)?;
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
     let pure = z.len() == 1;
@@ -226,6 +225,11 @@ fn feed_partition(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
     {
         p = pressure;
     }
+    if pure {
+        y[c.layout().column(Coordinate::Pressure).unwrap()] = p;
+        return partition_densities(c, y, p);
+    }
+    let l = state(z, DensityBranch::Liquid)?;
     let k = (0..z.len())
         .map(|i| {
             Ok((log_phi(&l, i)?
@@ -239,10 +243,12 @@ fn feed_partition(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
         .collect::<Result<Vec<_>>>()?;
     // Only a liquid-side donor keeps the feed composition. The vapor
     // donor of a dew calculation also receives its partition estimate.
-    let keep_liquid = l.density_side() == epcsaft_props::density::DensitySide::Liquid;
+    let keep_liquid = c.inputs().reactions.is_empty()
+        && c.phases()[v].amount == AmountKind::Pinned(0.)
+        && l.density_side() == epcsaft_props::density::DensitySide::Liquid;
     seed_partition(c, y, z, &k, c.feed_total(), keep_liquid)?;
     if let Some(j) = c.layout().column(Coordinate::Pressure) {
-        if !pure && c.phases()[v].amount == AmountKind::Pinned(0.) {
+        if c.phases()[v].amount == AmountKind::Pinned(0.) {
             let x = c.layout().phases()[v]
                 .composition
                 .clone()
@@ -279,27 +285,33 @@ fn seed_partition(
                 .sum::<f64>()
         };
         if !(balance(0.) > 0. && balance(1.) < 0.) {
-            return Ok(());
-        }
-        let (mut lo, mut hi) = (0., 1.);
-        for _ in 0..f64::MANTISSA_DIGITS {
-            let mid = (lo + hi) / 2.;
-            if balance(mid) > 0. {
-                lo = mid
-            } else {
-                hi = mid
+            None
+        } else {
+            let (mut lo, mut hi) = (0., 1.);
+            for _ in 0..f64::MANTISSA_DIGITS {
+                let mid = (lo + hi) / 2.;
+                if balance(mid) > 0. {
+                    lo = mid
+                } else {
+                    hi = mid
+                }
             }
+            let beta = (lo + hi) / 2.;
+            (beta.min(1. - beta)
+                > c.inputs().policy.phase_disappearance_amount * c.feed_total() / total)
+                .then_some(beta)
         }
-        let beta = (lo + hi) / 2.;
-        if beta.min(1. - beta)
-            <= c.inputs().policy.phase_disappearance_amount * c.feed_total() / total
-        {
-            return Ok(());
-        }
-        Some(beta)
     } else {
         None
     };
+    // A failed split of a speciated parent leaves the original feed seed
+    // intact. For a neutral flash, still partition the feed by fugacity.
+    if split.is_none()
+        && !c.inputs().reactions.is_empty()
+        && c.phases().iter().all(|s| s.amount == AmountKind::Free)
+    {
+        return Ok(());
+    }
     for (i, block) in c.layout().phases().iter().enumerate() {
         if split.is_none() && i != v && keep_liquid && c.phases()[i].amount == AmountKind::Free {
             continue;
@@ -321,8 +333,8 @@ fn seed_partition(
         for (j, &s) in block.composition.clone().zip(&c.phases()[i].support) {
             y[j] = x[s].ln()
         }
-        if let (Some(beta), Some(j)) = (split, block.amount) {
-            y[j] = total * if i == v { beta } else { 1. - beta }
+        if let Some(j) = block.amount {
+            y[j] = total * split.map_or(1., |beta| if i == v { beta } else { 1. - beta })
         }
     }
     Ok(())
@@ -542,7 +554,7 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
             .iter()
             .all(|f| f.support.len() == c.n_feed().len() && f.composition_guess.is_empty())
         && c.feed_composition().iter().copied().all(positive)
-        && a.reactions.is_empty()
+        && (a.reactions.is_empty() || a.specification.temperature.is_free())
         && a.species.iter().all(|s| s.charge == 0)
     {
         feed_partition(c, &mut y)?;
@@ -597,6 +609,12 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
     }
     if c.n_feed().is_empty() || c.phases()[0].support != c.phases()[1].support {
         return Ok(StartPoint::coordinates(y));
+    }
+    if pure {
+        // The declared pressure may have only one stable density. Start
+        // the pressure iteration inside the loop when it was located.
+        feed_partition(c, &mut y)?;
+        pressure = y[pcol];
     }
     let mut x = [c.feed_composition().to_vec(), c.feed_composition().to_vec()];
     let phase = |x: &[f64], branch, p| {
@@ -1045,9 +1063,14 @@ pub fn caloric_start(
     };
     use epcsaft_props::PropertyObservable as O;
     let targets = &c.inputs().specification.targets;
-    let Some(&(kind, TargetValue::Extensive(target))) = targets.first() else {
+    let Some(&(kind, value)) = targets
+        .iter()
+        .find(|(k, _)| *k == TargetKind::Volume)
+        .or(targets.first())
+    else {
         return boundary_start(c);
     };
+    let target = value.extensive(c.feed_total())?;
     if kind == TargetKind::Volume && c.phases().len() == 1 {
         return boundary_start(c);
     }
@@ -1078,6 +1101,9 @@ pub fn caloric_start(
     w.remaining.iterations = remaining.saturating_sub(w.consumed.iterations - before);
     let r = result?;
     if !r.success {
+        if c.inputs().specification.flash_pair() || kind == TargetKind::Volume {
+            return boundary_start(c);
+        }
         return Err(r.failure.unwrap_or_else(|| refused("caloric source")));
     }
     let at = r.state.as_ref().unwrap();
@@ -1094,7 +1120,7 @@ pub fn caloric_start(
     let mut values = vec![];
     let mut capacity = 0.;
     let mut total = 0.;
-    for f in &at.phases {
+    for (phase, f) in at.phases.iter().enumerate() {
         let value = if kind == TargetKind::Volume {
             f.volume
         } else {
@@ -1112,29 +1138,66 @@ pub fn caloric_start(
                 TargetKind::Enthalpy => O::TotalEnthalpy,
                 _ => O::TotalInternalEnergy,
             };
-            capacity += f.amount
-                * state
-                    .caloric(O::TotalIsobaricHeatCapacity)
-                    .unwrap_or(f64::NAN);
-            state
-                .caloric(obs)
-                .ok_or_else(|| refused("missing caloric value"))?
+            if (!c.reference_diagnostics().is_empty() || !c.inputs().reactions.is_empty())
+                && matches!(kind, TargetKind::Enthalpy | TargetKind::Entropy)
+            {
+                let [h, s, cp, ..] = rows::targets::ideal_calorics(
+                    c,
+                    &y,
+                    &vec![0.; rows::extended_control_width(c)],
+                    phase,
+                    &at.present,
+                    &[],
+                    epcsaft_props::actions::PropertyObservable::TotalIsobaricHeatCapacity,
+                )?;
+                capacity += f.amount
+                    * (cp
+                        + state
+                            .caloric(O::ResidualIsobaricHeatCapacity)
+                            .unwrap_or(f64::NAN));
+                let (ideal, residual) = if kind == TargetKind::Enthalpy {
+                    (h, O::ResidualEnthalpy)
+                } else {
+                    (s, O::ResidualEntropy)
+                };
+                ideal
+                    + state
+                        .caloric(residual)
+                        .ok_or_else(|| refused("missing residual caloric value"))?
+            } else {
+                capacity += f.amount
+                    * state
+                        .caloric(O::TotalIsobaricHeatCapacity)
+                        .unwrap_or(f64::NAN);
+                state
+                    .caloric(obs)
+                    .ok_or_else(|| refused("missing caloric value"))?
+            }
         };
         values.push(value);
         total += f.amount * value;
     }
     if pure {
         let split = (target / c.feed_total() - values[0]) / (values[1] - values[0]);
-        require(
-            split > 0. && split < 1.,
-            "target outside coexistence interval",
-        )?;
+        if !(split > 0. && split < 1.) {
+            return Err(DeclaredError::InvalidInput(
+                if kind == TargetKind::Volume {
+                    "volume target outside declared coexistence interval"
+                } else {
+                    "caloric target outside declared coexistence interval"
+                }
+                .into(),
+            ));
+        }
         for (block, fraction) in c.layout().phases().iter().zip([1. - split, split]) {
             if let Some(i) = block.amount {
                 y[i] = c.feed_total() * fraction
             }
         }
-    } else if positive(capacity) && matches!(kind, TargetKind::Enthalpy | TargetKind::Entropy) {
+    } else if !c.inputs().specification.flash_pair()
+        && positive(capacity)
+        && matches!(kind, TargetKind::Enthalpy | TargetKind::Entropy)
+    {
         let delta = (target - total) / capacity;
         let t = if kind == TargetKind::Entropy {
             at.temperature * delta.exp()
@@ -1143,9 +1206,24 @@ pub fn caloric_start(
         };
         if positive(t)
             && let Some(j) = c.layout().column(Coordinate::Temperature)
-            && m.thermochemistry().is_some_and(|record| {
-                c.phases().iter().flat_map(|f| &f.support).all(|&i| {
-                    epcsaft_props::ideal::interval(&record.component_intervals[i], t).is_some()
+            && (if !c.reference_diagnostics().is_empty() || !c.inputs().reactions.is_empty() {
+                let mut proposed = y.clone();
+                proposed[j] = t;
+                rows::targets::ideal_calorics(
+                    c,
+                    &proposed,
+                    &vec![0.; rows::extended_control_width(c)],
+                    0,
+                    &at.present,
+                    &[],
+                    epcsaft_props::actions::PropertyObservable::TotalIsobaricHeatCapacity,
+                )
+                .is_ok()
+            } else {
+                m.thermochemistry().is_some_and(|record| {
+                    c.phases().iter().flat_map(|f| &f.support).all(|&i| {
+                        epcsaft_props::ideal::interval(&record.component_intervals[i], t).is_some()
+                    })
                 })
             })
         {

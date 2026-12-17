@@ -850,9 +850,37 @@ fn trial_system(parent: &Parent<'_>, p: &PhaseSpec, x: &[f64], eta: f64) -> Resu
     a.solids.clear();
     a.standard_gibbs_j_per_mol = parent.shift.iter().map(|v| v * R * t).collect();
     let z = &parent.model.parameters().fixed.charge_number;
-    let first = p.support[0];
-    let second = p.support.iter().copied().find(|&i| z[i] != z[first]);
-    for &i in p.support.iter().skip(1).filter(|&&i| Some(i) != second) {
+    // Match complete pivoting on [1; z] while keeping the directions
+    // integral so that their charge cancellation is exact.
+    let first = p
+        .support
+        .iter()
+        .copied()
+        .reduce(|a, b| {
+            if z[b].unsigned_abs() > z[a].unsigned_abs().max(1) {
+                b
+            } else {
+                a
+            }
+        })
+        .unwrap();
+    let second = p
+        .support
+        .iter()
+        .copied()
+        .filter(|&i| z[i] != z[first])
+        .reduce(|a, b| {
+            if z[b].abs_diff(z[first]) > z[a].abs_diff(z[first]) {
+                b
+            } else {
+                a
+            }
+        });
+    for &i in p
+        .support
+        .iter()
+        .filter(|&&i| i != first && Some(i) != second)
+    {
         let mut nu = vec![0.; x.len()];
         if let Some(j) = second {
             nu[i] = f64::from(z[j]) - f64::from(z[first]);
@@ -926,6 +954,7 @@ pub(super) fn blank(p: PhaseSpec, name: String) -> StabilityTrial {
     }
 }
 pub(super) struct Search<'a, 'b> {
+    pub(super) explicit_search: bool,
     pub parent: &'a Parent<'b>,
     pub options: &'a StabilityOptions,
     pub backend: &'a mut dyn NlpBackend,
@@ -1005,12 +1034,26 @@ impl Search<'_, '_> {
         }
         let system = trial_system(a, &t.phase, x, eta)?;
         retain_basis(t, &system);
-        let r = try_solve_compiled(&system, &StartPoint::default(), self.backend, self.work)?;
+        // Trial directions span the simplex. Speciating them as physical
+        // reactions would replace the requested seed before minimization.
+        let mut coordinates = Vec::new();
+        split::append(&mut coordinates, &t.phase, x, 1., eta);
+        coordinates.resize(system.layout().unknown_count(), 0.);
+        let r = try_solve_compiled(
+            &system,
+            &StartPoint {
+                coordinates,
+                trial: true,
+                ..Default::default()
+            },
+            self.backend,
+            self.work,
+        )?;
         t.raw_coordinates = r.coordinates().to_vec();
         t.raw_residuals = r.raw_residuals.clone();
         t.optimizer = r.optimizer_outcome.clone();
         let r = self.optimizers.0.entry(index).or_insert(r);
-        if !r.success {
+        if !r.success && !matches!(r.failure, Some(DeclaredError::NumericalStop(_))) {
             return Err(r
                 .failure
                 .clone()
@@ -1024,11 +1067,18 @@ impl Search<'_, '_> {
             system.balance(),
             &end.point[system.layout().primal_size()..],
         );
-        for bound in &r.clamped_species {
-            t.quantities
-                .insert(format!("clamped_{}", bound.species), bound.fraction);
-        }
         let f = &end.phases[0];
+        for &species in &r.trial_bound_species {
+            t.quantities
+                .insert(format!("clamped_{species}"), f.composition[species]);
+        }
+        // A nonfatal point can prove descent by a finite transfer even
+        // when its stationarity test failed. It cannot exclude descent.
+        t.quantities
+            .insert("optimizer_success".into(), f64::from(r.success));
+        if let Some(error) = &r.failure {
+            t.message = crate::driver::description(error);
+        }
         Ok((f.composition.clone(), f.eta, dual, r.residual_norm))
     }
     fn evaluate(
@@ -1067,7 +1117,7 @@ impl Search<'_, '_> {
             let (w, e, d, residual) = self.optimize(t, r.trials.len(), &x, eta)?;
             eta = e;
             dual = Some(d);
-            t.quantities.insert("optimizer_success".into(), 1.);
+            t.quantities.entry("optimizer_success".into()).or_insert(1.);
             t.quantities
                 .insert("reconstructed_stationarity_residual".into(), residual);
             let fitting = self.options.mode == StabilitySearchMode::Fitting;
@@ -1121,6 +1171,17 @@ impl Search<'_, '_> {
             .packing_fraction_coefficient(temp, &x)
             .map_err(invalid)?
             / eta;
+        if a.reservoir.is_some() {
+            let parent = &a.at.phases[0];
+            if difference(&parent.composition, &x).max((v / parent.volume).ln().abs())
+                <= policy::PHASE_COINCIDENCE_DISTANCE.value
+            {
+                t.disposition = TrialDisposition::ReturnedToParent;
+                t.composition = x;
+                t.quantities.insert("volume_m3_per_mol".into(), v);
+                return Ok(());
+            }
+        }
         let (mut q, _) = energy(a.model, temp, p, &x, v, &r.standard_over_rt)?;
         let charged = t.phase.support.iter().any(|&i| z[i] != 0);
         let condensed = charged
@@ -1131,7 +1192,9 @@ impl Search<'_, '_> {
             let mut density = root(a.model, temp, p, &x, t.phase.kind)?;
             // An unrestricted minimum can migrate from its seed. Identify
             // the stable root by the optimized volume, including its sibling.
-            if self.options.mode == StabilitySearchMode::Fitting
+            if !supplied
+                && !grid
+                && self.options.mode != StabilitySearchMode::Refine
                 && !charged
                 && a.reservoir.is_none()
                 && (density.molar_density * v).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value
@@ -1241,15 +1304,6 @@ impl Search<'_, '_> {
             "no_resolved_descent"
         }
         .into();
-        if a.reservoir.is_some()
-            && t.present_phase_comparisons.iter().any(|d| {
-                d.composition_max_distance.max(d.volume_log_distance)
-                    <= policy::PHASE_COINCIDENCE_DISTANCE.value
-            })
-        {
-            t.disposition = TrialDisposition::ReturnedToParent;
-            return Ok(());
-        }
         if supplied || tpd < 0. || a.reservoir.is_some() {
             split::verify(self, r, t)?;
         }
@@ -1315,7 +1369,7 @@ pub fn stability_test(
     o: &StabilityOptions,
     work: &mut DriverLimits,
 ) -> Result<StabilityReport> {
-    run(backend, c, result, o, work, &[], None)
+    run(backend, c, result, o, work, None, None)
 }
 pub(super) fn run(
     backend: &mut dyn NlpBackend,
@@ -1323,7 +1377,7 @@ pub(super) fn run(
     result: &EquilibriumResult,
     o: &StabilityOptions,
     work: &mut DriverLimits,
-    removed: &[Removed],
+    discovery_seeds: Option<&[Removed]>,
     prepared: Option<&PreparedSuppliedTrials>,
 ) -> Result<StabilityReport> {
     if let Some(d) = &work.first_defect {
@@ -1347,7 +1401,9 @@ pub(super) fn run(
     };
     let parent = Parent::new(c, result, &mut r)?;
     let refine;
+    let removed = discovery_seeds.unwrap_or_default();
     let mut search = Search {
+        explicit_search: discovery_seeds.is_none(),
         parent: &parent,
         options: o,
         backend,
@@ -1590,6 +1646,7 @@ pub(super) fn reservoir_test(
         .collect();
     parent.reservoir = Some((original, transfer));
     let mut search = Search {
+        explicit_search: false,
         parent: &parent,
         backend,
         work,

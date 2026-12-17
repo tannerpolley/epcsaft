@@ -63,7 +63,7 @@ fn thermal_reference<S: Lanes<Real = f64>>(
     control: &[S],
     present: &[bool],
     crystals: &[Option<SolidCalorics>],
-    property: Option<O>,
+    requested: Option<(usize, O)>,
 ) -> Result<(Vec<[S; 6]>, f64)> {
     let record = c
         .model()
@@ -71,6 +71,7 @@ fn thermal_reference<S: Lanes<Real = f64>>(
         .and_then(|m| m.thermochemistry())
         .ok_or_else(|| unavailable("missing thermochemistry"))?;
     let mut thermal = vec![[S::ZERO; 6]; record.component_intervals.len()];
+    let property = requested.map(|(_, property)| property);
     let cv = matches!(
         property,
         Some(O::IdealIsochoricHeatCapacity | O::TotalIsochoricHeatCapacity)
@@ -133,6 +134,18 @@ fn thermal_reference<S: Lanes<Real = f64>>(
         let th = ideal::thermal(&interval.correlation, g.t, record.standard_pressure)
             .map_err(invalid)?;
         values[..3].copy_from_slice(&[th.h, th.s, th.cp]);
+    }
+    // The phase heat capacities need no reaction-derived reference when
+    // all missing caloric records belong exclusively to other phases.
+    if cp
+        && !moving(g.t)
+        && !missing.is_empty()
+        && let Some((phase, _)) = requested
+        && missing
+            .iter()
+            .all(|i| !c.phases()[phase].support.contains(i))
+    {
+        return Ok((thermal, record.standard_pressure));
     }
     if missing.is_empty()
         && c.reference_diagnostics().is_empty()
@@ -264,7 +277,8 @@ pub(crate) fn ideal_calorics<S: Lanes<Real = f64>>(
     property: O,
 ) -> Result<[S; 6]> {
     let g = Geometry::new(c, y, control)?;
-    let (thermal, p0) = thermal_reference(c, &g, control, present, crystals, Some(property))?;
+    let (thermal, p0) =
+        thermal_reference(c, &g, control, present, crystals, Some((phase, property)))?;
     let f = &g.phases[phase];
     let total = sum(&f.x);
     let mut result = [S::ZERO; 6];

@@ -260,8 +260,31 @@ pub(super) fn add(
             / t.quantities["volume_m3_per_mol"];
         append(&mut seed, &p, &w, n, eta);
     }
+    let m = model(c)?;
+    let fixed = &m.parameters().fixed;
+    let mut lower = None;
+    if p.kind == PhaseKind::Liquid
+        && p.support.iter().any(|&i| fixed.charge_number[i] != 0)
+        && epcsaft_core::parameters::condensed_only_permittivity(fixed.permittivity_form)
+    {
+        let liquid = root(m, at.temperature, at.pressure, &t.composition, p.kind)?;
+        if let Some(rho) = liquid
+            .density_loop
+            .outer(epcsaft_props::density::DensityBranch::Liquid)
+        {
+            lower = Some((
+                phases.len(),
+                (rho * m
+                    .packing_fraction_coefficient(at.temperature, &t.composition)
+                    .map_err(invalid)?)
+                .ln(),
+            ));
+        }
+    }
     phases.push(p);
-    declaration(c, phases, seed, &at.point)
+    let (system, mut start) = declaration(c, phases, seed, &at.point)?;
+    start.log_packing_lower_bound = lower;
+    Ok((system, start))
 }
 pub(super) fn omission_admitted(result: &EquilibriumResult, trial: &StabilityTrial) -> bool {
     let c = &result.compiled;

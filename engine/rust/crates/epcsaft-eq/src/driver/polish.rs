@@ -81,10 +81,62 @@ fn bounded(x: &mut [f64], bounds: &[(f64, f64)]) -> bool {
     }
     x.iter().all(|v| v.is_finite())
 }
+pub(super) fn numerical_rank(j: &Matrix, lu: &FullPivLU, basis: &str) -> NumericalRank {
+    let mut rank = NumericalRank {
+        basis: basis.into(),
+        rank: lu.rank(),
+        dimension: j.cols(),
+        threshold: lu_controls(j).pivot_tolerance,
+        ..Default::default()
+    };
+    observe_conditioning(&mut rank, ConditioningObservation::default(), &[]);
+    rank
+}
+
+fn endpoint_rank(j: &Matrix, lu: &FullPivLU, pass: usize, p: &Point, rank: &mut NumericalRank) {
+    let n = j.cols();
+    let mut row_sums = vec![0.; n];
+    for k in 0..n {
+        let mut unit = vec![0.; n];
+        unit[k] = 1.;
+        let Ok(column) = lu.solve(&unit) else { return };
+        for (sum, v) in row_sums.iter_mut().zip(column) {
+            *sum += v.abs();
+        }
+    }
+    let matrix_norm = (0..n)
+        .map(|i| j.row(i).iter().map(|v| v.abs()).sum::<f64>())
+        .fold(0., f64::max);
+    let condition = matrix_norm * norm(&row_sums);
+    observe_conditioning(
+        rank,
+        ConditioningObservation {
+            iteration: pass,
+            matrix_norm,
+            condition,
+            available: condition.is_finite(),
+            cause: if condition.is_finite() {
+                "inner_floor_unavailable"
+            } else {
+                "nonfinite_inverse"
+            }
+            .into(),
+            point_kind: "endpoint".into(),
+            norm: "infinity".into(),
+            method: "inverse action".into(),
+            controls: vec![p.at.temperature, p.at.pressure],
+            ..Default::default()
+        },
+        &p.at.point,
+    );
+}
 fn polish(
     c: &CompiledSystem,
     p: &mut Point,
     bounds: Option<&[(f64, f64)]>,
+    is_trial: bool,
+    report_endpoint: bool,
+    r: &mut EquilibriumResult,
     limits: &mut DriverLimits,
 ) -> Result<()> {
     let newton = bounds.is_some();
@@ -92,6 +144,10 @@ fn polish(
     let n = p.at.point.len();
     let mut damping: f64 = 1.;
     let mut contraction = 1.;
+    let mut trial_recovery = false;
+    use epcsaft_core::convergence::ResidualHistory;
+    let (mut raw_history, mut classified_history) =
+        (ResidualHistory::default(), ResidualHistory::default());
     let mut best: Option<Point> = None;
     if let Some(b) = bounds {
         let mut seed = p.at.point.clone();
@@ -99,7 +155,22 @@ fn polish(
     }
     for pass in 0..policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize {
         let raw = norm(&p.numerical);
-        let extension = pass >= policy::EQUILIBRIUM_POLISH_STEPS.value as usize;
+        let classified = norm(&p.classified);
+        let ready = raw <= tol && classified <= tol;
+        if trial_recovery && raw.is_finite() && classified.is_finite() {
+            raw_history.push(raw).map_err(refusal)?;
+            classified_history.push(classified).map_err(refusal)?;
+            let misses = |h: &ResidualHistory, residual: f64| {
+                h.contraction().is_some_and(|rate| {
+                    residual * rate.powf(policy::EQUILIBRIUM_MAX_ITERATIONS.value - pass as f64)
+                        > tol
+                })
+            };
+            if misses(&raw_history, raw) && misses(&classified_history, classified) {
+                break;
+            }
+        }
+        let extension = !trial_recovery && pass >= policy::EQUILIBRIUM_POLISH_STEPS.value as usize;
         if !newton && extension && raw <= tol {
             break;
         }
@@ -107,6 +178,9 @@ fn polish(
         let values = rows::jacobian_at(c, &p.at, false)?;
         let j = Matrix::new(n, n, rows::numerical_rows(c, &p.at, &values, n)).map_err(refusal)?;
         let lu = FullPivLU::factor(&j, lu_controls(&j)).map_err(refusal)?;
+        let rank = numerical_rank(&j, &lu, "numerical");
+        r.rank_records.retain(|record| record.basis != "numerical");
+        r.rank_records.push(Arc::new(rank));
         if lu.rank() != n && (newton || !c.log_charge_rows().is_empty()) {
             return Err(refusal(("defining rank", lu.rank(), n)));
         }
@@ -126,7 +200,36 @@ fn polish(
             && norm(&p.classified) <= tol
             && relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
         {
+            if best.is_none() && !is_trial && report_endpoint {
+                endpoint_rank(
+                    &j,
+                    &lu,
+                    pass,
+                    p,
+                    Arc::make_mut(r.rank_records.last_mut().unwrap()),
+                );
+            }
             break;
+        }
+        let mut trial_limit = 1.;
+        if is_trial {
+            let largest = c
+                .layout()
+                .columns()
+                .iter()
+                .zip(&delta)
+                .filter(|(co, _)| {
+                    matches!(
+                        co,
+                        Coordinate::LogMoleFraction { .. } | Coordinate::LogPacking(_)
+                    )
+                })
+                .map(|(_, d)| d.abs())
+                .fold(0., f64::max);
+            if largest > policy::EQUILIBRIUM_TRIAL_LOG_STEP.value {
+                trial_limit = policy::EQUILIBRIUM_TRIAL_LOG_STEP.value / largest;
+            }
+            damping = damping.min(trial_limit);
         }
         if newton {
             if limits.remaining.iterations == 0
@@ -140,8 +243,19 @@ fn polish(
             })
         }
         let mut moved = false;
-        let mut alpha = if last { 1. } else { damping };
-        for _ in 0..if last { 1 } else { 4 } {
+        let mut proposal = if last || is_trial && !trial_recovery {
+            1.
+        } else {
+            damping
+        };
+        for _ in 0..if last {
+            1
+        } else if is_trial {
+            3
+        } else {
+            4
+        } {
+            let alpha = proposal.min(trial_limit);
             let mut trial =
                 p.at.point
                     .iter()
@@ -149,7 +263,7 @@ fn polish(
                     .map(|(x, d)| x + alpha * d)
                     .collect::<Vec<_>>();
             let used = alpha;
-            alpha *= 0.5;
+            proposal *= 0.5;
             if let Some(b) = bounds
                 && !bounded(&mut trial, b)
             {
@@ -189,11 +303,32 @@ fn polish(
                     best = Some(p.clone())
                 }
                 *p = next;
+                if trial_recovery && used == trial_limit {
+                    raw_history.clear();
+                    classified_history.clear();
+                }
                 contraction = metric / raw;
                 damping = (2. * used).min(1.);
                 moved = true;
                 break;
             }
+        }
+        if !moved && is_trial && !ready {
+            if !trial_recovery {
+                trial_recovery = true;
+                damping = 1.;
+            } else if p
+                .at
+                .point
+                .iter()
+                .zip(&delta)
+                .any(|(&x, &d)| x + damping * d != x)
+            {
+                damping *= 0.125;
+            } else {
+                break;
+            }
+            continue;
         }
         if !moved {
             break;
@@ -211,19 +346,45 @@ pub(super) fn correct(
     c: &CompiledSystem,
     p: &mut Point,
     kind: AttemptKind,
+    trial: bool,
     bounds: &[(f64, f64)],
     r: &mut EquilibriumResult,
     limits: &mut DriverLimits,
 ) -> Result<()> {
+    let optimum = (trial
+        && r.optimizer_outcome
+            .as_ref()
+            .is_some_and(|o| o.status == Status::SolveSucceeded))
+    .then(|| p.clone());
     if c.solids().is_empty() {
         polish(
             c,
             p,
             (kind == AttemptKind::Newton).then_some(bounds),
+            trial,
+            kind != AttemptKind::LiquidSplit,
+            r,
             limits,
         )?;
     } else {
         classify_solids(c, p, r, limits)?;
+    }
+    // A feasible negative trial remains a witness if polishing takes
+    // it to a higher stationary point on a different branch.
+    if let Some(original) = optimum
+        && original.rows.objective < p.rows.objective.min(0.)
+    {
+        let old = &original.at.phases[0];
+        let new = &p.at.phases[0];
+        let distance = old
+            .composition
+            .iter()
+            .zip(&new.composition)
+            .map(|(x, y)| (x - y).abs())
+            .fold((old.eta / new.eta).ln().abs(), f64::max);
+        if distance > policy::PHASE_COINCIDENCE_DISTANCE.value {
+            *p = original;
+        }
     }
     if !c.layout().feasibility()
         && !c.reaction_relaxed_split()
@@ -261,6 +422,12 @@ fn classify_clamps(
             .ok_or_else(|| refusal("missing chemical column"))?;
         let bound = bounds[j].0;
         if r.raw_point[j] - bound <= push * bound.abs().max(1.) {
+            if c.stability_trial {
+                // Trial bounds inform support reduction. They do not
+                // change the defining rows of the trial itself.
+                r.trial_bound_species.push(row.index);
+                continue;
+            }
             x[j] = policy::EQUILIBRIUM_TRACE_FRACTION.value.ln();
             options.clamped_rows.push(i);
         }
@@ -270,7 +437,7 @@ fn classify_clamps(
     }
     limits.evaluate()?;
     let mut trial = Point::new(c, x, options.clone())?;
-    polish(c, &mut trial, None, limits)?;
+    polish(c, &mut trial, None, false, true, r, limits)?;
     require(norm(&trial.rows.values) <= tol, "clamped defining rows")?;
     let affinity = |at: &PhasePoint, i: usize| {
         let row = c.layout().rows()[i];
@@ -291,7 +458,7 @@ fn classify_clamps(
     if options.clamped_rows.len() != original.len() {
         limits.evaluate()?;
         trial = Point::new(c, trial.at.point, options)?;
-        polish(c, &mut trial, None, limits)?;
+        polish(c, &mut trial, None, false, true, r, limits)?;
     }
     for i in original {
         let row = c.layout().rows()[i];
@@ -367,7 +534,7 @@ fn classify_solids(
         };
         limits.evaluate()?;
         *p = Point::new(c, x, options)?;
-        polish(c, p, None, limits)?;
+        polish(c, p, None, false, true, r, limits)?;
         let (j, scale, floor) = p.linearization(c)?;
         let floor = floor?;
         let at = &p.at;

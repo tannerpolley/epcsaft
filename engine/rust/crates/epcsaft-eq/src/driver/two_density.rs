@@ -94,7 +94,7 @@ fn refine(
     replay_vapor: bool,
     reference: bool,
     w: &mut DriverLimits,
-) -> Result<polish::Point> {
+) -> Result<(polish::Point, f64, f64)> {
     let m = c.model().helmholtz().unwrap();
     let t = Wide::from_f64(c.seed_temperature());
     let evaluate = |u: [Wide; 2], w: &mut DriverLimits| -> Result<Pair<Wide>> {
@@ -214,7 +214,21 @@ fn refine(
         norm(&endpoint.classified) <= c.inputs().policy.tolerances.row,
         "two-density exported rows miss the caller criterion",
     )?;
-    Ok(endpoint)
+    let [a, b, d, e] = at.jacobian;
+    let det = (a * e - b * d).abs();
+    let inverse = ((e.abs() + b.abs()) / det)
+        .checked_f64()
+        .map_err(refusal)?
+        .max(((d.abs() + a.abs()) / det).checked_f64().map_err(refusal)?);
+    let condition = inverse
+        * max([a.abs() + b.abs(), d.abs() + e.abs()])
+            .checked_f64()
+            .map_err(refusal)?;
+    let error = inverse
+        * (max(at.residual) + at.floor)
+            .checked_f64()
+            .map_err(refusal)?;
+    Ok((endpoint, error, condition))
 }
 fn improve(
     c: &CompiledSystem,
@@ -302,14 +316,40 @@ pub(crate) fn run(
                         1 - l,
                         m.solver_options().value(policy::SolverOption::Density),
                     );
+                    let mut rank = polish::numerical_rank(&jac, &lu, "log_density");
+                    let mut observation = ConditioningObservation {
+                        operation: "two-density saturation".into(),
+                        norm: "infinity".into(),
+                        method: "inverse action".into(),
+                        controls: vec![c.seed_temperature()],
+                        error,
+                        criterion: policy::TWO_DENSITY_FORWARD_ERROR.name.into(),
+                        criterion_value: policy::TWO_DENSITY_FORWARD_ERROR.value,
+                        cause: String::new(),
+                        ..Default::default()
+                    };
                     let p = if reference
                         || error > policy::TWO_DENSITY_FORWARD_ERROR.value
                         || pressure_replay
                     {
-                        refine(c, &p, u, l, pressure_replay, reference, w)?
+                        observe_conditioning(&mut rank, observation.clone(), &u);
+                        let (endpoint, error, condition) =
+                            refine(c, &p, u, l, pressure_replay, reference, w)?;
+                        observation.error = error;
+                        observation.condition = condition;
+                        observation.precision_bits = 64;
+                        endpoint
                     } else {
+                        observation.condition = inverse
+                            * (0..2)
+                                .map(|i| jac.row(i).iter().map(|v| v.abs()).sum::<f64>())
+                                .fold(0., f64::max);
                         p
                     };
+                    observation.point_kind = "endpoint".into();
+                    observation.available = observation.error.is_finite();
+                    observe_conditioning(&mut rank, observation, &u);
+                    r.rank_records.push(Arc::new(rank));
                     r.raw_point = p.at.point.clone();
                     return endpoint::qualify(c, p, start, true, w, &mut r);
                 }

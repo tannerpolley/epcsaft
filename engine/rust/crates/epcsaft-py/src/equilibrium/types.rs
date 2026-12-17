@@ -696,9 +696,19 @@ pub fn topology(m: &Model, p: &Any<'_>) -> PyResult<DeclaredTopology> {
             "phase count unknown; declare phases",
         ));
     }
+    let prescribed = get!(p, prescribed_liquid_composition, Option<Vec<f64>>);
     let phases = get!(p, phases, Vec<Any>)
         .iter()
-        .map(|v| phase(v, m.species.len()))
+        .map(|v| {
+            let mut spec = phase(v, m.species.len())?;
+            if let Some(x) = &prescribed
+                && !get!(v, support_declared, bool)
+                && get!(v, support, Vec<usize>).is_empty()
+            {
+                spec.support = (0..x.len()).filter(|&i| x[i] > 0.).collect();
+            }
+            Ok(spec)
+        })
         .collect::<PyResult<Vec<_>>>()?;
     DeclaredTopology::resolve_phases(&m.kind, &m.species, phases).map_err(|e| match e {
         q::DeclaredError::InvalidInput(detail) => errors::DeclarationError::new_err(detail),

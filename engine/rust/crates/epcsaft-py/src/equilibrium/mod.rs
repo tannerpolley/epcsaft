@@ -113,5 +113,15 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     stability::register(m)?;
     let source =
         std::ffi::CString::new(include_str!("declarations.py")).expect("binding declarations");
-    m.py().run(&source, Some(&m.dict()), None)
+    m.py().run(&source, Some(&m.dict()), None)?;
+    m.py().run(
+        cr#"CriticalSearch = _record("CriticalSearch", "seeds results added_work scheduled selected budget_exhausted")
+_feed_initialize = FeedSpec.__init__
+def _feed_init(self):
+    _feed_initialize(self)
+    self.kind = FeedKind.Amounts
+FeedSpec.__init__ = _feed_init
+EquilibriumResult.critical_search = property(lambda self: self.__dict__.get("_critical_search"))"#,
+        Some(&m.dict()), None,
+    )
 }

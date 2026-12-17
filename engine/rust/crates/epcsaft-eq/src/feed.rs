@@ -28,7 +28,11 @@ pub fn resolve_feed(species: &[Species], feed: &Feed, tolerance: &Tolerances) ->
     if matches!(feed.kind, FeedKind::MoleFractions | FeedKind::MassFractions) {
         require(
             (n.iter().sum::<f64>() - 1.0).abs() <= tolerance.composition_sum,
-            "feed fractions must sum to one",
+            if feed.kind == FeedKind::MoleFractions {
+                "mole fractions must sum to one"
+            } else {
+                "mass fractions must sum to one"
+            },
         )?;
     }
     match feed.kind {

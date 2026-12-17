@@ -537,9 +537,12 @@ impl ContinuationResult {
             return self.0.states.view(py);
         };
         let list = PyList::empty(py);
-        for (r, condition) in self.0.states.iter().zip(self.conditions(py)?) {
+        let conditions = self.conditions(py)?;
+        for (index, r) in self.0.states.iter().enumerate() {
             let declaration = class(py, "_snapshot")?.call1((start,))?;
-            declaration.setattr("envelope", condition)?;
+            if let Some(condition) = conditions.get(index) {
+                declaration.setattr("envelope", condition)?;
+            }
             let phases = declaration.getattr("phases")?;
             for (i, phase) in r.compiled.phases().iter().enumerate() {
                 phases.get_item(i)?.setattr("kind", phase.kind.view(py)?)?;
@@ -654,9 +657,7 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
             value => value,
         },
     )?;
-    let envelope =
-        matches!(a.condition(), Some(layout::Condition::Envelope { .. })).then(|| start.unbind());
-    let value = Bound::new(py, ContinuationResult(result, envelope))?;
+    let value = Bound::new(py, ContinuationResult(result, Some(start.unbind())))?;
     let r = value.borrow();
     let states =
         r.0.states

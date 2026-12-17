@@ -120,14 +120,9 @@ fn branches(
             r.unstable = slope < 0.;
             return Err(refusal(("mechanical slope / RT", i, slope / sum)));
         }
-        // A neutral TPD minimization may finish on the other stable
-        // root. Its volume is checked after reconstruction in trials.
-        if c.stability_trial
-            && c.phases()[i]
-                .support
-                .iter()
-                .all(|&j| c.inputs().species[j].charge == 0)
-        {
+        // A trial can return to its parent on another stable root. Check
+        // its reconstructed volume in the trial evaluator before scoring.
+        if c.stability_trial && c.log_charge_rows().is_empty() {
             continue;
         }
         let anchor = start.anchors.get(i).copied();
@@ -253,7 +248,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
     // pressure term is the Lagrange multiplier of the volume row.
     let fixed;
     let state;
-    let (base, p) = if c.layout().feasibility() && !uv {
+    let (base, p) = if c.layout().feasibility() && !volume {
         let mut inputs = c.inputs().clone();
         inputs.specification = Specification {
             temperature: Intensive::Fixed(at.temperature),
@@ -271,7 +266,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
     } else {
         (c, at)
     };
-    let n = base.layout().primal_size() - usize::from(uv);
+    let n = base.layout().primal_size() - usize::from(volume);
     let jac = rows::jacobian_at(c, at, false)?;
     let indices = c
         .layout()
@@ -315,7 +310,11 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
         )
     } else {
         (
-            rows::objective_hessian_at(base, p)?,
+            if volume {
+                rows::thermodynamic_hessian_at(base, p)?
+            } else {
+                rows::objective_hessian_at(base, p)?
+            },
             rows::constraint_hessian_at(base, p, &weights)?,
         )
     };
@@ -407,10 +406,9 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
     if let Ok(d) = FullPivLU::factor(&nj, lu_controls(&nj)).and_then(|lu| lu.solve(&rhs)) {
         r.correction = d;
     }
-    let split = !has(c, TargetKind::Volume)
-        && !c.inputs().specification.targets.is_empty()
-        && c.phases().len() > c.rank();
-    if !c.layout().feasibility() || (!c.inputs().specification.targets.is_empty() && !split) {
+    let isochoric = has(c, TargetKind::Volume) && c.inputs().specification.pressure.is_free();
+    let gibbs = !c.inputs().specification.targets.is_empty() && !isochoric;
+    if !c.layout().feasibility() || isochoric || (gibbs && c.phases().len() <= c.rank()) {
         let cur = curvature(c, at, None)?;
         let mut band = cur.band;
         if !r.correction.is_empty() {

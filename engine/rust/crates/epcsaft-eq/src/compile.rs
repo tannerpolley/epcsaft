@@ -269,7 +269,7 @@ fn inventory_limits(
         Quantity::Amount,
         controls,
     )
-    .map_err(invalid)?;
+    .map_err(|e| DeclaredError::InvalidInput(format!("infeasible_inventory: {e:?}")))?;
     let mut upper = vec![0.; n.len()];
     let mut removed = vec![];
     for bound in bounds.bounds {
@@ -280,7 +280,11 @@ fn inventory_limits(
                 upper[i] = 1.;
                 continue;
             }
-            Err(e) => return Err(invalid(e)),
+            Err(e) => {
+                return Err(DeclaredError::InvalidInput(format!(
+                    "infeasible_inventory: {e:?}"
+                )));
+            }
         };
         upper[i] = limit.witness[i];
         if limit.value == 0. {

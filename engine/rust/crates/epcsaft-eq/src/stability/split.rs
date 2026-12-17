@@ -181,7 +181,8 @@ pub(super) fn verify(
     if supplied {
         return Ok(());
     }
-    if !c.inputs().reactions.is_empty()
+    if search.explicit_search
+        && !c.inputs().reactions.is_empty()
         && q.get("density_side").is_some_and(|s| *s < 0.)
         && search.options.mode != StabilitySearchMode::Fitting
         && c.rank() > 1
@@ -365,9 +366,13 @@ fn finite(
         .fold(0., f64::max);
     let limit = policy::ADDITION_MATERIAL_BALANCE.value * at.feed_total.max(1.);
     check.insert("moiety_error_mol".into(), moiety);
-    check.insert("component_error_mol".into(), norm(&defect));
+    let conserve_species =
+        a.reservoir.is_none() && (t.donor.is_some() || system.inputs().reactions.is_empty());
+    if conserve_species {
+        check.insert("component_error_mol".into(), norm(&defect));
+    }
     require(
-        moiety <= limit && (!system.inputs().reactions.is_empty() || norm(&defect) <= limit),
+        moiety <= limit && (!conserve_species || norm(&defect) <= limit),
         "finite split inventory defect",
     )?;
     append(
