@@ -275,21 +275,46 @@ pub fn least_squares(a: &Matrix, b: &[f64], relative_cutoff: f64) -> Result<Leas
         }
         r.swap_cols(k, p);
         perm.swap(k, p);
-        let sign = r[(k, k)].signum();
-        let mut v: Vec<_> = (k..a.rows).map(|i| r[(i, k)] / length).collect();
-        v[0] += sign;
-        let scale = sign / v[0];
+        // Store the Householder vector with an implicit leading one, as
+        // in the reference dense QR. Keep the scaled norm for extreme inputs.
+        let head = r[(k, k)];
+        let tail2 = (k + 1..a.rows).map(|i| r[(i, k)].powi(2)).sum::<f64>();
+        let squared = head * head + tail2;
+        if squared.is_normal() {
+            length = squared.sqrt();
+        }
+        let beta = -length.copysign(head);
+        let diff = head - beta;
+        let tau = if diff.is_finite() {
+            -diff / beta
+        } else {
+            1. - head / beta
+        };
+        let v: Vec<_> = (k + 1..a.rows)
+            .map(|i| {
+                if diff.is_finite() {
+                    r[(i, k)] / diff
+                } else {
+                    -(r[(i, k)] / beta) / tau
+                }
+            })
+            .collect();
         for j in k + 1..a.cols {
-            let dot = scale * (k..a.rows).map(|i| v[i - k] * r[(i, j)]).sum::<f64>();
-            for i in k..a.rows {
-                r[(i, j)] -= dot * v[i - k]
+            let dot = r[(k, j)]
+                + (k + 1..a.rows)
+                    .map(|i| v[i - k - 1] * r[(i, j)])
+                    .sum::<f64>();
+            r[(k, j)] -= tau * dot;
+            for i in k + 1..a.rows {
+                r[(i, j)] -= tau * v[i - k - 1] * dot;
             }
         }
-        let dot = scale * (k..a.rows).map(|i| v[i - k] * y[i]).sum::<f64>();
-        for i in k..a.rows {
-            y[i] -= dot * v[i - k]
+        let dot = y[k] + (k + 1..a.rows).map(|i| v[i - k - 1] * y[i]).sum::<f64>();
+        y[k] -= tau * dot;
+        for i in k + 1..a.rows {
+            y[i] -= tau * v[i - k - 1] * dot;
         }
-        r[(k, k)] = -sign * length;
+        r[(k, k)] = beta;
         rank += 1;
     }
     finite(&r.data)?;

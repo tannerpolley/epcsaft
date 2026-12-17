@@ -15,6 +15,13 @@ pub(super) const SECONDARY: &str =
     "increasing branch beyond a separate high-packing-fraction spinodal pair";
 const ROUND: f64 = policy::DENSITY_STRUCTURE_ROUNDOFF.value;
 
+impl crate::HelmholtzModel {
+    /// Signed pure-component laws, before mixing and ion suppression.
+    pub fn component_permittivities(&self, temperature: f64) -> Vec<f64> {
+        epcsaft_eos::dielectric::component_values(temperature, self.parameters())
+    }
+}
+
 pub fn superancillary_starts(p: &Parameters, t: f64) -> Option<[f64; 2]> {
     let f = &p.fixed;
     if f.ideal_gas
@@ -1370,14 +1377,16 @@ fn density_root_inner(
     }
     if iso.domain.intervals.is_empty() && iso.domain.unresolved.is_none() {
         return Err(Failure::Domain(format!(
-            "ion-pair coupling outside series domain, minimum b={}",
+            "ion-pair Ebeling b outside [0,{}]: minimum b={}",
+            policy::PAIRING_SERIES_MAX_B.value,
             iso.domain.minimum_b
         ))
         .into());
     }
     let start = match request.start {
         DensityStart::Trial(v) => Some(v),
-        _ => superancillary_starts(p, t).map(|s| s[usize::from(branch == Vapor)]),
+        // Ancillary saturation densities belong to the phase-boundary initializer.
+        _ => None,
     };
     let mut roots = vec![];
     for d in iso.domain.intervals.clone() {
