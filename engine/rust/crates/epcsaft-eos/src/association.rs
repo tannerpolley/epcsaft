@@ -85,10 +85,18 @@ pub struct AssociationWorkspace<S> {
     pub products: Products<S>,
     pub diagnostics: Diagnostics,
     pub jacobian: Option<Factor>,
+    spare: Option<Factor>,
+    center_x: Vec<f64>,
+    center_delta: Vec<f64>,
+    residual: Vec<S>,
+    permutation: Vec<f64>,
+    first_forcing: Vec<f64>,
     k: Vec<f64>,
     matrix: Vec<f64>,
     current: Products<f64>,
     trial: Products<f64>,
+    history: ResidualHistory,
+    iterate: Vec<f64>,
     next: Vec<f64>,
     rhs: Vec<f64>,
     step: Vec<f64>,
@@ -105,10 +113,18 @@ impl<S> Default for Work<S> {
             products: Products::default(),
             diagnostics: Diagnostics::default(),
             jacobian: None,
+            spare: None,
+            center_x: vec![],
+            center_delta: vec![],
+            residual: vec![],
+            permutation: vec![],
+            first_forcing: vec![],
             k: vec![],
             matrix: vec![],
             current: Products::default(),
             trial: Products::default(),
+            history: ResidualHistory::default(),
+            iterate: vec![],
             next: vec![],
             rhs: vec![],
             step: vec![],
@@ -389,7 +405,7 @@ pub fn site_gradient<S: Scalar>(
     grad
 }
 
-#[derive(Debug)]
+#[derive(Default, Debug)]
 struct Lu {
     values: Vec<f64>,
     rows: Vec<usize>,
@@ -399,10 +415,18 @@ struct Lu {
     threshold: f64,
 }
 impl Lu {
-    fn new(matrix: &[f64], n: usize, full: bool, threshold: f64) -> Self {
-        let mut values = matrix.to_vec();
-        let mut rows: Vec<_> = (0..n).collect();
-        let mut cols = rows.clone();
+    fn refactor(self, matrix: &[f64], n: usize, full: bool, threshold: f64) -> Self {
+        let Self {
+            mut values,
+            mut rows,
+            mut cols,
+            ..
+        } = self;
+        values.clear();
+        values.extend_from_slice(matrix);
+        rows.clear();
+        rows.extend(0..n);
+        cols.clone_from(&rows);
         // Eigen's full pivot search breaks ties in column-major order.
         for k in 0..n {
             let (mut i, mut j) = (k, k);
@@ -457,12 +481,7 @@ impl Lu {
             && max > 0.
             && pivots().all(|v| v > ASSOCIATION_JACOBIAN_CONDITION.value * max)
     }
-    fn solve(&self, rhs: &[f64], transpose: bool) -> Vec<f64> {
-        let mut out = vec![0.; self.rows.len()];
-        self.solve_into(rhs, transpose, &mut out, &mut Vec::new());
-        out
-    }
-    fn solve_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], y: &mut Vec<f64>) {
+    fn solve_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], y: &mut [f64]) {
         let n = self.rows.len();
         let (src, dst) = if transpose {
             (&self.cols, &self.rows)
@@ -470,8 +489,9 @@ impl Lu {
             (&self.rows, &self.cols)
         };
         let at = |i: usize, j: usize| self.values[if transpose { j * n + i } else { i * n + j }];
-        y.clear();
-        y.extend(src.iter().map(|&a| rhs[a]));
+        for (v, &a) in y.iter_mut().zip(src) {
+            *v = rhs[a];
+        }
         for i in 0..n {
             for j in 0..i {
                 let delta = at(i, j) * y[j];
@@ -496,7 +516,7 @@ impl Lu {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Factor {
     supported: Lu,
     present: Vec<usize>,
@@ -513,12 +533,28 @@ impl Factor {
         self.apply(rhs, true)
     }
     fn apply(&self, rhs: &[f64], transpose: bool) -> Vec<f64> {
-        if self.absent.is_empty() {
-            return self.supported.solve(rhs, transpose);
-        }
         let mut out = vec![0.; rhs.len()];
+        self.apply_into(rhs, transpose, &mut out, &mut vec![0.; rhs.len()]);
+        out
+    }
+    fn apply_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], scratch: &mut [f64]) {
+        if self.absent.is_empty() {
+            self.supported.solve_into(rhs, transpose, out, scratch);
+            return;
+        }
         let m = self.present.len();
-        let mut b: Vec<_> = self.present.iter().map(|&i| rhs[i]).collect();
+        let mut stack = [0.; 32];
+        let mut large;
+        let block = if let Some(slice) = stack.get_mut(..2 * m) {
+            slice
+        } else {
+            large = vec![0.; 2 * m];
+            &mut large
+        };
+        let (b, y) = block.split_at_mut(m);
+        for (v, &i) in b.iter_mut().zip(&self.present) {
+            *v = rhs[i];
+        }
         if transpose {
             for (i, &a) in self.absent.iter().enumerate() {
                 out[a] = self.inverse[i] * rhs[a];
@@ -527,7 +563,7 @@ impl Factor {
                 }
             }
         }
-        let y = self.supported.solve(&b, transpose);
+        self.supported.solve_into(b, transpose, y, scratch);
         for (j, &a) in self.present.iter().enumerate() {
             out[a] = y[j];
         }
@@ -540,7 +576,6 @@ impl Factor {
                 out[a] = self.inverse[i] * v;
             }
         }
-        out
     }
 }
 #[derive(Clone, Copy)]
@@ -654,8 +689,15 @@ impl Center<'_> {
         }
     }
 }
+impl<S> Work<S> {
+    pub(crate) fn clear_factor(&mut self) {
+        if let Some(factor) = self.jacobian.take() {
+            self.spare = Some(factor);
+        }
+    }
+}
 pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Result<(), Failure> {
-    work.jacobian = None;
+    work.clear_factor();
     center.validate()?;
     let n = sites.len();
     if n != center.p.site_component.len() {
@@ -664,7 +706,10 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
     center.rows(sites, &mut work.current);
     center.matrix(sites, &work.current.q, &mut work.matrix);
     let j = &work.matrix;
-    let full = Lu::new(j, n, true, ASSOCIATION_JACOBIAN_RANK.value * n as f64);
+    let mut factor = work.spare.take().unwrap_or_default();
+    let full = factor
+        .supported
+        .refactor(j, n, true, ASSOCIATION_JACOBIAN_RANK.value * n as f64);
     if !full.admitted() {
         let refusal = center.refusal(
             &full,
@@ -677,29 +722,38 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
             .get_or_insert_with(|| refusal.clone());
         return Err(Failure::Convergence(Box::new(refusal)));
     }
-    let amplification = full.ratio;
-    let (present, absent): (Vec<_>, Vec<_>) =
-        (0..n).partition(|&a| center.x[center.p.site_component[a] as usize] != 0.);
-    let block = |rows: &[usize]| {
-        rows.iter()
-            .flat_map(|&a| present.iter().map(move |&b| j[a * n + b]))
-            .collect::<Vec<_>>()
+    factor.amplification = full.ratio;
+    factor.present.clear();
+    factor.absent.clear();
+    for (a, &owner) in center.p.site_component.iter().enumerate() {
+        if center.x[owner as usize] != 0. {
+            factor.present.push(a);
+        } else {
+            factor.absent.push(a);
+        }
+    }
+    let present = &factor.present;
+    let block = |rows: &[usize], out: &mut Vec<f64>| {
+        out.clear();
+        out.extend(
+            rows.iter()
+                .flat_map(|&a| present.iter().map(move |&b| j[a * n + b])),
+        );
     };
-    let supported = if absent.is_empty() {
+    factor.coupling.clear();
+    factor.inverse.clear();
+    factor.supported = if factor.absent.is_empty() {
         full
     } else {
-        Lu::new(&block(&present), present.len(), true, 0.)
+        block(&factor.absent, &mut factor.coupling);
+        factor
+            .inverse
+            .extend(factor.absent.iter().map(|&a| 1. / j[a * n + a]));
+        // The center solve no longer needs the mass-action coefficients.
+        block(present, &mut work.k);
+        full.refactor(&work.k, present.len(), true, 0.)
     };
-    let coupling = block(&absent);
-    let inverse = absent.iter().map(|&a| 1. / j[a * n + a]).collect();
-    work.jacobian = Some(Factor {
-        supported,
-        present,
-        absent,
-        coupling,
-        inverse,
-        amplification,
-    });
+    work.jacobian = Some(factor);
     Ok(())
 }
 fn norm(v: &[f64]) -> f64 {
@@ -756,11 +810,14 @@ fn newton<S>(
     let n = y.len();
     w.rhs.clear();
     w.rhs.extend(w.current.residuals.iter().map(|v| -v));
+    let lu = &mut w.spare.get_or_insert_with(Factor::default).supported;
+    w.step.resize(n, 0.);
+    w.permutation.resize(n, 0.);
     if !full && partial_safe(&w.matrix, y) {
         w.diagnostics.partial_attempts += 1;
-        let lu = Lu::new(&w.matrix, n, false, 0.);
+        *lu = std::mem::take(lu).refactor(&w.matrix, n, false, 0.);
         if lu.admitted() {
-            w.step = lu.solve(&w.rhs, false);
+            lu.solve_into(&w.rhs, false, &mut w.step, &mut w.permutation);
             if y.iter()
                 .zip(&w.step)
                 .all(|(&x, &d)| d.is_finite() && (x != 1. || x + d <= 1.))
@@ -770,14 +827,14 @@ fn newton<S>(
         }
     }
     w.diagnostics.full_attempts += 1;
-    let lu = Lu::new(&w.matrix, n, true, f64::EPSILON * n as f64);
+    *lu = std::mem::take(lu).refactor(&w.matrix, n, true, f64::EPSILON * n as f64);
     if lu.admitted() {
-        w.step = lu.solve(&w.rhs, false);
+        lu.solve_into(&w.rhs, false, &mut w.step, &mut w.permutation);
         return Some(lu.ratio);
     }
     let diag = &mut w.diagnostics;
     if diag.record.rank.is_none() {
-        let refusal = center.refusal(&lu, y, ordinal, norm(&w.rhs));
+        let refusal = center.refusal(lu, y, ordinal, norm(&w.rhs));
         diag.record.rank = refusal.rank.clone();
         diag.first.get_or_insert(refusal);
     }
@@ -799,19 +856,36 @@ pub fn solve_sites<S: Scalar>(
     pair_start: bool,
     w: &mut Work<S>,
 ) -> Result<Vec<f64>, Failure> {
+    solve_into(center, plan, Some(options), start, pair_start, w)?;
+    Ok(w.next.clone())
+}
+
+fn solve_into<S: Scalar>(
+    center: &Center<'_>,
+    plan: &Plan,
+    options: Option<&SolverOptions>,
+    start: Option<&[f64]>,
+    pair_start: bool,
+    w: &mut Work<S>,
+) -> Result<(), Failure> {
     w.diagnostics = Diagnostics::default();
-    w.jacobian = None;
+    w.clear_factor();
     w.sites.clear();
     center.validate()?;
     let n = center.p.site_component.len();
-    let tol = options
-        .resolved(&SolverOptions::default())?
-        .criterion(SolverOption::Association);
+    let tol = match options {
+        Some(options) => options
+            .resolved(&SolverOptions::default())?
+            .criterion(SolverOption::Association),
+        None => ASSOCIATION_RESIDUAL,
+    };
     let budget = ASSOCIATION_MAX_ITERATIONS.value as usize;
     w.diagnostics.record.criterion = Some(tol);
     if n == 0 || (center.mode == Mode::Vacuum && center.rho == 0.) {
         w.diagnostics.record.stop = Stop::Converged;
-        return Ok(vec![1.; n]);
+        w.next.clear();
+        w.next.resize(n, 1.);
+        return Ok(());
     }
     if start.is_some_and(|v| v.len() != n) {
         return Err(Failure::Shape("association seed"));
@@ -834,13 +908,19 @@ pub fn solve_sites<S: Scalar>(
             record.residual = residual;
             record.iterations = action.iterations;
             w.diagnostics.accepted = Some(action);
-            return Ok(w.next.clone());
+            return Ok(());
         }
     }
+    let mut y = std::mem::take(&mut w.iterate);
     for full in [false, true] {
-        let mut y = start.map_or_else(|| vec![1.; n], <[f64]>::to_vec);
+        y.clear();
+        if let Some(start) = start {
+            y.extend_from_slice(start);
+        } else {
+            y.resize(n, 1.);
+        }
         center.rows(&y, &mut w.current);
-        let mut history = ResidualHistory::default();
+        w.history.clear();
         w.diagnostics.record.rank = None;
         for iteration in 0..budget {
             let ordinal = iteration + if full { budget } else { 0 };
@@ -893,15 +973,18 @@ pub fn solve_sites<S: Scalar>(
                 residual = trial(center, w);
             }
             if residual.is_finite() {
-                history.push(residual)?;
+                w.history.push(residual)?;
             }
             let record = &mut w.diagnostics.record;
             record.residual = residual;
-            record.contraction = history.contraction();
+            record.contraction = w.history.contraction();
             record.iterations = ordinal + 1;
             record.stop = convergence::classify(residual, &tol, None, None, false, None, false);
             match record.stop {
-                Stop::Converged => return Ok(w.next.clone()),
+                Stop::Converged => {
+                    w.iterate = y;
+                    return Ok(());
+                }
                 Stop::Nonfinite => return Err(Failure::Convergence(Box::new(record.clone()))),
                 _ => {}
             }
@@ -990,23 +1073,31 @@ where
         .jacobian
         .as_ref()
         .ok_or(Failure::Shape("missing site factor"))?;
-    let mut residual = vec![S::ZERO; accepted.len()];
-    let mut rhs = vec![S::Real::ZERO; accepted.len()];
-    let scales = vec![std::cell::Cell::new(1.); S::COUNT];
+    w.residual.resize(accepted.len(), S::ZERO);
+    let mut small = [S::Real::ZERO; 16];
+    let mut large;
+    let rhs = if let Some(slice) = small.get_mut(..accepted.len()) {
+        slice
+    } else {
+        large = vec![S::Real::ZERO; accepted.len()];
+        &mut large
+    };
+    let scales = [const { std::cell::Cell::new(1.) }; 32];
     let rows = &mut w.products;
     let mut b = std::mem::take(&mut w.rhs);
     let mut solution = std::mem::take(&mut w.step);
     solution.resize(accepted.len(), 0.);
-    let mut y = std::mem::take(&mut w.next);
+    let y = &mut w.permutation;
+    y.resize(accepted.len(), 0.);
     let mut ordered = (1..=S::DEGREE)
         .flat_map(|d| (1..S::COUNT).filter(move |&i| S::degree(i) == d))
         .peekable();
     // The core lift solves and checks lanes in increasing degree, then mask.
     let mut solving = ordered.clone();
-    let result = implicit::lift(
+    let result = implicit::lift_rows(
         &mut w.sites,
-        &mut residual,
-        &mut rhs,
+        &mut w.residual,
+        rhs,
         |sites, out| {
             inputs.rows(sites, rows);
             out.copy_from_slice(&rows.residuals);
@@ -1020,6 +1111,11 @@ where
             let lane = solving
                 .next()
                 .ok_or(Failure::Shape("implicit lane ordering"))?;
+            // The first volume forcing is the negative residual derivative
+            // at fixed sites used by the stationary pressure error estimate.
+            if lane == 1 && S::COUNT == S::DEGREE + 1 {
+                w.first_forcing.clone_from(&b);
+            }
             scales[lane].set(norm(&b).max(1.));
 
             if !(lane == 1
@@ -1028,13 +1124,7 @@ where
                     .accepted
                     .is_some_and(|a| a.symmetric_tangent(&b, &mut solution)))
             {
-                if factor.absent.is_empty() {
-                    factor
-                        .supported
-                        .solve_into(&b, false, &mut solution, &mut y);
-                } else {
-                    solution = factor.solve(&b);
-                }
+                factor.apply_into(&b, false, &mut solution, y);
             }
 
             for (v, &z) in rhs.iter_mut().zip(&solution) {
@@ -1054,11 +1144,42 @@ where
             }
             Ok(())
         },
+        true,
     );
     w.rhs = b;
     w.step = solution;
-    w.next = y;
     result
+}
+
+impl Work<epcsaft_core::Taylor<f64, 4>> {
+    /// Sensitivity of the volume derivative to the stationary site defect.
+    /// The implicit solve has already evaluated the fixed-site forcing.
+    pub fn volume_sensitivity(
+        &self,
+        x: &[epcsaft_core::Taylor<f64, 4>],
+        p: &FixedParameters,
+    ) -> f64 {
+        let factor = self.jacobian.as_ref().expect("accepted site factor");
+        let n = self.sites.len();
+        let mut stack = [0.; 16];
+        let heap;
+        let inverse = if n <= stack.len() {
+            factor.apply_into(&[1.; 16], false, &mut stack[..n], &mut [0.; 16]);
+            &stack[..n]
+        } else {
+            heap = factor.solve(&vec![1.; n]);
+            &heap
+        };
+        (0..n)
+            .map(|i| {
+                x[p.site_component[i] as usize].center()
+                    * p.site_multiplicity[i] as f64
+                    * -self.first_forcing[i]
+                    * inverse[i]
+                    / self.sites[i].center()
+            })
+            .sum()
+    }
 }
 
 pub fn refine_wider<S: Lanes>(
@@ -1222,20 +1343,23 @@ where
     work.products.q.clear();
     work.products.residuals.clear();
     work.diagnostics = Diagnostics::default();
-    work.jacobian = None;
+    work.clear_factor();
     // Edge sizes and thermal strengths stay fixed along a volume path.
     // Delta still includes density-dependent contacts and ion screening.
     if !reuse_edges {
         edges(g.t, p, g, work)?;
     }
     delta(p, g, &work.edges, pair_strengths, &mut work.delta)?;
-    let values = |v: &[S]| {
-        v.iter()
-            .map(|x| x.center().binary())
-            .collect::<Result<Vec<_>, _>>()
-    };
-    let x = values(&g.x)?;
-    let strength = values(&work.delta)?;
+    let mut x = std::mem::take(&mut work.center_x);
+    let mut strength = std::mem::take(&mut work.center_delta);
+    x.clear();
+    strength.clear();
+    for value in &g.x {
+        x.push(value.center().binary()?);
+    }
+    for value in &work.delta {
+        strength.push(value.center().binary()?);
+    }
     let center = Center {
         t: g.t.center().binary()?,
         rho: g.rho.center().binary()?,
@@ -1247,23 +1371,20 @@ where
         delta: &strength,
     };
     let plan = plan.checked(p);
-    let accepted = solve_sites(
-        &center,
-        &plan,
-        &SolverOptions::default(),
-        None,
-        plan.one_partner_per_site,
-        work,
-    )?;
+    solve_into(&center, &plan, None, None, plan.one_partner_per_site, work)?;
+    let accepted = std::mem::take(&mut work.next);
     if (S::DEGREE > 0 || S::Real::EPSILON < S::Real::from_f64(f64::EPSILON))
         && let Err(failure) = factor(&center, &accepted, work)
     {
         work.sites.extend(accepted.iter().map(|&s| S::from_f64(s)));
         return Err(failure);
     }
+    work.center_x = x;
+    work.center_delta = strength;
     let strength = std::mem::take(&mut work.delta);
     let inputs = Inputs::new(g, &p.fixed, &strength);
     let result = lift_sites(&inputs, &accepted, work);
+    work.next = accepted;
     work.delta = strength;
     result?;
     // The last implicit residual check has already populated the

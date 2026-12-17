@@ -66,9 +66,23 @@ pub fn lift<L: Lanes>(
     y: &mut [L],
     residual: &mut [L],
     rhs: &mut [L::Real],
+    evaluate: impl FnMut(&[L], &mut [L]) -> Result<(), Failure>,
+    solve: impl FnMut(&mut [L::Real]) -> Result<(), Failure>,
+    check: impl FnMut(usize, &[L]) -> Result<(), Failure>,
+) -> Result<(), Failure> {
+    lift_rows(y, residual, rhs, evaluate, solve, check, false)
+}
+
+/// With fixed inputs the checked residual at degree d is also the forcing
+/// for degree d+1. Every solved lane still gets an independent row check.
+pub fn lift_rows<L: Lanes>(
+    y: &mut [L],
+    residual: &mut [L],
+    rhs: &mut [L::Real],
     mut evaluate: impl FnMut(&[L], &mut [L]) -> Result<(), Failure>,
     mut solve: impl FnMut(&mut [L::Real]) -> Result<(), Failure>,
     mut check: impl FnMut(usize, &[L]) -> Result<(), Failure>,
+    reuse_checked_rows: bool,
 ) -> Result<(), Failure> {
     if y.len() != residual.len() || y.len() != rhs.len() {
         return Err(Failure::Shape("implicit solve workspace width mismatch"));
@@ -80,7 +94,9 @@ pub fn lift<L: Lanes>(
         // All lanes of this degree depend only on the lower degrees and
         // their own linear term. One forcing evaluation suffices for all.
         let lanes = || (1..L::COUNT).filter(|&i| L::degree(i) == degree);
-        evaluate(y, residual)?;
+        if degree == 1 || !reuse_checked_rows {
+            evaluate(y, residual)?;
+        }
         for i in lanes() {
             for (b, r) in rhs.iter_mut().zip(residual.iter()) {
                 *b = -r.get(i);
