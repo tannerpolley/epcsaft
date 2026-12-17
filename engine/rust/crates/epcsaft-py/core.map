@@ -1,12 +1,1 @@
-{
-    local:
-        feral_factor;
-        feral_free;
-        feral_max_pivot;
-        feral_min_pivot;
-        feral_new;
-        feral_num_neg;
-        feral_set_structure;
-        feral_solve;
-        feral_values_ptr;
-};
+{ global: PyInit__core; local: *; };
