@@ -797,6 +797,9 @@ fn boundary_actions(
         )
     }) {
         Ok(r) => r,
+        Err("singular_locator" | "singular_jacobian") => {
+            return refuse("SingularJacobian", "singular_jacobian");
+        }
         Err(cause) => return refuse("Unavailable", cause),
     };
     let evaluate = |present: bool, path: &Any<'_>, normalize: bool| -> PyResult<_> {
