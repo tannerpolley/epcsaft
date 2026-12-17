@@ -18,7 +18,16 @@ type Any<'py> = Bound<'py, PyAny>;
 type Native<T> = Result<T, q::DeclaredError>;
 pub(crate) fn error(e: q::DeclaredError) -> PyErr {
     match e {
-        q::DeclaredError::InvalidInput(s) => ParameterError::new_err(s),
+        q::DeclaredError::InvalidInput(s) => ParameterError::new_err(match s.as_str() {
+            "direction block width" => "solved-state action direction".into(),
+            "target direction basis" => {
+                "target direction must be finite and use the active target's basis".into()
+            }
+            "discovery requires free fluid phases at fixed T and P" => {
+                "discovery requires explicit unknown fluid topology at fixed positive T/P".into()
+            }
+            _ => s,
+        }),
         q::DeclaredError::RefusedOperation { detail, .. }
             if detail.contains("ion-pair Ebeling b outside") =>
         {

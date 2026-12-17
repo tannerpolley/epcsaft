@@ -682,3 +682,33 @@ fn reaction_balance_shape_controls_molar_admission_and_rank() {
         .is_err()
     );
 }
+
+#[test]
+fn flash_pair_depends_on_the_intensives_and_targets() {
+    for (t, p, targets, pair) in [
+        (false, false, vec![], false),
+        (true, false, vec![Enthalpy], false),
+        (true, false, vec![Entropy], false),
+        (false, true, vec![Volume], false),
+        (true, true, vec![Volume, InternalEnergy], false),
+        (true, false, vec![Volume], true),
+        (true, false, vec![InternalEnergy], true),
+        (false, true, vec![Enthalpy], true),
+        (false, true, vec![Entropy], true),
+        (false, true, vec![InternalEnergy], true),
+        (true, true, vec![Entropy, Enthalpy], true),
+    ] {
+        let a = flash(t, p, &targets);
+        assert_eq!(a.specification.flash_pair(), pair, "{t} {p} {targets:?}");
+        if pair {
+            let mut missing = a;
+            if t {
+                missing.specification.temperature = Intensive::Free(None);
+            } else {
+                missing.specification.pressure = Intensive::Free(None);
+            }
+            assert!(matches!(DeclaredProblem::new(one(), missing),
+                Err(DeclaredError::InvalidInput(s)) if s.contains("explicit guess")));
+        }
+    }
+}

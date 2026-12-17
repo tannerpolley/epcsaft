@@ -2,7 +2,7 @@
 //! reduced balances belong to the compiled system, never to the source request.
 use crate::{
     activities::{self, NeutralReferenceReactionDiagnostic, StandardTerm},
-    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology, validate_common},
+    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology, SolidCalorics, validate_common},
     feed::resolve_feed,
     inventory::{Inventory, InventoryError, Quantity, inventory_bounds},
     layout::{BalanceShape, Condition, Coordinate, Layout, RowKind},
@@ -52,6 +52,35 @@ impl CompiledModel {
                 || form.is(PermittivityForm::DensityTemperatureSusceptibilitySuppression)
         })
     }
+    pub(crate) fn check_vapor_support(&self, phase: &PhaseSpec, species: &[Species]) -> Result<()> {
+        if phase.kind != PhaseKind::Vapor || self.admits_charged_vapor() {
+            return Ok(());
+        }
+        for &i in &phase.support {
+            let s = species
+                .get(i)
+                .ok_or_else(|| DeclaredError::InvalidInput("support index out of range".into()))?;
+            if s.charge != 0 {
+                let reason = match self
+                    .helmholtz()
+                    .map(|m| m.parameters().fixed.permittivity_form)
+                {
+                    Some(f) if f.is(PermittivityForm::DipolarPerturbation) => {
+                        "explicit charged vapor under DipolarPerturbation is not numerically qualified"
+                    }
+                    Some(f) if f.is(PermittivityForm::DensityTemperatureIonSuppression) => {
+                        "charged vapor requires a unit vacuum limit of permittivity"
+                    }
+                    _ => "charged vapor outside the condensed domain of the selected permittivity",
+                };
+                return Err(DeclaredError::InvalidInput(format!(
+                    "vapor phase {} support contains charged component index {i} (z={}); {reason}",
+                    phase.name, s.charge
+                )));
+            }
+        }
+        Ok(())
+    }
     pub fn standard_state_id(&self) -> &'static str {
         match self {
             Self::IdealMoleFraction => activities::IDEAL_MOLE_FRACTION_STANDARD_STATE_ID,
@@ -96,7 +125,7 @@ pub struct CompiledSystem {
     log_charge_rows: Vec<(usize, usize)>,
     charge_row: Vec<Option<usize>>,
     solids: Vec<CompiledSolid>,
-    solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
+    solid_calorics: SolidCalorics,
     standard_gibbs: Vec<f64>,
     fixed_standard: Option<StandardTerm>,
     reference_diagnostics: Vec<NeutralReferenceReactionDiagnostic>,
@@ -125,6 +154,21 @@ fn check_model(
     topology: &DeclaredTopology,
 ) -> Result<()> {
     require(model.kind() == a.model, "model kind mismatch")?;
+    for (i, reaction) in a.reactions.iter().enumerate() {
+        if let ReactionLaw::Correlation(c) = &reaction.law
+            && reaction.reference.is_none()
+            && c.standard_state_id != model.standard_state_id()
+        {
+            let label = if reaction.name.is_empty() {
+                i.to_string()
+            } else {
+                reaction.name.clone()
+            };
+            return Err(DeclaredError::InvalidInput(format!(
+                "reference-basis-mismatch in reaction {label}"
+            )));
+        }
+    }
     require(
         a.species
             .iter()
@@ -145,13 +189,8 @@ fn check_model(
                 }),
             "model component order, charges or molar masses disagree",
         )?;
-        if !model.admits_charged_vapor() {
-            require(
-                !topology.phases().iter().any(|p| {
-                    p.kind == PhaseKind::Vapor && p.support.iter().any(|&i| f.charge_number[i] != 0)
-                }),
-                "charged vapor outside permittivity domain",
-            )?;
+        for phase in topology.phases() {
+            model.check_vapor_support(phase, &a.species)?;
         }
     }
     if let CompiledModel::IdealMolarity {
@@ -620,7 +659,7 @@ fn compile(
     let conserves_total_moles = rank(&augmented)? == b.rows();
     require(
         conserves_total_moles || molar_targets.is_empty(),
-        "molar targets require conserved total moles",
+        "molar targets require a declaration that conserves total moles",
     )?;
     let charged = |p: &PhaseSpec| p.support.iter().any(|&i| charges[i] != 0);
     if !a.reactions.is_empty()
@@ -732,35 +771,45 @@ fn compile(
             reference: law.reference,
         });
     }
-        let solid_calorics = problem
-            .map(|p| p.solid_calorics().to_vec())
-            .unwrap_or_else(|| vec![vec![]; solids.len()]);
-        let system = CompiledSystem {
-            model: model.clone(),
-            problem: problem.cloned(),
-            inputs: a,
-            topology,
-            condition: condition.cloned(),
-            reaction_relaxed_split,
-            stability_trial,
-            n_feed,
-            feed_composition: x,
-            feed_total: total,
-            stoichiometry: Arc::new(stoichiometry),
-            b,
-            balance,
-            conserves_total_moles,
-            inventory_restrictions: restrictions,
-            inventory_upper_bounds: upper,
-            declared_supports: source.phases().iter().map(|p| p.support.clone()).collect(),
-            removed_species: removed,
-            conserved_traces: traces,
-            layout,
-            log_charge_rows,
-            charge_row,
-            solids,
-            solid_calorics,
-            standard_gibbs: series.gibbs[0].clone(),
+    let system = CompiledSystem {
+        model: model.clone(),
+        problem: problem.cloned(),
+        inputs: a,
+        topology,
+        condition: condition.cloned(),
+        reaction_relaxed_split,
+        stability_trial,
+        n_feed,
+        feed_composition: x,
+        feed_total: total,
+        stoichiometry: Arc::new(stoichiometry),
+        b,
+        balance,
+        conserves_total_moles,
+        inventory_restrictions: restrictions,
+        inventory_upper_bounds: upper,
+        declared_supports: source
+            .phases()
+            .iter()
+            .enumerate()
+            .map(|(index, p)| {
+                if source.omitted_vapors.contains(&index) {
+                    (0..n).collect()
+                } else {
+                    p.support.clone()
+                }
+            })
+            .collect(),
+        removed_species: removed,
+        conserved_traces: traces,
+        layout,
+        log_charge_rows,
+        charge_row,
+        solid_calorics: problem
+            .map(|p| p.solid_calorics.clone())
+            .unwrap_or_else(|| SolidCalorics(vec![vec![]; solids.len()])),
+        solids,
+        standard_gibbs: series.gibbs[0].clone(),
         reference_diagnostics: series.standard.reference_diagnostics.clone(),
         fixed_standard: fixed.then_some(series.standard),
         molar_targets,
@@ -778,17 +827,16 @@ impl CompiledSystem {
         self.problem.as_ref()
     }
     pub fn solid_calorics(&self) -> &[Vec<epcsaft_props::ideal::Interval>] {
-        &self.solid_calorics
+        &self.solid_calorics.0
     }
     pub fn with_solid_calorics(
         mut self,
         solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
     ) -> Result<Self> {
-        require(
-            solid_calorics.len() == self.solids.len(),
-            "solid caloric list length must match solids",
-        )?;
-        self.solid_calorics = solid_calorics;
+        self.solid_calorics = SolidCalorics::new(solid_calorics, self.solids.len())?;
+        if let Some(problem) = &mut self.problem {
+            problem.solid_calorics = self.solid_calorics.clone();
+        }
         Ok(self)
     }
     /// Effective declaration with targets converted to extensive SI units.
