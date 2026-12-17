@@ -1,6 +1,11 @@
 //! Declared measurements and their physical projections.
+mod actions;
+mod addition;
 pub mod countercurrent;
 pub mod direct;
+mod solved;
+mod stability;
+
 #[cfg_attr(not(test), expect(dead_code))]
 pub mod reference;
 use crate::coordinates::{CalibrationLaws, CoordinateSet, ReactionCoordinate};
@@ -392,6 +397,12 @@ pub struct ObservationInputDirection {
 }
 #[derive(Clone)]
 pub struct Prediction {
+    model: Option<HelmholtzModel>,
+    source: Option<Arc<Observation>>,
+    stages: Vec<Prediction>,
+    loading_column: Option<usize>,
+    // Retain the original handles independently of the public result fields.
+    endpoint: Option<(Arc<DeclaredSystem>, Arc<DeclaredResult>)>,
     pub value: Option<f64>,
     pub residual: Option<f64>,
     pub status: Status,
@@ -427,6 +438,11 @@ pub struct Prediction {
 impl Default for Prediction {
     fn default() -> Self {
         Self {
+            model: None,
+            source: None,
+            stages: vec![],
+            loading_column: None,
+            endpoint: None,
             value: None,
             residual: None,
             status: Status::default(),
@@ -553,26 +569,20 @@ pub fn same_state(a: &Observation, b: &Observation) -> bool {
                 _ => false,
             })
 }
+fn require(ok: bool) -> Outcome<()> {
+    ok.then_some(()).ok_or(Status::InadmissibleTrial)
+}
+fn problem(r: &Observation) -> Outcome<&DeclaredProblem> {
+    r.problem.as_ref().ok_or(Status::InadmissibleTrial)
+}
+fn same_model(a: &HelmholtzModel, b: &HelmholtzModel) -> bool {
+    std::ptr::eq(a.parameters(), b.parameters())
+}
 pub fn validate_declaration(r: &Observation, m: &HelmholtzModel) -> Outcome<()> {
-    let s = spec(r.kind);
-    validate_residual_declaration(r.form, r.observed, r.scale)?;
-    if r.mass_basis && !s.mass_basis_allowed
-        || r.site.is_some() != (r.kind == AssociationSiteFraction)
-        || r.solvent.is_some() != (r.kind == PhaseSoluteActivity)
-        || r.negative_log10 && r.solvent.is_none()
-        || r.finite_solute_molalities.is_some() && r.kind != MeanIonicActivityCoefficient
-        || r.log_terms.is_empty() == (s.projection == Projection::LogLinear)
-    {
-        return Err(Status::InadmissibleTrial);
-    }
-    if s.owner == ObservationOwner::Direct {
-        direct::validate(r, m)
-    } else {
-        Err(Status::NotEvaluated)
-    }
+    validate_declaration_with(r, m, &CalibrationLaws::new())
 }
 pub fn validate(r: &Observation, m: &HelmholtzModel) -> Outcome<()> {
-    validate_declaration(r, m)
+    validate_with(r, m, None, &CalibrationLaws::new())
 }
 pub fn project_prediction(r: &Observation, v: f64) -> Prediction {
     let mut p = Prediction {
@@ -601,8 +611,8 @@ fn refusal(r: &Observation, status: Status) -> Prediction {
         status,
         message: if status == Status::NotEvaluated {
             format!(
-                "{:?} observation dispatch pending Stage 3 integration",
-                spec(r.kind).owner
+                "{:?} requires a Stage 3 declared equilibrium problem",
+                r.kind
             )
         } else {
             format!("{:?}: {}", r.kind, status.as_str())
@@ -610,112 +620,230 @@ fn refusal(r: &Observation, status: Status) -> Prediction {
         ..Default::default()
     }
 }
+impl Prediction {
+    fn fail(&mut self, status: Status, message: impl Into<String>) {
+        self.status = status;
+        self.message = message.into();
+        self.value = None;
+        self.residual = None;
+    }
+    fn finish(&mut self, r: &Observation, v: Outcome<f64>) {
+        self.unit = unit(r);
+        match v {
+            Ok(v) => {
+                let result = project_prediction(r, v);
+                self.value = result.value;
+                self.residual = result.residual;
+                self.status = result.status;
+                self.message.clear();
+                if self.status != Status::Available {
+                    self.message = self.status.as_str().into();
+                }
+            }
+            Err(e) => self.fail(e, e.as_str()),
+        }
+    }
+    fn intact(&self) -> bool {
+        match (&self.endpoint, &self.compiled, &self.solved) {
+            (Some((c, s)), Some(a), Some(b)) => Arc::ptr_eq(c, a) && Arc::ptr_eq(s, b),
+            (None, _, None) => true,
+            _ => false,
+        }
+    }
+    fn matches(&self, m: &HelmholtzModel, r: &Observation) -> bool {
+        self.intact()
+            && self.model.as_ref().is_some_and(|a| same_model(a, m))
+            && (spec(r.kind).owner != ObservationOwner::Solved
+                || self
+                    .compiled
+                    .as_ref()
+                    .is_some_and(|c| Some(c.problem()) == r.problem.as_ref()))
+            && self.source.as_ref().is_some_and(|a| {
+                same_state(a, r)
+                    || match spec(r.kind).owner {
+                        ObservationOwner::Addition => addition::matches(a, r),
+                        ObservationOwner::Stability => {
+                            a.kind == Stability
+                                && a.problem == r.problem
+                                && a.pressure_reference == r.pressure_reference
+                                && a.pressure_ratio == r.pressure_ratio
+                                && a.stability_options == r.stability_options
+                        }
+                        ObservationOwner::Countercurrent => {
+                            a.countercurrent == r.countercurrent && a.species == r.species
+                        }
+                        ObservationOwner::Direct => {
+                            !is_batchable(a.kind)
+                                && a.kind == r.kind
+                                && a.problem == r.problem
+                                && a.reactions == r.reactions
+                                && a.reaction == r.reaction
+                                && a.temperature.to_bits() == r.temperature.to_bits()
+                                && a.pressure.to_bits() == r.pressure.to_bits()
+                                && a.branch == r.branch
+                                && same(&a.composition, &r.composition)
+                        }
+                        ObservationOwner::Solved => false,
+                    }
+            })
+    }
+}
 pub fn predict(m: &HelmholtzModel, r: &Observation) -> Prediction {
     predict_validated(m, r)
 }
 pub fn predict_validated(m: &HelmholtzModel, r: &Observation) -> Prediction {
-    if spec(r.kind).owner != ObservationOwner::Direct {
-        return refusal(r, Status::NotEvaluated);
-    }
-    match validate(r, m).and_then(|()| direct::evaluate(m, r, None)) {
-        Ok(v) => project_prediction(r, v),
-        Err(e) => refusal(r, e),
-    }
+    predict_with(
+        m,
+        r,
+        PredictOptions {
+            recover_bubble: true,
+            ..Default::default()
+        },
+        None,
+        None,
+    )
 }
 pub fn differentiate(
     m: &HelmholtzModel,
     r: &Observation,
     inputs: &[ObservationInputDirection],
 ) -> PredictionGradient {
-    let p = predict(m, r);
-    let mut g = PredictionGradient {
-        central_value: p.value,
-        status: p.status,
-        message: p.message,
-        ..Default::default()
-    };
-    if g.status != Status::Available {
-        return g;
-    }
-    if spec(r.kind).virial
-        && let Ok(v) = m.virial_coefficients(r.temperature, &r.composition, false, true)
-    {
-        g.virial_columns = v.parameter_columns
-    }
-    let axes = (0..m.active_parameters().len())
-        .map(direct::Axis::Parameter)
-        .chain(inputs.iter().map(direct::Axis::Input));
-    for axis in axes {
-        let result = match axis {
-            direct::Axis::Parameter(j) if spec(r.kind).virial => g
-                .virial_columns
-                .get(j)
-                .and_then(|c| {
-                    if r.kind == SecondVirial {
-                        c.second
-                    } else {
-                        c.third
-                    }
-                })
-                .ok_or(Status::ActionUnavailable),
-            _ => direct::evaluate(m, r, Some(axis)),
-        };
-        match result {
-            Ok(v) if v.is_finite() => g.value.push(v),
-            result => {
-                g.status = result.err().unwrap_or(Status::Nonfinite);
-                g.message = format!(
-                    "{:?} column {}: {}",
-                    r.kind,
-                    g.value.len(),
-                    g.status.as_str()
-                );
-                break;
-            }
-        }
-    }
-    g
+    differentiate_group_with(
+        m,
+        &[r],
+        &predict(m, r),
+        None,
+        inputs,
+        None,
+        None,
+        &CalibrationLaws::new(),
+    )
+    .remove(0)
 }
 pub fn differentiate_group(
     m: &HelmholtzModel,
     rows: &[Observation],
     inputs: &[ObservationInputDirection],
 ) -> Vec<PredictionGradient> {
-    rows.iter().map(|r| differentiate(m, r, inputs)).collect()
+    let mut out = vec![PredictionGradient::default(); rows.len()];
+    let mut done = vec![false; rows.len()];
+    let mut cache = ReferenceCache::new(m);
+    for (i, r) in rows.iter().enumerate() {
+        if done[i] {
+            continue;
+        }
+        let group: Vec<_> = (i..rows.len())
+            .filter(|&j| !done[j] && (i == j || same_state(r, &rows[j])))
+            .collect();
+        let items: Vec<_> = group.iter().map(|&j| &rows[j]).collect();
+        let p = predict_with(m, r, Default::default(), Some(&mut cache), None);
+        for (j, g) in group.into_iter().zip(differentiate_group_with(
+            m,
+            &items,
+            &p,
+            None,
+            inputs,
+            None,
+            Some(&mut cache),
+            &CalibrationLaws::new(),
+        )) {
+            done[j] = true;
+            out[j] = g;
+        }
+    }
+    out
 }
-
 pub fn validate_declaration_with(
     r: &Observation,
     m: &HelmholtzModel,
-    _calibration_laws: &CalibrationLaws,
+    laws: &CalibrationLaws,
 ) -> Outcome<()> {
-    validate_declaration(r, m)
+    let s = spec(r.kind);
+    validate_residual_declaration(r.form, r.observed, r.scale)?;
+    require(
+        (!r.mass_basis || s.mass_basis_allowed)
+            && r.site.is_some() == (r.kind == AssociationSiteFraction)
+            && r.solvent.is_some() == (r.kind == PhaseSoluteActivity)
+            && (!r.negative_log10 || r.solvent.is_some())
+            && (r.finite_solute_molalities.is_none() || r.kind == MeanIonicActivityCoefficient)
+            && r.log_terms.is_empty() != (s.projection == Projection::LogLinear)
+            && r.countercurrent.is_some() == (r.kind == CountercurrentConcentration)
+            && (s.can_have_solids
+                || r.problem
+                    .as_ref()
+                    .is_none_or(|p| p.inputs().solids.is_empty()))
+            && r.final_problem
+                .as_ref()
+                .is_none_or(|p| p.inputs().solids.is_empty()),
+    )?;
+    match s.owner {
+        ObservationOwner::Direct => direct::validate(r, m),
+        ObservationOwner::Solved => solved::validate(r, m, laws),
+        ObservationOwner::Addition => addition::validate(r, m),
+        ObservationOwner::Countercurrent => countercurrent::validate(r, m),
+        ObservationOwner::Stability => stability::validate(r, m, laws),
+    }
 }
-
 pub fn validate_with(
     r: &Observation,
     m: &HelmholtzModel,
-    _prepared: Option<&DeclaredSystem>,
-    calibration_laws: &CalibrationLaws,
+    prepared: Option<&DeclaredSystem>,
+    laws: &CalibrationLaws,
 ) -> Outcome<()> {
-    validate_declaration_with(r, m, calibration_laws)
+    validate_declaration_with(r, m, laws)?;
+    if matches!(
+        spec(r.kind).owner,
+        ObservationOwner::Direct | ObservationOwner::Countercurrent
+    ) {
+        return Ok(());
+    }
+    let p = problem(r)?;
+    if let Some(c) = prepared {
+        require(c.problem() == p)?;
+    } else {
+        solved::compile(m, p)?;
+    }
+    if is_addition(r.kind) {
+        solved::compile(m, r.final_problem.as_ref().unwrap())?;
+    }
+    if r.kind == Stability && r.pressure_reference.is_some() {
+        validate_with(&pressure_reference_row(r), m, None, laws)?;
+    }
+    Ok(())
 }
-
 pub fn project_prediction_with(
-    _m: &HelmholtzModel,
+    m: &HelmholtzModel,
     r: &Observation,
-    prediction: &mut Prediction,
-    _calibration_laws: &CalibrationLaws,
+    p: &mut Prediction,
+    laws: &CalibrationLaws,
 ) {
-    if let Some(v) = prediction.value {
-        let projected = project_prediction(r, v);
-        prediction.unit = projected.unit;
-        prediction.value = projected.value;
-        prediction.residual = projected.residual;
-        prediction.status = projected.status;
+    if !p.matches(m, r) {
+        p.fail(
+            Status::CentralSolveUnavailable,
+            "prediction model or declaration mismatch",
+        );
+        return;
+    }
+    if let Err(e) = validate_declaration_with(r, m, laws) {
+        p.fail(e, e.as_str());
+        return;
+    }
+    if p.status == Status::TopologyEvent
+        || p.status == Status::CentralSolveUnavailable && p.solved.is_none()
+    {
+        return;
+    }
+    let mut cache = ReferenceCache::new(m);
+    match spec(r.kind).owner {
+        ObservationOwner::Solved => solved::project(m, r, p, laws, &mut cache),
+        ObservationOwner::Direct => p.finish(r, direct::evaluate(m, r, None, &mut cache)),
+        _ => {
+            if let Some(v) = p.value {
+                p.finish(r, Ok(v))
+            }
+        }
     }
 }
-
 pub fn pressure_reference_row(r: &Observation) -> Observation {
     Observation {
         kind: EquilibriumPressure,
@@ -730,34 +858,97 @@ pub fn pressure_reference_row(r: &Observation) -> Observation {
 pub fn predict_with(
     m: &HelmholtzModel,
     r: &Observation,
-    _options: PredictOptions<'_>,
-    _references: Option<&mut ReferenceCache<'_>>,
-    _limits: Option<&mut DriverLimits>,
+    options: PredictOptions<'_>,
+    references: Option<&mut ReferenceCache<'_>>,
+    limits: Option<&mut DriverLimits>,
 ) -> Prediction {
-    predict(m, r)
+    let owner = spec(r.kind).owner;
+    if owner != ObservationOwner::Direct && r.problem.is_none() && r.countercurrent.is_none() {
+        return refusal(r, Status::NotEvaluated);
+    }
+    if options.supplied.is_some() && r.kind != Stability {
+        return refusal(r, Status::InadmissibleTrial);
+    }
+    let empty = CalibrationLaws::new();
+    let laws = options.calibration_laws.unwrap_or(&empty);
+    if let Err(e) = validate_declaration_with(r, m, laws) {
+        return refusal(r, e);
+    }
+    for item in options.admission {
+        if let Err(e) = validate_declaration_with(item, m, laws) {
+            return refusal(item, e);
+        }
+    }
+    let mut own = r
+        .problem
+        .as_ref()
+        .map(|p| DriverLimits::new(&p.inputs().limits))
+        .unwrap_or_default();
+    let work = limits.unwrap_or(&mut own);
+    let deadline = work.deadline;
+    work.deadline = deadline.into_iter().chain(options.deadline).min();
+    let mut p = with_cache(m, references, |cache| match owner {
+        ObservationOwner::Direct => direct::predict(m, r, cache),
+        ObservationOwner::Solved => {
+            let mut p = solved::solve(m, r, &options, work, &mut cache.systems);
+            if p.status == Status::Available {
+                solved::project(m, r, &mut p, laws, cache);
+            }
+            p
+        }
+        ObservationOwner::Addition => addition::predict(m, r, &options, cache, work),
+        ObservationOwner::Countercurrent => countercurrent::predict(m, r, &options, work),
+        ObservationOwner::Stability => stability::predict(m, r, &options, cache, work),
+    });
+    work.deadline = deadline;
+    p.endpoint = p.compiled.clone().zip(p.solved.clone());
+    p.source = Some(Arc::new(r.clone()));
+    p.model = Some(m.clone());
+    p.component_ids = options.component_ids;
+    p.unit = unit(r);
+    p
 }
-
 pub fn differentiate_with(
     m: &HelmholtzModel,
     r: &Observation,
-    _prediction: &Prediction,
-    _calibration_laws: &CalibrationLaws,
+    prediction: &Prediction,
+    laws: &CalibrationLaws,
 ) -> PredictionGradient {
-    differentiate(m, r, &[])
+    differentiate_group_with(m, &[r], prediction, None, &[], None, None, laws).remove(0)
 }
-
 pub type OptimizerAction<'a> = &'a dyn Fn(&[f64], &mut [f64]);
-
 #[allow(clippy::too_many_arguments)]
 pub fn differentiate_group_with(
     m: &HelmholtzModel,
     rows: &[&Observation],
-    _prediction: &Prediction,
-    _coordinates: Option<&CoordinateSet>,
+    prediction: &Prediction,
+    coordinates: Option<&CoordinateSet>,
     inputs: &[ObservationInputDirection],
-    _optimizer_action: Option<OptimizerAction<'_>>,
-    _references: Option<&mut ReferenceCache<'_>>,
-    _calibration_laws: &CalibrationLaws,
+    optimizer_action: Option<OptimizerAction<'_>>,
+    references: Option<&mut ReferenceCache<'_>>,
+    calibration_laws: &CalibrationLaws,
 ) -> Vec<PredictionGradient> {
-    rows.iter().map(|r| differentiate(m, r, inputs)).collect()
+    with_cache(m, references, |cache| {
+        actions::group(
+            m,
+            rows,
+            prediction,
+            coordinates,
+            inputs,
+            optimizer_action,
+            cache,
+            calibration_laws,
+        )
+    })
+}
+fn with_cache<T>(
+    m: &HelmholtzModel,
+    references: Option<&mut ReferenceCache<'_>>,
+    f: impl FnOnce(&mut ReferenceCache<'_>) -> T,
+) -> T {
+    if let Some(c) = references.filter(|c| same_model(c.model, m)) {
+        f(c)
+    } else {
+        f(&mut ReferenceCache::new(m))
+    }
 }
