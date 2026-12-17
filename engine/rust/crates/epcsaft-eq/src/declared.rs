@@ -10,6 +10,7 @@ pub use crate::problem::{
     same_problem_state, same_reaction, solid_law, solved_state_status_name,
 };
 use crate::problem::{Result, nonnegative, positive, require};
+use epcsaft_props::ideal::{self, Interval};
 use std::collections::HashSet;
 
 /// An explicit first phase makes an omitted topology unrepresentable.
@@ -28,6 +29,7 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredTopology {
     phases: Vec<PhaseSpec>,
+    pub(crate) omitted_vapors: Vec<usize>,
     pub(crate) critical: Option<crate::layout::Condition>,
 }
 
@@ -56,8 +58,49 @@ impl DeclaredTopology {
         }
         Ok(Self {
             phases,
+            omitted_vapors: Vec::new(),
             critical: None,
         })
+    }
+    /// Resolve omitted vapor supports before charge and reference admission.
+    /// The caller still supplies starts in the original model-wide coordinates.
+    pub fn resolve_phases(
+        model: &CompiledModel,
+        species: &[Species],
+        mut phases: Vec<PhaseSpec>,
+    ) -> Result<Self> {
+        let mut omitted_vapors = Vec::new();
+        for (index, phase) in phases.iter_mut().enumerate() {
+            if phase.kind == PhaseKind::Vapor && phase.support.is_empty() {
+                phase.support = species
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, s)| (s.charge == 0).then_some(i))
+                    .collect();
+                if phase.support.len() != species.len() {
+                    omitted_vapors.push(index);
+                    if phase.composition_guess.len() == species.len() {
+                        phase.composition_guess = phase
+                            .support
+                            .iter()
+                            .map(|&i| phase.composition_guess[i])
+                            .collect();
+                    }
+                }
+            }
+            require(
+                !phase.support.is_empty(),
+                &format!("empty support in phase {}", phase.name),
+            )?;
+            model.check_vapor_support(phase, species)?;
+        }
+        let mut phases = phases.into_iter();
+        let first = phases
+            .next()
+            .ok_or_else(|| DeclaredError::InvalidInput("no phases declared".into()))?;
+        let mut topology = Self::new(first, phases.collect())?;
+        topology.omitted_vapors = omitted_vapors;
+        Ok(topology)
     }
     /// Seed for one declared critical state. The full specification is checked
     /// when the feed and free intensives are bound in DeclaredProblem::new.
@@ -89,13 +132,67 @@ pub struct DeclaredInputs {
     pub limits: EquilibriumWorkLimits,
 }
 
+#[derive(Clone, Debug)]
+pub(crate) struct SolidCalorics(pub(crate) Vec<Vec<Interval>>);
+
+impl SolidCalorics {
+    pub(crate) fn new(intervals: Vec<Vec<Interval>>, count: usize) -> Result<Self> {
+        require(
+            intervals.len() == count,
+            "solid caloric list length must match solids",
+        )?;
+        for sequence in intervals.iter().filter(|s| !s.is_empty()) {
+            ideal::validate_intervals(sequence).map_err(|e| match e {
+                epcsaft_core::Failure::Declaration(message, _) => {
+                    DeclaredError::InvalidInput(message)
+                }
+                other => DeclaredError::InvalidInput(format!("{other:?}")),
+            })?;
+        }
+        Ok(Self(intervals))
+    }
+}
+
+// Ideal correlations are owned by the EOS crate and do not implement PartialEq.
+// Include every coefficient and reference anchor in the refresh identity.
+impl PartialEq for SolidCalorics {
+    fn eq(&self, other: &Self) -> bool {
+        fn form_data(form: &ideal::Form) -> (&[f64], [f64; 3]) {
+            use ideal::Form::*;
+            let anchor = |r: &ideal::Anchor| [r.t, r.h, r.s];
+            match form {
+                Polynomial(a, r) | OscillatorSum(a, r) => (a, anchor(r)),
+                ScaledTemperatureEight(a, h) => (a, [*h, 0., 0.]),
+                DimensionlessSeven(a) => (a, [0.; 3]),
+                DimensionlessNine(a) => (a, [0.; 3]),
+                ScaledPolynomial(a, r) => (a, anchor(r)),
+                HyperbolicFive(a, r) => (a, anchor(r)),
+            }
+        }
+        self.0.len() == other.0.len()
+            && self.0.iter().zip(&other.0).all(|(a, b)| {
+                a.len() == b.len()
+                    && a.iter().zip(b).all(|(x, y)| {
+                        let (f, g) = (&x.correlation.form, &y.correlation.form);
+                        x.lower == y.lower
+                            && x.upper == y.upper
+                            && x.lower_inclusive == y.lower_inclusive
+                            && x.upper_inclusive == y.upper_inclusive
+                            && x.correlation.source_pressure == y.correlation.source_pressure
+                            && std::mem::discriminant(f) == std::mem::discriminant(g)
+                            && form_data(f) == form_data(g)
+                    })
+            })
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredProblem {
     topology: DeclaredTopology,
     inputs: DeclaredInputs,
     total_mol: f64,
     composition: Vec<f64>,
-    solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
+    pub(crate) solid_calorics: SolidCalorics,
 }
 
 impl DeclaredProblem {
@@ -129,7 +226,7 @@ impl DeclaredProblem {
             &composition,
             topology.critical.as_ref(),
         )?;
-        let solid_calorics = vec![vec![]; inputs.solids.len()];
+        let solid_calorics = SolidCalorics(vec![vec![]; inputs.solids.len()]);
         Ok(Self {
             topology,
             inputs,
@@ -142,15 +239,11 @@ impl DeclaredProblem {
         mut self,
         solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
     ) -> Result<Self> {
-        require(
-            solid_calorics.len() == self.inputs.solids.len(),
-            "solid caloric list length must match solids",
-        )?;
-        self.solid_calorics = solid_calorics;
+        self.solid_calorics = SolidCalorics::new(solid_calorics, self.inputs.solids.len())?;
         Ok(self)
     }
     pub fn solid_calorics(&self) -> &[Vec<epcsaft_props::ideal::Interval>] {
-        &self.solid_calorics
+        &self.solid_calorics.0
     }
     pub fn topology(&self) -> &DeclaredTopology {
         &self.topology
@@ -181,6 +274,8 @@ impl DeclaredProblem {
             && a.standard_gibbs_j_per_mol == b.standard_gibbs_j_per_mol
             && a.source_reference == b.source_reference
             && a.solids == b.solids
+            && self.solid_calorics == next.solid_calorics
+            && self.topology.omitted_vapors == next.topology.omitted_vapors
             && a.loading == b.loading
             && a.policy == b.policy
             && a.limits == b.limits
@@ -282,10 +377,27 @@ pub(crate) fn validate_common(
         )?;
     }
     let spec = &a.specification;
+    for (name, value) in [
+        ("temperature", spec.temperature),
+        ("pressure", spec.pressure),
+    ] {
+        if value.seed().is_some_and(|x| !positive(x)) {
+            let suffix = if value.is_free() { " guess" } else { "" };
+            return Err(DeclaredError::InvalidInput(format!(
+                "invalid {name}{suffix}"
+            )));
+        }
+    }
     require(
-        spec.temperature.seed().is_none_or(positive) && spec.pressure.seed().is_none_or(positive),
-        "invalid intensive or seed",
+        a.solids.is_empty() || !(spec.temperature.is_free() || spec.pressure.is_free()),
+        "solids require fixed T and P",
     )?;
+    for (i, (kind, _)) in spec.targets.iter().enumerate() {
+        require(
+            !spec.targets[..i].iter().any(|(k, _)| k == kind),
+            "a target cannot be both extensive and molar",
+        )?;
+    }
     require(
         a.standard_gibbs_j_per_mol.is_empty()
             || (a.standard_gibbs_j_per_mol.len() == n
@@ -332,27 +444,56 @@ pub(crate) fn validate_common(
                 && !topology.phases().iter().any(|p| p.name == law.name),
             "empty or duplicate solid identifier",
         )?;
-        validate_law(a, law, &covered, true)?;
-        require(
-            matches!(solid.amount, AmountKind::Free | AmountKind::Pinned(0.0))
-                && positive(solid.molar_volume_m3_per_mol)
+        let admit = |ok, reason: &str| {
+            if ok {
+                Ok(())
+            } else {
+                Err(DeclaredError::InvalidInput(format!(
+                    "solid {}: {reason}",
+                    law.name
+                )))
+            }
+        };
+        admit(
+            matches!(solid.amount, AmountKind::Free | AmountKind::Pinned(0.0)),
+            "amount must be Free or Pinned(0)",
+        )?;
+        admit(
+            match law.law {
+                ReactionLaw::EquilibriumConstant(k) => positive(k),
+                ReactionLaw::Correlation(_) => true,
+                _ => false,
+            },
+            "needs exactly one of a positive equilibrium constant or a correlation",
+        )?;
+        admit(
+            a.source_reference.is_some()
                 && law
                     .reference
                     .and_then(|r| r.reference_pressure_pa)
-                    .is_some()
-                && matches!(
-                    law.law,
-                    ReactionLaw::EquilibriumConstant(_) | ReactionLaw::Correlation(_)
-                ),
-            "invalid solid law, volume or pin",
+                    .is_some_and(positive),
+            "needs a neutral reference and reference_pressure_pa, the source standard pressure",
         )?;
-        require(
-            spec.pressure.seed().is_some_and(|p| {
-                solid.pressure_min_pa.is_none_or(|v| positive(v) && p >= v)
-                    && solid.pressure_max_pa.is_none_or(|v| positive(v) && p <= v)
-            }),
-            "solid outside pressure interval",
+        admit(
+            positive(solid.molar_volume_m3_per_mol),
+            "molar volume must be positive and finite",
         )?;
+        let (lo, hi) = (solid.pressure_min_pa, solid.pressure_max_pa);
+        admit(
+            lo.is_none_or(positive) && hi.is_none_or(positive),
+            "pressure bounds must be positive and finite",
+        )?;
+        admit(
+            lo.zip(hi).is_none_or(|(a, b)| a <= b),
+            "pressure_min_pa must not exceed pressure_max_pa",
+        )?;
+        admit(
+            spec.pressure
+                .seed()
+                .is_some_and(|p| lo.is_none_or(|v| p >= v) && hi.is_none_or(|v| p <= v)),
+            "pressure outside reaction correlation",
+        )?;
+        validate_law(a, law, &covered, true)?;
     }
     let (composition, total) = if let Some(x) = &a.prescribed_liquid_composition {
         check_composition(&a.species, x, tol.composition_sum)?;
@@ -371,7 +512,7 @@ pub(crate) fn validate_common(
         let target = value.extensive(total)?;
         require(
             kind != TargetKind::Volume || positive(target),
-            "invalid volume target",
+            "volume specification requires positive finite total volume",
         )?;
     }
     Ok((composition, total))
@@ -414,16 +555,39 @@ fn validate_law(a: &DeclaredInputs, r: &ReactionSpec, covered: &[bool], solid: b
         ReactionLaw::EquilibriumConstant(k) => positive(*k),
         ReactionLaw::AffinityJPerMol(v) => v.is_finite(),
         ReactionLaw::Correlation(c) => {
-            c.coefficients.iter().all(|v| v.is_finite())
-                && !c.standard_state_id.is_empty()
-                && positive(c.reference_temperature)
-                && positive(c.temperature_min)
-                && positive(c.temperature_max)
-                && c.temperature_min <= c.temperature_max
-                && a.specification
-                    .temperature
-                    .seed()
-                    .is_none_or(|v| (c.temperature_min..=c.temperature_max).contains(&v))
+            require(
+                c.coefficients.iter().all(|v| v.is_finite())
+                    && positive(c.reference_temperature)
+                    && positive(c.temperature_min)
+                    && positive(c.temperature_max)
+                    && c.temperature_min <= c.temperature_max,
+                "invalid reaction correlation",
+            )?;
+            require(
+                !c.standard_state_id.is_empty(),
+                "missing standard-state identity",
+            )?;
+            if let Some(t) = a.specification.temperature.seed()
+                && !(c.temperature_min..=c.temperature_max).contains(&t)
+            {
+                let interval = if solid {
+                    "interval"
+                } else {
+                    "temperature interval"
+                };
+                let cause = format!(
+                    "temperature outside reaction correlation; T={t:.6} K; {interval}=[{:.6},{:.6}] K",
+                    c.temperature_min, c.temperature_max
+                );
+                return Err(DeclaredError::InvalidInput(
+                    if !solid && r.reference.is_some() {
+                        format!("reference_unavailable: reaction {} {cause}", r.name)
+                    } else {
+                        cause
+                    },
+                ));
+            }
+            true
         }
         ReactionLaw::SpeciesThermochemistry => {
             r.reference.is_none()
@@ -433,7 +597,7 @@ fn validate_law(a: &DeclaredInputs, r: &ReactionSpec, covered: &[bool], solid: b
                 && !a.specification.pressure.is_free()
         }
     };
-    require(valid, "invalid reaction target or temperature interval")
+    require(valid, "invalid reaction target")
 }
 
 pub use crate::compile::CompiledModel;

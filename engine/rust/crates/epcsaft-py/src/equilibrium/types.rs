@@ -396,18 +396,23 @@ fn amount(a: AmountSpec) -> q::AmountKind {
 }
 pub fn phase(p: &Any<'_>, n: usize) -> PyResult<q::PhaseSpec> {
     let mut support = get!(p, support, Vec<usize>);
+    let kind = get!(p, kind, Arg<q::PhaseKind>).0;
     let name = get!(p, name, String);
     if support.is_empty() {
         if get!(p, support_declared, bool) {
-            return Err(ParameterError::new_err(format!(
+            return Err(errors::DeclarationError::new_err(format!(
                 "empty support in phase {name}"
             )));
         }
-        support.extend(0..n)
+        // The native compiler and stability search resolve omitted vapors
+        // against their respective eligible zero-charge species.
+        if kind == q::PhaseKind::Liquid {
+            support.extend(0..n)
+        }
     }
     Ok(q::PhaseSpec {
         name,
-        kind: get!(p, kind, Arg<q::PhaseKind>).0,
+        kind,
         support,
         amount: amount(get!(p, amount)),
         composition_guess: get!(p, composition_guess),
@@ -467,8 +472,12 @@ fn law(
             temperature_max: c.temperature_max,
             standard_state_id: c.standard_state_id,
         }),
-        (None, None, None) => SpeciesThermochemistry,
-        _ => return Err(ParameterError::new_err("conflicting reaction targets")),
+        (None, None, None) if r.is_none() => SpeciesThermochemistry,
+        _ => {
+            return Err(ParameterError::new_err(format!(
+                "inconsistent standard state: reaction {name} needs at most one target; a source reference requires a target"
+            )));
+        }
     };
     Ok(q::ReactionSpec {
         name,
@@ -498,6 +507,12 @@ pub fn reaction(p: &Any<'_>) -> PyResult<q::ReactionSpec> {
     )
 }
 pub fn solid(v: SolidSpec) -> PyResult<q::SolidSpec> {
+    if v.equilibrium_constant.is_some() == v.correlation.is_some() {
+        return Err(ParameterError::new_err(format!(
+            "solid {}: needs exactly one of a positive equilibrium constant or a correlation",
+            v.name
+        )));
+    }
     Ok(q::SolidSpec {
         dissolution: law(
             v.name,
@@ -613,13 +628,17 @@ pub fn compiled(m: &Model, p: &Any<'_>) -> PyResult<compile::CompiledSystem> {
     let inputs = inputs(m, p)?;
     let solid_calorics: Vec<Vec<props::ideal::Interval>> = get!(p, solids, Vec<SolidSpec>)
         .iter()
-        .map(|s| s.calorics.iter().map(props::ideal::Interval::from).collect())
+        .map(|s| {
+            s.calorics
+                .iter()
+                .map(props::ideal::Interval::from)
+                .collect()
+        })
         .collect();
     let special = condition(p)?;
     run(p.py(), "compile_problem", || match special {
-        Some(s) => {
-            compile::compile_special(&m.kind, &top, &inputs, &s)?.with_solid_calorics(solid_calorics)
-        }
+        Some(s) => compile::compile_special(&m.kind, &top, &inputs, &s)?
+            .with_solid_calorics(solid_calorics),
         None => compile::compile_declared(
             &m.kind,
             &DeclaredProblem::new(top, inputs)?.with_solid_calorics(solid_calorics)?,
@@ -672,17 +691,17 @@ fn salt_solute_molalities(
 }
 
 pub fn topology(m: &Model, p: &Any<'_>) -> PyResult<DeclaredTopology> {
-    let mut phases = get!(p, phases, Vec<Any>)
+    if !get!(p, topology_declared, bool) {
+        return Err(ParameterError::new_err(
+            "phase count unknown; declare phases",
+        ));
+    }
+    let phases = get!(p, phases, Vec<Any>)
         .iter()
         .map(|v| phase(v, m.species.len()))
-        .collect::<PyResult<Vec<_>>>()?
-        .into_iter();
-    let top = DeclaredTopology::new(
-        phases
-            .next()
-            .ok_or_else(|| ParameterError::new_err("at least one declared phase is required"))?,
-        phases.collect(),
-    )
-    .map_err(error)?;
-    Ok(top)
+        .collect::<PyResult<Vec<_>>>()?;
+    DeclaredTopology::resolve_phases(&m.kind, &m.species, phases).map_err(|e| match e {
+        q::DeclaredError::InvalidInput(detail) => errors::DeclarationError::new_err(detail),
+        other => error(other),
+    })
 }
