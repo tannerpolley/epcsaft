@@ -466,7 +466,7 @@ impl View for eq::LoadingReport {
                 state,
                 [],
                 loading = loading,
-                state = state.view(py)?,
+                state = state.diagnostics().view(py)?,
                 driver_attempts = state.work_consumed().attempts,
                 action_cause = format!("{:?}", state.failure())
             )?)?;

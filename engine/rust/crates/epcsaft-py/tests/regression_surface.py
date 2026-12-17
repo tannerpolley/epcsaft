@@ -131,6 +131,44 @@ class Regression(unittest.TestCase):
         self.assertEqual(implicit.g, explicit.g)
         self.assertIsNone(empty.g)
 
+    def test_observations_at_law_without_phases(self):
+        from epcsaft import _core
+
+        p, cs, rows, _ = example()
+        row = rows[0]
+        row.problem.phases = []
+        row.temperature = 300.0
+        result, = _core.observations_at(p._native, cs, [0.25], [], rows, [0.1])
+        law, = result.problem.reactions
+        self.assertIsNone(law.equilibrium_constant)
+        self.assertEqual(law.correlation.a, 0.5)
+        self.assertAlmostEqual(result.observed, 0.4)
+        self.assertEqual(row.problem.reactions[0].equilibrium_constant, 1.0)
+
+    def test_rejected_loading_start_retains_equilibrium_result(self):
+        from epcsaft import Mixture, _core, equilibrium as eq, regression as reg
+
+        p, *_ = example()
+        feed = eq.Amounts({"methane": 0.5, "ethane": 0.5})
+        liquid = eq.Phase("L", kind="liquid")
+        vapor = eq.Phase("V", kind="vapor", amount=eq.Pinned(0.0))
+        initial = eq.Problem(
+            T=180.0, P=1e5, phases=[liquid],
+            feed=eq.Amounts({"methane": 0.25, "ethane": 0.5}),
+        )
+        bubble = eq.Problem(T=180.0, P=eq.Free(1e5), phases=[liquid, vapor], feed=feed)
+        row = reg.saturation_capped_addition_enthalpy(
+            p, initial, bubble, {"methane": 1.0}, basis_amount=1.0, loading_cap=0.4,
+            loading_bounds=(0.1, 0.4), loading_grid=[0.1, 0.4], T=180.0, P=1e5,
+            phase="liquid", observed=0.0, form="difference", scale=1.0,
+        )
+        result = reg.predict(Mixture(p), row, work_limits=eq.EquilibriumWorkLimits(iterations=1))
+        rejected = result.saturation.rejected_starts[0]
+        self.assertIsInstance(rejected.state, _core.EquilibriumResult)
+        self.assertFalse(rejected.state.success)
+        self.assertFalse(rejected.state.requested_tolerance_met)
+        self.assertEqual(rejected.state.iterations, 1)
+
     def test_nested_law_start(self):
         from epcsaft import regression as reg
 

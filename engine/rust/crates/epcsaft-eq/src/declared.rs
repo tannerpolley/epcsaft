@@ -480,6 +480,9 @@ pub struct SolvedDeclared<'a> {
     result: &'a DeclaredResult,
 }
 impl DeclaredResult {
+    pub fn diagnostics(&self) -> &driver::EquilibriumResult {
+        &self.inner
+    }
     pub fn success(&self) -> bool {
         self.inner.success
     }
@@ -642,12 +645,12 @@ pub struct LoadingCandidate {
 }
 impl LoadingNode {
     pub fn diagnostics(&self) -> &driver::EquilibriumResult {
-        &self.state.inner
+        self.state.diagnostics()
     }
 }
 impl LoadingCandidate {
     pub fn diagnostics(&self) -> &driver::EquilibriumResult {
-        &self.state.inner
+        self.state.diagnostics()
     }
 }
 pub fn search_loading(

@@ -59,6 +59,8 @@ fn check_robust_location() {
         assert_eq!(c.outcome, C::Available);
         assert!(c.variance_factor.is_none());
         assert_eq!(o.weighted_residuals.len(), 5);
+        // At this interior scalar optimum projection leaves the score unchanged.
+        assert_eq!(c.projected_gradient_norm, o.objective_gradient[0].abs());
         assert_eq!(o.robust_weights.len(), 5);
         let mut cost = 0.;
         for (&z, &w) in o.weighted_residuals.iter().zip(&o.robust_weights) {

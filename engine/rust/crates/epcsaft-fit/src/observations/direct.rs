@@ -360,8 +360,6 @@ pub(super) fn predict(
                 p.branch = Some(root.branch);
                 p.stable_root_count = root.stable_root_count;
                 p.anchor_density = root.regular().then_some(root.molar_density);
-                p.requested_tolerance_met =
-                    Some(root.convergence.stop == epcsaft_core::convergence::Stop::Converged);
             }
             p.finish(r, fluid_value(m, r, &batch, property.map(|_| 0), None));
             if p.status == NoDensity {

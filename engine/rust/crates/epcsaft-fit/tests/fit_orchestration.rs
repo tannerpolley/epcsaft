@@ -334,6 +334,63 @@ fn density_charts_and_frozen_acceptance() {
 }
 
 #[test]
+fn minimax_endpoint_evaluation_propagates_interrupt() {
+    use std::{cell::Cell, rc::Rc};
+
+    let p = seed();
+    let mut r = law(&[1., 4.]);
+    r.minimax = Some(MinimaxRequest {
+        targets: vec![0, 1],
+        group_scales: vec![],
+        q: 1.,
+        tolerance: 1e-10,
+        activity_distance: 1e-6,
+        margin: 0.1,
+    });
+    let start = fit_start(&p, &r).unwrap();
+    let run = |stop| {
+        let calls = Rc::new(Cell::new(0));
+        let count = calls.clone();
+        let result = solve_minimax_with_interrupt(
+            &p,
+            &r,
+            &start,
+            &[],
+            Rc::new(move || {
+                count.set(count.get() + 1);
+                count.get() == stop
+            }),
+        );
+        (calls.get(), result)
+    };
+    let (total, baseline) = run(usize::MAX);
+    assert!(baseline.unwrap().usable);
+    // With all rows fitted and no checks or baseline, publication polls
+    // once per row after the cached endpoint evaluation.
+    let endpoint = total - r.observations.len();
+    let (calls, result) = run(endpoint);
+    assert_eq!(calls, endpoint);
+    assert!(matches!(result, Err(FitError::Interrupted)));
+}
+
+#[test]
+fn expired_start_does_not_charge_a_trial() {
+    let mut r = law(&[1., 4.]);
+    r.evaluation_deadline = Some(std::time::Instant::now());
+    let out = fit(&seed(), &r, &[]).unwrap();
+    assert_eq!(out.termination_kind, FitTermination::StartRejected);
+    assert_eq!((out.residual_evaluations, out.jacobian_evaluations), (0, 0));
+    assert_eq!(out.statuses, [ObservationStatus::NotEvaluated; 2]);
+    let f = &out.failures[0];
+    assert_eq!((f.trial, f.status), (0, ObservationStatus::NotEvaluated));
+    assert_eq!(f.message, "fit evaluation time limit reached");
+    assert_eq!(
+        out.first_numerical_failure.unwrap().cause,
+        "fit evaluation: fit evaluation time limit reached"
+    );
+}
+
+#[test]
 fn constrained_decades_and_frozen_density() {
     let p = seed();
     let mut r = law(&[1., 4.]);

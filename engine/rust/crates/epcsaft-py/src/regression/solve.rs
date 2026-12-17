@@ -282,32 +282,47 @@ fn _evaluate_checks(py: Python<'_>, o: &Any<'_>) -> Output {
 }
 // Return the exact manufactured experiment, including child declarations.
 fn update_problem(item: &Any<'_>, p: &eq::DeclaredProblem) -> PyResult<()> {
+    update_reactions(item, &p.inputs().reactions)?;
+    let solids = get!(item, solids, Vec<Any>);
+    for (solid, native) in solids.iter().zip(&p.inputs().solids) {
+        update_law(solid, &native.dissolution)?;
+    }
+    item.setattr("solids", solids)
+}
+fn update_reactions(item: &Any<'_>, laws: &[eq::ReactionSpec]) -> PyResult<()> {
     let reactions = get!(item, reactions, Vec<Any>);
-    for (reaction, native) in reactions.iter().zip(&p.inputs().reactions) {
-        if let eq::ReactionLaw::Correlation(law) = &native.law {
-            let [a, b, c, d, e, f] = law.coefficients;
-            reaction.setattr("equilibrium_constant", item.py().None())?;
-            reaction.setattr(
-                "correlation",
-                records::ReactionLogPolynomial {
-                    a,
-                    b,
-                    c,
-                    d,
-                    e,
-                    f,
-                    reference_temperature: law.reference_temperature,
-                    temperature_min: law.temperature_min,
-                    temperature_max: law.temperature_max,
-                    standard_state_id: law.standard_state_id.clone(),
-                },
-            )?;
-        }
+    for (reaction, native) in reactions.iter().zip(laws) {
+        update_law(reaction, native)?;
     }
     item.setattr("reactions", reactions)
 }
+fn update_law(reaction: &Any<'_>, native: &eq::ReactionSpec) -> PyResult<()> {
+    if let eq::ReactionLaw::Correlation(law) = &native.law {
+        let [a, b, c, d, e, f] = law.coefficients;
+        reaction.setattr("equilibrium_constant", reaction.py().None())?;
+        reaction.setattr(
+            "correlation",
+            records::ReactionLogPolynomial {
+                a,
+                b,
+                c,
+                d,
+                e,
+                f,
+                reference_temperature: law.reference_temperature,
+                temperature_min: law.temperature_min,
+                temperature_max: law.temperature_max,
+                standard_state_id: law.standard_state_id.clone(),
+            },
+        )?;
+    }
+    Ok(())
+}
 fn update_observation(item: &Any<'_>, row: &obs::Observation) -> PyResult<()> {
     item.setattr("observed", row.observed)?;
+    if row.problem.is_none() && !row.reactions.is_empty() {
+        update_reactions(&item.getattr("problem")?, &row.reactions)?;
+    }
     for (name, problem) in [
         ("problem", &row.problem),
         ("final_problem", &row.final_problem),

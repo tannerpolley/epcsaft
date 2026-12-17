@@ -835,9 +835,12 @@ impl ObservationEvaluator {
         {
             return Ok(self.accepted.as_ref().unwrap());
         }
-        if columns {
+        // Cache hits require no new work. Reject an expired trial before
+        // reserving a trial number or charging an evaluation.
+        let expired = self.deadline.is_some_and(|end| Instant::now() >= end);
+        if !expired && columns {
             self.jacobian_evaluations += 1;
-        } else {
+        } else if !expired {
             self.residual_evaluations += 1;
         }
         let trial = self.jacobian_evaluations + self.residual_evaluations;
@@ -851,7 +854,14 @@ impl ObservationEvaluator {
         };
         let mut work = Work::default();
         let mut defect = None;
-        let evaluated = self.trial(x, columns, poll, &mut failure, &mut work, &mut defect);
+        let evaluated = if expired {
+            self.trial_statuses.fill(Status::NotEvaluated);
+            failure.status = Status::NotEvaluated;
+            failure.message = "fit evaluation time limit reached".into();
+            Err(invalid("fit evaluation time limit reached"))
+        } else {
+            self.trial(x, columns, poll, &mut failure, &mut work, &mut defect)
+        };
         if self.first_defect.is_none() {
             self.first_defect = defect;
         }
@@ -865,6 +875,14 @@ impl ObservationEvaluator {
             Err(e) => {
                 if failure.message.is_empty() {
                     failure.message = format!("{e:?}");
+                }
+                if failure.first_numerical_failure.is_none()
+                    && matches!(failure.status, Status::Nonfinite | Status::NotEvaluated)
+                {
+                    failure.first_numerical_failure = Some(epcsaft_core::convergence::refusal(
+                        format!("fit evaluation: {}", failure.message),
+                        Default::default(),
+                    ));
                 }
                 self.failures.push(failure);
                 return Err(e);
@@ -1255,6 +1273,7 @@ impl ObservationEvaluator {
             rec.jacobian = columns.then(|| jac.clone());
         }
         let mut data_cost = 0.;
+        let mut input_cost = 0.;
         let mut stability_cost = 0.;
         let mut prior_cost = 0.;
         let mut robust_weights = vec![0.; n];
@@ -1275,12 +1294,14 @@ impl ObservationEvaluator {
             }
             let rho = l.loss.evaluate(squared)?;
             let cost = 0.5 * l.multiplicity * rho.value;
-            if i < n && rows[i].kind == K::Stability {
+            if i >= n {
+                input_cost += cost;
+            } else if rows[i].kind == K::Stability {
                 stability_cost += cost;
             } else {
                 data_cost += cost;
             }
-            if !((data_cost + stability_cost) * 2.).is_finite() {
+            if !((data_cost + stability_cost + input_cost) * 2.).is_finite() {
                 return Err(nonfinite(i, "accumulated weighted cost not finite"));
             }
             if i < n && self.weights[i] > 0. {
@@ -1307,7 +1328,7 @@ impl ObservationEvaluator {
         } else {
             vec![]
         };
-        let cost = data_cost + stability_cost + prior_cost;
+        let cost = data_cost + stability_cost + input_cost + prior_cost;
         crate::finite(&[cost])?;
         Ok(ObservationEvaluation {
             point: x.to_vec(),

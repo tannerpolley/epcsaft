@@ -1264,7 +1264,10 @@ fn run_fit(
         outcome.candidate = FitCandidate::Values;
         if termination != Term::Failure {
             outcome.candidate = FitCandidate::Usable;
-            out.covariance.projected_gradient_norm = s.projected_gradient;
+            // Project the published score directly. The LM factorization
+            // applies sqrt(rho') twice, which can round differently at a root.
+            out.covariance.projected_gradient_norm =
+                bounds.projected_norm(&v.point, &v.objective_gradient);
             out.covariance.outcome =
                 covariance_for(&mut out, r, &e, v, termination).unwrap_or(Cov::Unavailable);
             outcome.acceptance = finish_checks_with_interrupt(&mut out, r, Some(&v.rows), poll)?;
@@ -1714,7 +1717,11 @@ pub fn solve_minimax_with_interrupt(
         m.z_lower.clone_from(&end.dual.z_l);
         m.z_upper.clone_from(&end.dual.z_u);
         if let Some(x) = end.x.get(..start.len())
-            && let Ok(v) = e.evaluate_with(x, true, poll.as_ref())
+            && let Some(v) = match e.evaluate_with(x, true, poll.as_ref()) {
+                Ok(v) => Some(v),
+                Err(FitError::Interrupted) => return Err(FitError::Interrupted),
+                Err(_) => None,
+            }
         {
             if solution.diagnostics.is_some() {
                 physical_stationarity(&mut m, v, r, spec.q)?;

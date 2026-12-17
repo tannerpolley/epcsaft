@@ -280,6 +280,7 @@ pub(super) fn predict(
     if share && cached.is_none() {
         cache.initial_heat.push((seed, first.clone()));
     }
+    p.requested_tolerance_met = first.requested_tolerance_met;
     p.solved = first.solved.clone();
     p.compiled = first.compiled.clone();
     p.convergence = first.convergence.clone();
