@@ -88,8 +88,8 @@ pub(super) struct Isotherm<'a> {
     pub first: Option<Convergence>,
     pub request: DensityDiagnosticRequest,
     pub report: DensityDiagnostics,
-    lifted: Parameters<Taylor<f64, 4>>,
-    amounts: Vec<Taylor<f64, 4>>,
+    path: epcsaft_eos::helmholtz::VolumePath<Taylor<f64, 4>>,
+    polar_path: Option<Box<epcsaft_eos::multipole::PolarPath<Taylor<f64, 5>>>>,
     started: Instant,
     loops: DensityLoopWitnesses,
     subdivide: bool,
@@ -125,8 +125,12 @@ impl<'a> Isotherm<'a> {
                 ..Default::default()
             },
             report: DensityDiagnostics::default(),
-            lifted: constants(p),
-            amounts: x.iter().copied().map(Taylor::from_f64).collect(),
+            path: epcsaft_eos::helmholtz::VolumePath::new(
+                Taylor::from_f64(t),
+                x.iter().copied().map(Taylor::from_f64).collect(),
+                constants(p),
+            ),
+            polar_path: domain::polar_path(p, t, x),
             started: Instant::now(),
             loops: Default::default(),
             subdivide: false,
@@ -162,16 +166,10 @@ impl<'a> Isotherm<'a> {
             return Ok(point);
         }
         self.charge()?;
-        let result = ordinary(
-            &self.lifted,
-            self.t,
-            r,
-            &self.amounts,
-            &mut self.ws.ordinary,
-        );
+        let result = ordinary(&mut self.path, self.t, r);
         retain_first(
             &mut self.first,
-            self.ws.ordinary.association.diagnostics.first.clone(),
+            self.path.scratch().association.diagnostics.first.clone(),
             false,
         );
         let point =
@@ -179,8 +177,8 @@ impl<'a> Isotherm<'a> {
         self.ws.cache.insert(r.to_bits(), point);
         Ok(point)
     }
-    pub fn polar(&self, l: f64, h: f64) -> Result<(), Failure> {
-        require_polar_interval(self.p, self.t, self.x, l, h)
+    pub fn polar(&mut self, l: f64, h: f64) -> Result<(), Failure> {
+        domain::polar(self.polar_path.as_deref_mut(), l, h)
     }
     fn reduced(&self, p: Sample) -> f64 {
         p.gap(self.target) / (p.rho * self.rt)

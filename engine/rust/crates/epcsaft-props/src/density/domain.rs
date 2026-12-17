@@ -676,22 +676,38 @@ fn pole<B: Base>(h: &[B; 5]) -> bool {
     }
     false
 }
-fn polar<B: Base>(p: &Parameters, t: f64, x: &[f64], lo: f64, hi: f64) -> Result<(), Failure> {
-    if lo == hi || (p.fixed.dipole_count.is_empty() && p.fixed.quadrupole_count.is_empty()) {
+pub(super) fn polar_path<B: Base>(
+    p: &Parameters,
+    t: f64,
+    x: &[f64],
+) -> Option<Box<multipole::PolarPath<Taylor<B, 5>>>> {
+    if p.fixed.dipole_count.is_empty() && p.fixed.quadrupole_count.is_empty() {
+        return None;
+    }
+    Some(Box::new(multipole::PolarPath::new(
+        Taylor::from_f64(t),
+        x.iter().copied().map(Taylor::from_f64).collect(),
+        constants(p),
+    )))
+}
+pub(super) fn polar<B: Base>(
+    path: Option<&mut multipole::PolarPath<Taylor<B, 5>>>,
+    lo: f64,
+    hi: f64,
+) -> Result<(), Failure> {
+    let Some(path) = path else {
+        return Ok(());
+    };
+    if lo == hi {
         return Ok(());
     }
     let rho = Taylor::<B, 5>::seed(B::from_f64((lo + hi) * HALF), B::from_f64((hi - lo) * HALF));
-    let t = Taylor::from_f64(t);
-    let p = constants(p);
-    let x: Vec<_> = x.iter().copied().map(Taylor::from_f64).collect();
-    let mut g = geometry::Geometry::default();
-    geometry::prepare(t, rho, &x, &p, geometry::Mode::Physical, &mut g)?;
-    let terms = multipole::evaluate(t, &x, &p, &g, &mut Default::default())?;
+    let (terms, r) = path.at(rho)?;
     for (name, term) in [("DQ", terms.dq), ("QQ", terms.qq), ("DD", terms.dd)] {
         if term.a2.center() == B::ZERO && term.a3.center() == B::ZERO {
             continue;
         }
-        let h = (term.a2 - term.a3) / g.r;
+        let h = (term.a2 - term.a3) / r;
         if !h.is_finite() || pole(h.coefficients()) {
             return Err(Failure::Domain(format!(
                 "{name} Pade pole bracket [{lo}, {hi}]"
@@ -707,7 +723,7 @@ pub fn require_polar_interval(
     lo: f64,
     hi: f64,
 ) -> Result<(), Failure> {
-    polar::<f64>(p, t, x, lo, hi)
+    polar(polar_path::<f64>(p, t, x).as_deref_mut(), lo, hi)
 }
 pub fn verify_wider_polar_interval(
     p: &Parameters,
@@ -716,5 +732,5 @@ pub fn verify_wider_polar_interval(
     lo: f64,
     hi: f64,
 ) -> Result<(), Failure> {
-    polar::<W>(p, t, x, lo, hi)
+    polar(polar_path::<W>(p, t, x).as_deref_mut(), lo, hi)
 }

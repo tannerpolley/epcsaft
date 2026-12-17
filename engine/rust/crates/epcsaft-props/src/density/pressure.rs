@@ -6,7 +6,7 @@ use epcsaft_core::{
     convergence::{Stop, classify},
     trace::retain_first,
 };
-use epcsaft_eos::{State, association, energy};
+use epcsaft_eos::{State, association, energy, helmholtz::VolumePath};
 
 #[derive(Clone, Debug)]
 pub struct DensityPressureWitness {
@@ -164,16 +164,11 @@ fn amounts<S: Scalar>(x: &[f64]) -> Vec<S> {
     x.iter().copied().map(S::from_f64).collect()
 }
 
-pub(super) fn ordinary(
-    p: &Parameters<Series>,
-    t: f64,
-    rho: f64,
-    x: &[Series],
-    scratch: &mut Workspace<Series>,
-) -> Result<Sample, Failure> {
+pub(super) fn ordinary(path: &mut VolumePath<Series>, t: f64, rho: f64) -> Result<Sample, Failure> {
     let rt = R * t;
-    let s = State::new(Series::from_f64(t), Series::seed(1. / rho, 1.), x.to_vec());
-    let e = energy(&s, p, scratch)?.residual;
+    let e = path.residual(Series::seed(1. / rho, 1.))?;
+    let p = path.parameters();
+    let scratch = path.scratch();
     let pressure = rt * (rho - e.derivative(1));
     let slope = rt * (1. + e.derivative(2) / (rho * rho));
     let curvature = -rt
@@ -211,7 +206,7 @@ pub(super) fn ordinary(
             );
             let g = &scratch.geometry;
             let gradient = association::site_gradient(
-                s.amounts
+                path.amounts()
                     .iter()
                     .copied()
                     .fold(Series::ZERO, |sum, v| sum + v),
@@ -270,8 +265,9 @@ pub fn isothermal_pressure_series(
         return Err(Failure::Domain("invalid density".into()));
     }
     ws.evaluations += 1;
-    let mut point = ordinary(&constants(p), t, rho, &amounts(x), &mut ws.ordinary)?.point();
-    point.first_numerical_failure = ws.ordinary.association.diagnostics.first.clone();
+    let mut path = VolumePath::new(Series::from_f64(t), amounts(x), constants(p));
+    let mut point = ordinary(&mut path, t, rho)?.point();
+    point.first_numerical_failure = path.scratch().association.diagnostics.first.clone();
     Ok(point)
 }
 /// Independent raw labelled E3 and E4 volume derivatives of residual A/(RT).

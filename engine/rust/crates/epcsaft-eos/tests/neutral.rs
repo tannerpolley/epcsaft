@@ -236,6 +236,18 @@ fn packing_bound_and_vacuum_replay() {
 fn ion_exclusions_and_zero_roots() {
     let mut p = binary();
     Arc::make_mut(&mut p.fixed).charge_number[1] = 1;
+    // A positive neutral packing moment cannot admit a zero ionic diameter.
+    assert!(matches!(
+        geometry::prepare(
+            300.,
+            12000.,
+            &[1., 0.],
+            &p,
+            Mode::Physical,
+            &mut Geometry::default()
+        ),
+        Err(Failure::Domain(_))
+    ));
     p.packing_diameter_angstrom[1] = 3.;
     let pure = [0., 1.];
     let half = [0.5, 0.5];
@@ -1183,4 +1195,53 @@ fn declared_cross_actions_and_ionic_packing() {
     check(g.m_moments[3].mixed(), 0.8 * 2.457 * 6. * 3.);
     Arc::make_mut(&mut p.fixed).molecular_ion = vec![0, 1];
     assert_eq!(prepare(&p, t, rho, &x).m_moments[3].get(1), 0.);
+}
+
+#[test]
+fn fixed_isotherm_reuses_only_density_independent_factors() {
+    use epcsaft_eos::{State, helmholtz::VolumePath, multipole::PolarPath};
+    type V = Taylor<f64, 4>;
+    type D = Taylor<f64, 5>;
+    let t = V::from_f64(340.);
+    let x = vec![V::from_f64(0.3), V::from_f64(0.7)];
+    let p = polar(2);
+    let mut path = VolumePath::new(t, x.clone(), p.clone());
+    let mut guard = PolarPath::new(
+        D::from_f64(340.),
+        vec![D::from_f64(0.3), D::from_f64(0.7)],
+        polar(2),
+    );
+    for density in [10., 12500., 1000.] {
+        let volume = V::seed(1. / density, 1.);
+        let state = State::new(t, volume, x.clone());
+        let fresh = epcsaft_eos::energy(&state, &p, &mut Default::default()).unwrap();
+        assert_eq!(
+            path.residual(volume).unwrap().coefficients(),
+            fresh.residual.coefficients()
+        );
+        let rho = D::seed(density, density / 2.);
+        let (polar_terms, _) = guard.at(rho).unwrap();
+        let reference = terms(
+            &polar(2),
+            D::from_f64(340.),
+            rho,
+            &[D::from_f64(0.3), D::from_f64(0.7)],
+        );
+        for (a, b) in [
+            (polar_terms.dd, reference.dd),
+            (polar_terms.qq, reference.qq),
+            (polar_terms.dq, reference.dq),
+        ] {
+            assert_eq!(a.a2.coefficients(), b.a2.coefficients());
+            assert_eq!(a.a3.coefficients(), b.a3.coefficients());
+        }
+        assert!(matches!(
+            path.residual(V::seed(1. / 1e6, 1.)),
+            Err(Failure::Domain(_))
+        ));
+        assert!(matches!(
+            guard.at(D::seed(1e6, 1.)),
+            Err(Failure::Domain(_))
+        ));
+    }
 }

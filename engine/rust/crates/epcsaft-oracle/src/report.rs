@@ -67,7 +67,7 @@ pub fn write(
     let mut table = fs::File::create(directory.join("rows.tsv"))?;
     writeln!(
         table,
-        "case_id\tobservable\torder\tindices\tunit\treference\treference_hex\tcandidate\tcandidate_hex\tscale\tlimit\tabs_diff\tdisposition\tcause\testimate_cpp\testimate_rust\treference_cause\tcandidate_cause"
+        "case_id\tobservable\torder\tindices\tunit\treference\treference_hex\tcandidate\tcandidate_hex\tscale\tlimit\tabs_diff\tdisposition\tcause\testimate_cpp\testimate_rust\treference_cause\tcandidate_cause\twider"
     )?;
     for row in rows {
         let key = &row.candidate.key;
@@ -76,7 +76,7 @@ pub fn write(
         let (cpp, rust) = row.estimates.unzip();
         writeln!(
             table,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{}\t{}",
             key.case,
             key.observable,
             key.order,
@@ -96,7 +96,8 @@ pub fn write(
             row.reference
                 .as_ref()
                 .map_or("missing", |r| r.cause.as_str()),
-            row.candidate.cause
+            row.candidate.cause,
+            decimal(row.wider)
         )?;
     }
     let count = |kind| rows.iter().filter(|r| r.disposition == kind).count();

@@ -175,35 +175,51 @@ pub fn evaluate<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<DispersionTerms<S>, Failure> {
-    let c = S::from_f64;
-    let e = g.eta;
-    let m = g.mean_count;
-    let (a, b) = coefficients(m);
-    let horner = |a: [S; 7]| a.into_iter().rev().reduce(|v, k| v * e + k).unwrap();
-    let i1 = horner(a);
-    let i2 = horner(b);
-    let e2 = e * e;
-    let e3 = e2 * e;
-    let e4 = e3 * e;
-    let w = S::ONE - e;
-    let d = w * (c(2.) - e);
-    let c1 = S::ONE
-        / (S::ONE
-            + m * (c(8.) * e - c(2.) * e2) / (w * w * w * w)
-            + (S::ONE - m) * (c(20.) * e - c(27.) * e2 + c(12.) * e3 - c(2.) * e4) / (d * d));
-    let [first, second] = moments(t, x, p, g)?;
-    let energy = c(-2.) * c(PI) * g.r * i1 * first - c(PI) * g.r * m * c1 * i2 * second;
-    if !energy.is_finite() {
-        return Err(Failure::Arithmetic("nonfinite dispersion"));
+    Fixed::new(t, x, p, g)?.evaluate(g)
+}
+
+pub(crate) struct Fixed<S> {
+    coefficients: ([S; 7], [S; 7]),
+    moments: [S; 2],
+}
+impl<S: Lanes> Fixed<S> {
+    pub(crate) fn new(t: S, x: &[S], p: &Parameters<S>, g: &Geometry<S>) -> Result<Self, Failure> {
+        Ok(Self {
+            coefficients: coefficients(g.mean_count),
+            moments: moments(t, x, p, g)?,
+        })
     }
-    Ok(DispersionTerms {
-        i1,
-        i2,
-        c1,
-        first,
-        second,
-        energy,
-    })
+    pub(crate) fn evaluate(&self, g: &Geometry<S>) -> Result<DispersionTerms<S>, Failure> {
+        let c = S::from_f64;
+        let e = g.eta;
+        let m = g.mean_count;
+        let (a, b) = &self.coefficients;
+        let horner = |a: &[S; 7]| a[..6].iter().rev().fold(a[6], |v, &k| v * e + k);
+        let i1 = horner(a);
+        let i2 = horner(b);
+        let e2 = e * e;
+        let e3 = e2 * e;
+        let e4 = e3 * e;
+        let w = S::ONE - e;
+        let d = w * (c(2.) - e);
+        let c1 = S::ONE
+            / (S::ONE
+                + m * (c(8.) * e - c(2.) * e2) / (w * w * w * w)
+                + (S::ONE - m) * (c(20.) * e - c(27.) * e2 + c(12.) * e3 - c(2.) * e4) / (d * d));
+        let [first, second] = self.moments;
+        let energy = c(-2.) * c(PI) * g.r * i1 * first - c(PI) * g.r * m * c1 * i2 * second;
+        if !energy.is_finite() {
+            return Err(Failure::Arithmetic("nonfinite dispersion"));
+        }
+        Ok(DispersionTerms {
+            i1,
+            i2,
+            c1,
+            first,
+            second,
+            energy,
+        })
+    }
 }
 pub fn cation_mixing<S: Lanes>(
     _t: S,

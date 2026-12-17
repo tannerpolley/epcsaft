@@ -87,13 +87,36 @@ rounding-level rows. Require bit identity for guaranteed copies and unchanged
 paths. At nonsmooth boundaries compare classifications, ties, admissibility,
 one-sided limits and retained valid results.
 
-Only an E4–E5 numerical miss may pass separately as rounding noise. For the
+An E4–E5 numerical miss may pass separately as rounding noise. For the
 same state and mapped row, independently bound each implementation's change
 by component relabeling or wider replay under a predeclared symmetric procedure.
 Require two finite estimates in row units and a discrepancy no larger than
 their sum. Retain both estimates and evidence, and report these passes
 separately from strict passes. Missing evidence, larger discrepancies and
 structural or status mismatches block qualification.
+
+On 2026-12-16 the owner extended this separate category to diagnosed
+lower-order binary64 cancellation. Strict parity at `limit = 1e-12 * scale`
+remains mandatory by default. After a strict miss, only a predeclared,
+diagnosed witness with a live `WiderFloat` replay of the same state, branch
+and observable can pass as bounded rounding. Compute a finite, positive
+budget of 32 binary64 epsilons times the sum of absolute wider endpoint
+contributions in row units before subtraction, independently of either
+binary64 result. Include composition weights, reference corrections and
+unit conversions. Retain the wider value and both finite absolute errors
+`est_cpp = |cpp - wider|` and `est_rust = |rust - wider|`. Require
+`max(est_cpp, est_rust) > limit`, `est_cpp <= budget`,
+`est_rust <= budget` and `|cpp - rust| <= est_cpp + est_rust`.
+Stage 2 applies this rule only to aqueous mixing enthalpy, excess Gibbs
+energy, relative apparent enthalpy, the Sechenov coefficient and the two
+osmotic temperature actions. Report these passes separately.
+
+For paired timing replay, liquid pressure has a predeclared physical scale
+from `P = rho RT - RT F_V`. After a strict miss require the difference to
+fit within 100 binary64 epsilons of the smaller ideal pressure across the
+two images. This benchmark budget is tighter than `1e-12 * rho RT`. Report
+each such row, scale, difference and bound separately. Same-image controls,
+vapor pressure and all other quantities retain the strict test.
 
 Both implementations can share errors. Require applicable analytic identities,
 independent references and derivative witnesses alongside full differential
