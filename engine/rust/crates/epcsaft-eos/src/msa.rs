@@ -170,6 +170,7 @@ fn solve<B: Base>(
     length: B,
     ions: &[Ion<B>],
     m: &mut PrimitiveMoments<B>,
+    mut cause: String,
 ) -> Result<RootState<B>, Failure> {
     if !length.is_finite() || length <= B::ZERO {
         return Err(Failure::Domain(
@@ -212,13 +213,15 @@ fn solve<B: Base>(
             if stop == Stop::Converged && relative > target {
                 stop = Stop::BudgetExhausted;
             }
+            cause.clear();
+            cause.push_str("MSA screening");
             let convergence = Convergence {
                 residual: reported,
                 criterion: Some(DENSITY_ROOT_RESIDUAL),
                 iterations: evaluations - 1,
                 evaluations,
                 stop,
-                cause: "MSA screening".into(),
+                cause,
                 ..Default::default()
             };
             return Ok(RootState {
@@ -256,7 +259,17 @@ fn evaluate<S: Lanes>(
         d: ion.d.center(),
         z: ion.z.center(),
     }));
-    work.root = Some(solve(length.center(), &work.centers, &mut work.central)?);
+    let cause = work
+        .root
+        .take()
+        .map(|r| r.convergence.cause)
+        .unwrap_or_default();
+    work.root = Some(solve(
+        length.center(),
+        &work.centers,
+        &mut work.central,
+        cause,
+    )?);
     let state = work.root.as_ref().unwrap();
     work.gamma = S::constant(state.gamma);
     work.residual = S::constant(state.residual);
@@ -331,7 +344,6 @@ pub fn primitive<S: Lanes>(
     ions: &[Ion<S>],
     work: &mut PrimitiveWork<S>,
 ) -> Result<Primitive<S>, Failure> {
-    work.root = None;
     work.moments.reset();
     work.gamma = S::ZERO;
     work.residual = S::ZERO;

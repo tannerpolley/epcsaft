@@ -182,20 +182,6 @@ pub(super) fn ordinary(path: &mut VolumePath<Series>, t: f64, rho: f64) -> Resul
     if let Some(factor) = &a.jacobian {
         let record = &a.diagnostics.record;
         let f = &p.fixed;
-        let center: Vec<_> = a
-            .sites
-            .iter()
-            .map(|s| Series::constant(s.center()))
-            .collect();
-        let mut rows = association::Products::default();
-        association::products(
-            scratch.geometry.r,
-            &scratch.geometry.x,
-            f,
-            &center,
-            &a.delta,
-            &mut rows,
-        );
         if !f.site_pathway.is_empty() || !f.site_correction.is_empty() {
             let correction = factor.solve(
                 &a.products
@@ -224,16 +210,7 @@ pub(super) fn ordinary(path: &mut VolumePath<Series>, t: f64, rho: f64) -> Resul
                     .map(|(v, d)| (v.derivative(1) * d).abs())
                     .sum::<f64>();
         } else {
-            let inverse = factor.solve(&vec![1.; center.len()]);
-            let sensitivity = (0..center.len())
-                .map(|i| {
-                    scratch.geometry.x[f.site_component[i] as usize].center()
-                        * f.site_multiplicity[i] as f64
-                        * rows.residuals[i].derivative(1)
-                        * inverse[i]
-                        / center[i].center()
-                })
-                .sum::<f64>();
+            let sensitivity = a.volume_sensitivity(&scratch.geometry.x, f);
             site = rt * sensitivity.abs() * record.residual.max(record.floor.unwrap_or_default());
         }
     }
