@@ -1,7 +1,35 @@
 //! Reaction standards use the density gauge ln(rho / (1 mol/m³)) + mu_res/RT.
 use super::*;
+use crate::workspace::{Cache, trace_probe, with_trace_span};
 use epcsaft_core::identity::exact_zero_dot;
-use std::sync::Arc;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+};
+
+type ColumnKey = (usize, usize, Vec<usize>);
+struct ReactionCenter {
+    pressure: f64,
+    groups: BTreeMap<usize, Vec<f64>>,
+    states: Vec<Option<Arc<ReferenceState>>>,
+    species: Vec<Option<f64>>,
+    log_scale: f64,
+    columns: Mutex<BTreeMap<ColumnKey, ReferenceDerivative>>,
+}
+struct ReactionBatch {
+    rows: Vec<Arc<ReactionCenter>>,
+    snapshots: Cache<Vec<ReactionDiagnostic>, 16>,
+}
+
+/// Maximum total order and the parameter slots needed by the consuming action.
+/// The pair list is independent of first parameter columns.
+pub struct ReferenceOrders<'a> {
+    pub order: usize,
+    pub parameters: &'a [usize],
+    pub pairs: &'a [(usize, usize)],
+    pub pressure_order: usize,
+    pub temperature_order: usize,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SpeciesReference {
@@ -175,30 +203,71 @@ impl HelmholtzModel {
         order: usize,
         parameters: &[usize],
     ) -> Result<Arc<Vec<ReactionDiagnostic>>, Failure> {
+        let pairs = parameters
+            .iter()
+            .enumerate()
+            .flat_map(|(i, &a)| parameters[i..].iter().map(move |&b| (a, b)))
+            .collect::<Vec<_>>();
+        self.reaction_reference_actions(
+            t,
+            p,
+            d,
+            rows,
+            ReferenceOrders {
+                order,
+                parameters,
+                pairs: &pairs,
+                pressure_order: order,
+                temperature_order: order,
+            },
+        )
+    }
+    pub fn reaction_reference_actions(
+        &self,
+        t: f64,
+        p: f64,
+        d: &NeutralReferenceDeclaration,
+        rows: &[ReactionReference],
+        orders: ReferenceOrders<'_>,
+    ) -> Result<Arc<Vec<ReactionDiagnostic>>, Failure> {
+        let ReferenceOrders {
+            order,
+            parameters,
+            pairs,
+            pressure_order,
+            temperature_order,
+        } = orders;
         self.check_declaration(d, rows)?;
         require(
             positive(t)
                 && positive(p)
                 && order <= 4
+                && pressure_order <= order
+                && temperature_order <= order
                 && parameters.iter().enumerate().all(|(i, &a)| {
                     a < self.active_parameters().len() && !parameters[..i].contains(&a)
-                }),
+                })
+                && pairs
+                    .iter()
+                    .all(|(a, b)| parameters.contains(a) && parameters.contains(b)),
             "reference temperature, pressure, order or parameter",
         )?;
         let n = self.parameters().component_count();
         let s = d.solvent_index;
         let mut key = vec![
             t,
-            p,
-            order as f64,
+            if rows.iter().all(|r| r.reference_pressure_pa.is_some()) {
+                0.
+            } else {
+                p
+            },
             s as f64,
             d.standard_molality_mol_per_kg,
             d.species_reference.len() as f64,
-            parameters.len() as f64,
         ];
         key.extend(&d.solute_molality_ratios);
         key.extend(d.species_reference.iter().map(|&c| c as u8 as f64));
-        key.extend(parameters.iter().map(|&i| i as f64));
+        let header = key.len();
         for r in rows {
             key.extend(&r.stoichiometry);
             key.extend([
@@ -206,13 +275,14 @@ impl HelmholtzModel {
                 r.source_basis as u8 as f64,
             ])
         }
-        self.reaction_reference(&key, 2..3, || {
-            let mut traces = std::collections::BTreeMap::new();
-            let mut result = vec![];
-            for row in rows {
+        // The physical batch is independent of which partials a consumer asks
+        // for. Newly requested columns extend it without closing the roots again.
+        let batch = self.reaction_reference(&key, 0..0, || {
+            trace_probe("reference_cache_miss", 1., 0);
+            let prepare = |row: &ReactionReference| -> Result<ReactionCenter, Failure> {
                 let pressure = row.reference_pressure_pa.unwrap_or(p);
                 let group = |i| if d.pure_branch(i).is_some() { i } else { n };
-                let mut groups = std::collections::BTreeMap::new();
+                let mut groups = BTreeMap::new();
                 for (i, &w) in row
                     .stoichiometry
                     .iter()
@@ -221,69 +291,29 @@ impl HelmholtzModel {
                 {
                     groups.entry(group(i)).or_insert_with(|| vec![0.; n])[i] = w;
                 }
-                if let std::collections::btree_map::Entry::Vacant(slot) =
-                    traces.entry(pressure.to_bits())
-                {
-                    let mut states = vec![None; n + 1];
-                    states[n] = self
-                        .close_reference(t, pressure, &unit(n, s), Branch::Liquid)?
-                        .admitted()
-                        .cloned();
-                    for (i, state) in states.iter_mut().enumerate().take(n) {
-                        let Some(b) = d.pure_branch(i) else { continue };
-                        *state = self
-                            .close_reference(t, pressure, &unit(n, i), b)?
+                // A fixed reference does not follow changes in system pressure.
+                // Cache each admitted solvent/pure state independently of order.
+                let mut states = vec![None; n + 1];
+                for (i, slot) in states.iter_mut().enumerate() {
+                    let (component, branch) = if i == n {
+                        (s, Branch::Liquid)
+                    } else if let Some(b) = d.pure_branch(i) {
+                        (i, b)
+                    } else {
+                        continue;
+                    };
+                    let center = [-t, pressure, component as f64, branch as u8 as f64];
+                    let closed = self.reaction_reference(&center, 0..0, || {
+                        Ok(self
+                            .close_reference(t, pressure, &unit(n, component), branch)?
                             .admitted()
                             .cloned()
-                    }
-                    slot.insert(states);
+                            .map(Arc::new))
+                    })?;
+                    slot.clone_from(&closed);
                 }
-                let states = &traces[&pressure.to_bits()];
-                let species = (0..n).map(|i| states[group(i)].as_ref()?.raw(i)).collect();
-                let mut derivatives = vec![];
-                let mut column = |nt: usize, np: usize, theta: &[usize]| {
-                    let mut dirs = vec![axis(n, 1., 0.); nt];
-                    dirs.extend(vec![axis(n, 0., 1.); np]);
-                    dirs.extend(theta.iter().map(|&i| self.parameter_axis(i)));
-                    let value = if np > 0 && row.reference_pressure_pa.is_some() {
-                        Ok(0.)
-                    } else {
-                        groups.iter().try_fold(0., |sum, (&i, weights)| {
-                            let state = states[i].as_ref().ok_or(Status::DensityUnavailable)?;
-                            let a = self.reference_column(
-                                t,
-                                pressure,
-                                &state.composition,
-                                &dirs,
-                                &state.root,
-                                weights,
-                            )?;
-                            finite(sum + a).ok_or(Status::Nonfinite)
-                        })
-                    };
-                    derivatives.push(ReferenceDerivative {
-                        temperature_order: nt,
-                        pressure_order: np,
-                        parameters: theta.to_vec(),
-                        value: value.ok(),
-                        status: value.err().unwrap_or(Status::Available),
-                    })
-                };
-                for degree in 0..=order {
-                    for np in 0..=degree {
-                        column(degree - np, np, &[])
-                    }
-                    for (i, &a) in parameters.iter().enumerate() {
-                        for np in 0..degree {
-                            column(degree - 1 - np, np, &[a])
-                        }
-                        for &b in &parameters[i..] {
-                            for np in 0..degree.saturating_sub(1) {
-                                column(degree - 2 - np, np, &[a, b])
-                            }
-                        }
-                    }
-                }
+                let state = |i: usize| states[i].as_deref();
+                let species = (0..n).map(|i| state(group(i))?.raw(i)).collect();
                 let log_scale =
                     if row.source_basis == ReferenceSourceBasis::CommonMolalityInfiniteDilution {
                         row.stoichiometry
@@ -298,14 +328,155 @@ impl HelmholtzModel {
                     } else {
                         0.
                     };
+                Ok(ReactionCenter {
+                    pressure,
+                    groups,
+                    states,
+                    species,
+                    log_scale,
+                    columns: Mutex::default(),
+                })
+            };
+            let rows = rows
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    // In a mixed batch only the system-pressure rows move. Keep
+                    // fixed rows available independently across Newton iterates.
+                    if let Some(pressure) = row.reference_pressure_pa
+                        && key[1] != 0.
+                    {
+                        let mut fixed = key[..header].to_vec();
+                        fixed[1] = -pressure;
+                        let start = header + i * (n + 2);
+                        fixed.extend(&key[start..start + n + 2]);
+                        self.reaction_reference(&fixed, 0..0, || prepare(row))
+                    } else {
+                        prepare(row).map(Arc::new)
+                    }
+                })
+                .collect::<Result<_, _>>()?;
+            Ok(ReactionBatch {
+                rows,
+                snapshots: Cache::default(),
+            })
+        })?;
+        let mut request = vec![
+            order as f64,
+            temperature_order as f64,
+            pressure_order as f64,
+            parameters.len() as f64,
+        ];
+        request.extend(parameters.iter().map(|&a| a as f64));
+        for &(a, b) in pairs {
+            request.extend([a as f64, b as f64]);
+        }
+        batch.snapshots.get_or_compute(&request, 0..3, || {
+            let mut lifts = BTreeMap::new();
+            let mut result = Vec::with_capacity(rows.len());
+            for (row, center) in rows.iter().zip(&batch.rows) {
+                let pressure = center.pressure;
+                let groups = &center.groups;
+                let state = |i: usize| center.states[i].as_deref();
+                let mut derivatives = vec![];
+                let mut column = |nt: usize, np: usize, theta: &[usize]| -> Result<(), Failure> {
+                    let key = (nt, np, theta.to_vec());
+                    if let Some(hit) = center.columns.lock().unwrap().get(&key) {
+                        derivatives.push(hit.clone());
+                        return Ok(());
+                    }
+                    let fixed_pressure = np > 0 && row.reference_pressure_pa.is_some();
+                    let absent = groups.len() == 1
+                        && groups.contains_key(&n)
+                        && state(n).is_some()
+                        && theta
+                            .iter()
+                            .any(|&j| !self.reference_parameter_present(j, s, &row.stoichiometry));
+                    let value = if fixed_pressure || absent {
+                        Ok(0.)
+                    } else {
+                        with_trace_span("reference_column", || {
+                            Ok(groups.iter().try_fold(0., |sum, (&i, weights)| {
+                                let state = state(i).ok_or(Status::DensityUnavailable)?;
+                                let lift = lifts
+                                    .entry((pressure.to_bits(), i, nt, np, theta.to_vec()))
+                                    .or_insert_with(|| {
+                                        let mut dirs = vec![axis(n, 1., 0.); nt];
+                                        dirs.extend(vec![axis(n, 0., 1.); np]);
+                                        dirs.extend(theta.iter().map(|&i| self.parameter_axis(i)));
+                                        self.reference_contraction(
+                                            t,
+                                            pressure,
+                                            &state.composition,
+                                            &dirs,
+                                            &state.root,
+                                        )
+                                    });
+                                let (a, _) = lift.as_ref().map_err(|s| *s)?(weights)?;
+                                finite(sum + a).ok_or(Status::Nonfinite)
+                            }))
+                        })?
+                    };
+                    let column = ReferenceDerivative {
+                        temperature_order: nt,
+                        pressure_order: np,
+                        parameters: theta.to_vec(),
+                        value: value.ok(),
+                        status: value.err().unwrap_or(Status::Available),
+                    };
+                    center.columns.lock().unwrap().insert(key, column.clone());
+                    derivatives.push(column);
+                    Ok(())
+                };
+                for degree in 0..=order {
+                    for np in degree.saturating_sub(temperature_order)..=degree.min(pressure_order)
+                    {
+                        column(degree - np, np, &[])?
+                    }
+                    for &a in parameters {
+                        for np in degree.saturating_sub(temperature_order + 1)
+                            ..degree.min(pressure_order + 1)
+                        {
+                            column(degree - 1 - np, np, &[a])?
+                        }
+                        for &(_, b) in pairs.iter().filter(|&&(first, _)| first == a) {
+                            for np in degree.saturating_sub(temperature_order + 2)
+                                ..degree.saturating_sub(1).min(pressure_order + 1)
+                            {
+                                column(degree - 2 - np, np, &[a, b])?
+                            }
+                        }
+                    }
+                }
+
                 result.push(ReactionDiagnostic {
                     reference_pressure_pa: pressure,
                     derivatives,
-                    species,
-                    log_scale,
-                })
+                    species: center.species.clone(),
+                    log_scale: center.log_scale,
+                });
             }
-            Ok(result)
+            Ok(Arc::new(result))
+        })
+    }
+    // At a pure solvent center only the solvent and one insertion can
+    // occur in a term. In particular dispersion k_ij multiplies x_i*x_j.
+    fn reference_parameter_present(&self, j: usize, s: usize, weights: &[f64]) -> bool {
+        use crate::ParameterFamily::*;
+        let par = &self.active_parameters()[j];
+        let n = weights.len();
+        let present = |i: usize| i == s || weights[i] != 0.;
+        par.indices.iter().any(|&i| match par.family {
+            Kij | KijReciprocalTemperatureSlope => {
+                let (a, b) = (i / n, i % n);
+                (a == s && present(b)) || (b == s && present(a))
+            }
+            SigmaConstant | BornDiameter => present(i),
+            SigmaTermAmplitude => present(self.parameters().fixed.sigma_term_component[i] as usize),
+            DispersionEnergyOverK if self.parameters().dispersion_energy_over_k[i] > 0. => {
+                present(i)
+            }
+            _ => true,
         })
     }
     pub fn species_activities(

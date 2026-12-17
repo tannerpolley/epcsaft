@@ -1,6 +1,6 @@
 use super::*;
 use epcsaft_core::convergence::Convergence;
-use epcsaft_props::density::{DensityBranch, DensityRequest};
+use epcsaft_props::density::{DensityBranch, DensityError, DensityRequest};
 use nlp::{NlpProblem, Trial};
 use std::{cell::RefCell, rc::Rc};
 
@@ -85,10 +85,121 @@ fn reactive_split_seed(
     }
     Ok(Some(k))
 }
+fn retain_density_failure(first: &mut Option<Convergence>, e: &DensityError) {
+    if first.is_none() {
+        *first = match e {
+            DensityError::Structure(s) => s.first_numerical_failure.clone(),
+            DensityError::DensityUnavailable(epcsaft_core::Failure::Convergence(record)) => {
+                Some(*record.clone())
+            }
+            _ => None,
+        };
+    }
+}
+
+// One bubble-pressure correction after solving the present liquid.
+// A single dense vapor root must first be moved onto the vapor side.
+fn bubble_seed(
+    c: &CompiledSystem,
+    x: &mut [Vec<f64>],
+    v: usize,
+    first: &mut Option<Convergence>,
+    limits: Option<&DriverLimits>,
+) -> Result<f64> {
+    use epcsaft_props::density::DensitySide;
+    let Some(m) = c.model().helmholtz() else {
+        return Ok(c.seed_pressure());
+    };
+    let mut pressure = c.seed_pressure();
+    let mut state = |p, phase: usize| {
+        if limits.is_some_and(DriverLimits::expired) {
+            return Err(DeclaredError::Budget(None));
+        }
+        let s = m
+            .state_at_pressure(
+                c.seed_temperature(),
+                p,
+                &x[phase],
+                branch(c.phases()[phase].kind),
+                None,
+                false,
+                false,
+                Default::default(),
+            )
+            .inspect_err(|e| retain_density_failure(first, e))
+            .map_err(refusal)?;
+        if first.is_none() {
+            *first = s.first_numerical_failure.clone();
+        }
+        Ok(s)
+    };
+    let mut reduced = false;
+    let trial = (|| -> Result<_> {
+        let mut gas = state(pressure, v)?;
+        if gas.stable_root_count == Some(1) && gas.density_side() == DensitySide::Liquid {
+            reduced = true;
+            for _ in 0..policy::EQUILIBRIUM_START_PRESSURE_PASSES.value as usize {
+                if gas.density_side() != DensitySide::Liquid {
+                    break;
+                }
+                pressure *= 0.5;
+                gas = state(pressure, v)?;
+            }
+            if gas.density_side() != DensitySide::Vapor {
+                return Err(refusal(
+                    "dense vapor start: no vapor side at reduced pressure",
+                ));
+            }
+        }
+        let liquid = state(pressure, 1 - v)?;
+        let mut next = vec![0.; x[v].len()];
+        let mut sum = 0.;
+        for &i in &c.phases()[v].support {
+            let phi = |s: &epcsaft_props::State| {
+                s.log_fugacity_coefficient
+                    .as_ref()
+                    .and_then(|f| f[i])
+                    .ok_or_else(|| refusal("missing bubble fugacity"))
+            };
+            next[i] = x[1 - v][i] * (phi(&liquid)? - phi(&gas)?).exp();
+            sum += next[i];
+        }
+        Ok((next, sum))
+    })();
+    match trial {
+        Ok((mut next, sum)) if positive(pressure * sum) => {
+            let support = &c.phases()[v].support;
+            for &i in support {
+                next[i] = if next[i] > 0. {
+                    next[i] / sum
+                } else {
+                    1. / support.len() as f64
+                };
+            }
+            let total = support.iter().map(|&i| next[i]).sum::<f64>();
+            for &i in support {
+                next[i] /= total;
+            }
+            x[v] = next;
+            Ok(pressure * sum)
+        }
+        Err(e) if reduced || matches!(e, DeclaredError::Budget(_)) => Err(e),
+        _ => Ok(c.seed_pressure()),
+    }
+}
+
 pub(super) fn seed_from(
     c: &CompiledSystem,
     present: Option<&PhasePoint>,
     first: &mut Option<Convergence>,
+) -> Result<Vec<f64>> {
+    seed_with_limits(c, present, first, None)
+}
+pub(super) fn seed_with_limits(
+    c: &CompiledSystem,
+    present: Option<&PhasePoint>,
+    first: &mut Option<Convergence>,
+    limits: Option<&DriverLimits>,
 ) -> Result<Vec<f64>> {
     let mut y = c.generic_point()?;
     if c.inputs().model.is_ideal_solution() {
@@ -104,6 +215,7 @@ pub(super) fn seed_from(
         })
         .sum::<f64>();
     let ratios = reactive_split_seed(c, first)?;
+    let mut compositions = Vec::new();
     let mut source_index = 0;
     for (p, (spec, b)) in c.phases().iter().zip(c.layout().phases()).enumerate() {
         let incipient = spec.amount == AmountKind::Pinned(0.);
@@ -166,6 +278,30 @@ pub(super) fn seed_from(
                 c.feed_total() * (1. - pinned) / free as f64
             }
         }
+        compositions.push(x);
+    }
+    let mut pressure = c.seed_pressure();
+    if present.is_some()
+        && let [a, b] = c.phases()
+        && a.kind != b.kind
+        && c.inputs().specification.pressure.is_free()
+        && !c.inputs().specification.temperature.is_free()
+        && let Some(j) = c.layout().column(Coordinate::Pressure)
+    {
+        let v = usize::from(b.kind == PhaseKind::Vapor);
+        if c.phases()[v].amount == AmountKind::Pinned(0.) {
+            pressure = bubble_seed(c, &mut compositions, v, first, limits)?;
+            y[j] = pressure;
+            for (i, &k) in c.layout().phases()[v]
+                .composition
+                .clone()
+                .zip(&c.phases()[v].support)
+            {
+                y[i] = compositions[v][k].ln();
+            }
+        }
+    }
+    for ((spec, b), x) in c.phases().iter().zip(c.layout().phases()).zip(compositions) {
         if let Some(j) = b.volume
             && let Some(m) = c.model().helmholtz()
             && !m.parameters().fixed.ideal_gas
@@ -176,25 +312,14 @@ pub(super) fn seed_from(
                 let root = m
                     .density_root(
                         c.seed_temperature(),
-                        c.seed_pressure(),
+                        pressure,
                         &x,
                         DensityRequest {
                             branch: branch(spec.kind),
                             ..Default::default()
                         },
                     )
-                    .inspect_err(|e| {
-                        if first.is_none() {
-                            use epcsaft_props::density::DensityError;
-                            *first = match e {
-                                DensityError::Structure(s) => s.first_numerical_failure.clone(),
-                                DensityError::DensityUnavailable(
-                                    epcsaft_core::Failure::Convergence(record),
-                                ) => Some(*record.clone()),
-                                _ => None,
-                            };
-                        }
-                    })
+                    .inspect_err(|e| retain_density_failure(first, e))
                     .map_err(refusal)?;
                 if first.is_none() {
                     *first = root.first_numerical_failure;

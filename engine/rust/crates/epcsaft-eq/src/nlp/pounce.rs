@@ -8,7 +8,8 @@ use pounce_rs::{
     NlpInfo, Solution, SparsityRequest, StartingPoint, TNLP,
     pounce_algorithm::{
         application::{
-            default_backend_factory_with_sink, feral_config_from_options, ma57_config_from_options,
+            default_backend_factory, default_backend_factory_with_sink, feral_config_from_options,
+            ma57_config_from_options,
         },
         debug::{Checkpoint, DebugAction, DebugCtx, DebugHook, DebugState},
     },
@@ -100,7 +101,14 @@ fn install_restoration(app: &mut IpoptApplication, amounts: bool) -> Result<(), 
             "restoration watchdog remains enabled".into(),
         ));
     }
-    let feral = feral_config_from_options(app.options());
+    // Small KKT systems run inside an outer solve. Keep both the main
+    // and restoration factors serial without changing process-wide settings.
+    let mut feral = feral_config_from_options(app.options());
+    feral.parallel = Some(false);
+    app.set_linear_backend_factory(default_backend_factory(
+        feral.clone(),
+        ma57_config_from_options(app.options(), ""),
+    ));
     let ma57 = ma57_config_from_options(app.options(), "resto.");
     let sink = app.restoration_summary_sink();
     let mint = move || -> InnerBackendFactoryFactory {
@@ -414,6 +422,13 @@ impl TNLP for Adapter {
     fn intermediate_callback(&mut self, stats: IterStats, _: &IpoptData, _: &IpoptCq) -> bool {
         if !self.check_pending() {
             return false;
+        }
+        if self.layout.purpose == super::Purpose::Equilibrium {
+            epcsaft_props::workspace::trace_probe(
+                "ipopt_iteration",
+                stats.obj_value,
+                stats.iter as u32,
+            );
         }
         let mode = match stats.mode {
             AlgorithmMode::RegularMode => Mode::Regular,

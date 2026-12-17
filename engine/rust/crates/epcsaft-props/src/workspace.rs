@@ -76,6 +76,14 @@ fn active_trace() -> Option<Arc<Mutex<core_trace::Trace>>> {
     ACTIVE_TRACE.with_borrow(|stack| stack.iter().rev().find_map(Weak::upgrade))
 }
 
+pub fn trace_probe(name: &'static str, value: f64, iteration: u32) {
+    if let Some(trace) = active_trace()
+        && let Ok(mut trace) = trace.lock()
+    {
+        trace.probe(name, &[value], iteration, "");
+    }
+}
+
 struct TraceSpanGuard {
     trace: Arc<Mutex<core_trace::Trace>>,
     index: usize,
@@ -262,7 +270,7 @@ impl<T: ?Sized, const N: usize> Default for Cache<T, N> {
     }
 }
 impl<T: ?Sized, const N: usize> Cache<T, N> {
-    fn get_or_compute(
+    pub(crate) fn get_or_compute(
         &self,
         key: &[f64],
         orders: Range<usize>,
