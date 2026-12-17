@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 pub mod compare;
 pub mod core_cases;
+pub mod equilibrium;
 pub mod protocol;
 pub mod report;
 pub mod sha256;
@@ -90,23 +91,27 @@ fn run(
         .map(|(i, e)| (&e.candidate.key, i))
         .collect::<std::collections::HashMap<_, _>>();
     let reference = |i: usize| batch.rows.get(i);
-    let mut rows = expected
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            let estimates = if e.replays.is_empty() {
-                None
-            } else {
-                e.replays.iter().try_fold((0_f64, 0_f64), |(a, b), k| {
-                    let j = *indices.get(k)?;
-                    let cpp = (reference(i)?.value? - reference(j)?.value?).abs();
-                    let rust = (e.candidate.value? - expected[j].candidate.value?).abs();
-                    (cpp.is_finite() && rust.is_finite()).then_some((a.max(cpp), b.max(rust)))
-                })
-            };
-            compare::compare_expected(reference(i).cloned(), e, estimates)
-        })
-        .collect::<Vec<_>>();
+    let mut rows = if cases.iter().all(|c| c.op.starts_with("eq.")) {
+        equilibrium::compare_inventory(cases, &batch.rows, outcome.is_ok())
+    } else {
+        expected
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                let estimates = if e.replays.is_empty() {
+                    None
+                } else {
+                    e.replays.iter().try_fold((0_f64, 0_f64), |(a, b), k| {
+                        let j = *indices.get(k)?;
+                        let cpp = (reference(i)?.value? - reference(j)?.value?).abs();
+                        let rust = (e.candidate.value? - expected[j].candidate.value?).abs();
+                        (cpp.is_finite() && rust.is_finite()).then_some((a.max(cpp), b.max(rust)))
+                    })
+                };
+                compare::compare_expected(reference(i).cloned(), e, estimates)
+            })
+            .collect::<Vec<_>>()
+    };
     core_cases::compare_wide(cases, &mut rows);
     let inputs = if factor.is_some() {
         serde_json::json!(CASES.map(|c|serde_json::json!({"case_id":c.id,"temperature_K":c.temperature,"density_mol_m3":c.density,"molar_mass_kg_mol":MOLAR_MASS})))
