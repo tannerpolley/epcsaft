@@ -603,6 +603,13 @@ pub fn try_solve_compiled(
 
 // Loading records own separate compiled cells. Keep their raw driver results private.
 pub struct LoadingReport {
+    pub search: SaturationSearch,
+    pub rejected_loadings: Vec<f64>,
+    pub work_at_entry: Work,
+    pub work: Work,
+    pub first_numerical_failure: Option<epcsaft_core::convergence::Convergence>,
+    pub refusal_convergence: Option<epcsaft_core::convergence::Convergence>,
+    pub refused_operation: Option<RefusedOperation>,
     pub nodes: Vec<LoadingNode>,
     pub candidates: Vec<LoadingCandidate>,
     pub groups: Vec<Vec<usize>>,
@@ -613,6 +620,12 @@ pub struct LoadingReport {
     pub accepted: Option<usize>,
 }
 pub struct LoadingNode {
+    pub action: SolvedStateActionBatch,
+    pub action_seconds: f64,
+    pub estimate_seconds: f64,
+    pub prior_start: &'static str,
+    pub driver_attempts: usize,
+    pub local_estimates: EquilibriumNumericalEstimates,
     pub loading: f64,
     pub state: DeclaredResult,
     pub mismatch: f64,
@@ -621,10 +634,21 @@ pub struct LoadingNode {
     pub loading_error: f64,
 }
 pub struct LoadingCandidate {
+    pub loading_column: usize,
     pub state: DeclaredResult,
     pub loading: f64,
     pub radius: Vec<f64>,
     pub admitted: bool,
+}
+impl LoadingNode {
+    pub fn diagnostics(&self) -> &driver::EquilibriumResult {
+        &self.state.inner
+    }
+}
+impl LoadingCandidate {
+    pub fn diagnostics(&self) -> &driver::EquilibriumResult {
+        &self.state.inner
+    }
 }
 pub fn search_loading(
     b: &mut dyn NlpBackend,
@@ -632,16 +656,49 @@ pub fn search_loading(
     search: &SaturationSearch,
     work: &mut DriverLimits,
 ) -> Result<LoadingReport> {
+    let entry = work.consumed;
     let r = loading::search_loading(b, &c.inner, search, work)?;
     let wrap = |inner| DeclaredResult {
         inner,
         lineage: Arc::new(()),
     };
+    let first_numerical_failure = r
+        .rejected
+        .iter()
+        .chain(r.nodes.iter().map(|n| &n.state))
+        .chain(r.candidates.iter().map(|n| &n.state))
+        .find_map(|v| v.first_numerical_failure.clone());
+    let refusal_convergence = r
+        .unresolved
+        .first()
+        .map(|e| epcsaft_core::convergence::refusal(format!("{e:?}"), work.work_limit()));
     Ok(LoadingReport {
+        search: search.clone(),
+        work_at_entry: entry,
+        work: Work {
+            iterations: work.consumed.iterations - entry.iterations,
+            evaluations: work.consumed.evaluations - entry.evaluations,
+            attempts: work.consumed.attempts - entry.attempts,
+            hessian_calls: work.consumed.hessian_calls - entry.hessian_calls,
+        },
+        first_numerical_failure,
+        refusal_convergence,
+        rejected_loadings: r.rejected_loadings,
+        refused_operation: r.refused_operation.or_else(|| {
+            r.unresolved
+                .first()
+                .map(|_| RefusedOperation::SearchRootSelection)
+        }),
         nodes: r
             .nodes
             .into_iter()
             .map(|n| LoadingNode {
+                action: n.action,
+                action_seconds: n.action_seconds,
+                estimate_seconds: n.estimate_seconds,
+                prior_start: n.prior_start,
+                driver_attempts: n.driver_attempts,
+                local_estimates: n.local_estimates,
                 loading: n.loading,
                 state: wrap(n.state),
                 mismatch: n.mismatch,
@@ -654,6 +711,7 @@ pub fn search_loading(
             .candidates
             .into_iter()
             .map(|n| LoadingCandidate {
+                loading_column: n.loading_column,
                 state: wrap(n.state),
                 loading: n.loading,
                 radius: n.radius,

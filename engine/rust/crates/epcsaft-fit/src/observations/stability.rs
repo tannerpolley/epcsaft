@@ -23,6 +23,65 @@ pub(super) fn validate(r: &Observation, m: &HelmholtzModel, laws: &CalibrationLa
     }
     Ok(())
 }
+// Present phases use the root anchored at the solved molar volume. Keep
+// the root's side separate from the declared kind for a single-root fluid.
+fn retain_sides(
+    m: &HelmholtzModel,
+    r: &Observation,
+    solved: &DeclaredResult,
+    report: &mut StabilityReport,
+) {
+    use epcsaft_props::density::{DensityRequest, DensityStart, reported_density_branch};
+    let Some(at) = solved.state() else { return };
+    let Some(problem) = &r.problem else { return };
+    for ((q, f), phase) in report
+        .present_phases
+        .iter_mut()
+        .zip(&at.phases)
+        .zip(problem.topology().phases())
+    {
+        let branch = match phase.kind {
+            eq::PhaseKind::Liquid => DensityBranch::Liquid,
+            eq::PhaseKind::Vapor => DensityBranch::Vapor,
+        };
+        let Ok(root) = m.density_root(
+            at.temperature,
+            at.pressure,
+            &f.composition,
+            DensityRequest {
+                branch,
+                start: DensityStart::Anchor(f.volume.recip()),
+                ..Default::default()
+            },
+        ) else {
+            continue;
+        };
+        let delta = (root.molar_density * f.volume).ln().abs();
+        if !root.regular()
+            || delta > epcsaft_core::numerical_policy::DENSITY_ANCHOR_LOG_WINDOW.value
+        {
+            continue;
+        }
+        let code = match reported_density_branch(root.density_side()) {
+            DensityBranch::Liquid => 1.,
+            DensityBranch::Vapor => -1.,
+            DensityBranch::Unspecified => 0.,
+        };
+        q.insert("identity_root_residual".into(), root.convergence.residual);
+        q.insert("identity_root_log_displacement".into(), delta);
+        q.insert("root_density_side".into(), code);
+        q.insert(
+            "density_side".into(),
+            if code != 0. {
+                code
+            } else if branch == DensityBranch::Liquid {
+                1.
+            } else {
+                -1.
+            },
+        );
+    }
+}
 pub(super) fn predict(
     m: &HelmholtzModel,
     r: &Observation,
@@ -85,7 +144,8 @@ pub(super) fn predict(
             bank,
             &r.stability_options.standard_uncertainty_over_rt,
         ) {
-            Ok((report, available)) => {
+            Ok((mut report, available)) => {
+                retain_sides(m, &row, p.solved.as_ref().unwrap(), &mut report);
                 p.supplied_available = available;
                 p.supplied_stability = Some(Arc::new(report));
             }
@@ -96,7 +156,8 @@ pub(super) fn predict(
         }
     }
     match eq::stability_measure(&mut PounceBackend, &state, &r.stability_options, work) {
-        Ok(v) => {
+        Ok(mut v) => {
+            retain_sides(m, &row, p.solved.as_ref().unwrap(), &mut v.report);
             if let Some(y) = v.value.filter(|_| v.available) {
                 p.finish(r, Ok(y))
             } else {

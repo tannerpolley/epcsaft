@@ -221,6 +221,7 @@ pub(super) fn predict(
                     use epcsaft_core::convergence::{Convergence, Stop};
                     p.refusal_convergence = Some(Convergence {
                         stop: Stop::BudgetExhausted,
+                        residual: f64::NAN,
                         limit: work.work_limit(),
                         cause: p.message.clone(),
                         iterations: work.consumed.iterations,

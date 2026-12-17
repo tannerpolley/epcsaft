@@ -69,6 +69,9 @@ pub struct Costs {
 
 #[derive(Debug, Default)]
 pub struct Point {
+    pub physical: Vec<f64>,
+    pub failures: Vec<crate::api::NativeTrialFailure>,
+    pub first_numerical_failure: Option<epcsaft_core::convergence::Convergence>,
     pub status: PointStatus,
     pub start: Vec<f64>,
     pub optimizer: Vec<f64>,
@@ -335,6 +338,13 @@ impl Scalarization {
 }
 
 pub fn solve(request: Request, model: impl Model + 'static) -> Result<Frontier, DriverDefect> {
+    solve_with_evidence(request, model, |_| {})
+}
+pub(crate) fn solve_with_evidence(
+    request: Request,
+    model: impl Model + 'static,
+    mut capture: impl FnMut(&mut Point),
+) -> Result<Frontier, DriverDefect> {
     let points = request.validate()?;
     let request = Rc::new(request);
     let model: SharedModel = Rc::new(RefCell::new(model));
@@ -421,6 +431,8 @@ pub fn solve(request: Request, model: impl Model + 'static) -> Result<Frontier, 
         return Ok(front);
     }
 
+    // Discard anchor diagnostics before collecting each scalarization.
+    capture(&mut Point::default());
     let mut iterations = request.shared_iterations;
     let mut next = controls.clone();
     for (index, point) in front.points.iter_mut().enumerate() {
@@ -445,6 +457,7 @@ pub fn solve(request: Request, model: impl Model + 'static) -> Result<Frontier, 
         let solution = match scalar.solve(model.clone(), &next)? {
             TrialOutcome::RejectBacktrack(reason) => {
                 point.rejection = Some(reason);
+                capture(point);
                 continue;
             }
             TrialOutcome::Accept(s) => s,
@@ -468,6 +481,7 @@ pub fn solve(request: Request, model: impl Model + 'static) -> Result<Frontier, 
         }
         let cancelled = outcome.stop == Some(Stop::Cancelled);
         point.solution = Some(solution);
+        capture(point);
         if cancelled {
             front.stop = Some(SweepStop::Cancelled);
             break;

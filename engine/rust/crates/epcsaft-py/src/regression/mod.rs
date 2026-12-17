@@ -49,9 +49,17 @@ fn run<T: Send>(
     name: &'static str,
     body: impl FnOnce(&dyn Fn() -> bool) -> Native<T> + Send,
 ) -> PyResult<T> {
+    run_owned(py, name, move |poll| body(poll.as_ref()))
+}
+fn run_owned<T: Send>(
+    py: Python<'_>,
+    name: &'static str,
+    body: impl FnOnce(std::rc::Rc<dyn Fn() -> bool>) -> Native<T> + Send,
+) -> PyResult<T> {
     let result = py.detach(move || {
-        let saved = RefCell::new(None);
-        let poll = || {
+        let error_slot = std::rc::Rc::new(RefCell::new(None));
+        let saved = error_slot.clone();
+        let poll = move || {
             if saved.borrow().is_some() {
                 return true;
             }
@@ -61,8 +69,8 @@ fn run<T: Send>(
             }
             false
         };
-        let result = props::workspace::with_trace_span(name, || Ok(body(&poll)));
-        if let Some(e) = saved.into_inner() {
+        let result = props::workspace::with_trace_span(name, || Ok(body(std::rc::Rc::new(poll))));
+        if let Some(e) = error_slot.take() {
             return Err(e);
         }
         result.map_err(errors::native)?.map_err(error)

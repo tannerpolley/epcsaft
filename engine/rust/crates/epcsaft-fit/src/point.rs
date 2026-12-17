@@ -44,7 +44,11 @@ impl FitPointEvaluator {
                     .iter()
                     .any(|o| o.kind == ObservationKind::Stability)
         {
-            return Err(invalid("unsupported point objective"));
+            return Err(invalid(if r.minimax.is_some() {
+                "log target does not support minimax"
+            } else {
+                "log target does not support stability observations"
+            }));
         }
         validate_fit_request(seed, r, screen)?;
         let mut request = r.clone();
@@ -66,6 +70,14 @@ impl FitPointEvaluator {
         })
     }
     pub fn evaluate(&mut self, x: &[f64], gradient: bool) -> Result<FitPoint> {
+        self.evaluate_with(x, gradient, &|| false)
+    }
+    pub fn evaluate_with(
+        &mut self,
+        x: &[f64],
+        gradient: bool,
+        poll: &dyn Fn() -> bool,
+    ) -> Result<FitPoint> {
         let (lo, hi) = self.bounds();
         if x.len() != lo.len() || self.screen && gradient {
             return Err(invalid("point width or screen gradient"));
@@ -79,7 +91,7 @@ impl FitPointEvaluator {
                 ..Default::default()
             });
         }
-        match self.evaluator.evaluate(x, !self.screen) {
+        match self.evaluator.evaluate_with(x, !self.screen, poll) {
             Ok(v) => Ok(FitPoint {
                 cost: v.cost,
                 data_cost: v.cost - v.prior_cost,
@@ -91,6 +103,7 @@ impl FitPointEvaluator {
                 },
                 ..Default::default()
             }),
+            Err(e @ crate::workers::FitError::Interrupted) => Err(e),
             Err(e) => match self.evaluator.failures.last() {
                 Some(f) => Ok(FitPoint {
                     failure: Some(f.clone()),
@@ -201,6 +214,9 @@ impl NativeLogTargetEvaluator {
         Ok(Self(FitPointEvaluator::new(seed, r)?))
     }
     pub fn evaluate(&mut self, x: &[f64]) -> Result<LogTargetResult> {
+        self.evaluate_with(x, &|| false)
+    }
+    pub fn evaluate_with(&mut self, x: &[f64], poll: &dyn Fn() -> bool) -> Result<LogTargetResult> {
         let target_kind = self.0.target_kind().into();
         let scales = self.0.scales();
         let coordinates = self.0.request.coordinates.coordinates.len();
@@ -211,7 +227,7 @@ impl NativeLogTargetEvaluator {
             };
             let v = self
                 .0
-                .evaluate(p, true)
+                .evaluate_with(p, true, poll)
                 .map_err(|e| failed(format!("{e:?}")))?;
             if v.outside_bounds {
                 return Err(Refusal {
@@ -229,12 +245,16 @@ impl NativeLogTargetEvaluator {
                 gradient: v.gradient,
             })
         };
-        Ok(LogTargetEvaluator {
+        let target = LogTargetEvaluator {
             evaluate_point,
             target_kind,
             coordinates,
             scales,
         }
-        .evaluate(x)?)
+        .evaluate(x)?;
+        if poll() {
+            return Err(crate::workers::FitError::Interrupted);
+        }
+        Ok(target)
     }
 }

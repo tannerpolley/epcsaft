@@ -321,10 +321,7 @@ fn _global_fit(py: Python<'_>, o: &Any<'_>) -> Output {
     })?;
     let polished = PyList::empty(py);
     for entry in &v.polished {
-        let fit = fit_summary(
-            &entry.fit,
-            entry.sample.and_then(|i| v.samples[i].evaluation.cost),
-        );
+        let fit = (*entry.result).clone();
         polished.append(output!(
             py,
             GlobalPolish,
@@ -412,8 +409,8 @@ fn _pareto(py: Python<'_>, o: &Any<'_>) -> Output {
         shared_iterations: get!(o, shared_iterations),
         shared_time,
     };
-    let v = run(py, "pareto", |_| {
-        driver::pareto_fit(&p, &r, sweep).map_err(|e| match e {
+    let v = run_owned(py, "pareto", |poll| {
+        driver::pareto_fit_with_interrupt(&p, &r, sweep, poll).map_err(|e| match e {
             FitError::Invalid("Pareto requires ordinary least squares") => FitError::Invalid(
                 "Pareto does not support robust loss, priors, uncertainty, minimax or stability",
             ),
@@ -457,11 +454,6 @@ fn _pareto(py: Python<'_>, o: &Any<'_>) -> Output {
     let points = PyList::empty(py);
     for x in &v.points {
         let d = x.solution.as_ref().and_then(|s| s.diagnostics.as_ref());
-        let physical = if x.optimizer.is_empty() {
-            vec![]
-        } else {
-            r.coordinates.physical(&x.optimizer).map_err(kernel)?
-        };
         let costs = x.costs().cloned().unwrap_or_default();
         let solver = x
             .solution
@@ -487,7 +479,7 @@ fn _pareto(py: Python<'_>, o: &Any<'_>) -> Output {
                 .solution
                 .as_ref()
                 .and_then(|v| v.outcome.evidence.application),
-            physical = physical,
+            physical = &x.physical,
             f = costs.f,
             normalized = costs.normalized,
             usable = x.usable(),
@@ -498,7 +490,8 @@ fn _pareto(py: Python<'_>, o: &Any<'_>) -> Output {
             stationarity = d.map(|v| v.stationarity),
             dual_sign = d.map(|v| v.dual_sign),
             complementarity = d.map(|v| v.complementarity),
-            failures = PyList::empty(py)
+            failures = x.failures.view(py)?,
+            first_numerical_failure = x.first_numerical_failure.view(py)?
         )?)?;
     }
     output!(

@@ -85,6 +85,7 @@ pub struct DesignStep {
 }
 #[derive(Debug, Default)]
 pub struct DesignResult {
+    pub failure: Option<crate::api::NativeTrialFailure>,
     pub outcome: DesignStatus,
     pub rank: usize,
     pub log_determinant: Option<f64>,
@@ -196,6 +197,32 @@ pub fn score_design(
     prediction_set: Option<&[DesignCandidate]>,
     greedy_count: usize,
 ) -> Result<DesignResult> {
+    Ok(score_with_interrupt(
+        j,
+        columns,
+        controls,
+        measurements,
+        candidates,
+        prediction_set,
+        greedy_count,
+        &|| false,
+    )?
+    .expect("uninterrupted design"))
+}
+
+// Interrupts can arrive after all observation actions have completed, while
+// the information matrices for candidate additions or replicates are built.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn score_with_interrupt(
+    j: &Matrix,
+    columns: &Columns<'_>,
+    controls: SpectralControls,
+    measurements: Option<&Measurements<'_>>,
+    candidates: &[DesignCandidate],
+    prediction_set: Option<&[DesignCandidate]>,
+    greedy_count: usize,
+    poll: &dyn Fn() -> bool,
+) -> Result<Option<DesignResult>> {
     let mut base = project_information(j, columns, controls)?;
     let rows = |items: &[DesignCandidate]| {
         items
@@ -225,6 +252,9 @@ pub fn score_design(
         result.outcome = DesignStatus::SingularBaseInformation
     }
     for score in &mut result.candidates {
+        if poll() {
+            return Ok(None);
+        }
         if score.outcome != DesignStatus::Available {
             continue;
         }
@@ -240,13 +270,16 @@ pub fn score_design(
         }
     }
     if result.outcome != DesignStatus::Available {
-        return Ok(result);
+        return Ok(Some(result));
     }
     result.log_determinant = Some(log_det(&base));
     result.trace_inverse = Some(trace(&base));
     result.g = maximum_variance(&base, columns, &predictions);
     let mut joint = j.clone();
     for _ in 0..greedy_count {
+        if poll() {
+            return Ok(None);
+        }
         let mut best = None;
         let mut gain = ZERO;
         for (i, c) in result.candidates.iter().enumerate() {
@@ -273,7 +306,7 @@ pub fn score_design(
             g: maximum_variance(&base, columns, &predictions),
         });
     }
-    Ok(result)
+    Ok(Some(result))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

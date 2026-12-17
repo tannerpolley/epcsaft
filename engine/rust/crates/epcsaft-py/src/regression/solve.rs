@@ -23,6 +23,26 @@ fn admit(
         PhaseBulkRelativePermittivity if !model.parameters().fixed.permittivity_form.declared() => {
             "bulk relative permittivity requires a declared permittivity form"
         }
+        EnthalpyOfVaporization => {
+            let phases = row
+                .problem
+                .as_ref()
+                .map(|p| p.topology().phases())
+                .unwrap_or_default();
+            if phases.iter().any(|p| p.support.len() != 1) {
+                "enthalpy of vaporization requires a single supported component"
+            } else if phases
+                .get(row.phase)
+                .is_none_or(|p| p.kind != eq::PhaseKind::Vapor)
+                || phases
+                    .get(row.denominator_phase)
+                    .is_none_or(|p| p.kind != eq::PhaseKind::Liquid)
+            {
+                "enthalpy of vaporization requires vapor phase over liquid phase"
+            } else {
+                "enthalpy of vaporization requires a pure saturation declaration"
+            }
+        }
         SolidSaturationIndex => {
             "solid saturation index requires a Pinned(0) solid at fixed temperature"
         }
@@ -88,10 +108,9 @@ fn predict(
     let supplied = supplied_trials.map(|v| Arc::new(v.0.clone()));
     let limits = work_limits.map(decl::limits).transpose()?;
     let options = model.solver_options().clone();
-    let source = (obs::spec(row.kind).mixing
-        || obs::spec(row.kind).insertion
-        || row.countercurrent.is_some())
-    .then(|| (model.clone(), row.clone()));
+    let source = obs::spec(row.kind)
+        .insertion
+        .then(|| (model.clone(), row.clone()));
     let result = run(py, "predict", move |_| {
         admit(&model, &row, &laws)?;
         if row.kind == obs::ObservationKind::CellPotential
@@ -126,7 +145,10 @@ fn predict(
         if result.status == api::ObservationStatus::ThermochemistryUnavailable
             && matches!(
                 row.kind,
-                obs::ObservationKind::SpeedOfSound | obs::ObservationKind::JouleThomson
+                obs::ObservationKind::SpeedOfSound
+                    | obs::ObservationKind::JouleThomson
+                    | obs::ObservationKind::IsochoricHeatCapacity
+                    | obs::ObservationKind::IsobaricHeatCapacity
             )
         {
             let detail = model.thermochemistry().map_or(Some("missing_record"), |t| {
@@ -220,13 +242,13 @@ fn _fit(py: Python<'_>, o: &Any<'_>) -> Output {
             .map_err(|_| ParameterError::new_err("shared iterations"))?;
         let seconds =
             get!(o, seconds, Option<f64>).unwrap_or(r.controls.maximum_elapsed_time_seconds);
-        return run(py, "fit", move |_| {
-            driver::fit_sequence(&p, &r, &starts, iterations, seconds, &rows)
+        return run_owned(py, "fit", move |poll| {
+            driver::fit_sequence_with_interrupt(&p, &r, &starts, iterations, seconds, &rows, poll)
         })?
         .view(py);
     }
-    FitResult(run(py, "fit", move |poll| {
-        let mut result = driver::fit_with_interrupt(&p, &r, &rows, poll)?;
+    FitResult(run_owned(py, "fit", move |poll| {
+        let mut result = driver::fit_start_with_interrupt(&p, &r,None, &rows, poll)?;
         if result.status == "invalid_setup" && !r.observations.is_empty() {
             if result.message.contains("observations and positive fit budgets required") {
                 result.message = "fit controls: maximum_iterations and maximum_elapsed_time_seconds must be set and positive".into();
@@ -245,31 +267,84 @@ fn _fit(py: Python<'_>, o: &Any<'_>) -> Output {
 fn _evaluate_minimax(py: Python<'_>, o: &Any<'_>) -> PyResult<FitResult> {
     let (p, r) = request(o)?;
     let x = get!(o, optimizer, Vec<f64>);
-    run(py, "evaluate_minimax", move |_| {
-        driver::fit_minimax(&p, &r, Some(&x))
+    run_owned(py, "evaluate_minimax", move |poll| {
+        driver::fit_minimax_with_interrupt(&p, &r, Some(&x), poll)
     })
     .map(FitResult)
 }
 #[pyfunction]
 fn _evaluate_checks(py: Python<'_>, o: &Any<'_>) -> Output {
     let (p, r) = request(o)?;
-    run(py, "evaluate_checks", move |_| {
-        driver::evaluate_checks(&r, &p)
+    run(py, "evaluate_checks", move |poll| {
+        driver::evaluate_checks_with_interrupt(&r, &p, poll)
     })?
     .view(py)
+}
+// Return the exact manufactured experiment, including child declarations.
+fn update_problem(item: &Any<'_>, p: &eq::DeclaredProblem) -> PyResult<()> {
+    let reactions = get!(item, reactions, Vec<Any>);
+    for (reaction, native) in reactions.iter().zip(&p.inputs().reactions) {
+        if let eq::ReactionLaw::Correlation(law) = &native.law {
+            let [a, b, c, d, e, f] = law.coefficients;
+            reaction.setattr("equilibrium_constant", item.py().None())?;
+            reaction.setattr(
+                "correlation",
+                records::ReactionLogPolynomial {
+                    a,
+                    b,
+                    c,
+                    d,
+                    e,
+                    f,
+                    reference_temperature: law.reference_temperature,
+                    temperature_min: law.temperature_min,
+                    temperature_max: law.temperature_max,
+                    standard_state_id: law.standard_state_id.clone(),
+                },
+            )?;
+        }
+    }
+    item.setattr("reactions", reactions)
+}
+fn update_observation(item: &Any<'_>, row: &obs::Observation) -> PyResult<()> {
+    item.setattr("observed", row.observed)?;
+    for (name, problem) in [
+        ("problem", &row.problem),
+        ("final_problem", &row.final_problem),
+        ("pressure_reference", &row.pressure_reference),
+    ] {
+        if let Some(p) = problem {
+            update_problem(&item.getattr(name)?, p)?;
+        }
+    }
+    for ((_, term), (_, child)) in get!(item, log_terms, Vec<(f64, Any)>)
+        .iter()
+        .zip(&row.log_terms)
+    {
+        update_observation(term, child)?;
+    }
+    if let Some(c) = &row.countercurrent {
+        for (stage, p) in get!(item.getattr("countercurrent")?, stages, Vec<Any>)
+            .iter()
+            .zip(&c.stages)
+        {
+            update_problem(stage, p)?;
+        }
+    }
+    Ok(())
 }
 #[pyfunction]
 fn _observations_at(py: Python<'_>, o: &Any<'_>) -> Output {
     let (p, r) = request(o)?;
     let x = get!(o, optimizer, Vec<f64>);
     let errors = get!(o, errors, Vec<f64>);
-    let rows = run(py, "observations_at", move |_| {
-        driver::observations_at(&p, &r, &x, &errors)
+    let rows = run(py, "observations_at", move |poll| {
+        driver::observations_at_with_interrupt(&p, &r, &x, &errors, poll)
     })?;
     let out = PyList::empty(py);
     for (source, row) in get!(o, observations, Vec<Any>).iter().zip(rows) {
         let item = class(py, "_snapshot")?.call1((source,))?;
-        item.setattr("observed", row.observed)?;
+        update_observation(&item, &row)?;
         out.append(item)?;
     }
     Ok(out.into_any().unbind())
@@ -399,7 +474,7 @@ struct Target(NativeLogTargetEvaluator);
 #[pymethods]
 impl Target {
     fn __call__(&mut self, py: Python<'_>, point: Vec<f64>) -> Output {
-        run(py, "log_target", |_| self.0.evaluate(&point))?.view(py)
+        run(py, "log_target", |poll| self.0.evaluate_with(&point, poll))?.view(py)
     }
 }
 #[pyfunction]
@@ -437,14 +512,15 @@ fn _score_design(py: Python<'_>, o: &Any<'_>) -> Output {
     );
     let point = get!(o, point, Vec<f64>);
     let greedy = get!(o, greedy_count, usize);
-    run(py, "score_design", move |_| {
-        driver::score_design(
+    run(py, "score_design", move |poll| {
+        driver::score_design_with_interrupt(
             &p,
             &r,
             &point,
             &candidates,
-            predictions.as_deref().unwrap_or(&candidates),
+            predictions.as_deref(),
             greedy,
+            poll,
         )
     })?
     .view(py)
@@ -522,6 +598,7 @@ impl View for design::DesignResult {
             self,
             [
                 outcome,
+                failure,
                 rank,
                 log_determinant,
                 lambda_min,

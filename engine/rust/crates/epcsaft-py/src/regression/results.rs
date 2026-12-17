@@ -45,6 +45,7 @@ projection!(
         uncertainty,
         derivative,
         parameter_derivative,
+        rank,
         iterations
     ]
 );
@@ -285,60 +286,280 @@ view_as!(ResultData, FitResult);
 
 impl View for eq::DeclaredResult {
     fn view(&self, py: Python<'_>) -> Output {
-        let state = self.state();
-        let phases = state.map_or(&[][..], |s| s.phases.as_slice());
-        let attempt = self
-            .attempts()
-            .last()
-            .map(|a| member(py, "Attempt", &format!("{:?}", a.kind)))
-            .transpose()?;
+        solved_observation(py, self, &[])
+    }
+}
+fn solved_observation(
+    py: Python<'_>,
+    result: &eq::DeclaredResult,
+    affinities: &[Option<f64>],
+) -> Output {
+    let state = result.state();
+    let phases = state.map_or(&[][..], |s| s.phases.as_slice());
+    let attempt = result
+        .attempts()
+        .last()
+        .map(|a| member(py, "Attempt", &format!("{:?}", a.kind)))
+        .transpose()?;
+    output!(
+        py,
+        _SolvedObservation,
+        result,
+        [],
+        success = result.success(),
+        solid_affinity_decades = affinities,
+        attempt = attempt,
+        requested_tolerance_met = result.requested_tolerance_met(),
+        residual_norm = result.residual_norm(),
+        coordinates = result.coordinates(),
+        temperature = state.map(|s| s.temperature),
+        pressure = state.map(|s| s.pressure),
+        amounts = phases.iter().map(|f| f.amount).collect::<Vec<_>>(),
+        mole_fractions = phases
+            .iter()
+            .flat_map(|f| &f.composition)
+            .copied()
+            .collect::<Vec<_>>(),
+        molar_densities = phases
+            .iter()
+            .map(equilibrium::solve::density)
+            .collect::<Vec<_>>(),
+        packing_fractions = phases.iter().map(|f| f.eta).collect::<Vec<_>>()
+    )
+}
+fn loading_error(py: Python<'_>, loading: f64, radius: f64) -> Output {
+    class(py, "project_numerical_estimate")?
+        .call1((loading, loading, radius, false, false))
+        .map(Bound::unbind)
+}
+impl View for eq::LoadingNode {
+    fn view(&self, py: Python<'_>) -> Output {
+        let state = self.diagnostics().view(py)?;
+        let estimates = state.getattr(py, "numerical_estimates")?;
+        let e = &self.local_estimates;
+        let local = output!(
+            py,
+            EquilibriumNumericalEstimates,
+            e,
+            [physical_scale, row_floor],
+            basis = "equilibrated",
+            cause = "",
+            rank = e.coordinates.factor.rank,
+            dimension = e.residual.len(),
+            precision_bits = f64::MANTISSA_DIGITS,
+            condition = e.coordinates.factor.condition,
+            inverse_norm = e.coordinates.factor.inverse_norm,
+            backward_error = e.coordinates.solve.backward_error,
+            residuals = &e.residual,
+            loading = loading_error(py, self.loading, self.loading_error)?
+        )?;
+        let a = &self.action;
+        let d = output!(
+            py,
+            SolvedStateActionDiagnostics,
+            a,
+            [rank],
+            equation_count = self.state.coordinates().len(),
+            state_dimension = self.state.coordinates().len(),
+            condition_estimate = a.condition,
+            maximum_linear_residual = a.maximum_backward_error,
+            central_residual = self.state.residual_norm(),
+            central_floor = self.diagnostics().floor,
+            state_factorizations = usize::from(a.rank.is_some())
+        )?;
         output!(
             py,
-            _SolvedObservation,
+            SaturationNode,
             self,
-            [],
-            success = self.success(),
-            attempt = attempt,
-            requested_tolerance_met = self.requested_tolerance_met(),
-            residual_norm = self.residual_norm(),
-            coordinates = self.coordinates(),
-            temperature = state.map(|s| s.temperature),
-            pressure = state.map(|s| s.pressure),
-            amounts = phases.iter().map(|f| f.amount).collect::<Vec<_>>(),
-            mole_fractions = phases
-                .iter()
-                .flat_map(|f| &f.composition)
-                .copied()
-                .collect::<Vec<_>>(),
-            molar_densities = phases
-                .iter()
-                .map(equilibrium::solve::density)
-                .collect::<Vec<_>>(),
-            packing_fractions = phases.iter().map(|f| f.eta).collect::<Vec<_>>()
+            [
+                loading,
+                mismatch,
+                slope,
+                prior_start,
+                driver_attempts,
+                action_seconds,
+                estimate_seconds
+            ],
+            state = state,
+            estimates = estimates,
+            local_estimates = local,
+            action_diagnostics = d,
+            action_cause = ""
         )
     }
 }
-projection!(
-    eq::LoadingNode,
-    SaturationNode,
-    [loading, mismatch, slope, state]
-);
-projection!(eq::LoadingCandidate, SaturationCandidate, [state]);
+impl View for eq::LoadingCandidate {
+    fn view(&self, py: Python<'_>) -> Output {
+        let state = self.diagnostics().view(py)?;
+        let estimates = state.getattr(py, "numerical_estimates")?;
+        let operands = PyList::empty(py);
+        if let Some(radius) = self.radius.get(self.loading_column) {
+            let add = |name: &str, v: f64, error: Object| -> PyResult<()> {
+                operands.append(output!(
+                    py,
+                    SaturationOperand,
+                    self,
+                    [],
+                    quantity = member(py, "Quantity", name)?,
+                    value = v,
+                    error = error
+                )?)
+            };
+            add(
+                "Linear",
+                self.loading,
+                loading_error(py, self.loading, *radius)?,
+            )?;
+            for name in ["temperature", "pressure"] {
+                add(
+                    "Linear",
+                    state.getattr(py, name)?.extract(py)?,
+                    estimates.getattr(py, name)?,
+                )?;
+            }
+            let append = |i: usize, field: &str, errors: &str, kind: &str| -> PyResult<()> {
+                add(
+                    kind,
+                    state.getattr(py, field)?.bind(py).get_item(i)?.extract()?,
+                    estimates
+                        .getattr(py, errors)?
+                        .bind(py)
+                        .get_item(i)?
+                        .unbind(),
+                )
+            };
+            for i in 0..state.getattr(py, "amounts")?.bind(py).len()? {
+                append(i, "molar_densities", "densities", "Positive")?;
+                append(i, "packing_fractions", "packing", "Positive")?;
+                append(i, "amounts", "amounts", "Linear")?;
+            }
+            for i in 0..state.getattr(py, "mole_fractions")?.bind(py).len()? {
+                append(i, "mole_fractions", "composition", "Linear")?;
+            }
+        }
+        output!(
+            py,
+            SaturationCandidate,
+            self,
+            [],
+            state = state,
+            operands = operands
+        )
+    }
+}
 impl View for eq::LoadingReport {
     fn view(&self, py: Python<'_>) -> Output {
+        let a = &self.search.affine;
+        let declaration = output!(
+            py,
+            AffineLoading,
+            a,
+            [initial, direction, lower, upper, seed],
+            pressure = a.pressure_pa
+        )?;
+        let w = self.work_at_entry;
+        let rejected = PyList::empty(py);
+        for (state, &loading) in self.rejected.iter().zip(&self.rejected_loadings) {
+            rejected.append(output!(
+                py,
+                SaturationNode,
+                state,
+                [],
+                loading = loading,
+                state = state.view(py)?,
+                driver_attempts = state.work_consumed().attempts,
+                action_cause = format!("{:?}", state.failure())
+            )?)?;
+        }
+        let candidates = self.candidates.view(py)?;
+        let comparisons = PyList::empty(py);
+        for (i, _) in self
+            .candidates
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.admitted)
+        {
+            let left = candidates.bind(py).get_item(i)?.getattr("operands")?;
+            for (j, _) in self.candidates[..i]
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.admitted)
+            {
+                let right = candidates.bind(py).get_item(j)?.getattr("operands")?;
+                let operands = PyList::empty(py);
+                for (x, y) in left.try_iter()?.zip(right.try_iter()?) {
+                    let (x, y) = (x?, y?);
+                    operands.append(class(py, "compare_equilibrium_quantity")?.call1((
+                        x.getattr("quantity")?,
+                        x.getattr("value")?,
+                        y.getattr("value")?,
+                        0.,
+                        x.getattr("error")?,
+                        y.getattr("error")?,
+                        class(py, "ComparisonEligibility")?.call0()?,
+                        member(py, "ComparisonMode", "EstimatedError")?,
+                    ))?)?;
+                }
+                let identity = if self.groups.iter().any(|g| g.contains(&i) && g.contains(&j)) {
+                    "duplicate"
+                } else if self.groups.iter().any(|g| g.contains(&i)) {
+                    "distinct"
+                } else {
+                    "unresolved"
+                };
+                comparisons.append(output!(
+                    py,
+                    SaturationComparison,
+                    c,
+                    [],
+                    left = i,
+                    right = j,
+                    identity = identity,
+                    operands = operands
+                )?)?;
+            }
+        }
         output!(
             py,
             SaturationSearch,
             self,
-            [nodes, candidates, accepted, groups, complete],
+            [
+                nodes,
+                accepted,
+                groups,
+                complete,
+                first_numerical_failure,
+                refusal_convergence,
+                refused_operation
+            ],
             brackets = self.brackets.len(),
-            rejected_starts = self.rejected.view(py)?,
+            events = self
+                .brackets
+                .iter()
+                .map(|&[i, j]| (i, j))
+                .collect::<Vec<_>>(),
+            candidates = candidates,
+            comparisons = comparisons,
+            rejected_starts = rejected,
             causes = self
                 .unresolved
                 .iter()
                 .map(|e| format!("{e:?}"))
                 .collect::<Vec<_>>(),
-            grid = self.nodes.iter().map(|v| v.loading).collect::<Vec<_>>()
+            grid = &self.search.grid,
+            loading_cap = self.search.loading_cap,
+            declaration = declaration,
+            iterations = self.work.iterations,
+            evaluations = self.work.evaluations,
+            hessian_calls = self.work.hessian_calls,
+            attempts = self.work.attempts,
+            work_at_entry = (w.iterations, w.evaluations, w.hessian_calls, w.attempts),
+            uniqueness_scope = if self.search.loading_cap.is_some() {
+                "first detected crossing through the source cap"
+            } else {
+                "unique within the declared search"
+            },
+            detection_limits = "unsampled tangencies, paired crossings or multiple roots in a cell, turns between nodes and undiscovered branches can escape detection"
         )
     }
 }
@@ -355,26 +576,12 @@ impl View for obs::Prediction {
 }
 impl Prediction {
     fn mixing_result(&self, py: Python<'_>) -> Output {
-        let Some((model, row)) = &self.2 else {
+        let Some(v) = &self.0.mixing else {
             return Ok(py.None());
         };
-        if !obs::spec(row.kind).mixing || self.0.value.is_none() {
-            return Ok(py.None());
-        }
-        let v = py
-            .detach(|| {
-                model.mixing_properties(
-                    row.temperature,
-                    row.pressure,
-                    &row.composition,
-                    row.branch,
-                    &row.pure_branches,
-                )
-            })
-            .map_err(errors::native)?;
         reference::mixing_view(
             py,
-            &v,
+            v,
             vec![
                 member(py, "MixingQuantity", "ExcessEnthalpy")?,
                 member(py, "MixingQuantity", "ExcessVolume")?,
@@ -385,20 +592,7 @@ impl Prediction {
         let Some((model, row)) = &self.2 else {
             return Ok(py.None());
         };
-        if !obs::spec(row.kind).insertion || self.0.value.is_none() {
-            return Ok(py.None());
-        }
-        let mut values = py
-            .detach(|| {
-                model.henry_constants(
-                    row.temperature,
-                    row.pressure,
-                    &row.composition,
-                    &row.species,
-                )
-            })
-            .map_err(errors::native)?;
-        match values.pop() {
+        match self.0.insertion.as_deref().cloned() {
             Some(v) => reference::insertion_view(
                 py,
                 model.clone(),
@@ -427,13 +621,20 @@ macro_rules! prediction {
                 self.0.supplied_stability.as_ref().map_or_else(|| Ok(py.None()), |v| stability::report_view(py, v.clone()))
             }
             #[getter]
-            fn countercurrent_stages(&self) -> PyResult<Vec<Object>> {
-                if self.2.as_ref().is_some_and(|(_,r)| r.countercurrent.is_some()) {
-                    return Err(pyo3::exceptions::PyNotImplementedError::new_err(
-                        "the native prediction keeps countercurrent stage results private"
-                    ));
+            fn solved(&self, py: Python<'_>) -> Output {
+                self.0.solved.as_ref().map_or_else(|| Ok(py.None()), |s| solved_observation(py, s, &self.0.solid_affinity_decades))
+            }
+            #[getter]
+            fn final_solved(&self,py:Python<'_>)->Output{
+                if let Some(s)=&self.0.final_solved{return s.view(py)}
+                if let Some(report)=&self.0.saturation && let Some(i)=report.accepted && self.0.cap_branch!="source_cap"{
+                    return report.candidates[i].state.view(py)
                 }
-                Ok(vec![])
+                Ok(py.None())
+            }
+            #[getter]
+            fn countercurrent_stages(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
+                self.0.stages.iter().map(|s| s.solved.view(py)).collect()
             }
             #[getter]
             fn mixing(&self, py: Python<'_>) -> Output { self.mixing_result(py) }
@@ -463,8 +664,6 @@ prediction!(
     endpoint_loading,
     added_amount,
     cap_branch,
-    solved,
-    final_solved,
     component_ids,
     refusal_convergence,
     refused_operation

@@ -506,7 +506,7 @@ fn global_profile_bootstrap_sequence_and_design() {
         weight: 1.,
         measurement_row: None,
     };
-    let design = score_design(&p, &r, &base.optimizer, &[candidate], &[], 1).unwrap();
+    let design = score_design(&p, &r, &base.optimizer, &[candidate], None, 1).unwrap();
     near(design.candidates[0].delta_d.unwrap(), 1.5f64.ln());
     assert_eq!(design.greedy.len(), 1);
 }

@@ -80,6 +80,23 @@ pub(super) fn validate(r: &Observation, m: &HelmholtzModel) -> Outcome<()> {
     let x = &r.composition;
     if r.kind == LogEquilibriumConstant {
         require(r.form == ResidualForm::Difference)?;
+        // Keep an out-of-interval declaration as an inadmissible trial.
+        // Design scoring still needs the other candidate rows.
+        if r.problem.is_none()
+            && r.reactions.iter().any(|v| {
+                v.name == r.reaction
+                    && matches!(
+                        &v.law, ReactionLaw::Correlation(c)
+                        if !(c.temperature_min..=c.temperature_max).contains(&r.temperature)
+                    )
+            })
+        {
+            return require(
+                positive(r.temperature)
+                    && !r.reaction.is_empty()
+                    && r.reactions.iter().filter(|v| v.name == r.reaction).count() == 1,
+            );
+        }
         return law(r, None, &mut ReferenceCache::new(m)).map(|_| ());
     }
     require(positive(r.temperature))?;
@@ -182,6 +199,7 @@ fn law(r: &Observation, axis: Option<Axis>, cache: &mut ReferenceCache<'_>) -> O
         ReactionLaw::EquilibriumConstant(k) if positive(*k) => (k.ln(), 0., 1.),
         ReactionLaw::EquilibriumConstant(_) => return Err(Status::NonpositiveLogArgument),
         ReactionLaw::Correlation(c) => {
+            require((c.temperature_min..=c.temperature_max).contains(&t))?;
             let [a, b, cc, d, e, f] = c.coefficients;
             let law = ReactionLogPolynomial {
                 a,
@@ -293,7 +311,12 @@ pub(super) fn predict(
 ) -> Prediction {
     let mut p = Prediction::default();
     if !is_pressure_closed(r.kind) {
-        p.finish(r, evaluate(m, r, None, cache));
+        let value = match spec(r.kind).family {
+            Family::Excess => excess(m, r, None, Some(&mut p)),
+            Family::Insertion => insertion(m, r, None, Some(&mut p)),
+            _ => evaluate(m, r, None, cache),
+        };
+        p.finish(r, value);
         return p;
     }
     let point = reference::PressurePoint {
@@ -386,11 +409,19 @@ pub(super) fn fluid_value(
         Ok(rho * mw)
     }
 }
-fn excess(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outcome<f64> {
+fn excess(
+    m: &HelmholtzModel,
+    r: &Observation,
+    d: Option<&Direction>,
+    evidence: Option<&mut Prediction>,
+) -> Outcome<f64> {
     let x = &r.composition;
     let v = m
         .mixing_properties(r.temperature, r.pressure, x, r.branch, &r.pure_branches)
         .map_err(|_| NoReference)?;
+    if let Some(p) = evidence {
+        p.mixing = Some(Arc::new(v.clone()));
+    }
     let heat = r.kind == ExcessEnthalpy;
     let y = if heat {
         v.excess_enthalpy
@@ -433,7 +464,12 @@ fn excess(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outcome
     }
     Ok(dy)
 }
-fn insertion(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outcome<f64> {
+fn insertion(
+    m: &HelmholtzModel,
+    r: &Observation,
+    d: Option<&Direction>,
+    evidence: Option<&mut Prediction>,
+) -> Outcome<f64> {
     let x = &r.composition;
     let i = r.species[0];
     let h = m
@@ -441,6 +477,9 @@ fn insertion(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outc
         .map_err(|_| NoReference)?
         .pop()
         .ok_or(NoReference)?;
+    if let Some(p) = evidence {
+        p.insertion = Some(Arc::new(h.clone()));
+    }
     let henry = r.kind == HenryConstant;
     let y = if henry {
         h.henry_constant_px
@@ -688,8 +727,8 @@ pub(super) fn evaluate(
     match s.family {
         Family::Law => law(r, axis, cache),
         Family::Pressure | Family::Response => fluid(m, r, dir),
-        Family::Excess => excess(m, r, dir),
-        Family::Insertion => insertion(m, r, dir),
+        Family::Excess => excess(m, r, dir, None),
+        Family::Insertion => insertion(m, r, dir, None),
         Family::Electrolyte => electrolyte(m, r, &d, axis, cache),
         Family::Virial => {
             let second = r.kind == SecondVirial;

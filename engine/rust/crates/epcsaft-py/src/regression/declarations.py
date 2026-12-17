@@ -589,5 +589,5 @@ class LogTargetEvaluator:
 
 _SolvedObservation = _record(
     "_SolvedObservation",
-    "success attempt requested_tolerance_met residual_norm coordinates temperature pressure amounts mole_fractions molar_densities packing_fractions",
+    "success attempt requested_tolerance_met residual_norm coordinates temperature pressure amounts mole_fractions molar_densities packing_fractions solid_affinity_decades",
 )

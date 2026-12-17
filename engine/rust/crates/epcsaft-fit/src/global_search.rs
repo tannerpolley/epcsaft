@@ -231,7 +231,8 @@ pub struct GlobalSample {
     pub stage: GlobalSampleStage,
 }
 #[derive(Debug, PartialEq)]
-pub struct GlobalPolish {
+pub struct GlobalPolish<T = ()> {
+    pub result: T,
     pub sample: Option<usize>,
     pub declared_start: bool,
     pub fit: RefitStart,
@@ -243,14 +244,14 @@ pub struct GlobalMinimum {
     pub cost: f64,
 }
 #[derive(Debug, Default, PartialEq)]
-pub struct GlobalFitResult {
+pub struct GlobalFitResult<T = ()> {
     pub samples: Vec<GlobalSample>,
     pub generations: Vec<f64>,
     pub de_status: GlobalDeStatus,
     pub de_requested_population: usize,
     pub successful_screen_samples: usize,
     pub selected: Vec<usize>,
-    pub polished: Vec<GlobalPolish>,
+    pub polished: Vec<GlobalPolish<T>>,
     pub minima: Vec<GlobalMinimum>,
     pub best: Option<usize>,
     pub screen_evaluations: usize,
@@ -267,12 +268,13 @@ impl<F: FnMut(&[f64]) -> GlobalCost> GlobalEvaluator for F {
     }
 }
 pub trait GlobalOptimizer: GlobalEvaluator {
+    type Evidence: Default + Send + Sync;
     fn polish(
         &mut self,
         point: &[f64],
         iterations: usize,
         task: &Task<'_>,
-    ) -> FitResult<RefitStart>;
+    ) -> FitResult<(RefitStart, Self::Evidence)>;
 }
 pub type GlobalBox = (Vec<f64>, Vec<f64>);
 fn close(a: &[f64], b: &[f64], distance: f64) -> bool {
@@ -307,15 +309,15 @@ fn validate(start: &[f64], bounds: &GlobalBox, c: &GlobalFitControls) -> FitResu
     Ok(())
 }
 
-struct Screen<'a, F> {
+struct Screen<'a, F, T> {
     bounds: &'a GlobalBox,
     c: &'a GlobalFitControls,
     run: Execution<'a>,
     factory: &'a F,
     rng: Mt19937_64,
-    result: GlobalFitResult,
+    result: GlobalFitResult<T>,
 }
-impl<E: GlobalEvaluator, F: Fn(usize) -> E + Sync> Screen<'_, F> {
+impl<E: GlobalEvaluator, F: Fn(usize) -> E + Sync, T: Sync> Screen<'_, F, T> {
     fn time_left(&mut self) -> bool {
         if self.run.expired() {
             self.result.budget_stop = GlobalBudgetStop::Time;
@@ -552,6 +554,15 @@ pub fn global_screen<E: GlobalEvaluator>(
     run: Execution<'_>,
     factory: impl Fn(usize) -> E + Sync,
 ) -> FitResult<GlobalFitResult> {
+    screen(start, bounds, c, run, factory)
+}
+fn screen<E: GlobalEvaluator, T: Default + Sync>(
+    start: &[f64],
+    bounds: &GlobalBox,
+    c: &GlobalFitControls,
+    run: Execution<'_>,
+    factory: impl Fn(usize) -> E + Sync,
+) -> FitResult<GlobalFitResult<T>> {
     validate(start, bounds, c)?;
     let mut s = Screen {
         bounds,
@@ -600,17 +611,18 @@ pub fn global_fit<E: GlobalOptimizer>(
     c: &GlobalFitControls,
     run: Execution<'_>,
     factory: impl Fn(usize) -> E + Sync,
-) -> FitResult<GlobalFitResult> {
+) -> FitResult<GlobalFitResult<E::Evidence>> {
     let run = run.with_limit(c.maximum_elapsed_time_seconds)?;
-    let mut result = global_screen(start, bounds, c, run, &factory)?;
+    let mut result = screen(start, bounds, c, run, &factory)?;
     let declared = run_fit_candidates(FitBatch::Polish, 1, run, &factory, |e, t| {
         e.polish(start, c.maximum_iterations, t)
     })?;
-    if let Some(fit) = declared.values.into_iter().next() {
+    if let Some((fit, evidence)) = declared.values.into_iter().next() {
         result.declared_start_guarantee_established = !run.expired() && fit.usable;
         result.polished.push(GlobalPolish {
             sample: (!result.samples.is_empty()).then_some(0),
             declared_start: true,
+            result: evidence,
             fit,
         });
         let others = run_fit_candidates(
@@ -620,10 +632,12 @@ pub fn global_fit<E: GlobalOptimizer>(
             &factory,
             |e, t| {
                 let sample = result.selected[t.index];
-                let fit = e.polish(&result.samples[sample].point, c.maximum_iterations, t)?;
+                let (fit, evidence) =
+                    e.polish(&result.samples[sample].point, c.maximum_iterations, t)?;
                 Ok(GlobalPolish {
                     sample: Some(sample),
                     declared_start: false,
+                    result: evidence,
                     fit,
                 })
             },

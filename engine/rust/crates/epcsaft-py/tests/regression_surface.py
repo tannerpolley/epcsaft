@@ -112,6 +112,67 @@ class Regression(unittest.TestCase):
             f"{counts[0]} regression classes, {counts[1]} functions, {len(set(names))} total stub symbols"
         )
 
+    def test_design_prediction_set(self):
+        from epcsaft import regression as reg
+
+        p, cs, rows, controls = example()
+        candidates = [reg.DesignCandidate(rows[0])]
+        def score(predictions):
+            return reg.score_design(
+                p, cs, rows, point=[0.0], candidates=candidates,
+                prediction_set=predictions, controls=controls,
+            )
+
+        implicit, empty, explicit = score(None), score([]), score(candidates)
+        self.assertEqual(implicit.predictions, [])
+        self.assertEqual(empty.predictions, [])
+        self.assertEqual(len(explicit.predictions), 1)
+        self.assertAlmostEqual(implicit.g, 1.0)
+        self.assertEqual(implicit.g, explicit.g)
+        self.assertIsNone(empty.g)
+
+    def test_nested_law_start(self):
+        from epcsaft import regression as reg
+
+        p, cs, rows, _ = example()
+        outer = reg.Observation()
+        outer.kind = reg.ObservationKind.LogLinear
+        outer.log_terms = [(1.0, rows[0])]
+        cs[0].origin = -1.0
+        self.assertEqual(reg.CoordinateSet(cs).start(p._native, [outer]), [0.5])
+
+    def test_owned_chebyshev_targets(self):
+        from epcsaft import Parameters, _core, regression as reg
+        from epcsaft.parameters import document_mapping
+
+        p, *_ = example()
+        doc = document_mapping(p)
+        pair = doc["pairs"][0]["coefficients"][0]
+        pair.pop("value")
+        units = ["dimensionless", "1 / kelvin", "1 / kelvin ** 2", "1 / kelvin ** 3", "kelvin"]
+        coefficients = [
+            {"identity": f"k{i}", "value": {"magnitude": 0.0, "unit": unit}}
+            for i, unit in enumerate(units)
+        ]
+        pair["temperature_law"] = {
+            "form": "polynomial-plus-reciprocal-temperature",
+            "reference_temperature": {"magnitude": 300.0, "unit": "kelvin"},
+            "terms": [{"power": i, "coefficient": c} for i, c in enumerate(coefficients[:4])],
+            "reciprocal_temperature_slope": coefficients[4],
+        }
+        p = Parameters.from_mapping(doc)
+        targets = reg.chebyshev_reciprocal_map(
+            p, [f"k{i}" for i in range(5)], center=300.0, half_width=50.0,
+            reference=300.0, terms=[0, 1],
+        ).targets
+        def block(items):
+            return _core.chebyshev_reciprocal_map(p._native, items, 300.0, 50.0, 300.0, [0, 1])
+
+        copied, consumed = block(targets), block(iter(targets))
+        targets.clear()
+        for value in (copied, consumed):
+            self.assertEqual([t.indices for t in value.targets], [[i] for i in range(5)])
+
     def test_owned_log_target(self):
         from epcsaft import regression as reg
 

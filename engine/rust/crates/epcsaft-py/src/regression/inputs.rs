@@ -138,7 +138,35 @@ pub fn observation(m: &decl::Model, o: &Any<'_>) -> PyResult<obs::Observation> {
             stages = list(x, "stages", |v| problem(m, v))?
         ))
     })?;
-    let problem = declaration("problem")?;
+    let kind = get!(o, kind, Arg<obs::ObservationKind>).0;
+    // Direct ln K rows may be evaluated outside a correlation's interval.
+    // Preserve that domain refusal for the trial, including design candidates.
+    let declared = o.getattr("problem")?;
+    let mut temperature = get!(o, temperature, f64);
+    let mut law_only = false;
+    if kind == obs::ObservationKind::LogEquilibriumConstant
+        && !declared.getattr("phases")?.is_empty()?
+    {
+        let a = decl::inputs(m, &declared)?;
+        let name = get!(o, reaction, String);
+        if let eq::Intensive::Fixed(t) = a.specification.temperature
+            && a.reactions.iter().any(|v| {
+                v.name == name
+                    && matches!(
+                        &v.law, eq::ReactionLaw::Correlation(c)
+                        if !(c.temperature_min..=c.temperature_max).contains(&t)
+                    )
+            })
+        {
+            temperature = t;
+            law_only = true;
+        }
+    }
+    let problem = if law_only {
+        None
+    } else {
+        declaration("problem")?
+    };
     let reactions = if problem.is_none() {
         list(&o.getattr("problem")?, "reactions", decl::reaction)?
     } else {
@@ -148,7 +176,6 @@ pub fn observation(m: &decl::Model, o: &Any<'_>) -> PyResult<obs::Observation> {
         o,
         obs::Observation,
         [
-            temperature,
             pressure,
             composition,
             ion_indices,
@@ -176,7 +203,8 @@ pub fn observation(m: &decl::Model, o: &Any<'_>) -> PyResult<obs::Observation> {
             negative_log10,
             electron_count
         ],
-        kind = get!(o, kind, Arg<obs::ObservationKind>).0,
+        kind = kind,
+        temperature = temperature,
         form = get!(o, form, Arg<obs::ResidualForm>).0,
         branch = get!(o, branch, Arg<props::density::DensityBranch>).0,
         pure_branches = values(get!(
@@ -274,57 +302,63 @@ pub fn model(p: &Parameters, r: &Request) -> PyResult<decl::Model> {
 /// their individual domains in the native observation evaluator.
 pub fn collect_laws<'a>(r: &mut Request, rows: impl IntoIterator<Item = &'a obs::Observation>) {
     for row in rows {
-        for reaction in [&row.problem, &row.final_problem, &row.pressure_reference]
-            .into_iter()
-            .flatten()
-            .chain(row.countercurrent.iter().flat_map(|c| &c.stages))
-            .flat_map(|p| {
-                p.inputs()
-                    .reactions
-                    .iter()
-                    .chain(p.inputs().solids.iter().map(|s| &s.dissolution))
-            })
-            .chain(&row.reactions)
-        {
-            if !r
-                .coordinates
-                .coordinates
+        collect_row_laws(r, row);
+    }
+}
+fn collect_row_laws(r: &mut Request, row: &obs::Observation) {
+    for (_, term) in &row.log_terms {
+        collect_row_laws(r, term);
+    }
+    for reaction in [&row.problem, &row.final_problem, &row.pressure_reference]
+        .into_iter()
+        .flatten()
+        .chain(row.countercurrent.iter().flat_map(|c| &c.stages))
+        .flat_map(|p| {
+            p.inputs()
+                .reactions
                 .iter()
-                .filter_map(|c| c.reaction.as_ref())
-                .any(|t| t.multiplier(&reaction.name) != 0.)
-            {
-                continue;
-            }
-            let law = match &reaction.law {
-                eq::ReactionLaw::Correlation(l) => {
-                    let [a, b, c, d, e, f] = l.coefficients;
-                    c::ReactionLogPolynomial {
-                        a,
-                        b,
-                        c,
-                        d,
-                        e,
-                        f,
-                        reference_temperature: l.reference_temperature,
-                        temperature_min: l.temperature_min,
-                        temperature_max: l.temperature_max,
-                        standard_state_id: l.standard_state_id.clone(),
-                    }
-                }
-                eq::ReactionLaw::EquilibriumConstant(k) => c::ReactionLogPolynomial {
-                    a: k.ln(),
-                    reference_temperature: 1.,
-                    temperature_min: f64::MIN_POSITIVE,
-                    temperature_max: f64::MAX,
-                    standard_state_id: epcsaft_eq::activities::EOS_STANDARD_STATE_ID.into(),
-                    ..Default::default()
-                },
-                _ => continue,
-            };
-            r.calibration_laws
-                .entry(reaction.name.clone())
-                .or_insert(law);
+                .chain(p.inputs().solids.iter().map(|s| &s.dissolution))
+        })
+        .chain(&row.reactions)
+    {
+        if !r
+            .coordinates
+            .coordinates
+            .iter()
+            .filter_map(|c| c.reaction.as_ref())
+            .any(|t| t.multiplier(&reaction.name) != 0.)
+        {
+            continue;
         }
+        let law = match &reaction.law {
+            eq::ReactionLaw::Correlation(l) => {
+                let [a, b, c, d, e, f] = l.coefficients;
+                c::ReactionLogPolynomial {
+                    a,
+                    b,
+                    c,
+                    d,
+                    e,
+                    f,
+                    reference_temperature: l.reference_temperature,
+                    temperature_min: l.temperature_min,
+                    temperature_max: l.temperature_max,
+                    standard_state_id: l.standard_state_id.clone(),
+                }
+            }
+            eq::ReactionLaw::EquilibriumConstant(k) => c::ReactionLogPolynomial {
+                a: k.ln(),
+                reference_temperature: 1.,
+                temperature_min: f64::MIN_POSITIVE,
+                temperature_max: f64::MAX,
+                standard_state_id: epcsaft_eq::activities::EOS_STANDARD_STATE_ID.into(),
+                ..Default::default()
+            },
+            _ => continue,
+        };
+        r.calibration_laws
+            .entry(reaction.name.clone())
+            .or_insert(law);
     }
 }
 pub fn request(o: &Any<'_>) -> PyResult<(Parameters, Request)> {
@@ -495,7 +529,8 @@ fn chebyshev_reciprocal_map(
     terms: Vec<usize>,
 ) -> Output {
     let p = parameter_values(&parameters.0);
-    let x = self::targets(targets)?;
+    let targets = PyList::new(py, targets.try_iter()?.collect::<PyResult<Vec<_>>>()?)?;
+    let x = self::targets(targets.as_any())?;
     let block = py
         .detach(|| c::chebyshev_reciprocal_map(&p, x, center, half_width, reference, &terms))
         .map_err(|e| {

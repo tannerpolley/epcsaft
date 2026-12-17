@@ -47,7 +47,9 @@ impl Threshold {
             }
         };
         if !v.is_finite() || v <= ZERO {
-            return Err(FitError::Invalid("invalid profile threshold"));
+            return Err(FitError::Invalid(
+                "profile thresholds must be finite and positive",
+            ));
         }
         Ok(v)
     }
@@ -238,7 +240,7 @@ pub fn profile_likelihood<M: ProfileModel>(
             && (r.point_iterations.len() != r.grid.len() || r.point_iterations.contains(&0))
     {
         return Err(FitError::Invalid(
-            "invalid profile coordinate, base, grid or iteration budgets",
+            "profile requires a usable converged base, valid coordinate, grid and iteration budgets",
         ));
     }
     BoxChart::new(r.lower.to_vec(), r.upper.to_vec(), r.active_distance)?
@@ -254,7 +256,9 @@ pub fn profile_likelihood<M: ProfileModel>(
             !v.is_finite() || !(lo..=hi).contains(&v) || !((v - r.offset) / r.scale).is_finite()
         })
     {
-        return Err(FitError::Invalid("profile grid outside coordinate bounds"));
+        return Err(FitError::Invalid(
+            "profile grid must be finite and inside coordinate bounds",
+        ));
     }
     let thresholds = r
         .thresholds
@@ -264,7 +268,7 @@ pub fn profile_likelihood<M: ProfileModel>(
     let mut order: Vec<_> = (0..r.grid.len()).collect();
     order.sort_by(|&i, &j| r.grid[i].total_cmp(&r.grid[j]));
     if order.windows(2).any(|w| r.grid[w[0]] == r.grid[w[1]]) {
-        return Err(FitError::Invalid("duplicate profile value"));
+        return Err(FitError::Invalid("profile grid values must be distinct"));
     }
     let split = order.partition_point(|&i| r.grid[i] < q);
     order[..split].reverse();
