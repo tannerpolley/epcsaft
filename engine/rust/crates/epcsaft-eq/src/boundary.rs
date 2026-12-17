@@ -197,23 +197,47 @@ fn log_phi(s: &epcsaft_props::State, i: usize) -> Result<f64> {
 
 /// Incipient composition from the donor phase, or a Rachford-Rice
 /// split when both phase amounts are free.
-fn feed_partition(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
+fn retain_density_failure(
+    first: &mut Option<epcsaft_core::convergence::Convergence>,
+    e: &epcsaft_props::density::DensityError,
+) {
+    if first.is_none() {
+        *first = match e {
+            epcsaft_props::density::DensityError::Structure(s) => s.first_numerical_failure.clone(),
+            epcsaft_props::density::DensityError::DensityUnavailable(
+                epcsaft_core::Failure::Convergence(record),
+            ) => Some(*record.clone()),
+            _ => None,
+        };
+    }
+}
+fn feed_partition(
+    c: &CompiledSystem,
+    y: &mut [f64],
+    first: &mut Option<epcsaft_core::convergence::Convergence>,
+) -> Result<()> {
     let m = c.model().helmholtz().unwrap();
     let z = c.feed_composition();
     let t = c.seed_temperature();
     let mut p = c.seed_pressure();
-    let state = |x: &[f64], branch| {
-        m.state_at_pressure(
-            t,
-            c.seed_pressure(),
-            x,
-            branch,
-            None,
-            false,
-            false,
-            Default::default(),
-        )
-        .map_err(refused)
+    let mut state = |x: &[f64], branch| {
+        let s = m
+            .state_at_pressure(
+                t,
+                c.seed_pressure(),
+                x,
+                branch,
+                None,
+                false,
+                false,
+                Default::default(),
+            )
+            .inspect_err(|e| retain_density_failure(first, e))
+            .map_err(refused)?;
+        if first.is_none() {
+            *first = s.first_numerical_failure.clone();
+        }
+        Ok(s)
     };
     let gas = state(z, DensityBranch::Vapor)?;
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
@@ -227,7 +251,7 @@ fn feed_partition(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
     }
     if pure {
         y[c.layout().column(Coordinate::Pressure).unwrap()] = p;
-        return partition_densities(c, y, p);
+        return partition_densities(c, y, p, first);
     }
     let l = state(z, DensityBranch::Liquid)?;
     let k = (0..z.len())
@@ -265,7 +289,7 @@ fn feed_partition(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
         }
         y[j] = p;
     }
-    partition_densities(c, y, p)
+    partition_densities(c, y, p, first)
 }
 
 fn seed_partition(
@@ -340,7 +364,12 @@ fn seed_partition(
     Ok(())
 }
 
-fn partition_densities(c: &CompiledSystem, y: &mut [f64], p: f64) -> Result<()> {
+fn partition_densities(
+    c: &CompiledSystem,
+    y: &mut [f64],
+    p: f64,
+    first: &mut Option<epcsaft_core::convergence::Convergence>,
+) -> Result<()> {
     let m = c.model().helmholtz().unwrap();
     let t = c.seed_temperature();
     for (i, block) in c.layout().phases().iter().enumerate() {
@@ -363,7 +392,11 @@ fn partition_densities(c: &CompiledSystem, y: &mut [f64], p: f64) -> Result<()> 
                     ..Default::default()
                 },
             )
+            .inspect_err(|e| retain_density_failure(first, e))
             .map_err(refused)?;
+        if first.is_none() {
+            *first = root.first_numerical_failure;
+        }
         y[block.volume.unwrap()] =
             (root.molar_density * m.packing_fraction_coefficient(t, &x).map_err(refused)?).ln();
     }
@@ -496,10 +529,16 @@ pub(crate) fn reacting_split(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
         k[i] = (log_phi(&liquid, i)? - k[i]).exp();
     }
     seed_partition(c, y, &x, &k, total, false)?;
-    partition_densities(c, y, c.seed_pressure())
+    partition_densities(c, y, c.seed_pressure(), &mut None)
 }
 
 pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
+    boundary_start_with_failure(c, &mut None)
+}
+pub(crate) fn boundary_start_with_failure(
+    c: &CompiledSystem,
+    first: &mut Option<epcsaft_core::convergence::Convergence>,
+) -> Result<StartPoint> {
     if let Some(
         Condition::Critical {
             density_guess,
@@ -557,7 +596,7 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
         && (a.reactions.is_empty() || a.specification.temperature.is_free())
         && a.species.iter().all(|s| s.charge == 0)
     {
-        feed_partition(c, &mut y)?;
+        feed_partition(c, &mut y, first)?;
     }
     let Some(pin) = c
         .phases()
@@ -590,7 +629,7 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
         && c.feed_composition().iter().copied().all(positive)
         && driver::newton_eligible(c)
     {
-        feed_partition(c, &mut y)?;
+        feed_partition(c, &mut y, first)?;
         return Ok(StartPoint {
             coordinates: y,
             ..Default::default()
@@ -613,13 +652,19 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
     if pure {
         // The declared pressure may have only one stable density. Start
         // the pressure iteration inside the loop when it was located.
-        feed_partition(c, &mut y)?;
+        feed_partition(c, &mut y, first)?;
         pressure = y[pcol];
     }
     let mut x = [c.feed_composition().to_vec(), c.feed_composition().to_vec()];
-    let phase = |x: &[f64], branch, p| {
-        m.state_at_pressure(t, p, x, branch, None, false, false, Default::default())
-            .map_err(refused)
+    let mut phase = |x: &[f64], branch, p| {
+        let s = m
+            .state_at_pressure(t, p, x, branch, None, false, false, Default::default())
+            .inspect_err(|e| retain_density_failure(first, e))
+            .map_err(refused)?;
+        if first.is_none() {
+            *first = s.first_numerical_failure.clone();
+        }
+        Ok(s)
     };
     for _ in 0..p::EQUILIBRIUM_START_PRESSURE_PASSES.value as usize {
         let gas = phase(&x[v], DensityBranch::Vapor, pressure)?;

@@ -46,6 +46,9 @@ fn guarded<T>(operation: &str, f: impl FnOnce() -> T) -> Result<T, Cause> {
 }
 
 impl NlpBackend for PounceBackend {
+    fn is_default(&self) -> bool {
+        true
+    }
     fn solve(
         &mut self,
         problem: Rc<RefCell<dyn NlpProblem>>,

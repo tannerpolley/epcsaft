@@ -224,12 +224,14 @@ pub fn solve_compiled_with_recovery(
 ) -> Result<EquilibriumResult> {
     let recover = !start.trial && start.origin != SolveOrigin::Discovery;
     // An injected optimizer owns this cold solve, including its defect
-    // propagation and the duals needed to warm-start the next solve.
+    // propagation. A free-amount two-phase flash also needs optimizer duals
+    // for warm continuation.
     let injected;
     let start = if start.origin == SolveOrigin::Declaration
         && start.coordinates.is_empty()
         && newton_eligible(c)
         && !two_density::eligible(c)
+        && (!backend.is_default() || !c.layout().feasibility())
     {
         injected = StartPoint {
             origin: SolveOrigin::Backend,
@@ -251,15 +253,15 @@ pub fn solve_policy(
     select_endpoint: bool,
 ) -> Result<EquilibriumResult> {
     let before = limits.consumed;
-    if c.condition().is_none() && !start.trial && !limits.recovering && c.problem().is_some() {
-        let point = c.generic_point()?;
-        let at = rows::prepare_point(c, &point, Default::default())?;
-        let mut j = Matrix::new(
-            c.layout().rows().len(),
-            point.len(),
-            rows::jacobian_at(c, &at, false)?,
-        )
-        .map_err(refusal)?;
+    if c.condition().is_none()
+        && !start.trial
+        && !limits.recovering
+        && c.problem().is_some()
+        && let Ok(point) = c.generic_point()
+        && let Ok(at) = rows::prepare_point(c, &point, Default::default())
+        && let Ok(jac) = rows::jacobian_at(c, &at, false)
+        && let Ok(mut j) = Matrix::new(c.layout().rows().len(), point.len(), jac)
+    {
         for col in 0..j.cols() {
             let scale = (0..j.rows())
                 .map(|row| j[(row, col)].abs())
@@ -270,12 +272,11 @@ pub fn solve_policy(
                 }
             }
         }
-        let rank = FullPivLU::factor(&j, lu_controls(&j))
-            .map_err(refusal)?
-            .rank();
-        if rank < point.len() {
+        if let Ok(lu) = FullPivLU::factor(&j, lu_controls(&j))
+            && lu.rank() < point.len()
+        {
             let mut r = EquilibriumResult::empty(c);
-            r.generic_rank = Some(rank);
+            r.generic_rank = Some(lu.rank());
             r.failure = Some(DeclaredError::InvalidInput(
                 "rank-deficient declared equations; nonlinear solve not run".into(),
             ));
@@ -470,7 +471,14 @@ fn local(
             crate::boundary::caloric_start(backend, c, limits)?.coordinates
         } else if start.coordinates.is_empty()
             && (initial_only
-                || (nested.is_none() && c.phases().len() == 2 && !start.trial)
+                || (nested.is_none()
+                    && c.phases().len() == 2
+                    && !start.trial
+                    && !(c.inputs().specification.pressure.is_free()
+                        && c.n_feed().len() > 1
+                        && c.model()
+                            .helmholtz()
+                            .is_some_and(|m| !m.parameters().fixed.site_component.is_empty())))
                 || c.inputs().specification.temperature.is_free() && newton_eligible(c)
                 || c.phases().len() == 1
                     && !c.inputs().reactions.is_empty()
@@ -479,7 +487,20 @@ fn local(
                     && !c.inputs().specification.temperature.is_free()
                     && !c.inputs().specification.pressure.is_free())
         {
-            crate::boundary::boundary_start(c)?.coordinates
+            match crate::boundary::boundary_start_with_failure(c, &mut seed_failure) {
+                Ok(s) => s.coordinates,
+                Err(e) if seed_failure.is_some() => {
+                    let mut result = EquilibriumResult::empty(c);
+                    result.failure = Some(e);
+                    result.first_numerical_failure = seed_failure;
+                    if let Some(previous) = nested {
+                        result = combine(previous, result);
+                    }
+                    result.work_consumed = limits.consumed.since(before);
+                    return Ok(result);
+                }
+                Err(e) => return Err(e),
+            }
         } else if start.coordinates.is_empty() {
             match attempt::seed_with_limits(
                 c,
@@ -615,7 +636,11 @@ fn local(
         let warm_disappearance = result.success && supplied && vanished.is_some();
         if physical {
             let retry_seed = if warm {
-                crate::boundary::boundary_start(c)?.coordinates
+                crate::boundary::boundary_start_with_failure(
+                    c,
+                    &mut result.first_numerical_failure,
+                )?
+                .coordinates
             } else {
                 seed
             };

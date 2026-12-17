@@ -2,6 +2,9 @@ use super::{Cause, DriverDefect, Options, SolveOutcome};
 use std::{cell::RefCell, collections::HashSet, rc::Rc};
 
 pub trait NlpBackend {
+    fn is_default(&self) -> bool {
+        false
+    }
     fn solve(
         &mut self,
         problem: Rc<RefCell<dyn NlpProblem>>,
