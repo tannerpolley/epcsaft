@@ -367,18 +367,67 @@ fn report_phases(py: Python<'_>, model: &Any<'_>, answer: Object) -> Output {
     }
     Ok(answer)
 }
+fn same_model(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool {
+    match (a.model().helmholtz(), b.model().helmholtz()) {
+        (Some(x), Some(y)) => std::ptr::eq(x.parameters(), y.parameters()),
+        (None, None) => true,
+        _ => false,
+    }
+}
 fn same(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool {
-    a.inputs() == b.inputs()
+    same_model(a, b)
+        && a.inputs() == b.inputs()
         && a.topology() == b.topology()
         && a.condition() == b.condition()
-        && match (a.model().helmholtz(), b.model().helmholtz()) {
-            (Some(x), Some(y)) => std::ptr::eq(x.parameters(), y.parameters()),
-            (None, None) => true,
-            _ => false,
+}
+// Prepared solves retain seeds. A solved-state action only needs the physical declaration
+// (C++ same_solved_problem), with species ordered by the shared Helmholtz model.
+fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool {
+    if !same_model(a, b) {
+        return false;
+    }
+    let critical = matches!(
+        (a.condition(), b.condition()),
+        (
+            Some(layout::Condition::Critical { .. }),
+            Some(layout::Condition::Critical { .. })
+        )
+    );
+    if (!critical && a.condition() != b.condition())
+        || a.phases().len() != b.phases().len()
+        || !a
+            .phases()
+            .iter()
+            .zip(b.phases())
+            .all(|(x, y)| x.kind == y.kind && x.support == y.support && x.amount == y.amount)
+    {
+        return false;
+    }
+    let left = a.problem().map_or(a.inputs(), |p| p.inputs());
+    let right = b.problem().map_or(b.inputs(), |p| p.inputs());
+    if left == right {
+        return true;
+    }
+    let mut other = right.clone();
+    if a.model().helmholtz().is_some() {
+        // Continuation uses positional IDs while compile_problem receives Python names.
+        for (x, y) in other.species.iter_mut().zip(&left.species) {
+            x.id.clone_from(&y.id);
         }
+    }
+    let s = &mut other.specification;
+    for (x, y) in [
+        (&mut s.temperature, left.specification.temperature),
+        (&mut s.pressure, left.specification.pressure),
+    ] {
+        if x.is_free() && y.is_free() {
+            *x = y;
+        }
+    }
+    left == &other
 }
 pub fn check(c: &CompiledSystem, r: &EquilibriumResult) -> PyResult<()> {
-    if !same(&c.0, &r.0.compiled) {
+    if !same_solved(&c.0, &r.0.compiled) {
         return Err(ParameterError::new_err(
             "central result does not match the compiled system",
         ));
@@ -574,16 +623,30 @@ impl EquilibriumResult {
     }
     #[getter]
     fn solver_status(&self) -> String {
-        self.0.optimizer_outcome.as_ref().map_or_else(
-            || {
-                if self.success() {
-                    "converged".into()
-                } else {
-                    "unavailable".into()
-                }
-            },
-            |o| format!("{:?}", o.status),
-        )
+        use eq::nlp::Status::*;
+        if self.3.is_some() {
+            return "BRANCH_END".into();
+        }
+        match self.0.optimizer_outcome.as_ref().map(|o| o.status) {
+            Some(SolveSucceeded) => "SUCCESS",
+            Some(SolvedToAcceptableLevel) => "STOP_AT_ACCEPTABLE_POINT",
+            Some(InfeasibleProblemDetected) => "LOCAL_INFEASIBILITY",
+            Some(SearchDirectionBecomesTooSmall) => "STOP_AT_TINY_STEP",
+            Some(DivergingIterates) => "DIVERGING_ITERATES",
+            Some(UserRequestedStop) => "USER_REQUESTED_STOP",
+            Some(FeasiblePointFound) => "FEASIBLE_POINT_FOUND",
+            Some(MaximumIterationsExceeded) => "MAXITER_EXCEEDED",
+            Some(RestorationFailed) => "RESTORATION_FAILURE",
+            Some(ErrorInStepComputation) => "ERROR_IN_STEP_COMPUTATION",
+            Some(MaximumCpuTimeExceeded) => "CPUTIME_EXCEEDED",
+            Some(MaximumWallTimeExceeded) => "WALLTIME_EXCEEDED",
+            Some(NotEnoughDegreesOfFreedom) => "TOO_FEW_DEGREES_OF_FREEDOM",
+            Some(InvalidNumberDetected) => "INVALID_NUMBER_DETECTED",
+            None if self.0.converged => "NEWTON_CONVERGED",
+            None if self.0.solver_settings.is_some() => "UNASSIGNED",
+            None => "NOT_RUN",
+        }
+        .into()
     }
     #[getter]
     fn temperature(&self) -> Option<f64> {
@@ -771,10 +834,42 @@ impl EquilibriumResult {
     }
     #[getter]
     fn constraint_multipliers(&self) -> Vec<f64> {
-        self.0
-            .dual
-            .as_ref()
-            .map_or_else(Vec::new, |v| v.lambda.clone())
+        let layout = self.0.compiled.layout();
+        if layout.feasibility() {
+            // The persisted warm-start dual is divided by feed. Report the solver's own rows.
+            if let Some(out) = &self.0.optimizer_outcome {
+                return out
+                    .evidence
+                    .endpoint
+                    .as_ref()
+                    .map_or_else(Vec::new, |end| end.dual.lambda.clone());
+            }
+            return if self.0.converged {
+                vec![0.; layout.rows().len()]
+            } else {
+                Vec::new()
+            };
+        }
+        // Gibbs constraint weights come from the polished physical point, including on Newton solves.
+        let Some(at) = &self.0.state else {
+            return Vec::new();
+        };
+        layout
+            .constraint_rows()
+            .map(|i| {
+                let row = layout.rows()[i];
+                match row.kind {
+                    layout::RowKind::Moiety => {
+                        -at.feed_total * at.point[layout.primal_size() + row.index]
+                    }
+                    layout::RowKind::Electro => {
+                        -at.phases[row.phase].amount
+                            * at.point[layout.phases()[row.phase].charge_dual.unwrap()]
+                    }
+                    _ => 0.,
+                }
+            })
+            .collect()
     }
     #[getter]
     fn branch_end(&self, py: Python<'_>) -> Output {
