@@ -89,13 +89,53 @@ pub struct DeclaredInputs {
     pub limits: EquilibriumWorkLimits,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+fn same_anchor(a: &epcsaft_props::ideal::Anchor, b: &epcsaft_props::ideal::Anchor) -> bool {
+    a.t == b.t && a.h == b.h && a.s == b.s
+}
+
+fn same_interval(a: &epcsaft_props::ideal::Interval, b: &epcsaft_props::ideal::Interval) -> bool {
+    use epcsaft_props::ideal::Form::*;
+    a.lower == b.lower
+        && a.upper == b.upper
+        && a.lower_inclusive == b.lower_inclusive
+        && a.upper_inclusive == b.upper_inclusive
+        && a.correlation.source_pressure == b.correlation.source_pressure
+        && match (&a.correlation.form, &b.correlation.form) {
+            (Polynomial(x, ax), Polynomial(y, ay)) => x == y && same_anchor(ax, ay),
+            (ScaledTemperatureEight(x, hx), ScaledTemperatureEight(y, hy)) => x == y && hx == hy,
+            (DimensionlessSeven(x), DimensionlessSeven(y)) => x == y,
+            (DimensionlessNine(x), DimensionlessNine(y)) => x == y,
+            (OscillatorSum(x, ax), OscillatorSum(y, ay)) => x == y && same_anchor(ax, ay),
+            (ScaledPolynomial(x, ax), ScaledPolynomial(y, ay)) => x == y && same_anchor(ax, ay),
+            (HyperbolicFive(x, ax), HyperbolicFive(y, ay)) => x == y && same_anchor(ax, ay),
+            _ => false,
+        }
+}
+
+#[derive(Clone, Debug)]
 pub struct DeclaredProblem {
     topology: DeclaredTopology,
     inputs: DeclaredInputs,
     total_mol: f64,
     composition: Vec<f64>,
     solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
+}
+
+impl PartialEq for DeclaredProblem {
+    fn eq(&self, other: &Self) -> bool {
+        self.topology == other.topology
+            && self.inputs == other.inputs
+            && self.total_mol == other.total_mol
+            && self.composition == other.composition
+            && self.solid_calorics.len() == other.solid_calorics.len()
+            && self
+                .solid_calorics
+                .iter()
+                .zip(&other.solid_calorics)
+                .all(|(a, b)| {
+                    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_interval(x, y))
+                })
+    }
 }
 
 impl DeclaredProblem {
