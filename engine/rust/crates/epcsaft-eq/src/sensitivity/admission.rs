@@ -317,3 +317,161 @@ pub(super) fn solve_status(e: SensitivityError) -> Status {
         _ => Status::NonfiniteJacobian,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::activities::EOS_STANDARD_STATE_ID;
+    use crate::compile::{CompiledModel, compile_declared};
+    use crate::declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology};
+    use crate::problem::{
+        AmountKind, EquilibriumPolicy, Feed, FeedKind, Intensive, ModelKind, PhaseKind, PhaseSpec,
+        ReactionLaw, ReactionLogPolynomial, ReactionSpec, Species, Specification, Tolerances,
+    };
+    use epcsaft_props::{
+        HelmholtzModel,
+        surface::{ParameterDocument, ParameterEntry, build_parameters},
+    };
+
+    #[test]
+    fn admit_evaluates_reactive_standard_gibbs_at_solved_temperature() {
+        // Choose ln K(T) = s * (T/T0 - 1)^4 / (T/T0)^2 with T0 = 150 K (matching seed_temperature).
+        // Then G_r(T) = -R T ln K(T) = -R s (T - T0)^4 / (T0^2 T) has value and first three
+        // T derivatives identically zero at seed T0 = 150 K, while its T derivatives are
+        // strongly nonzero at solved T = 165 K.
+        let t0 = 150.0;
+        let s = 1e-8;
+        let coeffs = [
+            6.0 * s,
+            -4.0 * t0 * s,
+            0.0,
+            -4.0 * s / t0,
+            t0 * t0 * s,
+            s / (t0 * t0),
+        ];
+        let mut doc = ParameterDocument {
+            component_ids: vec!["s0".into(), "s1".into()],
+            base_choice: "pc-saft".into(),
+            association_choice: "none".into(),
+            polar_choice: "none".into(),
+            electrolyte_choice: "none".into(),
+            permittivity_choice: "none".into(),
+            ..Default::default()
+        };
+        for (i, (m, sig, eps)) in [(1.0, 3.7039, 150.03), (1.6069, 3.5206, 191.42)]
+            .into_iter()
+            .enumerate()
+        {
+            for (field, magnitude, unit) in [
+                ("charge_number", 0.0, "elementary-charge"),
+                ("segment_count", m, "dimensionless"),
+                ("sigma_constant", sig, "angstrom"),
+                ("dispersion_energy_over_k", eps, "kelvin"),
+                ("molar_mass", 16.0 + 14.0 * i as f64, "gram / mole"),
+            ] {
+                doc.entries.push(ParameterEntry {
+                    field: field.into(),
+                    identity: format!("{field}/{i}"),
+                    index: vec![i],
+                    magnitude,
+                    unit: unit.into(),
+                });
+            }
+        }
+        doc.entries.push(ParameterEntry {
+            field: "k_ij".into(),
+            identity: "k_ij/0,1".into(),
+            index: vec![0, 1],
+            magnitude: 0.0,
+            unit: "dimensionless".into(),
+        });
+        let model = HelmholtzModel::new(build_parameters(&doc).unwrap(), vec![]).unwrap();
+        let inputs = DeclaredInputs {
+            model: ModelKind::Helmholtz,
+            species: vec![
+                Species {
+                    id: "s0".into(),
+                    charge: 0,
+                    molar_mass_kg_per_mol: Some(0.016),
+                },
+                Species {
+                    id: "s1".into(),
+                    charge: 0,
+                    molar_mass_kg_per_mol: Some(0.030),
+                },
+            ],
+            specification: Specification {
+                temperature: Intensive::Fixed(t0),
+                pressure: Intensive::Fixed(1e6),
+                targets: vec![],
+            },
+            feed: Feed {
+                kind: FeedKind::Amounts,
+                values: vec![0.5, 0.5],
+                solvent: vec![],
+                solvent_mass_kg: 1.0,
+            },
+            prescribed_liquid_composition: None,
+            reactions: vec![ReactionSpec {
+                name: "isomer".into(),
+                stoichiometry: vec![-1.0, 1.0],
+                law: ReactionLaw::Correlation(ReactionLogPolynomial {
+                    coefficients: coeffs,
+                    reference_temperature: t0,
+                    temperature_min: 130.0,
+                    temperature_max: 220.0,
+                    standard_state_id: EOS_STANDARD_STATE_ID.into(),
+                }),
+                reference: None,
+            }],
+            standard_gibbs_j_per_mol: vec![0.0, 0.0],
+            source_reference: None,
+            solids: vec![],
+            loading: None,
+            policy: EquilibriumPolicy {
+                tolerances: Tolerances {
+                    composition_sum: 1e-12,
+                    reaction_charge: f64::EPSILON.sqrt(),
+                    row: 1e-10,
+                },
+                packing_floor: f64::MIN_POSITIVE,
+                packing_ceiling: 0.74,
+                phase_disappearance_amount: 1e-8,
+            },
+            limits: Default::default(),
+        };
+        let topology = DeclaredTopology::new(
+            PhaseSpec {
+                name: "Liquid".into(),
+                kind: PhaseKind::Liquid,
+                support: vec![0, 1],
+                amount: AmountKind::Free,
+                composition_guess: vec![],
+                packing_guess: None,
+            },
+            vec![],
+        )
+        .unwrap();
+        let problem = DeclaredProblem::new(topology, inputs).unwrap();
+        let compiled = compile_declared(&CompiledModel::Helmholtz(model), &problem).unwrap();
+        let point = compiled.generic_point().unwrap();
+        let mut at = rows::prepare_point(&compiled, &point, Default::default()).unwrap();
+        let mut dir = vec![0.0; rows::extended_control_width(&compiled)];
+        dir[0] = 1.0; // temperature direction triggers the standard_gibbs gate
+        // At seed temperature T0 = 150 K, G_r^(1..=3) == 0 -> admitted.
+        assert_eq!(admit(&compiled, &at, std::slice::from_ref(&dir)), Ok(()));
+        // When solved at.temperature differs (165 K), G_r^(1..=3) != 0 -> must refuse
+        // with MissingThermochemistry (would erroneously return Ok(()) if seed_temperature() were used).
+        at.temperature = 165.0;
+        assert_eq!(
+            admit(&compiled, &at, std::slice::from_ref(&dir)),
+            Err(Status::MissingThermochemistry)
+        );
+        // When solved at.temperature lies outside [130, 220] K -> must refuse with ReferenceUnavailable.
+        at.temperature = 250.0;
+        assert_eq!(
+            admit(&compiled, &at, std::slice::from_ref(&dir)),
+            Err(Status::ReferenceUnavailable)
+        );
+    }
+}

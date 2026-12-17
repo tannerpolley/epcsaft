@@ -804,4 +804,14 @@ fn warm_continue_restores_unbounded_shared_iteration_limit() {
         usize::MAX - limits.consumed.iterations
     );
     assert!(limits.consumed.iterations > 0);
+    // Also exercise the fresh unbounded DriverLimits::default() entry path (remaining == usize::MAX).
+    let mut fresh = DriverLimits::default();
+    assert_eq!(fresh.remaining.iterations, usize::MAX);
+    let from_fresh = continue_compiled(&c, &warm, &mut PounceBackend, &mut fresh).unwrap();
+    assert!(from_fresh.success);
+    assert_eq!(
+        fresh.remaining.iterations,
+        usize::MAX - fresh.consumed.iterations
+    );
+    assert!(fresh.consumed.iterations > 0);
 }
