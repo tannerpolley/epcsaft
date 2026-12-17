@@ -188,41 +188,93 @@ pub fn ideal_speciation(
     Err(refused("ideal speciation iteration budget"))
 }
 
+fn log_phi(s: &epcsaft_props::State, i: usize) -> Result<f64> {
+    s.log_fugacity_coefficient
+        .as_ref()
+        .and_then(|x| x[i])
+        .ok_or_else(|| refused("missing phase fugacity"))
+}
+
 /// Incipient composition from the donor phase, or a Rachford-Rice
 /// split when both phase amounts are free.
-fn fixed_pressure_seed(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
+fn feed_partition(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
     let m = c.model().helmholtz().unwrap();
     let z = c.feed_composition();
     let t = c.seed_temperature();
-    let p = c.seed_pressure();
+    let mut p = c.seed_pressure();
+    let state = |x: &[f64], branch| {
+        m.state_at_pressure(
+            t,
+            c.seed_pressure(),
+            x,
+            branch,
+            None,
+            false,
+            false,
+            Default::default(),
+        )
+        .map_err(refused)
+    };
+    let l = state(z, DensityBranch::Liquid)?;
+    let gas = state(z, DensityBranch::Vapor)?;
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
-    let state = |branch| {
-        m.state_at_pressure(t, p, z, branch, None, false, false, Default::default())
-            .map_err(refused)
-    };
-    let l = state(DensityBranch::Liquid)?;
-    let gas = state(DensityBranch::Vapor)?;
-    let phi = |s: &epcsaft_props::State, i: usize| {
-        s.log_fugacity_coefficient
-            .as_ref()
-            .and_then(|x| x[i])
-            .ok_or_else(|| refused("missing phase fugacity"))
-    };
+    let pure = z.len() == 1;
+    if pure
+        && gas.stable_root_count.unwrap_or(0) < 2
+        && let Some(rho) = gas.density_loop.negative_slope_density
+        && let Some(pressure) = m.state_pressure(t, rho, z).filter(|v| positive(*v))
+    {
+        p = pressure;
+    }
     let k = (0..z.len())
         .map(|i| {
-            Ok((phi(&l, i)?
+            Ok((log_phi(&l, i)?
                 - if gas.stable_root_count.unwrap_or(0) > 1 {
-                    phi(&gas, i)?
+                    log_phi(&gas, i)?
                 } else {
                     0.
                 })
             .exp())
         })
         .collect::<Result<Vec<_>>>()?;
+    // Only a liquid-side donor keeps the feed composition. The vapor
+    // donor of a dew calculation also receives its partition estimate.
+    let keep_liquid = l.density_side() == epcsaft_props::density::DensitySide::Liquid;
+    seed_partition(c, y, z, &k, c.feed_total(), keep_liquid)?;
+    if let Some(j) = c.layout().column(Coordinate::Pressure) {
+        if !pure && c.phases()[v].amount == AmountKind::Pinned(0.) {
+            let x = c.layout().phases()[v]
+                .composition
+                .clone()
+                .map(|j| y[j].exp())
+                .collect::<Vec<_>>();
+            let vapor = state(&x, DensityBranch::Vapor)?;
+            let mut sum = 0.;
+            for (i, &w) in z.iter().enumerate() {
+                sum += w * (log_phi(&l, i)? - log_phi(&vapor, i)?).exp();
+            }
+            if positive(p * sum) {
+                p *= sum;
+            }
+        }
+        y[j] = p;
+    }
+    partition_densities(c, y, p)
+}
+
+fn seed_partition(
+    c: &CompiledSystem,
+    y: &mut [f64],
+    z: &[f64],
+    k: &[f64],
+    total: f64,
+    keep_liquid: bool,
+) -> Result<()> {
+    let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
     let split = if c.phases().iter().all(|s| s.amount == AmountKind::Free) {
         let balance = |beta: f64| {
             z.iter()
-                .zip(&k)
+                .zip(k)
                 .map(|(z, k)| z * (k - 1.) / (1. - beta + beta * k))
                 .sum::<f64>()
         };
@@ -239,7 +291,9 @@ fn fixed_pressure_seed(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
             }
         }
         let beta = (lo + hi) / 2.;
-        if beta.min(1. - beta) <= c.inputs().policy.phase_disappearance_amount {
+        if beta.min(1. - beta)
+            <= c.inputs().policy.phase_disappearance_amount * c.feed_total() / total
+        {
             return Ok(());
         }
         Some(beta)
@@ -247,12 +301,12 @@ fn fixed_pressure_seed(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
         None
     };
     for (i, block) in c.layout().phases().iter().enumerate() {
-        if split.is_none() && c.phases()[i].amount != AmountKind::Pinned(0.) {
+        if split.is_none() && i != v && keep_liquid && c.phases()[i].amount == AmountKind::Free {
             continue;
         }
         let mut x = z
             .iter()
-            .zip(&k)
+            .zip(k)
             .map(|(z, k)| match split {
                 Some(beta) => z * if i == v { *k } else { 1. } / (1. - beta + beta * k),
                 None if i == v => z * k,
@@ -268,9 +322,21 @@ fn fixed_pressure_seed(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
             y[j] = x[s].ln()
         }
         if let (Some(beta), Some(j)) = (split, block.amount) {
-            y[j] = c.feed_total() * if i == v { beta } else { 1. - beta }
+            y[j] = total * if i == v { beta } else { 1. - beta }
         }
-        let branch = if i == v {
+    }
+    Ok(())
+}
+
+fn partition_densities(c: &CompiledSystem, y: &mut [f64], p: f64) -> Result<()> {
+    let m = c.model().helmholtz().unwrap();
+    let t = c.seed_temperature();
+    for (i, block) in c.layout().phases().iter().enumerate() {
+        let mut x = vec![0.; c.n_feed().len()];
+        for (j, &k) in block.composition.clone().zip(&c.phases()[i].support) {
+            x[k] = y[j].exp();
+        }
+        let branch = if c.phases()[i].kind == PhaseKind::Vapor {
             DensityBranch::Vapor
         } else {
             DensityBranch::Liquid
@@ -291,6 +357,136 @@ fn fixed_pressure_seed(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
     }
     Ok(())
 }
+fn speciate_phase(
+    c: &CompiledSystem,
+    y: &mut [f64],
+    phase: usize,
+) -> Result<Option<(f64, Vec<f64>)>> {
+    let m = c.model().helmholtz().unwrap();
+    let layout = c.layout();
+    let t = c.seed_temperature();
+    let pressure = c.seed_pressure();
+    let mut result = None;
+    let block = &layout.phases()[phase];
+    let support = &c.phases()[phase].support;
+    let b = Matrix::from_fn(c.rank(), support.len(), |i, k| c.b()[(i, support[k])]);
+    let mut n = support
+        .iter()
+        .map(|&i| c.n_feed()[i].max(c.feed_total() * p::EQUILIBRIUM_COMPOSITION_BOX.value))
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        let at = rows::prepare_point(c, y, Default::default())?;
+        let terms = support
+            .iter()
+            .map(|&i| rows::chemical_row(c, &at, phase, i, 1.))
+            .collect::<Result<Vec<_>>>()?;
+        let Ok(next) = ideal_speciation(&b, c.balance(), &terms, &n) else {
+            break;
+        };
+        n = next;
+        let total = n.iter().sum::<f64>();
+        let mut x = vec![0.; c.n_feed().len()];
+        if let Some(j) = block.amount {
+            y[j] = total
+        }
+        for ((j, &i), &amount) in block.composition.clone().zip(support).zip(&n) {
+            x[i] = amount / total;
+            y[j] = x[i].ln()
+        }
+
+        let branch = if c.phases()[phase].kind == PhaseKind::Liquid {
+            DensityBranch::Liquid
+        } else {
+            DensityBranch::Vapor
+        };
+        let rho = m
+            .density_root(
+                t,
+                pressure,
+                &x,
+                DensityRequest {
+                    branch,
+                    ..Default::default()
+                },
+            )
+            .map_err(refused)?
+            .molar_density;
+        let k = m.packing_fraction_coefficient(t, &x).map_err(refused)?;
+        y[block.volume.unwrap()] = (rho * k).ln();
+        result = Some((total, x));
+    }
+    Ok(result)
+}
+
+// The reacting flash starts from the speciated liquid parent. Nonvolatile
+// species have K = 0 and remain in the liquid inventory.
+pub(crate) fn reacting_split(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
+    let a = c.inputs();
+    if a.reactions.is_empty()
+        || c.phases().len() != 2
+        || c.phases()[0].kind == c.phases()[1].kind
+        || a.specification.temperature.is_free()
+        || a.specification.pressure.is_free()
+        || c.layout().feasibility()
+        || c.phases()
+            .iter()
+            .any(|p| p.amount != AmountKind::Free || !p.composition_guess.is_empty())
+    {
+        return Ok(());
+    }
+    let Some(m) = c.model().helmholtz() else {
+        return Ok(());
+    };
+    let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
+    let support = &c.phases()[v].support;
+    if !support
+        .iter()
+        .all(|i| c.phases()[1 - v].support.contains(i))
+    {
+        return Ok(());
+    }
+    let mut trial = y.to_vec();
+    let Some((total, x)) = speciate_phase(c, &mut trial, 1 - v)? else {
+        return Ok(());
+    };
+    let state = |x: &[f64], branch| {
+        m.state_at_pressure(
+            c.seed_temperature(),
+            c.seed_pressure(),
+            x,
+            branch,
+            None,
+            false,
+            false,
+            Default::default(),
+        )
+        .map_err(refused)
+    };
+    let liquid = state(&x, DensityBranch::Liquid)?;
+
+    let mut gas = vec![0.; x.len()];
+    let mut k = vec![0.; x.len()];
+    for _ in 0..2 {
+        let mut sum = 0.;
+        for &i in support {
+            gas[i] = x[i] * (log_phi(&liquid, i)? - k[i]).exp();
+            sum += gas[i];
+        }
+        for &i in support {
+            gas[i] /= sum;
+        }
+        let vapor = state(&gas, DensityBranch::Vapor)?;
+        for &i in support {
+            k[i] = log_phi(&vapor, i)?;
+        }
+    }
+    for &i in support {
+        k[i] = (log_phi(&liquid, i)? - k[i]).exp();
+    }
+    seed_partition(c, y, &x, &k, total, false)?;
+    partition_densities(c, y, c.seed_pressure())
+}
+
 pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
     if let Some(
         Condition::Critical {
@@ -319,52 +515,7 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
     let layout = c.layout();
     let a = c.inputs();
     if c.phases().len() == 1 && !a.reactions.is_empty() && !a.model.is_ideal_solution() {
-        let block = &layout.phases()[0];
-        let support = &c.phases()[0].support;
-        let b = Matrix::from_fn(c.rank(), support.len(), |i, k| c.b()[(i, support[k])]);
-        let mut n = support
-            .iter()
-            .map(|&i| c.n_feed()[i].max(c.feed_total() * p::EQUILIBRIUM_COMPOSITION_BOX.value))
-            .collect::<Vec<_>>();
-        for _ in 0..2 {
-            let at = rows::prepare_point(c, &y, Default::default())?;
-            let terms = support
-                .iter()
-                .map(|&i| rows::chemical_row(c, &at, 0, i, 1.))
-                .collect::<Result<Vec<_>>>()?;
-            let Ok(next) = ideal_speciation(&b, c.balance(), &terms, &n) else {
-                break;
-            };
-            n = next;
-            let total = n.iter().sum::<f64>();
-            let mut x = vec![0.; c.n_feed().len()];
-            if let Some(j) = block.amount {
-                y[j] = total
-            }
-            for ((j, &i), &amount) in block.composition.clone().zip(support).zip(&n) {
-                x[i] = amount / total;
-                y[j] = x[i].ln()
-            }
-            let branch = if c.phases()[0].kind == PhaseKind::Liquid {
-                DensityBranch::Liquid
-            } else {
-                DensityBranch::Vapor
-            };
-            let rho = m
-                .density_root(
-                    t,
-                    pressure,
-                    &x,
-                    DensityRequest {
-                        branch,
-                        ..Default::default()
-                    },
-                )
-                .map_err(refused)?
-                .molar_density;
-            let k = m.packing_fraction_coefficient(t, &x).map_err(refused)?;
-            y[block.volume.unwrap()] = (rho * k).ln();
-        }
+        speciate_phase(c, &mut y, 0)?;
     }
     if let Some((TargetKind::Volume, TargetValue::Extensive(volume))) =
         a.specification.targets.first()
@@ -394,7 +545,7 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
         && a.reactions.is_empty()
         && a.species.iter().all(|s| s.charge == 0)
     {
-        fixed_pressure_seed(c, &mut y)?;
+        feed_partition(c, &mut y)?;
     }
     let Some(pin) = c
         .phases()
@@ -414,6 +565,25 @@ pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
     let l = 1 - v;
     let pcol = layout.column(Coordinate::Pressure).unwrap();
+    // A supplied pressure or an associating fluid uses a single
+    // fugacity estimate. Iterating pressure on a one-root branch can
+    // collapse the two declared phases onto the same density.
+    let pure = c.n_feed().len() == 1;
+    let iterate = m.parameters().fixed.site_component.is_empty()
+        && (pure || a.specification.pressure.seed().is_none());
+    if !iterate
+        && c.phases()
+            .iter()
+            .all(|f| f.composition_guess.is_empty() && f.support.len() == c.n_feed().len())
+        && c.feed_composition().iter().copied().all(positive)
+        && driver::newton_eligible(c)
+    {
+        feed_partition(c, &mut y)?;
+        return Ok(StartPoint {
+            coordinates: y,
+            ..Default::default()
+        });
+    }
     if let Some(rho) = superancillary_starts(m.parameters(), t) {
         let k = m.packing_fraction_coefficient(t, &[1.]).map_err(refused)?;
         for (j, r) in [l, v].into_iter().zip(rho) {

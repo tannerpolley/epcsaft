@@ -86,6 +86,9 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
             y[j] = eta.ln();
         }
     }
+    if present.is_none() {
+        crate::boundary::reacting_split(c, &mut y)?;
+    }
     Ok(y)
 }
 pub fn newton_eligible(c: &CompiledSystem) -> bool {

@@ -291,7 +291,12 @@ pub fn continue_compiled(
             result.work_consumed = limits.consumed.since(before);
             return Ok(result);
         }
-        let seed = if start.coordinates.is_empty() {
+        let seed = if start.coordinates.is_empty()
+            && c.inputs().specification.temperature.is_free()
+            && newton_eligible(c)
+        {
+            crate::boundary::boundary_start(c)?.coordinates
+        } else if start.coordinates.is_empty() {
             attempt::seed_from(
                 c,
                 nested
@@ -312,12 +317,16 @@ pub fn continue_compiled(
         }
         let warm = start.warm.is_some();
         let fast = if !warm
-            && ((start.coordinates.is_empty() && start.origin == SolveOrigin::Declaration)
+            && (start.origin == SolveOrigin::Declaration
                 || start.origin == SolveOrigin::Discovery
                 || c.inputs().loading.is_some())
             && attempt::eligible(c, start.origin == SolveOrigin::Discovery)
         {
-            let result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
+            let result = if two_density::eligible(c) {
+                two_density::run(c, &StartPoint::coordinates(seed.clone()), false, limits)?
+            } else {
+                attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?
+            };
             if result.success || limits.exhausted() {
                 return Ok(result);
             }

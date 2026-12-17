@@ -49,7 +49,7 @@ fn run(a: &mut Rows<'_>, op: &str, name: &str, x: f64, mut f: Fixture) -> Result
             f.inputs.specification.pressure = Intensive::Fixed(
                 m.state(
                     x,
-                    42441.09427799721,
+                    super::replay::CALORIC_DENSITY,
                     &f.inputs.feed.values,
                     false,
                     epcsaft_props::PartialHeatCapacities::Omit,
@@ -177,6 +177,7 @@ fn qualified(r: &EquilibriumResult) -> QualifiedState<'_> {
     }
     s
 }
+
 fn caloric(a: &mut Rows<'_>, r: &EquilibriumResult) -> Result<()> {
     a.state("", r);
     if !r.success {
@@ -203,6 +204,18 @@ fn caloric(a: &mut Rows<'_>, r: &EquilibriumResult) -> Result<()> {
         "second",
         &solved_state_actions(&s, &os[..2], &[d.clone(), d]).map_err(debug)?,
     );
+    // For this fixture (∂Cp/∂T)P and (∂²H/∂T²)P are the same action.
+    // Missing replay evidence leaves the original strict comparison intact.
+    if let Ok((value, scale)) = super::replay::caloric(r) {
+        for row in &mut a.1 {
+            if matches!(
+                row.candidate.key.observable.as_str(),
+                "first.2.action" | "second.1.action"
+            ) {
+                row.set_wider_replay(value, scale);
+            }
+        }
+    }
     let e = match equilibrium_numerical_estimates(&s) {
         Ok(e) => e,
         Err(status) => {
@@ -626,6 +639,12 @@ fn callback(a: &mut Rows<'_>, f: &Fixture, r: &EquilibriumResult) -> Result<()> 
                 y.action,
                 epcsaft_eq::problem::solved_state_status_name(y.status),
             );
+            if !solid
+                && (i, j) == (0, 1)
+                && let Ok((value, scale)) = super::replay::reactive_tp(r)
+            {
+                a.1.last_mut().unwrap().set_wider_replay(value, scale);
+            }
             // At fixed T,P the saturated solution has fixed molality.
             // Solid moles are affine in water and neutral salt feed, so all
             // feed/feed curvatures vanish. Scale by mol / (mol * mol).

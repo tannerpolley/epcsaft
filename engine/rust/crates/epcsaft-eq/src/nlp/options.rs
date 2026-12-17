@@ -66,6 +66,11 @@ bound_relax_factor {relax}
 ",
             self.objective_factor, self.max_iter
         );
+        // Pounce also imposes its absolute mu_min on the monotone path.
+        // Keep it below the scaled stopping error, as in Ipopt's dynamic
+        // floor min(tol, scaled_compl_inf_tol)/(barrier_tol_factor + 1).
+        let mu_min = (t / 11.).min(1e-11);
+        settings.push_str(&format!("mu_min {mu_min}\n"));
         if let Some(seconds) = self.seconds {
             settings.push_str(&format!("max_wall_time {seconds}\n"));
         }
@@ -234,6 +239,24 @@ mod tests {
             for b in [main, provider.clone()] {
                 assert_eq!(b.line_search.watchdog_shortened_iter_trigger == 0, amounts);
             }
+        }
+    }
+
+    #[test]
+    fn monotone_barrier_can_reach_the_inner_tolerance() {
+        let opt = Options {
+            tol: 1e-11,
+            ..options()
+        };
+        for warm in [false, true] {
+            let app = opt.application(&layout(Curvature::Exact), warm).unwrap();
+            let options = app.options();
+            let floor = options.get_numeric_value("mu_min", "").unwrap().0;
+            let factor = options
+                .get_numeric_value("barrier_tol_factor", "")
+                .unwrap()
+                .0;
+            assert!(floor > 0. && factor * floor < opt.tol);
         }
     }
 

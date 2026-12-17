@@ -1,6 +1,7 @@
 //! Live Protocol v1 differential witnesses for equilibrium.
 mod cases;
 mod operations;
+mod replay;
 mod report;
 use crate::protocol::RequestCase;
 use cases::Fixture;
