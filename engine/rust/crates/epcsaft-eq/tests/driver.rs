@@ -387,6 +387,58 @@ fn charged_vapor_bubble() {
     let (i, _) = c.log_charge_rows()[0];
     assert!(r.numerical_residuals[i].abs() < 1e-10);
 }
+// Exercise the #243 and ordered flash conditions with the native MEA
+// bubble fixture. The independent packet-3 replay owns endpoint parity.
+#[test]
+fn reacting_flash_starts_from_the_speciated_parent() {
+    let m = mea();
+    let mut a = inputs(&m, vec![0.; 9]);
+    a.feed.values[1] = 9.7292821;
+    a.feed.values[2] = 76.9751925;
+    for (i, ln_k) in [9, 12, 15, 18, 21]
+        .into_iter()
+        .zip([-605.348, -587.8, -948.2312, -25.1014, -298.6415])
+    {
+        a.reactions.push(ReactionSpec {
+            name: field(&format!("v{i}.name")).into(),
+            stoichiometry: numbers(&format!("v{i}.stoichiometry")),
+            law: ReactionLaw::Correlation(ReactionLogPolynomial {
+                coefficients: [ln_k, 0., 0., 0., 0., 0.],
+                reference_temperature: 318.15,
+                temperature_min: 250.,
+                temperature_max: 450.,
+                standard_state_id: "eos-helmholtz-coordinate-basis".into(),
+            }),
+            reference: None,
+        });
+    }
+    for (loading, t, p) in [
+        (0.25557798094241313, 318.15, 5918.5286),
+        (0.05, 318.15, 3625.273065583389),
+        (0.5, 313.15, 2664.0259082793073),
+    ] {
+        a.feed.values[0] = loading * a.feed.values[1];
+        a.specification.temperature = Intensive::Fixed(t);
+        a.specification.pressure = Intensive::Fixed(p);
+        let topology = DeclaredTopology::new(
+            phase(Liquid, Free, &(0..9).collect::<Vec<_>>()),
+            vec![phase(Vapor, Free, &[0, 1, 2])],
+        )
+        .unwrap();
+        let c = compile(&m, topology, a.clone());
+        let r = solve_compiled(&c).unwrap();
+        assert!(
+            r.success && r.requested_tolerance_met && r.residual_norm <= a.policy.tolerances.row,
+            "{loading} {:?} {:?}",
+            r.failure,
+            r.work_consumed
+        );
+        assert_eq!(r.optimizer_outcome.unwrap().status, Status::SolveSucceeded);
+        assert_eq!(r.work_consumed.attempts, 1);
+        assert!(r.state.unwrap().phases.iter().all(|f| f.amount > 0.));
+    }
+}
+
 #[test]
 fn reactive_mea_bubble_and_tp() {
     let m = mea();

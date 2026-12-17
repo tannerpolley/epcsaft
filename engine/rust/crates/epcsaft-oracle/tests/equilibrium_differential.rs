@@ -118,6 +118,36 @@ fn rejects_value_sign_shape_order_and_refusal_mutations() {
 }
 
 #[test]
+fn wider_replay_rejects_errors_beyond_the_cancellation_budget() {
+    for (case, expected) in [
+        (
+            "eq.actions.caloric",
+            &["first.2.action", "second.1.action"][..],
+        ),
+        ("eq.asl_record.v9", &["hessian.1"][..]),
+    ] {
+        let c = suite().iter().find(|c| c.id == case).unwrap();
+        let mut reference: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
+        let mut witnessed = Vec::new();
+        let original = compare_rows(std::slice::from_ref(c), &reference);
+        for (r, v) in reference.iter_mut().zip(original) {
+            if let Some(budget) = v.cancellation_budget {
+                witnessed.push(r.key.observable.clone());
+                assert!(v.estimates.unwrap().1 <= budget);
+                *r.value.as_mut().unwrap() += 3. * budget;
+            }
+        }
+        assert_eq!(witnessed, expected);
+        let failed: Vec<_> = compare_rows(std::slice::from_ref(c), &reference)
+            .into_iter()
+            .filter(|v| v.disposition == Disposition::Fail)
+            .map(|v| v.candidate.key.observable)
+            .collect();
+        assert_eq!(failed, witnessed);
+    }
+}
+
+#[test]
 fn rejects_corrupt_or_stale_digest_before_launch() {
     use epcsaft_oracle::protocol::Batch;
     let dir = std::env::temp_dir().join(format!("eq-digest-{}", std::process::id()));
