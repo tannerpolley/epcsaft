@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use crate::{Centers, Request, Row, packed, registry::Family};
-use epcsaft_core::{Taylor, identity::bitwise_equal};
+use epcsaft_core::{Scalar, Taylor, identity::bitwise_equal};
 use epcsaft_eq::{
     AslFeedMap, EquilibriumAslRecord as Record,
     characteristic::ContinuationStop as Stop,
@@ -216,12 +216,22 @@ impl Equilibrium {
                 &format!("weakly active solid {name}"),
             ));
         }
-        for (slot, data) in s.solid_calorics.iter_mut().zip(&self.thermal) {
+        for ((slot, data), solid) in s
+            .solid_calorics
+            .iter_mut()
+            .zip(&self.thermal)
+            .zip(&record.solids)
+        {
             if let Some((intervals, p)) = data
                 && let Some(i) = ideal::interval(intervals, r.q[0])
             {
-                let v = ideal::thermal(&i.correlation, Taylor::<f64, 3>::seed(r.q[0], 1.), *p)
-                    .map_err(|e| e.to_string())?;
+                // Match rows::targets::solid_reference. The solid projection
+                // adds pressure work from the dissolution standard to the state.
+                let source = i.correlation.source_pressure;
+                let mut v =
+                    ideal::thermal(&i.correlation, Taylor::<f64, 3>::seed(r.q[0], 1.), source)
+                        .map_err(|e| e.to_string())?;
+                v.h += Taylor::from_f64(solid.solid.molar_volume_m3_per_mol * (*p - source));
                 *slot = Some(SolidCalorics {
                     enthalpy: std::array::from_fn(|k| v.h.derivative(k)),
                     entropy: std::array::from_fn(|k| v.s.derivative(k)),
