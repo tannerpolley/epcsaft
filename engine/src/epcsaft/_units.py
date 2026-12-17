@@ -34,14 +34,14 @@ def si(value: Any, unit: str, name: str, *, increment: bool | None = None,
     if scalar and (isinstance(raw, bool) or not isinstance(raw, (Real, Decimal))):
         raise error(f"{name}: expected a finite scalar in {target}")
     try:
+        # A Pint context may admit conversions between different dimensions.
+        if value.dimensionality != value.__class__(1, target).dimensionality:
+            raise ValueError("incompatible dimensions")
         magnitude = value.m_as(target)
         if scalar:
             magnitude = float(magnitude)
     except (TypeError, ValueError, OverflowError) as exc:
         raise error(f"{name}: expected {target}") from exc
-    # Use Pint’s dimension syntax for both empty units and explicit dimensionless coefficients.
-    if not value.check("[]" if target == "dimensionless" else target):
-        raise error(f"{name}: expected {target}")
     if unit in ("K", "kelvin"):
         # Pint gives absolute temperatures and differences the same dimension.
         if increment and value.__class__(0, value.units).m_as("K") != 0:
