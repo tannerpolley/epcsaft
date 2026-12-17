@@ -1051,16 +1051,13 @@ impl Search<'_, '_> {
             && epcsaft_core::parameters::condensed_only_permittivity(
                 a.model.parameters().fixed.permittivity_form,
             );
-        let restricted = grid
-            || a.reservoir.is_some()
-            || condensed
-            || charged && t.phase.kind == PhaseKind::Vapor
-            || supplied && (charged || t.phase.packing_guess.is_none());
-        if restricted || self.options.mode == StabilitySearchMode::Fitting {
+        if !supplied || t.phase.packing_guess.is_none() || charged {
             let mut density = root(a.model, temp, p, &x, t.phase.kind)?;
             // An unrestricted minimum can migrate from its seed. Identify
             // the stable root by the optimized volume, including its sibling.
-            if !restricted
+            if self.options.mode == StabilitySearchMode::Fitting
+                && !charged
+                && a.reservoir.is_none()
                 && (density.molar_density * v).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value
             {
                 let sibling = match t.phase.kind {
