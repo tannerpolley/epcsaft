@@ -526,6 +526,20 @@ impl DeclaredResult {
     pub fn attempts(&self) -> &[Attempt] {
         &self.inner.attempts
     }
+    pub fn solver_status(&self) -> &'static str {
+        if !self.inner.success {
+            "FAILED"
+        } else if self
+            .inner
+            .attempts
+            .last()
+            .is_some_and(|attempt| attempt.kind == driver::AttemptKind::Newton)
+        {
+            "NEWTON_CONVERGED"
+        } else {
+            "SUCCESS"
+        }
+    }
     pub fn work_consumed(&self) -> Work {
         self.inner.work_consumed
     }

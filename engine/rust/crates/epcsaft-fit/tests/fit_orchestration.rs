@@ -424,12 +424,20 @@ fn constrained_decades_and_frozen_density() {
         "{result:?}"
     );
     assert!(result.final_cost.is_nan() && result.weighted_residuals.is_empty());
+    // The squared observation errors remain reportable at a minimax point.
+    near(
+        result.data_cost,
+        0.5 * result.residuals.iter().map(|v| v * v).sum::<f64>(),
+    );
+    assert!(result.iteration_costs.is_empty());
     solve(result.physical[0], 2.);
     let replay = fit_minimax(&p, &r, Some(&result.optimizer)).unwrap();
     assert_eq!(replay.termination_kind, FitTermination::PointOnly);
+    assert_eq!(replay.data_cost, result.data_cost);
     let point = replay.minimax.unwrap();
     assert_eq!(point.availability, "values_only");
     let m = result.minimax.unwrap();
+    assert!(!m.ipopt_diagnostics.as_ref().unwrap().iterations.is_empty());
     near(point.target_maximum, m.target_maximum);
     near(point.gap, 0.1);
     assert_eq!(point.jacobian, m.jacobian);
@@ -606,7 +614,7 @@ fn independent_workers_preserve_order_and_joint_cost() {
     assert_eq!(serial.optimizer_jacobian, parallel.optimizer_jacobian);
     r.controls.maximum_iterations = 1;
     let limited = fit(&p, &r, &[]).unwrap();
-    assert_eq!(limited.termination_kind, FitTermination::IterationLimit);
+    assert_eq!(limited.termination_kind, FitTermination::CeresLimit);
     assert_eq!(limited.covariance.outcome, Cov::NotConverged);
     assert!(limited.usable);
     assert_eq!(limited.covariance.rank, 1);
@@ -710,6 +718,13 @@ fn native_hydration_hold_rebuilds_the_dependent_action() {
     let committed = b.chart.physical[1];
     assert!(e.evaluate(&[0.18], true).is_err());
     assert!(e.failures[0].message.contains("OutsideBracket"));
+    let record = e.failures[0].convergence.as_ref().unwrap();
+    assert_eq!(
+        record.cause,
+        "hydration ion 1: hydration root outside bracket"
+    );
+    assert_eq!((record.evaluations, record.iterations), (2, 0));
+    assert!(record.residual.is_nan());
     near(e.accepted.as_ref().unwrap().chart.physical[1], committed);
     near(e.evaluate(&[0.], true).unwrap().chart.physical[1], 3.1);
 }

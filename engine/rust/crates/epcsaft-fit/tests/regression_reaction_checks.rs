@@ -2047,7 +2047,7 @@ fn check_shift_minimax() {
     }
     // Pounce records constraint and Jacobian callback work on its own
     // evidence. The evaluator counts only requests that miss its cache.
-    let work = |v: &Output| {
+    let diagnostics = |v: &Output| {
         let evidence = v
             .minimax
             .as_ref()
@@ -2055,11 +2055,16 @@ fn check_shift_minimax() {
             .ipopt_diagnostics
             .as_ref()
             .unwrap();
-        (evidence.evals[2], evidence.evals[3])
+        (
+            (evidence.evals[2], evidence.evals[3]),
+            evidence.iterations[0].obj_value,
+        )
     };
+    let (solved_work, solved_start) = diagnostics(&solved);
     for a in [&ordinary, &reference] {
-        assert_ne!(work(a), work(&solved));
-        assert_ne!(a.iteration_costs[0], solved.iteration_costs[0]);
+        let (work, start) = diagnostics(a);
+        assert_ne!(work, solved_work);
+        assert_ne!(start, solved_start);
     }
 }
 /// native.regression.reaction-enthalpy-shift

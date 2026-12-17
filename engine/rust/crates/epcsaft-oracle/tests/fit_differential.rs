@@ -22,6 +22,30 @@ fn manifest() {
     for c in cases {
         let mut keys = HashSet::new();
         assert!(!c.rows.is_empty());
+        if c.op == "fit.countercurrent" {
+            for prefix in ["cold.", "reused."] {
+                for stage in 0..2 {
+                    let key = format!("{prefix}stage.{stage}.");
+                    for field in [
+                        "T",
+                        "P",
+                        "amount.0",
+                        "x.0",
+                        "rho.0",
+                        "residual.0",
+                        "classified.0",
+                    ] {
+                        assert!(
+                            c.rows.iter().any(|e| {
+                                e.candidate.key.observable == format!("{key}{field}")
+                                    && e.candidate.value.is_some()
+                            }),
+                            "missing stage state {key}{field}"
+                        );
+                    }
+                }
+            }
+        }
         for e in &c.rows {
             assert!(keys.insert(&e.candidate.key));
             assert_eq!(e.candidate.key.case, c.id);
