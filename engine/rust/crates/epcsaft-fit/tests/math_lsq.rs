@@ -522,3 +522,34 @@ fn parameter_stop_does_not_publish_a_trial_below_cost_resolution() {
     assert_eq!(r.gradient, [initial - 1.]);
     assert!(r.iterations.is_empty());
 }
+
+#[test]
+fn rejected_lm_cost_never_requests_trial_columns() {
+    // Linearizing x² - 5 at 0.5 sends the first LM trial beyond 5,
+    // where the squared error is larger than at the accepted point.
+    struct Overshoot(Vec<f64>);
+    impl LeastSquaresProblem for Overshoot {
+        fn trial_cost(&mut self, x: &[f64]) -> Option<Result<f64, EvaluationError>> {
+            Some(Ok(0.5 * (x[0].powi(2) - 5.).powi(2)))
+        }
+        fn evaluate(&mut self, x: &[f64]) -> Result<Evaluation, EvaluationError> {
+            self.0.push(x[0]);
+            Ok(Evaluation {
+                residuals: vec![x[0].powi(2) - 5.],
+                jacobian: matrix(1, 1, &[2. * x[0]]),
+            })
+        }
+    }
+    let mut problem = Overshoot(vec![]);
+    let result = solve(
+        &mut problem,
+        &[0.5],
+        &quadratic(&unbounded(1)),
+        LmControls::ceres(1),
+    )
+    .unwrap();
+    assert_eq!(result.termination, Termination::IterationLimit);
+    assert!(!result.iterations[0].accepted);
+    assert_eq!(result.x, [0.5]);
+    assert_eq!(problem.0, [0.5, 0.5]);
+}

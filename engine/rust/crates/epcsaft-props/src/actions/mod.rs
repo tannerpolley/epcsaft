@@ -171,8 +171,9 @@ impl<'a> Path<'a> {
                     seed(a, &|d| {
                         d.parameter
                             .iter()
-                            .find(|a| a.coordinate == model.active_parameters()[i])
-                            .map_or(0., |q| q.value)
+                            .filter(|a| a.coordinate == model.active_parameters()[i])
+                            .map(|q| q.value)
+                            .sum()
                     })
                 })
                 .collect(),
@@ -202,6 +203,34 @@ impl<'a> Path<'a> {
             })
             .count()
     }
+    // The ion chemical potential contains sqrt(I) times an amplitude
+    // proportional to sqrt(rho / (T epsilon)^3). A mixed derivative survives
+    // precisely when the other (pressure-closed) label leaves it stationary.
+    fn stationary_screening_amplitude(&self) -> Result<bool, PropertyActionStatus> {
+        let charge = &self.model.parameters().fixed.charge_number;
+        let Some(mask) = [1, 2].into_iter().find(|&m| {
+            self.x
+                .iter()
+                .zip(charge)
+                .all(|(a, &z)| z == 0 || a.lanes()[m] == 0.)
+        }) else {
+            return Ok(false);
+        };
+        let pair = |a: J| [a.center(), a.lanes()[mask]];
+        let fractions = self.x.iter().map(|&a| pair(a).to_vec()).collect::<Vec<_>>();
+        let theta = self
+            .theta
+            .iter()
+            .map(|a| a.lanes()[mask])
+            .collect::<Vec<_>>();
+        let eps = self
+            .model
+            .bulk_relative_permittivity_series(&pair(self.t), &pair(self.rho), &fractions, &theta)
+            .map_err(energy::classify)?;
+        let screening_stationarity = self.rho.lanes()[mask] / self.rho.center()
+            - 3. * (self.t.lanes()[mask] / self.t.center() + eps[1] / eps[0]);
+        Ok(screening_stationarity == 0.)
+    }
     fn support(&self, component: Option<usize>) -> Result<(), PropertyActionStatus> {
         let p = &self.model.parameters().fixed;
         if self.regular && p.electrolyte_form.declared() {
@@ -230,7 +259,10 @@ impl<'a> Path<'a> {
                     return Err(IonicInsertion);
                 }
             }
-            if ions + usize::from(ion_row) > 1
+            if ions > 1
+                || (ion_row
+                    && ions == 1
+                    && (self.k != 2 || !self.stationary_screening_amplitude()?))
                 || (ions > 0
                     && self.k >= 2
                     && p.cation_mixing
@@ -443,7 +475,15 @@ impl<'a> Path<'a> {
                 };
                 let v = if controlled {
                     Ok(self.target.unwrap())
-                } else if density_status != Available {
+                } else if density_status != Available
+                    && !matches!(
+                        o,
+                        IdealEnthalpy
+                            | IdealInternalEnergy
+                            | IdealIsobaricHeatCapacity
+                            | IdealIsochoricHeatCapacity
+                    )
+                {
                     Err(density_status)
                 } else {
                     self.value(o, i)
@@ -503,7 +543,7 @@ impl HelmholtzModel {
                 && obs.iter().enumerate().all(|(i, o)| !obs[..i].contains(o)),
             "state or duplicate observable",
         )?;
-        for a in d {
+        for (index, a) in d.iter().enumerate() {
             require(
                 a.temperature.is_finite()
                     && a.pressure.is_finite()
@@ -511,13 +551,12 @@ impl HelmholtzModel {
                     && a.composition.iter().all(|v| v.is_finite()),
                 "direction",
             )?;
-            let mut coordinates = self.active_parameters().iter();
-            require(
-                a.parameter.iter().all(|item| {
-                    item.value.is_finite() && coordinates.any(|c| *c == item.coordinate)
-                }),
-                "active coordinate order",
-            )?;
+            for item in &a.parameter {
+                require(item.value.is_finite(), "direction parameter")?;
+                if !self.active_parameters().contains(&item.coordinate) {
+                    item.coordinate.validate(self.parameters())?;
+                }
+            }
             let balanced = |charge: bool| {
                 let (sum, scale) = a
                     .composition
@@ -529,13 +568,87 @@ impl HelmholtzModel {
                     });
                 sum.abs() <= policy::COMPOSITION_SUM_TOLERANCE.value * scale.max(1.)
             };
-            require(
-                balanced(false) && (formal || balanced(true)),
-                "composition tangent",
-            )?;
+            if !balanced(false) {
+                return Err(Failure::Declaration(
+                    format!("direction[{index}]: composition balance"),
+                    None,
+                ));
+            }
+            if !formal && !balanced(true) {
+                return Err(Failure::Declaration(
+                    format!("direction[{index}]: charge balance"),
+                    None,
+                ));
+            }
         }
         Ok(())
     }
+    /// Validate the complete request before resolving its single pressure
+    /// center. Independent first columns share both the root and any refusal.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pressure_action_batches(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        branch: DensityBranch,
+        obs: &[PropertyObservable],
+        dirs: &[PressureActionDirection],
+        anchor: Option<f64>,
+        first_workers: Option<usize>,
+    ) -> Result<Vec<PropertyActionBatch>, Failure> {
+        if first_workers.is_some() {
+            require(!dirs.is_empty(), "empty first directions")?;
+        } else {
+            require(dirs.len() <= 3, "pressure action order")?;
+        }
+        self.validate_actions(t, p, x, obs, dirs, false)?;
+        let root = self.pressure_center(t, p, x, branch, anchor);
+        let column = |d: &[PressureActionDirection]| {
+            let mut batch = self.resolved(t, p, x, obs, d, &root);
+            if let Ok(r) = &root
+                && r.convergence.stop != epcsaft_core::convergence::Stop::Converged
+            {
+                batch.density_message = epcsaft_core::convergence::describe(&r.convergence);
+                // A retained endpoint is evidence of the failed pressure closure.
+                // It cannot establish a side or a count of admitted roots.
+                if let Some(endpoint) = &mut batch.root {
+                    endpoint.stable_root_count = None;
+                    endpoint.branch = DensityBranch::Unspecified;
+                    endpoint.density_loop = Default::default();
+                }
+            }
+            batch
+        };
+        let Some(workers) = first_workers else {
+            return Ok(vec![column(dirs)]);
+        };
+        let run = |chunk: &[PressureActionDirection]| {
+            chunk
+                .iter()
+                .map(|d| column(std::slice::from_ref(d)))
+                .collect::<Vec<_>>()
+        };
+        let count = workers.max(1).min(dirs.len());
+        if count == 1 || root.is_err() {
+            return Ok(run(dirs));
+        }
+        std::thread::scope(|scope| {
+            let handles = dirs
+                .chunks(dirs.len().div_ceil(count))
+                .map(|chunk| scope.spawn(move || run(chunk)))
+                .collect::<Vec<_>>();
+            let mut output = Vec::with_capacity(dirs.len());
+            for h in handles {
+                output.extend(
+                    h.join()
+                        .map_err(|_| Failure::Arithmetic("pressure action worker panicked"))?,
+                );
+            }
+            Ok(output)
+        })
+    }
+
     pub fn density_actions(
         &self,
         t: f64,

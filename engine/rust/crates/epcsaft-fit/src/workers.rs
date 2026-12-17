@@ -108,45 +108,22 @@ pub struct Task<'a> {
     pub index: usize,
     pub worker: usize,
     pub run: Execution<'a>,
-    profile: Option<&'a std::path::Path>,
+    profile: bool,
     evaluations: Cell<usize>,
     cpu: Cell<Duration>,
 }
 impl Task<'_> {
     /// Record the exact evaluation boundary, excluding CSV setup and writing.
-    pub fn evaluate<T>(&self, columns: usize, body: impl FnOnce() -> T) -> FitResult<T> {
+    pub fn evaluate<T>(&self, _columns: usize, body: impl FnOnce() -> T) -> FitResult<T> {
         self.run.check()?;
         self.evaluations.set(self.evaluations.get() + 1);
-        let Some(dir) = self.profile else {
+        if !self.profile {
             return Ok(body());
-        };
-        let path = dir.join(format!("{}-{}.csv", std::process::id(), self.worker));
-        let error = |e: std::io::Error| FitError::Defect(e.to_string());
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .map_err(error)?;
+        }
         let start = thread_cpu()?;
         let value = body();
         let elapsed = thread_cpu()?.saturating_sub(start);
         self.cpu.set(self.cpu.get() + elapsed);
-        // The profiling directory is process-wide. A worker index can be
-        // reused across batches, so its CSV ordinal must span those batches.
-        static ORDINALS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
-        let mut ordinals = ORDINALS.lock().unwrap();
-        if ordinals.len() <= self.worker {
-            ordinals.resize(self.worker + 1, 0);
-        }
-        ordinals[self.worker] += 1;
-        let line = format!(
-            "{},{},{},{:.17}\n",
-            ordinals[self.worker],
-            self.worker,
-            columns,
-            elapsed.as_secs_f64()
-        );
-        file.write_all(line.as_bytes()).map_err(error)?;
         Ok(value)
     }
 }
@@ -169,6 +146,36 @@ pub fn run_fit_candidates<S, T: Send>(
     factory: impl Fn(usize) -> S + Sync,
     body: impl Fn(&mut S, &Task<'_>) -> FitResult<T> + Sync,
 ) -> FitResult<Batch<T>> {
+    run_batch(batch, count, run, None, factory, body)
+}
+
+/// Each observation sweep owns one ordinal across all of its worker threads.
+pub(crate) fn run_observation_groups<S, T: Send>(
+    count: usize,
+    run: Execution<'_>,
+    evaluation: usize,
+    columns: bool,
+    factory: impl Fn(usize) -> S + Sync,
+    body: impl Fn(&mut S, &Task<'_>) -> FitResult<T> + Sync,
+) -> FitResult<Batch<T>> {
+    run_batch(
+        FitBatch::Screen,
+        count,
+        run,
+        Some((evaluation, columns)),
+        factory,
+        body,
+    )
+}
+
+fn run_batch<S, T: Send>(
+    batch: FitBatch,
+    count: usize,
+    run: Execution<'_>,
+    evaluation: Option<(usize, bool)>,
+    factory: impl Fn(usize) -> S + Sync,
+    body: impl Fn(&mut S, &Task<'_>) -> FitResult<T> + Sync,
+) -> FitResult<Batch<T>> {
     run.check()?;
     if count == 0 || run.expired() {
         return Ok(Batch {
@@ -177,7 +184,8 @@ pub fn run_fit_candidates<S, T: Send>(
         });
     }
     let workers = fit_workers(run.workers, count);
-    let next = Mutex::new(0);
+    // Reserve one group per evaluator worker, then balance remaining groups dynamically.
+    let next = Mutex::new(if evaluation.is_some() { workers } else { 0 });
     let cancelled = AtomicBool::new(false);
     let failure = Mutex::new(None);
     let fail = |error| {
@@ -197,6 +205,12 @@ pub fn run_fit_candidates<S, T: Send>(
         let mut rows = Vec::new();
         let work = catch_unwind(AssertUnwindSafe(|| -> FitResult<()> {
             let mut state = factory(id);
+            let mut first = evaluation.map(|_| id);
+            let cpu_start = if profile.is_some() && evaluation.is_some() {
+                Some(thread_cpu()?)
+            } else {
+                None
+            };
             let local = Execution {
                 workers: 1,
                 deadline,
@@ -204,7 +218,12 @@ pub fn run_fit_candidates<S, T: Send>(
             };
             loop {
                 local.check()?;
-                let index = {
+                let index = if let Some(index) = first.take() {
+                    if local.expired() || cancelled.load(Ordering::Acquire) {
+                        break;
+                    }
+                    index
+                } else {
                     let mut cursor = next.lock().unwrap();
                     if *cursor == count || local.expired() || cancelled.load(Ordering::Acquire) {
                         break;
@@ -217,7 +236,7 @@ pub fn run_fit_candidates<S, T: Send>(
                     index,
                     worker: id,
                     run: local,
-                    profile: profile.as_deref(),
+                    profile: profile.is_some(),
                     evaluations: Cell::new(0),
                     cpu: Cell::new(Duration::ZERO),
                 };
@@ -234,6 +253,25 @@ pub fn run_fit_candidates<S, T: Send>(
                         cpu: profile.as_ref().map(|_| task.cpu.get()),
                     },
                 ));
+            }
+            if let (Some(start), Some(dir), Some((ordinal, columns))) =
+                (cpu_start, &profile, evaluation)
+            {
+                let elapsed = thread_cpu()?.saturating_sub(start);
+                let path = dir.join(format!("{}-{id}.csv", std::process::id()));
+                OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path)
+                    .and_then(|mut file| {
+                        writeln!(
+                            file,
+                            "{ordinal},{id},{},{:.17}",
+                            u8::from(columns),
+                            elapsed.as_secs_f64()
+                        )
+                    })
+                    .map_err(|e| FitError::Defect(e.to_string()))?;
             }
             Ok(())
         }));
@@ -303,6 +341,13 @@ struct Monitored<'a, P> {
     error: Option<FitError>,
 }
 impl<P: LeastSquaresProblem> LeastSquaresProblem for Monitored<'_, P> {
+    fn trial_cost(&mut self, x: &[f64]) -> Option<Result<f64, EvaluationError>> {
+        if let Err(e) = self.task.run.check() {
+            self.error = Some(e);
+            return Some(Err(EvaluationError::Failure("evaluation stopped".into())));
+        }
+        self.problem.trial_cost(x)
+    }
     fn evaluate(&mut self, x: &[f64]) -> Result<Evaluation, EvaluationError> {
         if self.error.is_none() {
             match self.task.evaluate(x.len(), || self.problem.evaluate(x)) {

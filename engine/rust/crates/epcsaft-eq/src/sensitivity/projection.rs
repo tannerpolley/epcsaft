@@ -127,7 +127,7 @@ impl<'a, 's> Projection<'a, 's> {
         }
         Ok(Poly::from_coefficients(a))
     }
-    fn ideal_enthalpy<const N: usize>(&self, p: usize) -> Admitted<Poly> {
+    fn ideal_calorics<const N: usize>(&self, p: usize, o: O) -> Admitted<[Poly; 6]> {
         let y = (0..self.state[0].len())
             .map(|i| Taylor::<f64, N>::from_coefficients(std::array::from_fn(|j| self.state[j][i])))
             .collect::<Vec<_>>();
@@ -136,32 +136,87 @@ impl<'a, 's> Projection<'a, 's> {
             .iter()
             .map(|&v| Taylor::seed(0., v))
             .collect::<Vec<_>>();
-        let h = rows::targets::ideal_enthalpy(self.qualified.system, &y, &d, p)
-            .map_err(super::admission::row_status)?;
-        Ok(self.poly(|j| h.coefficients()[j]))
+        let th = rows::targets::ideal_calorics(
+            self.qualified.system,
+            &y,
+            &d,
+            p,
+            &self.at.present,
+            &self.qualified.solid_calorics,
+            o,
+        )
+        .map_err(super::admission::row_status)?;
+        Ok(th.map(|v| self.poly(|j| v.coefficients()[j])))
     }
     fn property(&self, p: usize, o: O, i: usize) -> Admitted<Poly> {
         let c = self.qualified.system;
         let model = c.model().helmholtz().ok_or(Status::DensityUnavailable)?;
-        if matches!(o, O::IdealEnthalpy | O::TotalEnthalpy)
-            && !c.inputs().reactions.is_empty()
-            && model
-                .thermochemistry()
-                .is_some_and(|r| r.component_intervals.iter().any(Vec::is_empty))
+        let residual = match o {
+            O::IdealEnthalpy | O::TotalEnthalpy => Some(O::ResidualEnthalpy),
+            O::IdealEntropy | O::TotalEntropy => Some(O::ResidualEntropy),
+            O::IdealInternalEnergy | O::TotalInternalEnergy => Some(O::ResidualInternalEnergy),
+            O::IdealIsobaricHeatCapacity | O::TotalIsobaricHeatCapacity => {
+                Some(O::ResidualIsobaricHeatCapacity)
+            }
+            O::IdealIsochoricHeatCapacity | O::TotalIsochoricHeatCapacity => {
+                Some(O::ResidualIsochoricHeatCapacity)
+            }
+            _ => None,
+        };
+        if let Some(eos) = residual
+            && (!c.reference_diagnostics().is_empty()
+                || c.solid_calorics().iter().any(|v| !v.is_empty())
+                || self.qualified.solid_calorics.iter().any(Option::is_some)
+                || !c.inputs().reactions.is_empty()
+                    && model
+                        .thermochemistry()
+                        .is_some_and(|r| r.component_intervals.iter().any(Vec::is_empty)))
         {
-            let ideal = match self.order {
-                0 => Poly::constant(
-                    rows::targets::ideal_enthalpy(c, &self.state[0], &[], p)
-                        .map_err(super::admission::row_status)?,
-                ),
-                1 => self.ideal_enthalpy::<2>(p)?,
-                2 => self.ideal_enthalpy::<3>(p)?,
-                _ => self.ideal_enthalpy::<4>(p)?,
+            let [h, s, cp, gp, gtp, gpp] = match self.order {
+                0 => rows::targets::ideal_calorics(
+                    c,
+                    &self.state[0],
+                    &[],
+                    p,
+                    &self.at.present,
+                    &self.qualified.solid_calorics,
+                    o,
+                )
+                .map_err(super::admission::row_status)?
+                .map(Poly::constant),
+                1 => self.ideal_calorics::<2>(p, o)?,
+                2 => self.ideal_calorics::<3>(p, o)?,
+                _ => self.ideal_calorics::<4>(p, o)?,
             };
-            return if o == O::IdealEnthalpy {
+            let t = self.poly(|j| self.rows.temperature[j]);
+            let ideal = match eos {
+                O::ResidualEnthalpy => h,
+                O::ResidualEntropy => s,
+                O::ResidualInternalEnergy => {
+                    h - Poly::constant(R) * t - self.poly(|j| self.rows.pressure[j]) * gp
+                }
+                O::ResidualIsobaricHeatCapacity => cp,
+                _ => {
+                    let vt = self.property(p, O::MolarVolumeTemperatureDerivative, i)?;
+                    let vp = self.property(p, O::MolarVolumePressureDerivative, i)?;
+                    if (vp + gpp).center() == 0. || vp.center() == 0. {
+                        return Err(Status::PressureSingular);
+                    }
+                    cp - Poly::constant(R)
+                        + t * ((vt + gtp) * (vt + gtp) / (vp + gpp) - vt * vt / vp)
+                }
+            };
+            return if matches!(
+                o,
+                O::IdealEnthalpy
+                    | O::IdealEntropy
+                    | O::IdealInternalEnergy
+                    | O::IdealIsobaricHeatCapacity
+                    | O::IdealIsochoricHeatCapacity
+            ) {
                 Ok(ideal)
             } else {
-                Ok(ideal + self.property(p, O::ResidualEnthalpy, i)?)
+                Ok(ideal + self.property(p, eos, i)?)
             };
         }
         let x = self.composition(p);
@@ -247,6 +302,17 @@ impl<'a, 's> Projection<'a, 's> {
         }
         if norm(n.coefficients()) == 0. {
             return Ok(Poly::ZERO);
+        }
+        let intervals = &self.qualified.system.solid_calorics()[s];
+        if !intervals.is_empty() {
+            let t = self.rows.temperature[0];
+            let interval =
+                epcsaft_props::ideal::interval(intervals, t).ok_or(Status::OutsideInterval)?;
+            if (t == interval.lower || t == interval.upper)
+                && norm(&self.rows.temperature[1..]) > 0.
+            {
+                return Err(Status::ThermalBoundary);
+            }
         }
         let data = self.qualified.solid_calorics[s]
             .ok_or(Status::MissingThermochemistry)?
@@ -449,7 +515,13 @@ impl<'a, 's> Projection<'a, 's> {
                 )
             )
             && ds.iter().all(|d| {
-                norm(&d[..2]) > 0.
+                c.inputs().specification.temperature.is_free()
+                    || d[0] != 0.
+                    || d[1] != 0.
+                        && c.inputs().reactions.iter().any(|r| {
+                            r.reference
+                                .is_some_and(|a| a.reference_pressure_pa.is_none())
+                        })
                     || norm(&d[2 + c.inputs().species.len()..rows::control_width(c)]) > 0.
             })
         {

@@ -129,7 +129,7 @@ impl HelmholtzModel {
                 .charge_number
                 .iter()
                 .all(|&z| z == 0),
-            "virial coefficients require a neutral model",
+            "virial coefficients: charged declaration is nonanalytic at zero density",
         )?;
         let mut result = if fourth {
             self.virial_series::<4>(t, x)?
@@ -143,7 +143,14 @@ impl HelmholtzModel {
                     second: None,
                     third: None,
                 };
-                if active.family == ParameterFamily::PathwayWeight
+                if active.family == ParameterFamily::DispersionEnergyOverK
+                    && x[active.indices[0]] == 0.
+                {
+                    // An absent species weights every affected pair by zero,
+                    // even where the unlike geometric mean alone is singular.
+                    column.second = Some(0.);
+                    column.third = Some(0.);
+                } else if active.family == ParameterFamily::PathwayWeight
                     && active.indices[0] == 1
                     && x.get(self.parameters().fixed.pathway_loading[1] as usize) == Some(&0.)
                 {

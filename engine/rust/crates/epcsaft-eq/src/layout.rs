@@ -3,8 +3,8 @@
 use crate::declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology, validate_common};
 use crate::feed::{check_composition, neutral};
 use crate::problem::{
-    AmountKind, EquilibriumPolicy, FeedKind, ModelKind, PhaseKind, PhaseSpec, ReactionLaw, Result,
-    TargetKind, TargetValue, nonnegative, positive, require,
+    AmountKind, DeclaredError, EquilibriumPolicy, FeedKind, ModelKind, PhaseKind, PhaseSpec,
+    ReactionLaw, Result, TargetKind, TargetValue, nonnegative, positive, require,
 };
 use std::ops::Range;
 
@@ -284,7 +284,7 @@ impl Layout {
                         .targets
                         .iter()
                         .any(|(_, v)| matches!(v, TargetValue::Molar(_))),
-                "molar targets require conserved total moles",
+                "molar targets require a declaration that conserves total moles",
             )?;
         }
         let feasibility = ideal
@@ -508,22 +508,62 @@ pub(crate) fn validate_specification(
     if !reacting {
         validate_pin_sum(phases, a.policy.tolerances.composition_sum)?;
     }
+    let pair = spec.flash_pair();
+    require(
+        a.model != ModelKind::IdealGas || pair || (count == 0 && targets == 0),
+        "ideal-gas equilibrium requires fixed T/P or an admitted neutral flash pair",
+    )?;
+    if targets != 0 {
+        use TargetKind::*;
+        let has = |k| spec.targets.iter().any(|(kind, _)| *kind == k);
+        let ph_ps = targets == 1 && t && !p && (has(Enthalpy) || has(Entropy));
+        let tv_uv = has(Volume) && p && t == has(InternalEnergy) && targets == 1 + usize::from(t);
+        require(
+            !(has(InternalEnergy) && t && p && !has(Volume)),
+            "UV requires volume with internal energy when both T and P are free",
+        )?;
+        require(
+            pins == 0 && (ph_ps || tv_uv || pair) && condition.is_none() && a.loading.is_none(),
+            "unsupported flash specification: declare free phase amounts and an admitted T/P, volume, enthalpy, entropy or internal-energy pair",
+        )?;
+        require(
+            ph_ps || neutral_fluid,
+            "volume and new caloric pairs require declared neutral nonreacting free phases",
+        )?;
+        require(
+            !pair || (spec.temperature.seed().is_some() && spec.pressure.seed().is_some()),
+            "flash specification requires an explicit guess for each free temperature or pressure",
+        )?;
+        require(
+            !tv_uv || !t || phases.len() <= 2,
+            "UV requires volume and one or two declared phases",
+        )?;
+    }
     let extra = match condition {
         Some(Condition::Critical { .. }) => 2,
         Some(Condition::Spinodal { .. } | Condition::Envelope { .. }) => 1,
         _ => 0,
     };
+    if count < pins {
+        let phase = phases
+            .iter()
+            .find(|x| x.amount != AmountKind::Free)
+            .unwrap();
+        return Err(DeclaredError::InvalidInput(format!(
+            "pinned phase {} requires a free T or P",
+            phase.name
+        )));
+    }
     require(
         count == pins + targets + extra,
-        "free intensive count does not match pins and conditions",
+        "free temperature or pressure requires a pinned phase amount",
     )?;
     require(
         phases.len() - pins <= a.species.len() + targets,
-        "too many free phases",
-    )?;
-    require(
-        a.solids.is_empty() || count == 0,
-        "solids require fixed temperature and pressure",
+        &format!(
+            "phase count exceeds balance rank for phase {}; pin a phase or free T or P",
+            phases.last().unwrap().name
+        ),
     )?;
     if let Some(c) = condition {
         require(
@@ -568,32 +608,6 @@ pub(crate) fn validate_specification(
                 && pins == 0,
             "incompatible ideal gas specification",
         )?;
-    }
-    if targets != 0 {
-        use TargetKind::*;
-        let has = |k| spec.targets.iter().any(|(kind, _)| *kind == k);
-        let ph_ps = targets == 1 && t && !p && (has(Enthalpy) || has(Entropy));
-        let tv_uv = has(Volume) && p && t == has(InternalEnergy) && targets == 1 + usize::from(t);
-        let pair = (targets == 1
-            && count == 1
-            && ((has(Volume) && !p)
-                || has(InternalEnergy)
-                || ((has(Enthalpy) || has(Entropy)) && p)))
-            || (targets == 2 && has(Enthalpy) && has(Entropy) && t && p);
-        require(
-            pins == 0
-                && (ph_ps || tv_uv || pair)
-                && (ph_ps || neutral_fluid)
-                && (!tv_uv || !t || phases.len() <= 2)
-                && (a.model != ModelKind::IdealGas || pair),
-            "unsupported flash specification",
-        )?;
-        if pair {
-            require(
-                spec.temperature.seed().is_some() && spec.pressure.seed().is_some(),
-                "flash pair requires intensive guesses",
-            )?;
-        }
     }
     if let Some(l) = &a.loading {
         require(

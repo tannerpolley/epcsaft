@@ -920,3 +920,23 @@ fn bootstrap_predictions_clear_multiplicities_and_normalize_log_ratio_rows() {
     assert!(boot.records.iter().all(|rec| rec.predictions[0].is_ok()));
     near(boot.predictions[0].mean.unwrap(), expected);
 }
+
+#[test]
+fn residual_only_function_stop_restores_the_last_accepted_fit() {
+    let p = seed();
+    // The residual sum of squares has a minimum at 2, with an irreducible
+    // cost of 10000. Even a perfect step saves only 0.25 from the start.
+    let mut r = law(&[-98., 102.]);
+    r.controls
+        .solver_options
+        .set(epcsaft_core::numerical_policy::SolverOption::Function, 1e-4)
+        .unwrap();
+    let out = fit(&p, &r, &[]).unwrap();
+    assert!(out.settled(), "{out:?}");
+    assert_eq!(out.iterations, 0);
+    assert_eq!(out.physical, [1.5]);
+    assert_eq!(out.predictions, [1.5, 1.5]);
+    assert_eq!(out.final_cost, 10000.25);
+    // Initial columns, one residual trial, then columns at the returned point.
+    assert_eq!((out.residual_evaluations, out.jacobian_evaluations), (1, 2));
+}

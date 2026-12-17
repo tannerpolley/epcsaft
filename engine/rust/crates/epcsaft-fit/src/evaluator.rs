@@ -18,7 +18,7 @@ use crate::{
         PredictOptions, Prediction, PredictionGradient, ReferenceCache, ResidualForm,
     },
     residual::residual_slope,
-    workers::{Execution, FitBatch, FitError, FitResult as Result, run_fit_candidates},
+    workers::{Execution, FitError, FitResult as Result, run_observation_groups},
 };
 use epcsaft_core::{Parameters, numerical_policy::SolverOptions};
 use epcsaft_eq::declared::{
@@ -614,11 +614,14 @@ impl ObservationEvaluator {
             work: Work::default(),
             first_defect: None,
             deadline: r.evaluation_deadline,
-            workers: r
-                .controls
-                .workers
-                .try_into()
-                .map_err(|_| invalid("negative worker count"))?,
+            // A standalone point has no optimizer controls. Keep its work on
+            // the caller so thread-local trace capture sees all observations.
+            workers: match (r.controls.workers, r.controls.maximum_iterations) {
+                (0, 0) => 1,
+                (workers, _) => workers
+                    .try_into()
+                    .map_err(|_| invalid("negative worker count"))?,
+            },
         })
     }
     pub(crate) fn priors(&self) -> Vec<lm::GaussianPrior> {
@@ -965,10 +968,11 @@ impl ObservationEvaluator {
             interrupt: poll,
         };
         let groups = &self.prepared.groups;
-        let batch = run_fit_candidates(
-            FitBatch::Screen,
+        let batch = run_observation_groups(
             groups.len(),
             run,
+            failure.trial,
+            columns,
             |_| ReferenceCache::new(&model),
             |cache, task| {
                 let ids = &groups[task.index];

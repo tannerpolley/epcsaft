@@ -649,3 +649,28 @@ fn large_costs_restore_shadow_prices_and_strong_duality() {
     close(primal / -400000., 1.);
     close(dot(lp.b, &out.y) / primal, 1.);
 }
+
+#[test]
+fn inverse_column_preserves_an_isolated_balance_after_cancellation() {
+    // Nearly equal columns give a large inverse response. Complete pivoting
+    // mixes it into the isolated third row, whose exact solution is zero.
+    let gap = 2.0_f64.powi(-36);
+    let a = matrix([[1., 1., 1.3125], [1.25, 1.25 + gap, 0.75], [0., 0., 0.75]]);
+    let lu = FullPivLU::factor(&a, LU).unwrap();
+    let x = lu.solve(&[1., 0., 0.]).unwrap();
+    let response = 1.25 / gap;
+    assert!((x[0] - (response + 1.)).abs() <= T * response);
+    assert!((x[1] + response).abs() <= T * response);
+    assert!((0.75 * x[2]).abs() <= T);
+}
+
+#[test]
+fn refinement_rejects_an_unrepresentable_exact_solution() {
+    // The rounded product 3 * fl(1/3) is one, but its exact defect is 2^-54.
+    let controls = LuControls {
+        residual_tolerance: 0.,
+        ..LU
+    };
+    let lu = FullPivLU::factor(&matrix([[3.]]), controls).unwrap();
+    assert_eq!(lu.solve(&[1.]), Err(MathError::Residual));
+}

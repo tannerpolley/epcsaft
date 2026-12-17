@@ -145,6 +145,22 @@ pub struct Specification {
     pub targets: Vec<(TargetKind, TargetValue)>,
 }
 
+impl Specification {
+    /// PV, PU, TH, TS, TU and HS use the explicit-guess flash chart.
+    pub fn flash_pair(&self) -> bool {
+        use TargetKind::*;
+        let t = self.temperature.is_free();
+        let p = self.pressure.is_free();
+        match self.targets.as_slice() {
+            [(Volume, _)] => t && !p,
+            [(InternalEnergy, _)] => t != p,
+            [(Enthalpy | Entropy, _)] => p && !t,
+            [(Enthalpy, _), (Entropy, _)] | [(Entropy, _), (Enthalpy, _)] => t && p,
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AffineLoading {
     pub initial: Vec<f64>,

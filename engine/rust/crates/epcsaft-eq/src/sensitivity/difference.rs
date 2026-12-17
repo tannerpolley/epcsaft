@@ -239,11 +239,22 @@ pub fn solved_state_difference(
                 solvent_mass_kg: 1.,
             }
         }
-        let next = rebuild(c, c.model(), a)?;
+        let next = rebuild(c, c.model(), a)?.with_solid_calorics(c.solid_calorics().to_vec())?;
+        // Pure coexistence eliminates pressure in the two-density Newton
+        // chart. A coordinate restart would instead invoke the NLP with
+        // an independent pressure, even far below one pascal.
+        let start = if two_density::eligible(&next) {
+            StartPoint {
+                coordinates: central.coordinates().to_vec(),
+                ..Default::default()
+            }
+        } else {
+            central.warm_start()
+        };
         let neighbor = boundary::correct(
             &mut PounceBackend,
             &next,
-            &central.warm_start(),
+            &start,
             &mut DriverLimits::new(&next.inputs().limits),
         )?;
         let cause = if !neighbor.success {

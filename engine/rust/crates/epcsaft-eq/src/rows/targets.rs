@@ -1,6 +1,36 @@
 //! Extensive target rows. Thermal correlations use their declared SI pressure.
 use super::*;
-use crate::layout::Row;
+use crate::{
+    layout::Row,
+    math::{Matrix, PivotedQr},
+    solids::SolidCalorics,
+};
+use epcsaft_props::{actions::PropertyObservable as O, reference as refs};
+
+/// The crystal correlation is at its source pressure. The dissolution
+/// standard is at P_ref, and only the outlet moves from P_ref to P.
+pub(crate) fn solid_reference<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    i: usize,
+    t: S,
+) -> Result<ideal::Thermal<S>> {
+    let spec = &c.inputs().solids[i];
+    let interval = ideal::interval(&c.solid_calorics()[i], t.center())
+        .ok_or_else(|| unavailable("missing thermal interval for solid"))?;
+    let p0 = spec
+        .dissolution
+        .reference
+        .and_then(|r| r.reference_pressure_pa)
+        .ok_or_else(|| invalid("missing dissolution pressure"))?;
+    let source = interval.correlation.source_pressure;
+    let mut th = ideal::thermal(&interval.correlation, t, source).map_err(invalid)?;
+    th.h += S::from_f64(spec.molar_volume_m3_per_mol * (p0 - source));
+    Ok(th)
+}
+
+fn moving<S: Lanes<Real = f64>>(v: S) -> bool {
+    (1..S::COUNT).any(|j| v.get(j) != 0.)
+}
 
 pub(super) fn caloric<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
@@ -14,7 +44,7 @@ pub(super) fn caloric<S: Lanes<Real = f64>>(
     let k = S::from_f64;
     let rt = k(R) * g.t;
     let f = &g.phases[p];
-    let (thermal, pressure) = thermal_reference(c, g, control)?;
+    let (thermal, pressure) = thermal_reference(c, g, control, &[], &[], None)?;
     let mut h = S::ZERO;
     let mut s = S::ZERO;
     for &i in &c.phases()[p].support {
@@ -31,13 +61,37 @@ fn thermal_reference<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     g: &Geometry<S>,
     control: &[S],
-) -> Result<(Vec<[S; 2]>, f64)> {
+    present: &[bool],
+    crystals: &[Option<SolidCalorics>],
+    property: Option<O>,
+) -> Result<(Vec<[S; 6]>, f64)> {
     let record = c
         .model()
         .helmholtz()
         .and_then(|m| m.thermochemistry())
         .ok_or_else(|| unavailable("missing thermochemistry"))?;
-    let mut thermal = vec![[S::ZERO; 2]; record.component_intervals.len()];
+    let mut thermal = vec![[S::ZERO; 6]; record.component_intervals.len()];
+    let cv = matches!(
+        property,
+        Some(O::IdealIsochoricHeatCapacity | O::TotalIsochoricHeatCapacity)
+    );
+    let cp = cv
+        || matches!(
+            property,
+            Some(O::IdealIsobaricHeatCapacity | O::TotalIsobaricHeatCapacity)
+        );
+    let channels = if cv {
+        6
+    } else if matches!(
+        property,
+        Some(O::IdealInternalEnergy | O::TotalInternalEnergy)
+    ) {
+        4
+    } else if cp {
+        3
+    } else {
+        2
+    };
     let mut missing = vec![];
     for (i, values) in thermal.iter_mut().enumerate() {
         if !c.phases().iter().any(|p| p.support.contains(&i))
@@ -46,6 +100,12 @@ fn thermal_reference<S: Lanes<Real = f64>>(
                 .reactions
                 .iter()
                 .any(|r| r.stoichiometry[i] != 0.)
+            && !c
+                .inputs()
+                .solids
+                .iter()
+                .zip(c.solid_calorics())
+                .any(|(s, v)| !v.is_empty() && s.dissolution.stoichiometry[i] != 0.)
         {
             continue;
         }
@@ -56,12 +116,14 @@ fn thermal_reference<S: Lanes<Real = f64>>(
 
         let interval = ideal::interval(&record.component_intervals[i], g.t.center())
             .ok_or_else(|| unavailable(format!("missing thermal interval for species {i}")))?;
-        if c.inputs().specification.temperature.is_free()
-            && c.inputs()
-                .specification
-                .targets
-                .iter()
-                .any(|r| r.0 == TargetKind::InternalEnergy)
+        if (cp
+            || moving(g.t)
+            || c.inputs().specification.temperature.is_free()
+                && c.inputs()
+                    .specification
+                    .targets
+                    .iter()
+                    .any(|r| r.0 == TargetKind::InternalEnergy))
             && (g.t.center() == interval.lower || g.t.center() == interval.upper)
         {
             return Err(unavailable(
@@ -70,30 +132,153 @@ fn thermal_reference<S: Lanes<Real = f64>>(
         }
         let th = ideal::thermal(&interval.correlation, g.t, record.standard_pressure)
             .map_err(invalid)?;
-        *values = [th.h, th.s];
+        values[..3].copy_from_slice(&[th.h, th.s, th.cp]);
     }
-    if !missing.is_empty() || !c.reference_diagnostics().is_empty() {
-        let targets = reaction::thermal_targets(c, g, control, record.standard_pressure)?;
-        anchor(c, &missing, &mut thermal, &targets)?;
+    if missing.is_empty()
+        && c.reference_diagnostics().is_empty()
+        && c.solid_calorics().iter().all(Vec::is_empty)
+    {
+        return Ok((thermal, record.standard_pressure));
     }
+    let mut laws = c.inputs().reactions.iter().collect::<Vec<_>>();
+    let mut selected = Vec::new();
+    let mut candidates = Vec::new();
+    let at_edge = |v: &ideal::Interval| g.t.center() == v.lower || g.t.center() == v.upper;
+    for (i, records) in c.solid_calorics().iter().enumerate() {
+        let interval = ideal::interval(records, g.t.center());
+        if interval.is_none() && (missing.is_empty() || crystals.get(i).is_none_or(Option::is_none))
+        {
+            continue;
+        }
+        let solid = &c.solids()[i];
+        if solid.column.is_some() && !present.get(i).copied().unwrap_or(solid.present) {
+            candidates.push((interval.is_some_and(at_edge), i));
+        } else {
+            selected.push(i);
+            laws.push(&c.inputs().solids[i].dissolution);
+        }
+    }
+    // Inactive candidates close only missing reference freedoms. Prefer
+    // records valid on both sides of the current temperature.
+    if !missing.is_empty() && !candidates.is_empty() {
+        candidates.sort_by_key(|&(edge, _)| edge);
+        let rank = |rows: &[&ReactionSpec]| -> Result<usize> {
+            let a = Matrix::from_fn(rows.len(), missing.len(), |i, j| {
+                rows[i].stoichiometry[missing[j]]
+            });
+            Ok(PivotedQr::factor(&a, crate::compile::lu_controls(&a))
+                .map_err(invalid)?
+                .rank)
+        };
+        let mut current = rank(&laws)?;
+        for (_, i) in candidates {
+            laws.push(&c.inputs().solids[i].dissolution);
+            let next = rank(&laws)?;
+            if next > current {
+                current = next;
+                selected.push(i);
+            } else {
+                laws.pop();
+            }
+        }
+    }
+    if cp || moving(g.t) {
+        let edge = selected
+            .iter()
+            .any(|&i| ideal::interval(&c.solid_calorics()[i], g.t.center()).is_some_and(at_edge));
+        if edge
+            || laws.iter().any(|r| {
+                matches!(&r.law, ReactionLaw::Correlation(a)
+                if g.t.center() == a.temperature_min || g.t.center() == a.temperature_max)
+            })
+        {
+            return Err(unavailable(
+                "caloric derivative at thermal interval boundary",
+            ));
+        }
+    }
+    let mut targets = reaction::thermal_targets(c, g, control, record.standard_pressure)?
+        .into_iter()
+        .map(|[h, s]| [h, s, S::ZERO, S::ZERO, S::ZERO, S::ZERO])
+        .collect::<Vec<_>>();
+    let rt = S::from_f64(R) * g.t;
+    for (i, law) in laws.iter().enumerate() {
+        let solid = i >= c.inputs().reactions.len();
+        if !solid && channels == 2 {
+            continue;
+        }
+        let mut target = [S::ZERO; 6];
+        let extra = if cp { 2 } else { 1 };
+        let [l, lt, ltt, lp, ltp, lpp] = log_partials(c, g, law, control, i, extra)?;
+        let dn = S::from_f64(sum(&law.stoichiometry));
+        if solid {
+            let j = selected[i - c.inputs().reactions.len()];
+            let th = if c.solid_calorics()[j].is_empty() {
+                // ASL supplies the same fixed-pressure values and actual
+                // derivatives directly on its qualified state.
+                let data =
+                    crystals[j].ok_or_else(|| unavailable("missing solid thermochemistry"))?;
+                let dt = g.t - S::from_f64(g.t.center());
+                let lift = |[a, b, d]: [f64; 3]| {
+                    S::from_f64(a) + dt * (S::from_f64(b) + dt * S::from_f64(0.5 * d))
+                };
+                if moving(g.t) && (S::DEGREE > 2 || cp && S::DEGREE > 1) {
+                    return Err(unavailable("solid energy order unavailable"));
+                }
+                ideal::Thermal {
+                    h: lift(data.enthalpy),
+                    s: lift(data.entropy),
+                    cp: S::from_f64(data.enthalpy[1]) + dt * S::from_f64(data.enthalpy[2]),
+                }
+            } else {
+                solid_reference(c, j, g.t)?
+            };
+            target[0] = th.h + rt * (g.t * lt + dn);
+            target[1] = th.s
+                + S::from_f64(R)
+                    * (l + g.t * lt
+                        + dn * (S::ONE + (rt / S::from_f64(record.standard_pressure)).log()));
+            target[2] = th.cp;
+            targets.push(target);
+        }
+        if cp {
+            targets[i][2] += S::from_f64(R) * (dn + g.t * (S::from_f64(2.) * lt + g.t * ltt));
+        }
+        targets[i][3] = -rt * lp;
+        targets[i][4] = -S::from_f64(R) * lp - rt * ltp;
+        targets[i][5] = -rt * lpp;
+    }
+    let nu = Matrix::from_fn(laws.len(), thermal.len(), |i, j| laws[i].stoichiometry[j]);
+    anchor(c, &nu, &missing, &mut thermal, &targets, channels, cp)?;
     Ok((thermal, record.standard_pressure))
 }
 
-/// Project the same completed reaction reference used by the energy rows
-/// on the normalized phase composition, including source-law directions.
-pub(crate) fn ideal_enthalpy<S: Lanes<Real = f64>>(
+/// Return ideal H, S, Cp and the Gibbs pressure, TP and PP partials.
+pub(crate) fn ideal_calorics<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     y: &[S],
     control: &[S],
     phase: usize,
-) -> Result<S> {
+    present: &[bool],
+    crystals: &[Option<SolidCalorics>],
+    property: O,
+) -> Result<[S; 6]> {
     let g = Geometry::new(c, y, control)?;
-    let (thermal, _) = thermal_reference(c, &g, control)?;
-    let x = &g.phases[phase].x;
-    Ok(x.iter()
-        .zip(thermal)
-        .fold(S::ZERO, |h, (&xi, v)| h + xi * v[0])
-        / sum(x))
+    let (thermal, p0) = thermal_reference(c, &g, control, present, crystals, Some(property))?;
+    let f = &g.phases[phase];
+    let total = sum(&f.x);
+    let mut result = [S::ZERO; 6];
+    for (&xi, mut th) in f.x.iter().zip(thermal) {
+        if xi.center() == 0. {
+            continue;
+        }
+        let x = xi / total;
+        th[1] -= S::from_f64(R) * (x * g.t * S::from_f64(R / p0) / f.v).log();
+        for (v, a) in result.iter_mut().zip(th) {
+            *v += x * a;
+        }
+    }
+    Ok(result)
 }
 
 pub(super) fn row<S: Lanes<Real = f64>>(
@@ -355,13 +540,27 @@ pub fn enthalpy_adjoint(
 
 fn anchor<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
+    nu: &Matrix,
     missing: &[usize],
-    thermal: &mut [[S; 2]],
-    targets: &[[S; 2]],
+    thermal: &mut [[S; 6]],
+    targets: &[[S; 6]],
+    channels: usize,
+    cp: bool,
 ) -> Result<()> {
-    use crate::math::{Matrix, PivotedQr};
-    let nu = crate::activities::reaction_matrix(c.inputs());
-    let a = Matrix::from_fn(nu.rows(), missing.len(), |i, j| nu[(i, missing[j])]);
+    // Duplicate rows still constrain consistency, but must not change
+    // the minimum-norm charge gauge or weight the reference solution.
+    let mut distinct: Vec<usize> = Vec::new();
+    for i in 0..nu.rows() {
+        if !distinct
+            .iter()
+            .any(|&r| missing.iter().all(|&j| nu[(i, j)] == nu[(r, j)]))
+        {
+            distinct.push(i);
+        }
+    }
+    let a = Matrix::from_fn(distinct.len(), missing.len(), |i, j| {
+        nu[(distinct[i], missing[j])]
+    });
     let factor = PivotedQr::factor(&a, crate::compile::lu_controls(&a)).map_err(invalid)?;
     // An unresolved ionic gauge is harmless only when it is the entire
     // null space and no supplied ion would fix that gauge.
@@ -384,13 +583,15 @@ fn anchor<S: Lanes<Real = f64>>(
             "undetermined neutral caloric reference",
         )?;
     }
-    for j in 0..2 {
+    for j in 0..channels {
+        if j == 2 && !cp {
+            continue;
+        }
         for lane in 0..S::COUNT {
             let mut values = thermal.iter().map(|v| v[j].get(lane)).collect::<Vec<_>>();
-            let rhs = targets
+            let rhs = distinct
                 .iter()
-                .enumerate()
-                .map(|(i, t)| t[j].get(lane) - dot(nu.row(i), &values))
+                .map(|&i| targets[i][j].get(lane) - dot(nu.row(i), &values))
                 .collect::<Vec<_>>();
             let solution = factor.minimum_norm(&rhs).map_err(invalid)?;
             for (&i, value) in missing.iter().zip(solution) {
@@ -412,4 +613,143 @@ fn anchor<S: Lanes<Real = f64>>(
         }
     }
     Ok(())
+}
+
+/// Log K in the density basis and its T, TT, P, TP and PP partials.
+/// A mixed column carries the factorial of each remaining axis separately.
+fn log_partials<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    g: &Geometry<S>,
+    law: &ReactionSpec,
+    control: &[S],
+    i: usize,
+    extra: usize,
+) -> Result<[S; 6]> {
+    let k = S::from_f64;
+    let t = g.t;
+    let mut out = [S::ZERO; 6];
+    match &law.law {
+        ReactionLaw::Correlation(a) => {
+            let [a0, b, cc, d, e, f] = a.coefficients;
+            let source = epcsaft_props::ReactionLogPolynomial {
+                a: a0,
+                b,
+                c: cc,
+                d,
+                e,
+                f,
+                reference_temperature: a.reference_temperature,
+                temperature_min: a.temperature_min,
+                temperature_max: a.temperature_max,
+                standard_state_id: a.standard_state_id.clone(),
+            };
+            for (j, v) in out.iter_mut().enumerate().take(extra + 1) {
+                *v = epcsaft_props::reaction_log_value(&source, t, j).map_err(invalid)?;
+            }
+            if i < c.inputs().reactions.len() {
+                let start = control_width(c) + 4 * i;
+                if let Some(q) = control.get(start..start + 4) {
+                    out[1] += -q[1] / (t * t) + q[2] / t + q[3];
+                    out[2] += k(2.) * q[1] / (t * t * t) - q[2] / (t * t);
+                }
+            }
+        }
+        _ if i >= c.inputs().reactions.len() => {
+            return Err(unavailable("solid log K carries no temperature slope"));
+        }
+        ReactionLaw::AffinityJPerMol(v) => {
+            out[1] = k(*v / R) / (t * t);
+            out[2] = -k(2.) * out[1] / t;
+        }
+        ReactionLaw::EquilibriumConstant(_) => {}
+        ReactionLaw::SpeciesThermochemistry => {
+            return Err(unavailable("species-derived anchor unavailable"));
+        }
+    }
+    let Some(reference) = law.reference else {
+        return Ok(out);
+    };
+    let d = c
+        .inputs()
+        .source_reference
+        .as_ref()
+        .ok_or_else(|| invalid("missing source reference"))?;
+    let decl = refs::NeutralReferenceDeclaration {
+        solvent_index: d
+            .solvent_index
+            .ok_or_else(|| invalid("missing reference solvent"))?,
+        solute_molality_ratios: d.solute_molality_ratios.clone(),
+        standard_molality_mol_per_kg: d.standard_molality_mol_per_kg,
+        species_reference: d
+            .species_reference
+            .iter()
+            .map(|v| match v {
+                SpeciesReference::InfiniteDilution => refs::SpeciesReference::InfiniteDilution,
+                SpeciesReference::PureLiquid => refs::SpeciesReference::PureLiquid,
+                SpeciesReference::PureGas => refs::SpeciesReference::PureGas,
+            })
+            .collect(),
+    };
+    let row = refs::ReactionReference {
+        stoichiometry: law.stoichiometry.clone(),
+        reference_pressure_pa: reference.reference_pressure_pa,
+        source_basis: match reference.source_basis {
+            ReferenceSourceBasis::CommonMolalityInfiniteDilution => {
+                refs::ReferenceSourceBasis::CommonMolalityInfiniteDilution
+            }
+            ReferenceSourceBasis::RawMoleFractionInfiniteDilution => {
+                refs::ReferenceSourceBasis::RawMoleFractionInfiniteDilution
+            }
+        },
+    };
+    let active = g
+        .theta
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &v)| moving(v).then_some(i))
+        .collect::<Vec<_>>();
+    let varying =
+        moving(t) || moving(g.p) && reference.reference_pressure_pa.is_none() || !active.is_empty();
+    // Projection rejects mixed Cp actions with three moving reference
+    // directions. If one direction is stationary, the unneeded pure
+    // degree-five term cancels in polarization.
+    let order = extra + if varying { S::DEGREE } else { 0 };
+    let columns = c
+        .model()
+        .helmholtz()
+        .ok_or_else(|| invalid("missing reference EOS"))?
+        .reaction_references_with_parameters(
+            t.center(),
+            g.p.center(),
+            &decl,
+            &[row],
+            order.min(4),
+            &active,
+        )
+        .map_err(invalid)?;
+    out[0] += k(columns[0].log_scale);
+    let power = |v: S, n: usize| (1..=n).fold(S::ONE, |p, j| p * (v - k(v.center())) / k(j as f64));
+    for col in &columns[0].derivatives {
+        let mut weight = S::ONE;
+        for (j, &a) in col.parameters.iter().enumerate() {
+            weight *= (g.theta[a] - k(g.theta[a].center()))
+                / k((1 + col.parameters[..j].iter().filter(|&&b| a == b).count()) as f64);
+        }
+        for (v, (nt, np)) in out
+            .iter_mut()
+            .zip([(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (0, 2)])
+        {
+            if nt + np > extra || col.temperature_order < nt || col.pressure_order < np {
+                continue;
+            }
+            let w =
+                weight * power(t, col.temperature_order - nt) * power(g.p, col.pressure_order - np);
+            if w.center() != 0. || moving(w) {
+                *v += w * k(col
+                    .value
+                    .ok_or_else(|| unavailable(format!("reference action {:?}", col.status)))?);
+            }
+        }
+    }
+    Ok(out)
 }

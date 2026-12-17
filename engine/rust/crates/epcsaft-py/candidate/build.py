@@ -28,6 +28,10 @@ def stage_package(root: Path) -> Path:
         "__pycache__", "*.pyc", "*.so", "*.pyd",
     ))
     subprocess.run([sys.executable, "-B", ENGINE / "tools/stage_bundled_packets.py", "stage", package / "data"], check=True)
+    example = package / "examples/li_bicarbonate"
+    example.mkdir(parents=True, exist_ok=True)
+    for name in ("model.py", "parameters.json", "reactions.json", "README.md"):
+        shutil.copy2(ENGINE / "tests/cases/li-bicarbonate" / name, example / name)
     init = (package / "__init__.py").read_text()
     init = replace_once(init, "DeclarationError = _core.DeclarationError",
                         "DeclarationError = _core.DeclarationError\nIonicReferenceBackground = _core.IonicReferenceBackground")

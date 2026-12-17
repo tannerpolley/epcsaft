@@ -661,3 +661,95 @@ fn consecutive_feasible_additions_advance_baseline_round() {
     );
     assert!(st.baseline_round().is_none());
 }
+
+#[test]
+fn solid_intervals_are_validated_and_part_of_refresh_identity() {
+    use epcsaft_props::ideal::{Anchor, Correlation, Form, Interval};
+    let base = system(vec![salt("A", A)]);
+    let problem = base.problem().unwrap();
+    let mut interval = Interval {
+        lower: 260.,
+        upper: 300.,
+        lower_inclusive: true,
+        upper_inclusive: false,
+        correlation: Correlation {
+            source_pressure: 1e5,
+            form: Form::Polynomial(
+                vec![25.],
+                Anchor {
+                    t: 280.,
+                    h: 1.,
+                    s: 2.,
+                },
+            ),
+        },
+    };
+    let with = |i: &Interval| problem.clone().with_solid_calorics(vec![vec![i.clone()]]);
+    let original = with(&interval).unwrap();
+    let compiled = compile_declared(base.model(), &original).unwrap();
+    assert_eq!(compiled.solid_calorics()[0][0].lower, 260.);
+    assert!(refresh_compiled(&compiled, &with(&interval).unwrap()).is_ok());
+    if let Form::Polynomial(_, anchor) = &mut interval.correlation.form {
+        anchor.h = 3.;
+    }
+    let changed = with(&interval).unwrap();
+    assert!(!same_problem_state(&original, &changed));
+    assert!(refresh_compiled(&compiled, &changed).is_err());
+    interval.upper = 280.;
+    assert!(with(&interval).is_err());
+    assert!(compiled.with_solid_calorics(vec![vec![interval]]).is_err());
+}
+
+#[test]
+fn omitted_vapor_keeps_start_width_and_only_neutral_columns() {
+    let base = system(vec![]);
+    let mut a = base.inputs().clone();
+    a.source_reference = None;
+    let liquid = base.phases()[0].clone();
+    let mut vapor = PhaseSpec {
+        name: "gas".into(),
+        kind: PhaseKind::Vapor,
+        support: vec![],
+        amount: AmountKind::Free,
+        composition_guess: vec![1., 0., 0., 0.],
+        packing_guess: None,
+    };
+    let resolve =
+        |v| DeclaredTopology::resolve_phases(base.model(), &a.species, vec![liquid.clone(), v]);
+    let topology = resolve(vapor.clone()).unwrap();
+    assert_eq!(topology.phases()[1].composition_guess, [1.]);
+    vapor.support = vec![0, 1, 2];
+    assert!(
+        matches!(resolve(vapor), Err(DeclaredError::InvalidInput(s)) if s.contains("charged component index 1"))
+    );
+    let problem = DeclaredProblem::new(topology, a).unwrap();
+    let compiled = compile_declared(base.model(), &problem).unwrap();
+    assert_eq!(compiled.declared_supports()[1], [0, 1, 2, 3]);
+    assert_eq!(compiled.phases()[1].support, [0]);
+}
+
+#[test]
+fn malformed_solid_law_is_distinct_from_valid_law_outside_its_range() {
+    let base = system(vec![salt("A", A)]);
+    let mut a = base.inputs().clone();
+    let mut law = ReactionLogPolynomial {
+        coefficients: [0.; 6],
+        reference_temperature: 280.,
+        temperature_min: 280.,
+        temperature_max: 290.,
+        standard_state_id: "source".into(),
+    };
+    let mut declare = |law: &ReactionLogPolynomial| {
+        a.solids[0].dissolution.law = ReactionLaw::Correlation(law.clone());
+        DeclaredProblem::new(base.topology().clone(), a.clone())
+    };
+    assert!(declare(&law).is_ok());
+    law.temperature_min = 281.;
+    assert!(matches!(declare(&law), Err(DeclaredError::InvalidInput(s))
+        if s.contains("temperature outside reaction correlation") && s.contains("280.000000 K")));
+    law.temperature_max = 280.;
+    assert_eq!(
+        declare(&law).unwrap_err(),
+        DeclaredError::InvalidInput("invalid reaction correlation".into())
+    );
+}

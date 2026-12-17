@@ -145,6 +145,12 @@ pub struct DensityDiagnostics {
     pub sentinel: DensitySpinodalSentinel,
     pub screening_cause: String,
 }
+fn diagnostic_cause(e: &Failure) -> String {
+    match e {
+        Failure::Convergence(c) if budget(e) => c.cause.clone(),
+        _ => e.to_string(),
+    }
+}
 fn budget(e: &Failure) -> bool {
     matches!(e,Failure::Convergence(c) if c.stop==Stop::BudgetExhausted&&c.criterion.is_none())
 }
@@ -179,7 +185,7 @@ impl Isotherm<'_> {
             .inspect_err(|e| {
                 let mut row = self.row(a, a.rho, b.rho, fold);
                 row.stop = "unresolved_bracket".into();
-                row.cause = e.to_string();
+                row.cause = diagnostic_cause(e);
                 self.report.unresolved.push(row)
             })?;
         let mut row = self.row(q.best, q.lo.rho, q.hi.rho, fold);
@@ -209,7 +215,7 @@ impl Isotherm<'_> {
             self.report.unresolved.push(DensityDiagnosticPoint {
                 lower: a.rho,
                 upper: b.rho,
-                cause: e.to_string(),
+                cause: diagnostic_cause(e),
                 stop: "unresolved_bracket".into(),
                 ..Default::default()
             })
@@ -309,7 +315,7 @@ impl Isotherm<'_> {
                         self.report.unresolved.push(DensityDiagnosticPoint {
                             lower: lo,
                             upper: hi,
-                            cause: e.to_string(),
+                            cause: diagnostic_cause(e),
                             stop: "unresolved_slope_search".into(),
                             ..Default::default()
                         })
@@ -571,7 +577,7 @@ pub fn density_diagnostics(
     });
     let mut report = iso.report;
     report.stop = match result {
-        Err(e) => e.to_string(),
+        Err(e) => diagnostic_cause(&e),
         Ok(()) => {
             report.coverage = DensityDiagnosticCoverage::Complete;
             if report

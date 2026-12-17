@@ -154,9 +154,13 @@ impl FullPivLU {
         if self.residual_ok(b, &x, transpose)? {
             return Ok(x);
         }
-        // A large RHS in another row can contaminate a small equation during
-        // elimination. Refine against the original matrix using the same pivots.
-        if self.rank() == input.len() && input.len() == output.len() {
+        if self.rank() != input.len() || input.len() != output.len() {
+            return Err(MathError::Residual);
+        }
+        // A large inverse column can contaminate a small equation in both
+        // the initial substitution and its correction. Recompute the defect
+        // against the original rows before each correction with the same LU.
+        for _ in 0..2 {
             let r: Vec<_> = b
                 .iter()
                 .enumerate()
