@@ -145,10 +145,21 @@ pub(super) fn group(
     {
         return vec![failed(p, p.status); rows.len()];
     }
+    if !p.intact() {
+        let mut g = failed(p, Status::ActionUnavailable);
+        g.message = "prediction model or state mismatch".into();
+        return vec![g; rows.len()];
+    }
     let owner = spec(r.kind).owner;
     let valid = |a: &Observation| -> Outcome<()> {
         validate_declaration_with(a, m, laws)?;
-        if !p.matches(m, a) || spec(a.kind).owner != owner {
+        if spec(a.kind).insertion
+            && (!p.matches(m, a)
+                || (rows.len() == 1 && p.source.as_ref().is_some_and(|s| s.species != a.species)))
+        {
+            return Err(Status::CentralSolveUnavailable);
+        }
+        if (a.kind != Density && !p.matches(m, a)) || spec(a.kind).owner != owner {
             return Err(Status::ActionUnavailable);
         }
         Ok(())
@@ -157,7 +168,7 @@ pub(super) fn group(
         return rows
             .iter()
             .map(|&a| match valid(a) {
-                Err(e) => failed(p, e),
+                Err(e) => failed(&refusal(a, e), e),
                 Ok(()) => group(m, &[a], p, coordinates, inputs, optimizer, cache, laws).remove(0),
             })
             .collect();

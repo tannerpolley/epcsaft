@@ -195,7 +195,7 @@ pub(super) fn solve(
     let known = prior.filter(|_| matching);
     let cached = systems.iter().find(|c| c.problem() == p);
     let prepared = o.prepared.as_ref().filter(|c| {
-        o.start.is_some()
+        o.start.is_some() && earlier.is_none()
             || known.is_some_and(|v| Arc::ptr_eq(v, c))
             || systems.iter().any(|v| Arc::ptr_eq(v, c))
     });
@@ -232,7 +232,27 @@ pub(super) fn solve(
         ..Default::default()
     };
     let compatible = prior.is_some_and(|a| {
-        a.problem().can_refresh_from(p) && a.coordinate_labels() == c.coordinate_labels()
+        if a.coordinate_labels() != c.coordinate_labels() {
+            return false;
+        }
+        if o.earlier.is_none() {
+            return a.problem().can_refresh_from(p);
+        }
+        // Explicit observation starts may carry fitted coefficient changes
+        // but must still describe the very same experiment.
+        let old = a.problem();
+        if old.topology() != p.topology() {
+            return false;
+        }
+        let mut before = old.inputs().clone();
+        for (src, dst) in before.reactions.iter_mut().zip(&p.inputs().reactions) {
+            if let (eq::ReactionLaw::Correlation(x), eq::ReactionLaw::Correlation(y)) =
+                (&mut src.law, &dst.law)
+            {
+                x.coefficients = y.coefficients;
+            }
+        }
+        before == *p.inputs()
     });
     if o.earlier.is_some_and(|v| {
         !compatible || v.status != Status::Available || v.component_ids != o.component_ids
@@ -243,7 +263,7 @@ pub(super) fn solve(
         .filter(|_| compatible)
         .and_then(|v| v.solved.as_ref())
     {
-        if matching && prepared.is_none() {
+        if prior.is_some_and(|a| Arc::ptr_eq(a, &c)) {
             Some(v.warm_start())
         } else {
             c.coordinate_start(v.coordinates().to_vec()).ok()
@@ -537,6 +557,18 @@ impl ProjectionAt<'_> {
         let reference = cache
             .solvent_reference(t, p, &x, None)
             .map_err(|_| Status::ReferenceUnavailable)?;
+        if r.kind == PhaseSolventActivity
+            && self.dir.is_none()
+            && self.c.phases()[r.phase].support == [solvent]
+        {
+            // No composition tangent exists on a pure-solvent support. Read
+            // the value on the native solvent reference directly.
+            return self
+                .model
+                .solvent_activity(t, p, &self.state.phases[r.phase].composition, &reference)
+                .map(|a| Pair(a.solvent_activity, 0.))
+                .map_err(|_| Status::ReferenceUnavailable);
+        }
         let mut d = PressureActionDirection::default();
         if let Some(dir) = self.dir {
             d.temperature = dir.temperature_k;

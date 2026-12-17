@@ -159,9 +159,18 @@ pub fn validate_fit_request(seed: &Parameters, r: &Request, optimizing: bool) ->
             || u.correlation.is_some()
             || u.covariance.is_some()
     });
-    if robust && (!c.loss.scale.is_finite() || c.loss.scale <= 0. || uncertainty)
-        || r.minimax.is_some() && (robust || !r.priors.is_empty() || uncertainty)
-        || !r.multiplicities.is_empty() && (!robust || r.multiplicities.len() != n)
+    if robust && (!c.loss.scale.is_finite() || c.loss.scale <= 0.) {
+        return Err(invalid("robust loss requires a positive finite scale"));
+    }
+    if robust && r.uncertainty.is_some() {
+        return Err(invalid("robust loss with measurement uncertainty"));
+    }
+    if r.minimax.is_some() && (robust || !r.priors.is_empty() || uncertainty) {
+        return Err(invalid(
+            "loss, priors or measurement uncertainty with minimax",
+        ));
+    }
+    if !r.multiplicities.is_empty() && (!robust || r.multiplicities.len() != n)
         || !r.groups.is_empty() && (r.groups.len() != n || uncertainty || r.minimax.is_some())
     {
         return Err(invalid(
@@ -175,6 +184,26 @@ pub fn validate_fit_request(seed: &Parameters, r: &Request, optimizing: bool) ->
             || c.maximum_elapsed_time_seconds <= 0.)
     {
         return Err(invalid("observations and positive fit budgets required"));
+    }
+    for cell in r.observations.iter().filter(|o| o.kind == K::CellPotential) {
+        if r.observations
+            .iter()
+            .flat_map(|o| [&o.problem, &o.final_problem, &o.pressure_reference])
+            .flatten()
+            .any(|p| p.inputs().reactions.iter().any(|q| q.name == cell.reaction))
+        {
+            return Err(invalid(
+                "calibration law collides with an equilibrium reaction",
+            ));
+        }
+        if r.coordinates
+            .coordinates
+            .iter()
+            .filter_map(|c| c.reaction.as_ref())
+            .any(|t| t.shift() && t.multiplier(&cell.reaction) != 0.)
+        {
+            return Err(invalid("shift on a calibration law"));
+        }
     }
     validate_checks(r)?;
     let evaluator = Evaluator::new(seed, r)?;
@@ -628,7 +657,7 @@ fn covariance_for(
         else if target_kind(r).contains("score")||target_kind(r)=="generalized_posterior"{"Linearized inverse score curvature has no likelihood interpretation"}
         else if prior{"Local Laplace posterior covariance with absolute weighting"}
         else if robust{"Linearized inverse robust likelihood information with absolute weighting"}
-        else if r.uncertainty.is_some(){"Known absolute Gaussian errors with reconciled inputs eliminated"}
+        else if r.uncertainty.is_some(){"Known joint absolute Gaussian errors with reconciled inputs eliminated"}
         else{"Unit variance weighted residuals with independent errors at an interior point. Multiply by the variance factor for unknown common variance"}.into();
     let m = e.row_loss.len();
     c.column_scales.clone_from(&e.scales);
@@ -870,17 +899,47 @@ fn predict_fit(seed: &Parameters, r: &Request, out: &mut Output, rows: &[Observa
             ..Default::default()
         };
         if !out.predictions.is_empty() {
+            // Prediction uncertainty is for the raw observable. Its observed
+            // value and residual transform are not part of the fit.
+            let mut prediction = row.clone();
+            prediction.observed = 0.;
+            prediction.form = ResidualForm::Difference;
+            prediction.scale = 1.;
             let mut point = Request {
                 parameters: r.parameters.clone(),
                 thermochemistry: r.thermochemistry.clone(),
                 coordinates: r.coordinates.clone(),
-                observations: vec![row.clone()],
+                observations: vec![prediction],
                 holds: r.holds.clone(),
                 calibration_laws: r.calibration_laws.clone(),
                 ..Default::default()
             };
             point.controls.solver_options = r.controls.solver_options.clone();
             let mut evaluate = || -> Result<()> {
+                if row.reactions.iter().any(|reaction| {
+                    matches!(
+                        reaction.law,
+                        epcsaft_eq::declared::ReactionLaw::EquilibriumConstant(_)
+                    ) && r
+                        .coordinates
+                        .coordinates
+                        .iter()
+                        .filter_map(|c| c.reaction.as_ref())
+                        .any(|c| {
+                            c.name == reaction.name
+                                && c.coefficient != crate::coordinates::ReactionCoefficient::A
+                        })
+                        && r.observations.iter().flat_map(|r| &r.reactions).any(|a| {
+                            a.name == reaction.name
+                                && matches!(
+                                    a.law,
+                                    epcsaft_eq::declared::ReactionLaw::Correlation(_)
+                                )
+                        })
+                }) {
+                    u.observation_status = Status::InadmissibleTrial;
+                    return Err(invalid("scalar K admits only A"));
+                }
                 let mut evaluator = Evaluator::new(seed, &point)?;
                 let columns = u.outcome == Cov::Available || !c.sandwich_optimizer.is_empty();
                 match evaluator.evaluate(&out.optimizer, columns) {
@@ -1010,17 +1069,27 @@ fn run_fit(
     if poll() {
         return Err(FitError::Interrupted);
     }
-    if r.uncertainty.as_ref().is_some_and(|u| {
-        u.output_sigma.is_empty()
-            && u.groups.is_empty()
-            && u.correlation.is_none()
-            && u.covariance.is_none()
-    }) {
+    if r.controls.loss.kind == LossKind::None
+        && r.uncertainty.as_ref().is_some_and(|u| {
+            u.output_sigma.is_empty()
+                && u.groups.is_empty()
+                && u.correlation.is_none()
+                && u.covariance.is_none()
+        })
+    {
         let mut canonical = r.clone();
         canonical.uncertainty = None;
         return run_fit(seed, &canonical, start, prediction_rows, poll);
     }
     if let Err(e) = validate_fit_request(seed, r, true) {
+        if let FitError::Kernel(crate::Error::NotPositiveDefinite) = e {
+            out.first_numerical_failure = Some(Convergence {
+                stop: Stop::Infeasible,
+                residual: f64::NAN,
+                cause: "measurement matrix is not positive definite".into(),
+                ..Default::default()
+            });
+        }
         out.message = format!("{e:?}");
         return Ok(out);
     }
@@ -1188,6 +1257,18 @@ pub fn fit_sequence(
             .min(iterations.try_into().unwrap_or(i32::MAX));
         c.maximum_elapsed_time_seconds =
             c.maximum_elapsed_time_seconds.min(remaining.as_secs_f64());
+        // A supplied start can lie in the box even when a source-law
+        // coefficient does not. Shifts still act on the unmodified law.
+        for (c, &x) in trial.coordinates.coordinates.iter().zip(s) {
+            if let Some(t) = &c.reaction
+                && !t.shift()
+                && let Some(law) = trial.calibration_laws.get_mut(&t.name)
+            {
+                let mut values = law.source_coefficients();
+                values[t.coefficient as usize] = c.affine().decode(x);
+                law.set_source_coefficients(values);
+            }
+        }
         let out = fit_from_start(seed, &trial, s)?;
         iterations = iterations.saturating_sub(out.iterations);
         results.push(out);
@@ -1545,7 +1626,8 @@ pub fn pareto_fit(
     }
     // A declared inner solve must be reentrant on the NLP callback thread.
     request.controls.workers = 1;
-    let e = Evaluator::new(seed, &request)?;
+    let mut e = Evaluator::new(seed, &request)?;
+    e.separate_objectives = true;
     sweep.controls = constrained_controls(
         r,
         &e,
@@ -1791,6 +1873,11 @@ pub fn bootstrap_fit(
         return Err(invalid("bootstrap requires ordinary or robust residuals"));
     }
     let e = Evaluator::new(seed, r)?;
+    if e.chart(&out.optimizer)?.physical != out.physical {
+        return Err(invalid(
+            "bootstrap base coordinates disagree with physical values",
+        ));
+    }
     let base = refit(out, &e);
     let groups = r
         .observations

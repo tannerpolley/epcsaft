@@ -101,6 +101,111 @@ families! {
     KijMuQ => k_ij_mu_q,
 }
 
+fn validate_reaction_targets(r: &NativeFitRequest) -> Result<()> {
+    use crate::coordinates::ReactionCoefficient;
+    use epcsaft_eq::declared::{SpeciesReference, reaction_rank};
+    let mut tied = std::collections::BTreeMap::new();
+    for row in &r.observations {
+        for problem in [&row.problem, &row.final_problem, &row.pressure_reference]
+            .into_iter()
+            .flatten()
+        {
+            let a = problem.inputs();
+            for reaction in &a.reactions {
+                let name = &reaction.name;
+                let reject = |reason: &str| FitError::Defect(format!("{name}: {reason}"));
+                let targets = r
+                    .coordinates
+                    .coordinates
+                    .iter()
+                    .filter_map(|c| c.reaction.as_ref())
+                    .filter(|t| t.multiplier(name) != 0.);
+                let fitted = targets.clone().next().is_some();
+                if !(fitted || row.kind == K::LogEquilibriumConstant && row.reaction == *name) {
+                    continue;
+                }
+                if matches!(reaction.law, ReactionLaw::AffinityJPerMol(_)) {
+                    return Err(reject("affinity target"));
+                }
+                if !a.standard_gibbs_j_per_mol.is_empty() {
+                    return Err(reject("supplied standard Gibbs"));
+                }
+                if reaction_rank(&a.species, &a.reactions, &a.policy).map_err(detail)?
+                    != a.reactions.len()
+                {
+                    return Err(reject("dependent reaction"));
+                }
+                if matches!(reaction.law, ReactionLaw::SpeciesThermochemistry)
+                    || r.thermochemistry.as_ref().is_some_and(|t| {
+                        reaction.stoichiometry.iter().enumerate().all(|(i, v)| {
+                            *v == 0. || t.component_intervals.get(i).is_some_and(|b| !b.is_empty())
+                        })
+                    })
+                {
+                    return Err(reject("K fixed by thermochemistry"));
+                }
+                if !fitted {
+                    continue;
+                }
+                for t in targets {
+                    match &reaction.law {
+                        ReactionLaw::EquilibriumConstant(_)
+                            if t.coefficient != ReactionCoefficient::A =>
+                        {
+                            return Err(reject("scalar K admits only A"));
+                        }
+                        ReactionLaw::Correlation(c)
+                            if t.coefficient == ReactionCoefficient::EnthalpyShift
+                                && !(c.temperature_min..=c.temperature_max)
+                                    .contains(&t.pivot_temperature) =>
+                        {
+                            return Err(reject(
+                                "enthalpy shift pivot outside correlation interval",
+                            ));
+                        }
+                        _ => {}
+                    }
+                }
+                let mut declaration = reaction.clone();
+                if let ReactionLaw::Correlation(c) = &mut declaration.law {
+                    c.temperature_min = 0.;
+                    c.temperature_max = 0.;
+                }
+                let mut reference = a.source_reference.clone();
+                if let Some(v) = &mut reference
+                    && v.species_reference.is_empty()
+                {
+                    v.species_reference = (0..a.species.len())
+                        .map(|i| {
+                            if Some(i) == v.solvent_index {
+                                SpeciesReference::PureLiquid
+                            } else {
+                                SpeciesReference::InfiniteDilution
+                            }
+                        })
+                        .collect();
+                }
+                if let Some((old, base)) =
+                    tied.insert(name, (declaration.clone(), reference.clone()))
+                {
+                    if old != declaration {
+                        return Err(reject("tied declarations or starts disagree"));
+                    }
+                    if let (Some(x), Some(y)) = (&base, &reference)
+                        && x.species_reference != y.species_reference
+                    {
+                        return Err(reject("tied species references disagree"));
+                    }
+                    if base != reference {
+                        return Err(reject("tied source bases disagree"));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_laws(
     r: &mut Observation,
     laws: &CalibrationLaws,
@@ -108,8 +213,14 @@ pub(crate) fn apply_laws(
 ) -> Result<()> {
     let update = |reaction: &mut ReactionSpec| {
         if let Some(law) = laws.get(&reaction.name) {
+            let coefficients = [law.a, law.b, law.c, law.d, law.e, law.f];
+            if let ReactionLaw::Correlation(local) = &mut reaction.law {
+                // A tied fit changes coefficients, never the row's validity interval.
+                local.coefficients = coefficients;
+                return;
+            }
             reaction.law = ReactionLaw::Correlation(epcsaft_eq::declared::ReactionLogPolynomial {
-                coefficients: [law.a, law.b, law.c, law.d, law.e, law.f],
+                coefficients,
                 reference_temperature: law.reference_temperature,
                 temperature_min: law.temperature_min,
                 temperature_max: law.temperature_max,
@@ -335,6 +446,7 @@ pub struct ObservationEvaluator {
     meta: Vec<Meta>,
     uncertainty: Option<MeasurementUncertainty>,
     prepared: PreparedRows,
+    pub(crate) separate_objectives: bool,
     weights: Vec<f64>,
     priors: Vec<Prior>,
     pub row_loss: Vec<lm::RowLoss>,
@@ -352,6 +464,7 @@ pub struct ObservationEvaluator {
 }
 impl ObservationEvaluator {
     pub fn new(seed: &Parameters, r: &NativeFitRequest) -> Result<Self> {
+        validate_reaction_targets(r)?;
         let seed = overlay(seed, &r.parameters)?;
         let n = r.observations.len();
         let count = r.coordinates.coordinates.len();
@@ -392,8 +505,14 @@ impl ObservationEvaluator {
         let mut scales: Vec<_> = r.coordinates.coordinates.iter().map(|c| c.scale).collect();
         let mut membership = vec![n; n];
         if let Some(u) = &uncertainty {
-            let chart =
-                MeasurementChart::new(count, &meta, u, r.minimax.is_some()).map_err(detail)?;
+            let chart = MeasurementChart::new(count, &meta, u, r.minimax.is_some()).map_err(
+                |e| match e {
+                    crate::fit_measurement::MeasurementChartError::Numerical(e) => {
+                        FitError::Kernel(e)
+                    }
+                    _ => detail(e),
+                },
+            )?;
             chart.bounds(&mut bounds.0, &mut bounds.1).map_err(detail)?;
             membership.copy_from_slice(chart.membership());
             scales.extend(chart.columns().iter().map(|c| c.sigma));
@@ -405,17 +524,15 @@ impl ObservationEvaluator {
         let mut priors = vec![];
         for block in &r.priors {
             let k = block.coordinates.len();
-            if k == 0
-                || block.mean.len() != k
-                || block
-                    .coordinates
-                    .iter()
-                    .any(|&j| j >= count || !used.insert(j))
-            {
-                return Err(invalid("prior coordinates"));
+            if k == 0 || block.mean.len() != k || block.coordinates.iter().any(|&j| j >= count) {
+                return Err(invalid("prior requires a declared base coordinate"));
+            }
+            if block.coordinates.iter().any(|&j| !used.insert(j)) {
+                return Err(invalid("prior coordinate listed twice"));
             }
             let cov = Matrix::new(k, k, block.covariance.clone())?;
-            let factor = cholesky(&cov)?;
+            let factor = cholesky(&cov)
+                .map_err(|_| invalid("prior covariance must be positive definite"))?;
             for c in &block.contrasts {
                 let v = factor
                     .transpose()
@@ -470,6 +587,7 @@ impl ObservationEvaluator {
             meta,
             uncertainty,
             prepared,
+            separate_objectives: false,
             weights,
             priors,
             row_loss,
@@ -744,8 +862,6 @@ impl ObservationEvaluator {
                     calibration_laws: Some(&chart.reaction_laws),
                     admission: &members,
                     previous,
-                    start: previous.and_then(|p| p.solved.as_deref()),
-                    prepared: previous.and_then(|p| p.compiled.clone()),
                     same_parameters: self
                         .accepted
                         .as_ref()
@@ -850,6 +966,17 @@ impl ObservationEvaluator {
             }
             for ((&i, mut p), g) in ids.iter().zip(values).zip(actions) {
                 if p.status != Status::Available || columns && g.status != Status::Available {
+                    // A Pareto anchor needs only its own group. Retain unavailable
+                    // cross-group residuals as NaN for the payoff admission check.
+                    if self.separate_objectives {
+                        if p.status == Status::Available {
+                            p.status = g.status;
+                            p.message = g.message;
+                        }
+                        p.residual = None;
+                        centers[i] = p;
+                        continue;
+                    }
                     let action = p.status == Status::Available;
                     failure.observation = i;
                     failure.central_value = p.value;
@@ -910,7 +1037,20 @@ impl ObservationEvaluator {
                 .collect::<Vec<_>>();
             let rec = measure
                 .reconcile(x, &differences, columns.then_some(&dy))
-                .map_err(detail)?;
+                .map_err(|e| {
+                    if e == crate::fit_measurement::MeasurementChartError::NonFiniteWhitenedCost {
+                        failure.status = Status::Nonfinite;
+                        failure.message = "whitened cost not finite".into();
+                        failure.first_numerical_failure =
+                            Some(epcsaft_core::convergence::Convergence {
+                                stop: epcsaft_core::convergence::Stop::Nonfinite,
+                                residual: f64::NAN,
+                                cause: failure.message.clone(),
+                                ..Default::default()
+                            });
+                    }
+                    detail(e)
+                })?;
             weighted.clone_from(&rec.residuals);
             if let Some(j) = &rec.jacobian {
                 jac = j.clone();
@@ -918,7 +1058,9 @@ impl ObservationEvaluator {
             reconciliation = Some(rec);
         }
         for (i, r) in rows.iter().enumerate() {
-            if self.weights[i] == 0. {
+            if self.weights[i] == 0.
+                || self.separate_objectives && centers[i].status != Status::Available
+            {
                 continue;
             }
             let slope = residual_slope(r.form, r.kind == K::LogLinear, predictions[i], r.scale)
@@ -935,6 +1077,13 @@ impl ObservationEvaluator {
             }
         }
         if let Some(rec) = &mut reconciliation {
+            // Input actions enter reconciliation per physical unit. Publish them
+            // in the same standardized chart as the optimizer point.
+            for i in 0..n {
+                for j in count..width {
+                    dy[(i, j)] *= self.scales[j];
+                }
+            }
             dr = jac.clone();
             rec.jacobian = columns.then(|| jac.clone());
         }

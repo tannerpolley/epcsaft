@@ -417,6 +417,7 @@ pub struct Prediction {
     pub first_numerical_failure: Option<Convergence>,
     pub branch: Option<DensityBranch>,
     pub stable_root_count: Option<usize>,
+    anchor_density: Option<f64>,
     pub requested_tolerance_met: Option<bool>,
     pub solved: Option<Arc<DeclaredResult>>,
     pub compiled: Option<Arc<DeclaredSystem>>,
@@ -457,6 +458,7 @@ impl Default for Prediction {
             first_numerical_failure: None,
             branch: None,
             stable_root_count: None,
+            anchor_density: None,
             requested_tolerance_met: None,
             solved: None,
             compiled: None,
@@ -683,7 +685,7 @@ impl Prediction {
                                 && a.branch == r.branch
                                 && same(&a.composition, &r.composition)
                         }
-                        ObservationOwner::Solved => false,
+                        ObservationOwner::Solved => a.kind == Stability,
                     }
             })
     }
@@ -735,8 +737,14 @@ pub fn differentiate_group(
         let group: Vec<_> = (i..rows.len())
             .filter(|&j| !done[j] && (i == j || same_state(r, &rows[j])))
             .collect();
-        let items: Vec<_> = group.iter().map(|&j| &rows[j]).collect();
         let p = predict_with(m, r, Default::default(), Some(&mut cache), None);
+        // A declaration refusal belongs to that row, even when the state is shared.
+        if p.source.is_none() {
+            out[i] = actions::failed(&p, p.status);
+            done[i] = true;
+            continue;
+        }
+        let items: Vec<_> = group.iter().map(|&j| &rows[j]).collect();
         for (j, g) in group.into_iter().zip(differentiate_group_with(
             m,
             &items,
@@ -807,7 +815,9 @@ pub fn validate_with(
         solved::compile(m, r.final_problem.as_ref().unwrap())?;
     }
     if r.kind == Stability && r.pressure_reference.is_some() {
-        validate_with(&pressure_reference_row(r), m, None, laws)?;
+        let mut reference = pressure_reference_row(r);
+        reference.phase = r.phase;
+        validate_with(&reference, m, None, laws)?;
     }
     Ok(())
 }
@@ -818,6 +828,7 @@ pub fn project_prediction_with(
     laws: &CalibrationLaws,
 ) {
     if !p.matches(m, r) {
+        p.stability = None;
         p.fail(
             Status::CentralSolveUnavailable,
             "prediction model or declaration mismatch",
@@ -862,6 +873,12 @@ pub fn predict_with(
     references: Option<&mut ReferenceCache<'_>>,
     limits: Option<&mut DriverLimits>,
 ) -> Prediction {
+    if references
+        .as_ref()
+        .is_some_and(|cache| !same_model(cache.model, m))
+    {
+        return refusal(r, Status::InadmissibleTrial);
+    }
     let owner = spec(r.kind).owner;
     if owner != ObservationOwner::Direct && r.problem.is_none() && r.countercurrent.is_none() {
         return refusal(r, Status::NotEvaluated);
@@ -888,7 +905,15 @@ pub fn predict_with(
     let deadline = work.deadline;
     work.deadline = deadline.into_iter().chain(options.deadline).min();
     let mut p = with_cache(m, references, |cache| match owner {
-        ObservationOwner::Direct => direct::predict(m, r, cache),
+        ObservationOwner::Direct => {
+            let anchor = options
+                .previous
+                .filter(|p| {
+                    options.same_parameters && p.status == Status::Available && p.matches(m, r)
+                })
+                .and_then(|p| p.anchor_density);
+            direct::predict(m, r, cache, anchor)
+        }
         ObservationOwner::Solved => {
             let mut p = solved::solve(m, r, &options, work, &mut cache.systems);
             if p.status == Status::Available {
@@ -928,6 +953,12 @@ pub fn differentiate_group_with(
     references: Option<&mut ReferenceCache<'_>>,
     calibration_laws: &CalibrationLaws,
 ) -> Vec<PredictionGradient> {
+    if references
+        .as_ref()
+        .is_some_and(|cache| !same_model(cache.model, m))
+    {
+        return vec![actions::failed(prediction, Status::InadmissibleTrial); rows.len()];
+    }
     with_cache(m, references, |cache| {
         actions::group(
             m,
@@ -946,7 +977,7 @@ fn with_cache<T>(
     references: Option<&mut ReferenceCache<'_>>,
     f: impl FnOnce(&mut ReferenceCache<'_>) -> T,
 ) -> T {
-    if let Some(c) = references.filter(|c| same_model(c.model, m)) {
+    if let Some(c) = references {
         f(c)
     } else {
         f(&mut ReferenceCache::new(m))
