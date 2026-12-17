@@ -32,7 +32,6 @@ if [[ "$mode" != --oracle ]]; then
     else
         timed test cargo test --workspace --locked
     fi
-    timed arch cargo run --locked -p epcsaft-oracle --bin check_architecture
 fi
 
 if [[ "$mode" != --lint-and-test ]]; then
@@ -47,6 +46,7 @@ if [[ "$mode" != --lint-and-test ]]; then
     cd engine/rust
     oracle_profile="${EPCSAFT_RUST_ORACLE_PROFILE:-ci-release}"
     flags=(--locked --profile "$oracle_profile" -p epcsaft-oracle --features live-oracle)
+    timed arch cargo run "${flags[@]}" --bin check_architecture
     timed oracle-smoke cargo run "${flags[@]}" --bin epcsaft-oracle -- smoke \
         --oracle "$oracle_bin" --report-dir "$report_dir"
     EPCSAFT_RUST_ORACLE_BIN="$oracle_bin" timed oracle-diff cargo test "${flags[@]}" --test differential
