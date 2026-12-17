@@ -34,6 +34,16 @@ fn reactive_split_seed(
     {
         return Ok(None);
     }
+    // The speciated-parent split below starts from the original feed,
+    // as in phase_start. Do not pre-partition it by feed fugacity ratios.
+    let (liquid, vapor) = if a.kind == PhaseKind::Liquid {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    if !c.layout().feasibility() && vapor.support.iter().all(|i| liquid.support.contains(i)) {
+        return Ok(None);
+    }
     let Some(m) = c.model().helmholtz() else {
         return Ok(None);
     };
