@@ -227,9 +227,9 @@ impl<'a> Path<'a> {
             .model
             .bulk_relative_permittivity_series(&pair(self.t), &pair(self.rho), &fractions, &theta)
             .map_err(energy::classify)?;
-        Ok(self.rho.lanes()[mask] / self.rho.center()
-            - 3. * (self.t.lanes()[mask] / self.t.center() + eps[1] / eps[0])
-            == 0.)
+        let screening_stationarity = self.rho.lanes()[mask] / self.rho.center()
+            - 3. * (self.t.lanes()[mask] / self.t.center() + eps[1] / eps[0]);
+        Ok(screening_stationarity == 0.)
     }
     fn support(&self, component: Option<usize>) -> Result<(), PropertyActionStatus> {
         let p = &self.model.parameters().fixed;

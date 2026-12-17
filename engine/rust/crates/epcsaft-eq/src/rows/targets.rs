@@ -137,7 +137,6 @@ fn thermal_reference<S: Lanes<Real = f64>>(
     if missing.is_empty()
         && c.reference_diagnostics().is_empty()
         && c.solid_calorics().iter().all(Vec::is_empty)
-        && crystals.iter().all(Option::is_none)
     {
         return Ok((thermal, record.standard_pressure));
     }
@@ -147,7 +146,8 @@ fn thermal_reference<S: Lanes<Real = f64>>(
     let at_edge = |v: &ideal::Interval| g.t.center() == v.lower || g.t.center() == v.upper;
     for (i, records) in c.solid_calorics().iter().enumerate() {
         let interval = ideal::interval(records, g.t.center());
-        if interval.is_none() && crystals.get(i).is_none_or(Option::is_none) {
+        if interval.is_none() && (missing.is_empty() || crystals.get(i).is_none_or(Option::is_none))
+        {
             continue;
         }
         let solid = &c.solids()[i];
