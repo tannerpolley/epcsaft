@@ -327,7 +327,7 @@ pub(super) fn row_status(e: problem::DeclaredError) -> Status {
         Status::ThermalBoundary
     } else if msg.contains("missing thermal interval") {
         Status::OutsideInterval
-    } else if msg.contains("thermochem") {
+    } else if msg.contains("thermochem") || msg.contains("undetermined neutral caloric reference") {
         Status::MissingThermochemistry
     } else if msg.contains("energy order") || msg.contains("energyorderunavailable") {
         Status::EnergyOrderUnavailable
