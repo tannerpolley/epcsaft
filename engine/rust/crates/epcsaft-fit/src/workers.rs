@@ -28,6 +28,7 @@ pub enum FitBatch {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FitError {
     Invalid(&'static str),
+    InvalidCoordinate(usize),
     Interrupted,
     Defect(String),
     Kernel(crate::Error),

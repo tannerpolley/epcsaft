@@ -195,7 +195,7 @@ pub(super) fn solve(
     let known = prior.filter(|_| matching);
     let cached = systems.iter().find(|c| c.problem() == p);
     let prepared = o.prepared.as_ref().filter(|c| {
-        o.start.is_some()
+        o.start.is_some() && earlier.is_none()
             || known.is_some_and(|v| Arc::ptr_eq(v, c))
             || systems.iter().any(|v| Arc::ptr_eq(v, c))
     });
@@ -264,10 +264,11 @@ pub(super) fn solve(
             out.fail(status, format!("{e:?}"));
         }
         Ok(state) => {
-            let topology = state
-                .attempts()
-                .last()
-                .is_some_and(|v| v.topology_event != Default::default());
+            let topology = !state.success()
+                && state
+                    .attempts()
+                    .iter()
+                    .any(|v| v.topology_event != Default::default());
             let absent = state.state().is_some_and(|at| {
                 p.inputs().solids.iter().enumerate().any(|(i, s)| {
                     s.amount == AmountKind::Free

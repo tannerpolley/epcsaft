@@ -341,6 +341,7 @@ pub struct ObservationEvaluator {
     pub bounds: (Vec<f64>, Vec<f64>),
     pub scales: Vec<f64>,
     pub failures: Vec<NativeTrialFailure>,
+    pub(crate) trial_statuses: Vec<Status>,
     pub transitions: Vec<NativeStabilityTransition>,
     pub accepted: Option<ObservationEvaluation>,
     pub residual_evaluations: usize,
@@ -398,7 +399,15 @@ impl ObservationEvaluator {
             membership.copy_from_slice(chart.membership());
             scales.extend(chart.columns().iter().map(|c| c.sigma));
         }
-        let selected = weights.iter().map(|&w| w > 0.).collect::<Vec<_>>();
+        for row in &r.observations {
+            if row.form == ResidualForm::LogRatio && row.observed <= 0. {
+                return Err(invalid("observation positive LogRatio observation"));
+            }
+        }
+        let selected = weights
+            .iter()
+            .map(|&w| r.minimax.is_some() || w > 0.)
+            .collect::<Vec<_>>();
         let prepared = PreparedRows::new(&r.observations, &membership, &selected)?;
         let width = scales.len();
         let mut used = BTreeSet::new();
@@ -476,6 +485,7 @@ impl ObservationEvaluator {
             bounds,
             scales,
             failures: vec![],
+            trial_statuses: vec![Status::NotEvaluated; r.observations.len()],
             transitions: vec![],
             accepted: None,
             residual_evaluations: 0,
@@ -507,7 +517,26 @@ impl ObservationEvaluator {
             .map_err(detail)
     }
     pub(crate) fn chart(&self, x: &[f64]) -> Result<EvaluatedChart> {
+        self.chart_for_trial(x, None)
+    }
+    fn chart_for_trial(
+        &self,
+        x: &[f64],
+        failure: Option<&mut NativeTrialFailure>,
+    ) -> Result<EvaluatedChart> {
         let set = &self.coordinates;
+        // Prediction-only requests still evaluate the seed and declared laws.
+        if set.coordinates.is_empty()
+            && set.dense.is_none()
+            && self.holds.is_empty()
+            && x.is_empty()
+        {
+            return Ok(EvaluatedChart {
+                parameters: self.seed.clone(),
+                reaction_laws: self.laws.clone(),
+                ..Default::default()
+            });
+        }
         let mut parameters = overlay(
             &self.seed,
             &set.apply_parameters(&parameter_values(&self.seed), x)?,
@@ -592,7 +621,65 @@ impl ObservationEvaluator {
                 })
             },
         )
-        .map_err(detail)?;
+        .map_err(|error| {
+            if let (Some(failure), hydration::HoldError::Refused { cause, .. }) = (failure, &error)
+            {
+                use epcsaft_core::convergence::{Convergence, NumericalRank, Stop};
+                use hydration::HoldFailure;
+                let (message, stop, residual, iterations, rank) = match cause {
+                    HoldFailure::OutsideBracket {
+                        low_error,
+                        high_error,
+                    } => (
+                        "hydration root outside bracket",
+                        Stop::LeftDomain,
+                        low_error.abs().min(high_error.abs()),
+                        0,
+                        None,
+                    ),
+                    HoldFailure::Singular {
+                        energy_error,
+                        cutoff,
+                        iteration,
+                        ..
+                    } => (
+                        "singular hydration derivative",
+                        Stop::Singular,
+                        energy_error.abs(),
+                        *iteration,
+                        Some((0, *cutoff)),
+                    ),
+                    HoldFailure::Exhausted(h) => (
+                        "hydration iteration budget exhausted",
+                        Stop::BudgetExhausted,
+                        h.energy_error.abs(),
+                        h.iterations,
+                        Some((1, h.rank_cutoff)),
+                    ),
+                    _ => return detail(error),
+                };
+                failure.message = format!("{message}: {error:?}");
+                failure.convergence = Some(Convergence {
+                    stop,
+                    residual,
+                    iterations,
+                    cause: message.into(),
+                    rank: rank.map(|(rank, threshold)| {
+                        NumericalRank {
+                            basis: "hydration diameter derivative".into(),
+                            dimension: 1,
+                            rank,
+                            threshold,
+                            ..Default::default()
+                        }
+                        .into()
+                    }),
+                    ..Default::default()
+                });
+                failure.first_numerical_failure = failure.convergence.clone();
+            }
+            detail(error)
+        })?;
         for (h, s) in holds.iter().zip(&chart.holds) {
             parameters.charging_diameter_angstrom[h.ion] = s.diameter;
         }
@@ -619,6 +706,14 @@ impl ObservationEvaluator {
         }
         if poll() {
             return Err(FitError::Interrupted);
+        }
+        if !columns
+            && self
+                .accepted
+                .as_ref()
+                .is_some_and(|v| v.point == x && !v.columns)
+        {
+            return Ok(self.accepted.as_ref().unwrap());
         }
         if columns {
             self.jacobian_evaluations += 1;
@@ -677,7 +772,7 @@ impl ObservationEvaluator {
         Ok(self.accepted.insert(next))
     }
     fn trial(
-        &self,
+        &mut self,
         x: &[f64],
         columns: bool,
         poll: &dyn Fn() -> bool,
@@ -695,7 +790,8 @@ impl ObservationEvaluator {
         {
             return Err(invalid("outside optimizer box"));
         }
-        let chart = self.chart(&x[..count])?;
+        self.trial_statuses.fill(Status::NotEvaluated);
+        let chart = self.chart_for_trial(&x[..count], Some(failure))?;
         let model = self.model(chart.parameters.clone(), chart.active.clone())?;
         let measure = self.measurement()?;
         let meta = measure
@@ -738,7 +834,13 @@ impl ObservationEvaluator {
                 if let Some(end) = self.deadline {
                     limits.deadline = Some(limits.deadline.map_or(end, |d| d.min(end)));
                 }
-                let previous = self.accepted.as_ref().map(|a| &a.centers[first]);
+                // Re-evaluate an unchanged point from its declared start. Reusing a
+                // rounded solution as a new initial guess can move a pinned fit.
+                let previous = self
+                    .accepted
+                    .as_ref()
+                    .filter(|a| a.point != x)
+                    .map(|a| &a.centers[first]);
                 let options = PredictOptions {
                     deadline: self.deadline,
                     calibration_laws: Some(&chart.reaction_laws),
@@ -851,12 +953,16 @@ impl ObservationEvaluator {
             for ((&i, mut p), g) in ids.iter().zip(values).zip(actions) {
                 if p.status != Status::Available || columns && g.status != Status::Available {
                     let action = p.status == Status::Available;
+                    self.trial_statuses = centers.iter().map(|v| v.status).collect();
                     failure.observation = i;
                     failure.central_value = p.value;
                     failure.status = if action { g.status } else { p.status };
                     failure.message = if action { g.message } else { p.message };
-                    failure.first_numerical_failure =
-                        p.first_numerical_failure.or(g.first_numerical_failure);
+                    failure.first_numerical_failure = centers[..i]
+                        .iter()
+                        .find_map(|c| c.first_numerical_failure.clone())
+                        .or(p.first_numerical_failure)
+                        .or(g.first_numerical_failure);
                     failure.convergence = g.refusal_convergence.or(p.refusal_convergence);
                     failure.parameter_actions = g.parameter_actions;
                     failure.virial_columns = g.virial_columns;
@@ -917,12 +1023,36 @@ impl ObservationEvaluator {
             }
             reconciliation = Some(rec);
         }
+        let mut nonfinite = |i: usize, message: &'static str| {
+            failure.observation = i;
+            failure.status = Status::Nonfinite;
+            failure.message = message.into();
+            failure.central_value = centers.get(i).and_then(|p| p.value);
+            failure.first_numerical_failure = centers
+                .iter()
+                .take(i + 1)
+                .find_map(|p| p.first_numerical_failure.clone())
+                .or_else(|| {
+                    Some(epcsaft_core::convergence::Convergence {
+                        stop: epcsaft_core::convergence::Stop::Nonfinite,
+                        cause: message.into(),
+                        ..Default::default()
+                    })
+                });
+            invalid(message)
+        };
         for (i, r) in rows.iter().enumerate() {
             if self.weights[i] == 0. {
                 continue;
             }
             let slope = residual_slope(r.form, r.kind == K::LogLinear, predictions[i], r.scale)
-                .map_err(detail)?;
+                .map_err(|status| {
+                    if status == Status::Nonfinite {
+                        nonfinite(i, "optimizer Jacobian not finite")
+                    } else {
+                        detail(status)
+                    }
+                })?;
             let weight = self.weights[i].sqrt();
             for j in 0..width {
                 dr[(i, j)] *= slope;
@@ -945,12 +1075,27 @@ impl ObservationEvaluator {
         let mut loss_curvature = vec![];
         let mut score = vec![];
         for (i, (l, &v)) in self.row_loss.iter().zip(&weighted).enumerate() {
-            let rho = l.loss.evaluate(v * v)?;
+            // Check the unhalved objective as it is accumulated, retaining
+            // the first overflowing row instead of a generic kernel failure.
+            let squared = v * v;
+            if !v.is_finite() {
+                return Err(nonfinite(i, "weighted residual not finite"));
+            }
+            if !squared.is_finite() {
+                return Err(nonfinite(i, "accumulated weighted cost not finite"));
+            }
+            if (0..width).any(|j| !jac[(i, j)].is_finite()) {
+                return Err(nonfinite(i, "optimizer Jacobian not finite"));
+            }
+            let rho = l.loss.evaluate(squared)?;
             let cost = 0.5 * l.multiplicity * rho.value;
             if i < n && rows[i].kind == K::Stability {
                 stability_cost += cost;
             } else {
                 data_cost += cost;
+            }
+            if !((data_cost + stability_cost) * 2.).is_finite() {
+                return Err(nonfinite(i, "accumulated weighted cost not finite"));
             }
             if i < n && self.weights[i] > 0. {
                 robust_weights[i] = rho.first;

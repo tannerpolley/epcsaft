@@ -197,7 +197,33 @@ pub fn validate_fit_request(seed: &Parameters, r: &Request, optimizing: bool) ->
         } else {
             obs::validate_declaration_with(&row, &model, &r.calibration_laws)
         }
-        .map_err(|s| FitError::Defect(format!("observation {i}: {}", s.as_str())))?;
+        .map_err(|s| {
+            let detail = if row.kind == K::AssociationSiteFraction {
+                match row.site {
+                    None => "missing site selector",
+                    Some(k) if k >= model.parameters().fixed.site_component.len() => {
+                        "site ordinal out of range"
+                    }
+                    Some(k)
+                        if row
+                            .problem
+                            .as_ref()
+                            .and_then(|p| p.topology().phases().get(row.phase))
+                            .is_some_and(|ph| {
+                                !ph.support.contains(
+                                    &(model.parameters().fixed.site_component[k] as usize),
+                                )
+                            }) =>
+                    {
+                        "site outside phase support"
+                    }
+                    _ => s.as_str(),
+                }
+            } else {
+                s.as_str()
+            };
+            FitError::Defect(format!("observation {i}: {detail}"))
+        })?;
     }
     Ok(())
 }
@@ -1021,7 +1047,10 @@ fn run_fit(
         return run_fit(seed, &canonical, start, prediction_rows, poll);
     }
     if let Err(e) = validate_fit_request(seed, r, true) {
-        out.message = format!("{e:?}");
+        out.message = match e {
+            FitError::Defect(message) => message,
+            other => format!("{other:?}"),
+        };
         return Ok(out);
     }
     if r.minimax.is_some() {
@@ -1073,7 +1102,7 @@ fn run_fit(
                 .failures
                 .last()
                 .map_or_else(|| format!("{err:?}"), |f| f.message.clone());
-            out.statuses = vec![Status::NotEvaluated; r.observations.len()];
+            out.statuses = e.trial_statuses.clone();
             if let Some(f) = out.failures.last()
                 && f.observation < out.statuses.len()
             {
@@ -1786,12 +1815,20 @@ pub fn bootstrap_fit(
     options: BootstrapOptions<'_>,
     run: Execution<'_>,
 ) -> Result<bootstrap::BootstrapResult> {
-    validate_fit_request(seed, r, true)?;
-    if r.minimax.is_some() || r.uncertainty.is_some() {
-        return Err(invalid("bootstrap requires ordinary or robust residuals"));
+    if r.minimax.is_some() {
+        return Err(invalid("bootstrap excludes minimax"));
     }
+    if r.uncertainty.is_some() {
+        return Err(invalid("bootstrap excludes measurement uncertainty"));
+    }
+    validate_fit_request(seed, r, true)?;
     let e = Evaluator::new(seed, r)?;
     let base = refit(out, &e);
+    if e.chart(&out.optimizer)?.physical != out.physical {
+        return Err(invalid(
+            "fit bootstrap base physical coordinates differ from the fitted chart",
+        ));
+    }
     let groups = r
         .observations
         .iter()
@@ -1887,13 +1924,14 @@ pub fn score_design(
             })
             .collect::<Result<Vec<_>>>()
     };
+    let prediction_rows = actions(predictions)?;
     Ok(design::score_design(
         &j,
         &columns,
         SPECTRAL,
         None,
         &actions(candidates)?,
-        Some(&actions(predictions)?),
+        (!prediction_rows.is_empty()).then_some(prediction_rows.as_slice()),
         greedy_count,
     )?)
 }

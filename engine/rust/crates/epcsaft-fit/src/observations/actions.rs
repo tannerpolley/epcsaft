@@ -157,7 +157,12 @@ pub(super) fn group(
         return rows
             .iter()
             .map(|&a| match valid(a) {
-                Err(e) => failed(p, e),
+                // A mismatched origin cannot supply the requested row's central value.
+                Err(e) => PredictionGradient {
+                    status: e,
+                    message: e.as_str().into(),
+                    ..Default::default()
+                },
                 Ok(()) => group(m, &[a], p, coordinates, inputs, optimizer, cache, laws).remove(0),
             })
             .collect();

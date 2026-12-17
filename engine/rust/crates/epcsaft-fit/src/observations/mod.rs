@@ -637,7 +637,12 @@ impl Prediction {
                 self.status = result.status;
                 self.message.clear();
                 if self.status != Status::Available {
-                    self.message = self.status.as_str().into();
+                    self.message = match (self.status, self.value) {
+                        (Status::Nonfinite, Some(_)) => "the residual is not finite",
+                        (Status::Nonfinite, None) => "the predicted value is not finite",
+                        _ => self.status.as_str(),
+                    }
+                    .into();
                 }
             }
             Err(e) => self.fail(e, e.as_str()),

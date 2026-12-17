@@ -200,6 +200,16 @@ pub(super) fn predict(
     work: &mut DriverLimits,
 ) -> Prediction {
     let capped = r.kind == SaturationCappedAdditionEnthalpy;
+    // An explicit earlier endpoint is a restart of the same loading search.
+    // Validate the declaration before spending any of the caller's budget.
+    if o.earlier.is_some_and(|q| {
+        q.status != Status::Available
+            || q.component_ids != o.component_ids
+            || capped
+                && (q.saturation.is_none() || q.source.as_ref().is_none_or(|a| !matches(a, r)))
+    }) {
+        return refusal(r, Status::InadmissibleTrial);
+    }
     let mut p = Prediction::default();
     let end = if capped {
         match cap(m, r, &mut p, work) {
@@ -207,6 +217,18 @@ pub(super) fn predict(
             Err(e) => {
                 p.status = e;
                 p.refused_operation = Some(RefusedOperation::LoadingSearch);
+                if work.exhausted() {
+                    use epcsaft_core::convergence::{Convergence, Stop};
+                    p.refusal_convergence = Some(Convergence {
+                        stop: Stop::BudgetExhausted,
+                        limit: work.work_limit(),
+                        cause: p.message.clone(),
+                        iterations: work.consumed.iterations,
+                        evaluations: work.consumed.evaluations,
+                        ..Default::default()
+                    });
+                    p.first_numerical_failure = p.refusal_convergence.clone();
+                }
                 return p;
             }
         }
@@ -219,13 +241,6 @@ pub(super) fn predict(
         ..Default::default()
     };
     let previous = o.earlier.or(o.previous).or(cache.previous.as_ref());
-    if o.earlier.is_some_and(|q| {
-        q.status != Status::Available
-            || q.component_ids != o.component_ids
-            || capped && q.saturation.is_none()
-    }) {
-        return refusal(r, Status::InadmissibleTrial);
-    }
     let share = !capped && o.start.is_none();
     let seed = previous.and_then(|q| q.solved.clone());
     let cached = cache.initial_heat.iter().find(|(start, q)| {
