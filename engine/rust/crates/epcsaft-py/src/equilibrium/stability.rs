@@ -15,7 +15,7 @@ impl PreparedSuppliedTrials {
     }
     #[getter]
     fn work(&self) -> BTreeMap<&'static str, usize> {
-        BTreeMap::from([("trials", self.0.len())])
+        BTreeMap::from([("trial_invocations", self.0.len())])
     }
 }
 #[pyfunction]
@@ -70,11 +70,102 @@ record!(
         volume_log_distance
     ]
 );
-record!(StabilityTrial,q::StabilityTrial,[phase,present_phase_comparisons,diagnostic_cause,seed,evidence,message,raw_coordinates,raw_residuals,composition,split_coordinates,basis,row_transformation,quantities,split_checks,donor,resolved_descent]
- #[getter]fn optimizer(&self)->Option<String>{self.0.optimizer.as_ref().map(|o|format!("{:?}",o.status))}
+#[derive(Clone)]
+enum TrialView {
+    Report(ReportOwner, usize),
+    Detached(Arc<q::StabilityTrial>),
+}
+impl View for q::StabilityTrial {
+    fn view(&self, py: Python<'_>) -> Output {
+        StabilityTrial(TrialView::Detached(Arc::new(self.clone()))).into_py_any(py)
+    }
+}
+impl std::ops::Deref for TrialView {
+    type Target = q::StabilityTrial;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Report(report, index) => &report.trials[*index],
+            Self::Detached(trial) => trial,
+        }
+    }
+}
+record!(StabilityTrial,TrialView,[phase,present_phase_comparisons,diagnostic_cause,seed,message,raw_coordinates,raw_residuals,composition,split_coordinates,basis,row_transformation,quantities,split_checks,donor,resolved_descent]
+    #[getter]
+    fn evidence(&self) -> &str {
+        evidence(&self.0)
+    }
+    #[getter]
+    fn optimizer(&self, py: Python<'_>) -> Output {
+        if let TrialView::Report(report,index) = &self.0 && let Some(result) = report.optimizer(*index) {
+            return result.view(py);
+        }
+        let t = &self.0;
+        let q = &t.quantities;
+        let success = q.get("optimizer_success") == Some(&1.);
+        let count = |tangent: &str| q.get(tangent).copied().unwrap_or_default() as usize;
+        let iterations = count("tangent_plane_iterations");
+        let evaluations = count("tangent_plane_evaluations");
+        let hessian_calls = count("tangent_plane_hessian_calls");
+        let convergence = cv::Convergence {
+            criterion: Some(policy::EQUILIBRIUM_ROW_RESIDUAL),
+            residual: q.get("reconstructed_stationarity_residual").copied().unwrap_or(f64::INFINITY),
+            iterations, evaluations,
+            stop: if success { cv::Stop::Converged } else { cv::Stop::Stalled },
+            cause: t.message.clone(),
+            ..Default::default()
+        };
+        output!(py, StabilityOptimizer, success=success, convergence=convergence.view(py)?, iterations=iterations, evaluations=evaluations, hessian_calls=hessian_calls, message=&t.message)
+    }
 );
+fn evidence(t: &q::StabilityTrial) -> &str {
+    match t.disposition {
+        q::TrialDisposition::ReturnedToParent => "returned_to_parent",
+        q::TrialDisposition::Distinct => &t.evidence,
+    }
+}
+fn report_work(report: &st::StabilityReport) -> BTreeMap<&'static str, usize> {
+    let mut work = BTreeMap::from([("trial_invocations", report.trial_invocations)]);
+    if report.parent_declarations != 0 {
+        work.extend([
+            ("parent_declarations", report.parent_declarations),
+            ("driver_invocations", report.parent_declarations),
+            ("iterations", report.parent_work.iterations),
+            ("evaluations", report.parent_work.evaluations),
+            ("hessian_calls", report.parent_work.hessian_calls),
+        ]);
+    }
+    for (index, t) in report.trials.iter().enumerate() {
+        for (field, key) in [
+            ("tangent_plane_iterations", "trial_tangent_plane_iterations"),
+            (
+                "tangent_plane_evaluations",
+                "trial_tangent_plane_evaluations",
+            ),
+            (
+                "tangent_plane_hessian_calls",
+                "trial_tangent_plane_hessian_evaluations",
+            ),
+        ] {
+            if let Some(n) = t.quantities.get(field) {
+                *work.entry(key).or_default() += *n as usize;
+            }
+        }
+        if let Some(r) = report.optimizer(index) {
+            *work.entry("iterations").or_default() += r.work_consumed.iterations;
+            *work.entry("evaluations").or_default() += r.work_consumed.evaluations;
+            *work.entry("hessian_calls").or_default() += r.work_consumed.hessian_calls;
+            *work.entry("trial_driver_invocations").or_default() += 1;
+            *work.entry("driver_invocations").or_default() += 1;
+        }
+        if t.quantities.contains_key("tangent_plane_iterations") {
+            *work.entry("trial_tangent_plane_invocations").or_default() += 1;
+        }
+    }
+    work
+}
 #[pyclass(module = "epcsaft._core")]
 pub(crate) struct StabilityReport(ReportOwner);
+#[derive(Clone)]
 enum ReportOwner {
     Report(Arc<st::StabilityReport>),
     Measure(Arc<st::StabilityMeasure>),
@@ -97,6 +188,11 @@ pub(crate) fn report_view(py: Python<'_>, v: Arc<st::StabilityReport>) -> Output
     StabilityReport(ReportOwner::Report(v)).into_py_any(py)
 }
 
+impl StabilityReport {
+    fn trial(&self, index: usize) -> StabilityTrial {
+        StabilityTrial(TrialView::Report(self.0.clone(), index))
+    }
+}
 #[pymethods]
 impl StabilityReport {
     #[getter]
@@ -113,7 +209,10 @@ impl StabilityReport {
     }
     #[getter]
     fn trials(&self, py: Python<'_>) -> Output {
-        self.0.trials.view(py)
+        (0..self.0.trials.len())
+            .map(|i| self.trial(i))
+            .collect::<Vec<_>>()
+            .into_py_any(py)
     }
     #[getter]
     fn standard_over_rt(&self) -> Vec<f64> {
@@ -141,14 +240,28 @@ impl StabilityReport {
     }
     #[getter]
     fn witnesses(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
-        self.0.witnesses().map(|t| t.view(py)).collect()
+        self.0
+            .trials
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.resolved_descent)
+            .map(|(i, _)| self.trial(i).into_py_any(py))
+            .collect()
     }
     #[getter]
     fn supplied_minima(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
         self.0
             .supplied_minima()
             .into_iter()
-            .map(|t| t.view(py))
+            .map(|t| {
+                let i = self
+                    .0
+                    .trials
+                    .iter()
+                    .position(|trial| std::ptr::eq(t, trial))
+                    .expect("minimum from this report");
+                self.trial(i).into_py_any(py)
+            })
             .collect()
     }
     #[getter]
@@ -157,7 +270,7 @@ impl StabilityReport {
     }
     #[getter]
     fn work(&self) -> BTreeMap<&'static str, usize> {
-        BTreeMap::from([("trials", self.0.trial_invocations)])
+        report_work(&self.0)
     }
     #[getter]
     fn unresolved_reasons(&self) -> BTreeMap<String, usize> {
@@ -176,7 +289,7 @@ impl StabilityReport {
         }
         let mut counts = BTreeMap::new();
         for (i, t) in self.0.trials.iter().enumerate() {
-            *counts.entry(t.evidence.clone()).or_default() +=
+            *counts.entry(evidence(t).to_owned()).or_default() +=
                 multiplicities.get(i).copied().unwrap_or(1)
         }
         Ok(counts)
@@ -354,8 +467,7 @@ fn stability_grid(
         .min()
         .filter(|&i| i <= r.trials.len())
     {
-        refined.trials = r.trials.split_off(i);
-        refined.completed = r.completed
+        refined = r.split_refinements(i);
     }
     output!(
         py,
@@ -368,13 +480,57 @@ fn stability_grid(
         elapsed_seconds = start.elapsed().as_secs_f64()
     )
 }
+fn declaration(
+    py: Python<'_>,
+    problem: &Any<'_>,
+    result: &driver::EquilibriumResult,
+    solved: bool,
+) -> Output {
+    let decl = class(py, "_snapshot")?.call1((problem,))?;
+    let mut phases = result.compiled.phases().to_vec();
+    if solved
+        && result.success
+        && let Some(at) = &result.state
+    {
+        for (p, f) in phases.iter_mut().zip(&at.phases) {
+            p.composition_guess = p.support.iter().map(|&i| f.composition[i]).collect();
+            p.packing_guess = Some(f.eta);
+        }
+    }
+    decl.setattr("phases", phases.view(py)?)?;
+    decl.setattr("discovery", py.None())?;
+    decl.setattr("topology_declared", true)?;
+    if result.compiled.inputs().reactions.is_empty() && !problem.getattr("reactions")?.is_empty()? {
+        decl.setattr("reactions", PyList::empty(py))?;
+        decl.setattr("neutral_reference", py.None())?;
+        decl.setattr(
+            "standard_gibbs_j_per_mol",
+            result.compiled.standard_gibbs().to_vec(),
+        )?;
+    }
+    Ok(decl.unbind())
+}
 pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
     let model = m
         .kind
         .helmholtz()
         .ok_or_else(|| ParameterError::new_err("discovery requires Helmholtz model"))?;
     let a = inputs(m, p)?;
-    let opt = read(Some(o), m.species.len())?;
+    let mut opt = read(Some(o), m.species.len())?;
+    if !o.getattr("prepared_trials")?.is_none() || opt.mode == st::StabilitySearchMode::Supplied {
+        return Err(ParameterError::new_err("invalid discovery trial schedule"));
+    }
+    opt.mode = match o
+        .getattr("mode")?
+        .getattr("name")?
+        .extract::<String>()?
+        .as_str()
+    {
+        "Full" => st::StabilitySearchMode::Full,
+        "Fast" => st::StabilitySearchMode::Fast,
+        "FastTested" => st::StabilitySearchMode::FastTested,
+        _ => return Err(ParameterError::new_err("invalid discovery mode")),
+    };
     let v = run(py, "discover_phases", || {
         st::discover_phases(
             &mut PounceBackend,
@@ -387,39 +543,73 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
     let completed = v.completed();
     let mut candidate = v
         .candidate
-        .or_else(|| v.declarations.last().cloned())
         .ok_or_else(|| EosError::new_err(v.message.clone()))?;
-    let declaration = py.import("copy")?.call_method1("copy", (p,))?;
-    declaration.setattr("phases", candidate.compiled.phases().view(py)?)?;
-    declaration.setattr("discovery", py.None())?;
-    declaration.setattr("topology_declared", true)?;
+    let accepted = candidate.success;
+    let decl = declaration(py, p, &candidate, true)?;
+    let candidate_view = solve::wrap(py, candidate.clone(), accepted.then(|| decl.clone_ref(py)))?;
+    let declarations = v
+        .declarations
+        .iter()
+        .map(|r| solve::wrap(py, r.clone(), Some(declaration(py, p, r, false)?)))
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut work = BTreeMap::from([
+        ("declaration_invocations", v.declaration_invocations),
+        ("driver_invocations", v.declaration_invocations),
+    ]);
+    for r in &v.declarations {
+        *work.entry("iterations").or_default() += r.work_consumed.iterations;
+        *work.entry("evaluations").or_default() += r.work_consumed.evaluations;
+        *work.entry("hessian_calls").or_default() += r.work_consumed.hessian_calls;
+    }
+    for report in &v.rounds {
+        for (key, count) in report_work(report) {
+            *work.entry(key).or_default() += count;
+        }
+    }
+    work.insert("trial_invocations", v.trial_invocations);
+    use st::DiscoveryTermination::*;
+    let termination = match v.termination {
+        AdmittedSplit => "admitted_two_phase",
+        NoAdmittedSplit => "no_admitted_split",
+        Constrained => "constrained",
+        Incomplete if v.descent_after_split => "descent_after_split",
+        Incomplete => "incomplete",
+    };
+    let rounds = v
+        .rounds
+        .into_iter()
+        .map(|r| StabilityReport::from(r).into_py_any(py))
+        .collect::<PyResult<Vec<_>>>()?;
+    for (failed, round) in v.vanished_rounds {
+        declarations[failed]
+            .bind(py)
+            .setattr("_vanished_phase_stability", &rounds[round])?;
+    }
     let record = output!(
         py,
         DiscoveryRecord,
         mode = o.getattr("mode")?,
-        termination = format!("{:?}", v.termination),
-        unsearched = v.failures,
-        declaration = &declaration,
-        candidate = candidate.view(py)?,
-        rounds = v
-            .rounds
-            .into_iter()
-            .map(StabilityReport::from)
-            .collect::<Vec<_>>(),
-        declarations = v.declarations.view(py)?,
+        termination = termination,
+        unsearched = v.unsearched,
+        declaration = &decl,
+        candidate = candidate_view,
+        rounds = rounds,
+        declarations = declarations,
         declaration_roles = v.declaration_roles,
-        declaration_attempt_coordinates = v
-            .declarations
-            .iter()
-            .map(|r| r.coordinates().to_vec())
-            .collect::<Vec<_>>(),
-        work = BTreeMap::from([
-            ("trials", v.trial_invocations),
-            ("declarations", v.declaration_invocations)
-        ])
+        declaration_attempt_coordinates = v.declaration_attempt_coordinates,
+        work = work
     )?;
-    candidate.success &= completed;
-    EquilibriumResult(candidate, Some(declaration.unbind()), Some(record), None).into_py_any(py)
+    if !completed {
+        candidate.success = false;
+        candidate.converged = false;
+        candidate.converged_to_floor = false;
+        candidate.requested_tolerance_met = false;
+        candidate.failure = Some(q::DeclaredError::RefusedOperation {
+            operation: q::RefusedOperation::SearchCandidateAdmission,
+            detail: v.message,
+        });
+    }
+    EquilibriumResult(candidate, accepted.then_some(decl), Some(record), None).into_py_any(py)
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     classes!(

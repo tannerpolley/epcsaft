@@ -328,6 +328,7 @@ class IpoptIterations:
         self._active = False
         return False
 NeutralReferenceReactionDiagnostic = _record("NeutralReferenceReactionDiagnostic", "solver_options reaction_index terminal_contraction terminal_contraction_pressure_derivative terminal_contraction_pressure_second_derivative reference_pressure_pa status message diagnostics density_convergence")
+StabilityOptimizer = _record("StabilityOptimizer", "success convergence iterations evaluations hessian_calls message")
 DiscoveryRecord = _record("DiscoveryRecord", "mode termination unsearched declaration candidate rounds declarations declaration_roles declaration_attempt_coordinates work")
 StabilityGridCoverage = _record("StabilityGridCoverage", "phase omitted_species nodes planned visited admitted rounding_bound h mapping_allowance worst_gap nearest_admitted cause uninformative")
 StabilityGridResult = _record("StabilityGridResult", "raw_attempts ceiling coverage raw refined elapsed_seconds")
@@ -376,8 +377,8 @@ EquilibriumResult.ipopt_diagnostics = property(lambda self: None)
 EquilibriumResult.recovered_ipopt_diagnostics = property(lambda self: None)
 EquilibriumResult.critical_search = property(lambda self: None)
 EquilibriumResult.rejected_reduction = property(lambda self: None)
-EquilibriumResult.recovery_stability = property(lambda self: None)
-EquilibriumResult.vanished_phase_stability = property(lambda self: None)
+EquilibriumResult.recovery_stability = property(lambda self: self.__dict__.get("_recovery_stability"))
+EquilibriumResult.vanished_phase_stability = property(lambda self: self.__dict__.get("_vanished_phase_stability"))
 EquilibriumResult.linear_solve_diagnostics = property(lambda self: None)
 ContinuationResult.ipopt_diagnostics = property(lambda self: None)
 ContinuationResult.recovered_ipopt_diagnostics = property(lambda self: None)
