@@ -2,6 +2,7 @@
 pub mod compare;
 pub mod core_cases;
 pub mod equilibrium;
+pub mod fit;
 pub mod protocol;
 pub mod report;
 pub mod sha256;
