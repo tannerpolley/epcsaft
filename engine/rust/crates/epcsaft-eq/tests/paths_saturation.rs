@@ -251,7 +251,9 @@ fn mea() -> HelmholtzModel {
     HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
 }
 fn reactive() -> CompiledSystem {
-    let m = mea();
+    reactive_model(mea())
+}
+fn reactive_model(m: HelmholtzModel) -> CompiledSystem {
     let mut a = inputs(&m, numbers("v8.values"));
     let t = 313.15;
     a.specification.temperature = Intensive::Fixed(t);
@@ -542,6 +544,35 @@ fn association_gradient_replay_resolves_mea_loading() {
         .unwrap();
     assert!(candidate.admitted && candidate.radius[j].is_finite());
     assert!((candidate.loading - search.affine.seed).abs() <= candidate.radius[j]);
+}
+#[test]
+fn unavailable_reference_action_keeps_mea_state() {
+    use epcsaft_eq::sensitivity::*;
+    let m = HelmholtzModel::new(
+        mea().parameters().clone(),
+        vec![epcsaft_props::ActiveParameter {
+            family: epcsaft_props::ParameterFamily::DispersionEnergyOverK,
+            indices: vec![0],
+        }],
+    )
+    .unwrap();
+    let c = reactive_model(m);
+    let start = epcsaft_eq::boundary::boundary_start(&c).unwrap();
+    let r =
+        continue_compiled(&c, &start, &mut PounceBackend, &mut DriverLimits::default()).unwrap();
+    assert!(r.success);
+    let q = QualifiedState::new(&c, r.coordinates());
+    let direction = SolvedStateActionDirection {
+        active_parameters: vec![1.],
+        ..Default::default()
+    };
+    let pressure = SolvedStateObservable::new(SolvedStateObservableKind::Pressure);
+    // The infinite-dilution reference supplies at most two parameter actions.
+    let result = solved_state_actions(&q, &[pressure], &vec![direction; 3]).unwrap();
+    let value = &result.results[0];
+    assert_eq!(value.status, SolvedStateActionStatus::ReferenceUnavailable);
+    assert_eq!(value.value, Some(r.state.as_ref().unwrap().pressure));
+    assert!(value.action.is_none());
 }
 #[test]
 fn loading() {

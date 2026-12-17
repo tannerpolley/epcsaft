@@ -622,20 +622,30 @@ fn fit_failure_records() {
         .unwrap();
     let f = state.first_numerical_failure.unwrap();
     assert_eq!((f.stop, f.iterations), (Stop::ConvergedToFloor, 50));
-    for (x, ok) in [(0.25, true), (0.2, false)] {
+    for (x, retry) in [(0.25, false), (0.2, true)] {
         let b = change(first.problem.as_ref().unwrap(), |a| {
             a.feed.values = vec![x, 1. - x];
-            if !ok {
+            if retry {
                 a.specification.pressure = Intensive::Free(Some(1e4));
             }
         });
-        let y = predict(&m, &solved(K::EquilibriumPressure, b));
-        assert_eq!(y.value.is_some(), ok);
-        if !ok {
-            assert_eq!(
-                y.first_numerical_failure.unwrap().stop,
-                Stop::ConvergedToFloor
-            );
+        let y = predict(&m, &solved(K::EquilibriumPressure, b.clone()));
+        assert!(y.value.is_some() && y.solved.as_ref().unwrap().residual_norm() <= 1e-10);
+        if retry {
+            // The Rust cold retry recovers the 10 kPa start. Limit this
+            // replay to the refused Newton step to check both exit paths.
+            let limited = change(&b, |a| a.limits.attempts = Some(1));
+            let refused = predict(&m, &solved(K::EquilibriumPressure, limited));
+            assert!(refused.value.is_none());
+            for result in [y, refused] {
+                let first = result.first_numerical_failure.unwrap();
+                assert_eq!((first.stop, first.iterations), (Stop::ConvergedToFloor, 50));
+                let criterion = first.criterion.unwrap();
+                assert_eq!(
+                    (criterion.name, criterion.value),
+                    ("ASSOCIATION_RESIDUAL", 2e-16)
+                );
+            }
         }
     }
     let cell = problem(&p, 329., Intensive::Fixed(9900.), &[0.5, 0.5], Some(Liquid));
@@ -682,9 +692,12 @@ fn fit_failure_records() {
     );
     let mut large = p.clone();
     std::sync::Arc::make_mut(&mut large.fixed).molar_mass_kg_per_mol[0] = 1e308;
+    let mass_record = |a: &mut epcsaft_eq::declared::DeclaredInputs| {
+        a.species[0].molar_mass_kg_per_mol = Some(1e308)
+    };
     let mass = Observation {
         mass_basis: true,
-        ..solved(K::PhaseDensity, cell.clone())
+        ..solved(K::PhaseDensity, change(&cell, mass_record))
     };
     let large_model = HelmholtzModel::with_options(
         large.clone(),
@@ -698,7 +711,9 @@ fn fit_failure_records() {
     for workers in [1, 2] {
         let mut check = r.clone();
         check.controls.workers = workers;
-        check.observations = vec![first.clone(), mass.clone()];
+        let mut changed = first.clone();
+        changed.problem = Some(change(first.problem.as_ref().unwrap(), mass_record));
+        check.observations = vec![changed, mass.clone()];
         check.weights = vec![1., 1.];
         let s = fit(&large, &check, &[]).unwrap();
         let f = &s.failures[0];

@@ -28,6 +28,7 @@ pub enum DerivativeOrder {
     FixedParameterStateHessian,
     PhaseHessian,
     /// Active parameter columns and the positive phase support.
+    PhaseParameterGradient,
     PhaseParameterHessian,
     IsothermalPhaseHessian,
     PhaseGradient,
@@ -286,13 +287,17 @@ impl HelmholtzModel {
                 FixedParameterGradient | FixedParameterHessian | FixedParameterStateHessian
             );
         let state = occupied_state || matches!(order, StateHessian | FixedParameterStateHessian);
-        let gradient = deferred || matches!(order, Gradient | FixedParameterGradient);
+        let gradient = deferred
+            || matches!(
+                order,
+                Gradient | FixedParameterGradient | PhaseParameterGradient
+            );
         let point = Point::new(self, t, v, n);
         let width = point.width();
         let physical = n.len() + 2;
         let columns = (usize::from(isothermal)..if fixed { physical } else { width })
             .filter(|&i| {
-                !(phase || order == PhaseParameterHessian)
+                !(phase || matches!(order, PhaseParameterGradient | PhaseParameterHessian))
                     || !(2..physical).contains(&i)
                     || n[i - 2] > 0.
             })

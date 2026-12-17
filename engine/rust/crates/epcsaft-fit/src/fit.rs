@@ -1037,7 +1037,15 @@ struct Local<'a> {
 impl LeastSquaresProblem for Local<'_> {
     fn evaluate(&mut self, x: &[f64]) -> std::result::Result<lm::Evaluation, EvaluationError> {
         let m = self.e.row_loss.len();
-        match self.e.evaluate_with(x, true, self.poll) {
+        // A trial must first supply valid residuals. Only request its columns
+        // once the observation values are available, as for Ceres trial costs.
+        let trial = self.e.accepted.as_ref().is_some_and(|a| a.point != x);
+        let result = if trial {
+            self.e.evaluate_with(x, false, self.poll).map(|_| ())
+        } else {
+            Ok(())
+        };
+        match result.and_then(|()| self.e.evaluate_with(x, true, self.poll)) {
             Ok(v) => Ok(lm::Evaluation {
                 residuals: v.weighted[..m].to_vec(),
                 jacobian: Matrix::from_fn(m, x.len(), |i, j| v.jacobian[(i, j)]),
@@ -1206,9 +1214,9 @@ fn run_fit(
     };
     if let Some(v) = e.accepted.as_ref().filter(|v| {
         v.point == s.x
-            && e.failures
-                .last()
-                .is_none_or(|f| f.trial < e.jacobian_evaluations + e.residual_evaluations)
+            && e.failures.last().is_none_or(|f| {
+                f.optimizer != s.x || f.trial < e.jacobian_evaluations + e.residual_evaluations
+            })
     }) {
         publish_candidate(&mut out, v);
         outcome.candidate = FitCandidate::Values;

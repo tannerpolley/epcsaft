@@ -173,6 +173,18 @@ pub(super) fn seed_from(
                             ..Default::default()
                         },
                     )
+                    .inspect_err(|e| {
+                        if first.is_none() {
+                            use epcsaft_props::density::DensityError;
+                            *first = match e {
+                                DensityError::Structure(s) => s.first_numerical_failure.clone(),
+                                DensityError::DensityUnavailable(
+                                    epcsaft_core::Failure::Convergence(record),
+                                ) => Some(*record.clone()),
+                                _ => None,
+                            };
+                        }
+                    })
                     .map_err(refusal)?;
                 if first.is_none() {
                     *first = root.first_numerical_failure;

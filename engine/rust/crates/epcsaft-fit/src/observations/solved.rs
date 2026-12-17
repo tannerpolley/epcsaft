@@ -203,10 +203,21 @@ pub(super) fn solve(
         .or(known)
         .or(cached)
         .or_else(|| systems.iter().find(|v| v.problem().can_refresh_from(p)));
+    // A new inventory face may activate reaction products and change the
+    // coordinate layout, even if the declaration otherwise permits a refresh.
+    let same_feed_support = |c: &DeclaredSystem| {
+        c.problem()
+            .inputs()
+            .feed
+            .values
+            .iter()
+            .zip(&p.inputs().feed.values)
+            .all(|(&a, &b)| (a == 0.) == (b == 0.))
+    };
     let compiled = if let Some(c) = template {
         if c.problem() == p {
             Ok(c.clone())
-        } else if c.problem().can_refresh_from(p) {
+        } else if c.problem().can_refresh_from(p) && same_feed_support(c) {
             eq::refresh_problem(c, p)
                 .map(Arc::new)
                 .map_err(|_| Status::InadmissibleTrial)
@@ -301,7 +312,13 @@ pub(super) fn solve(
                                 .is_none_or(|j| state.coordinates()[j] <= 0.))
                 })
             });
-            let used = state.work_consumed();
+            // A per-attempt limit describes the attempt that hit it. Other
+            // endpoints report total work, including any nested initialization.
+            let capped = state
+                .attempts()
+                .last()
+                .filter(|a| a.limit == WorkLimit::AttemptIterations);
+            let used = capped.map_or_else(|| state.work_consumed(), |a| a.work);
             out.requested_tolerance_met = Some(state.requested_tolerance_met());
             let success = state.success() && state.state().is_some() && !topology && !absent;
             out.convergence = Some(Convergence {
@@ -318,7 +335,7 @@ pub(super) fn solve(
                     } else {
                         Stop::ConvergedToFloor
                     }
-                } else if work.exhausted() {
+                } else if work.exhausted() || capped.is_some() {
                     Stop::BudgetExhausted
                 } else {
                     Stop::Stalled
@@ -326,13 +343,14 @@ pub(super) fn solve(
                 limit: if success {
                     WorkLimit::None
                 } else {
-                    work.work_limit()
+                    capped.map_or_else(|| work.work_limit(), |a| a.limit)
                 },
                 ..Default::default()
             });
-            out.first_numerical_failure = state
-                .first_failure()
-                .map(|e| evidence(format!("{e:?}"), WorkLimit::None));
+            out.first_numerical_failure = state.first_failure().cloned();
+            if !success && state.attempts().is_empty() && state.first_failure().is_some() {
+                out.convergence.clone_from(&out.first_numerical_failure);
+            }
             if success {
                 out.status = Status::Available
             } else if topology || absent {
@@ -826,6 +844,7 @@ pub(super) fn project(
         }
     }
     if let Err(e) = value {
+        p.refusal_convergence = Some(evidence(e.as_str().into(), WorkLimit::None));
         p.refused_operation = Some(if e == Status::ThermochemistryUnavailable {
             RefusedOperation::Thermochemistry
         } else {

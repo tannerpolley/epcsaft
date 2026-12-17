@@ -825,11 +825,10 @@ impl ObservationEvaluator {
         if poll() {
             return Err(FitError::Interrupted);
         }
-        if !columns
-            && self
-                .accepted
-                .as_ref()
-                .is_some_and(|v| v.point == x && !v.columns)
+        if self
+            .accepted
+            .as_ref()
+            .is_some_and(|v| v.point == x && (!columns || v.columns))
         {
             return Ok(self.accepted.as_ref().unwrap());
         }
@@ -910,7 +909,16 @@ impl ObservationEvaluator {
         }
         self.trial_statuses.fill(Status::NotEvaluated);
         let chart = self.chart_for_trial(&x[..count], Some(failure))?;
-        let model = self.model(chart.parameters.clone(), chart.active.clone())?;
+        let model = if let Some(model) = self
+            .accepted
+            .as_ref()
+            .filter(|a| a.point == x)
+            .and_then(|a| a.centers.iter().find_map(|p| p.model.as_ref()))
+        {
+            model.clone()
+        } else {
+            self.model(chart.parameters.clone(), chart.active.clone())?
+        };
         let measure = self.measurement()?;
         let meta = measure
             .as_ref()
@@ -952,27 +960,57 @@ impl ObservationEvaluator {
                 if let Some(end) = self.deadline {
                     limits.deadline = Some(limits.deadline.map_or(end, |d| d.min(end)));
                 }
-                // Re-evaluate an unchanged point from its declared start. Reusing a
-                // rounded solution as a new initial guess can move a pinned fit.
-                let previous = self
-                    .accepted
-                    .as_ref()
-                    .filter(|a| a.point != x)
-                    .map(|a| &a.centers[first]);
-                let options = PredictOptions {
+                let previous = self.accepted.as_ref().map(|a| &a.centers[first]);
+                let options = |previous| PredictOptions {
                     deadline: self.deadline,
                     calibration_laws: Some(&chart.reaction_laws),
                     admission: &members,
                     previous,
-                    same_parameters: self
-                        .accepted
-                        .as_ref()
-                        .is_some_and(|a| a.chart.parameters == chart.parameters),
+                    same_parameters: previous.is_some()
+                        && self
+                            .accepted
+                            .as_ref()
+                            .is_some_and(|a| a.chart.parameters == chart.parameters),
                     recover_bubble: true,
                     ..Default::default()
                 };
-                let center =
-                    obs::predict_with(&model, row, options, Some(cache), Some(&mut limits));
+                // Promote a value-only trial to columns at its exact solved state.
+                let center = if let Some(at) = self.accepted.as_ref().filter(|a| a.point == x) {
+                    at.centers[first].clone()
+                } else {
+                    let mut value = obs::predict_with(
+                        &model,
+                        row,
+                        options(previous),
+                        Some(cache),
+                        Some(&mut limits),
+                    );
+                    // A continuation inherits the numerical history of its seed.
+                    if let Some(seed) = previous.filter(|p| p.solved.is_some()) {
+                        value.first_numerical_failure = seed
+                            .first_numerical_failure
+                            .clone()
+                            .or(value.first_numerical_failure);
+                    }
+                    if value.status != Status::Available
+                        && previous.is_some_and(|p| p.solved.is_some())
+                        && !matches!(row.kind, K::SaturationCappedAdditionEnthalpy | K::Stability)
+                        && !limits.exhausted()
+                    {
+                        let mut retry = obs::predict_with(
+                            &model,
+                            row,
+                            options(None),
+                            Some(cache),
+                            Some(&mut limits),
+                        );
+                        retry.first_numerical_failure = value
+                            .first_numerical_failure
+                            .or(retry.first_numerical_failure);
+                        value = retry;
+                    }
+                    value
+                };
                 let mut values = vec![center.clone()];
                 for member in &members[1..] {
                     let p = if obs::is_direct(member.kind) {

@@ -1,6 +1,8 @@
 #![forbid(unsafe_code)]
 mod support_b;
-use epcsaft_core::{Parameters, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R};
+use epcsaft_core::{
+    Base, Parameters, Scalar, WiderFloat as Wide, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
+};
 use epcsaft_eq::declared::{
     self as eq,
     AmountKind::{Free, Pinned},
@@ -1361,6 +1363,94 @@ fn check_free_temperature_addition() {
         }
     }
 }
+// Independent WideIonic witness for this fixed-T,P symmetric dissociation.
+// Only the branch and initial guesses come from the binary64 endpoints.
+fn ionic_heat_wide(v: &epcsaft_fit::evaluator::ObservationEvaluation) -> Wide {
+    let w = Wide::from_f64;
+    let one = Wide::ONE;
+    let t = w(298.15);
+    let rt = w(R) * t;
+    let m = model(&v.chart.parameters);
+    let row = &v.rows[0];
+    let p = &v.centers[0];
+    let law = &v.chart.reaction_laws[SALT];
+    assert_eq!([law.c, law.d, law.e, law.f], [0.; 4]);
+    // Normalize the mixed site derivative seeds by an exact power of two
+    // and undo the scaling once per direction after contraction.
+    let scale = w(16.);
+    let seed = |d: [f64; 5]| d.map(|v| w(v) / scale);
+    let nu = seed([0., 0., -1., 1., 1.]);
+    let dy = seed([0., 0., -2., 1., 1.]);
+    let dt = seed([1., 0., 0., 0., 0.]);
+    // C = nu·mu_res/RT - ln V. Its T and y derivatives include
+    // the pressure-constrained volume response.
+    let state = |y: Wide, mut volume: Wide| {
+        let x = [one - y - y, y, y];
+        for _ in 0..12 {
+            let dv = [
+                Wide::ZERO,
+                volume / scale,
+                Wide::ZERO,
+                Wide::ZERO,
+                Wide::ZERO,
+            ];
+            let a = |d: &[&[Wide]]| {
+                m.residual_contraction(t, volume, &x, d).unwrap() * scale.powi(d.len() as i32)
+            };
+            let z = one - a(&[&dv]);
+            let stiffness = one + a(&[&dv, &dv]);
+            assert!(stiffness > Wide::ZERO);
+            let correction = (z - w(1e5) * volume / rt) / stiffness;
+            if correction.abs() <= w(128.) * Wide::EPSILON {
+                let cv = a(&[&nu, &dv]) - one;
+                let ct = a(&[&nu, &dt]) + cv * (z / t - a(&[&dv, &dt])) / stiffness;
+                let cy = a(&[&nu, &dy]) - cv * a(&[&dv, &dy]) / stiffness;
+                let h = -rt * (t * a(&[&dt]) + a(&[&dv]));
+                return (a(&[&nu]) - volume.log(), ct, cy, h, volume);
+            }
+            volume += volume * correction;
+        }
+        panic!("wide liquid volume did not close");
+    };
+    let initial = &p.solved.as_ref().unwrap().state().unwrap().phases[0];
+    let reference = |molality| {
+        let s = w(m.parameters().fixed.molar_mass_kg_per_mol[0]) * w(molality);
+        state(s / (one + s + s), w(initial.volume))
+    };
+    let fine = reference(1e-14);
+    let coarse = reference(1e-12);
+    let target = w(law.a) + w(law.b) / t + (w(10.) * fine.0 - coarse.0) / w(9.);
+    let target_t = -w(law.b) / (t * t) + (w(10.) * fine.1 - coarse.1) / w(9.);
+    let endpoint = |problem: &DeclaredProblem, result: &eq::DeclaredResult| {
+        let f = &result.state().unwrap().phases[0];
+        let feed = &problem.inputs().feed.values;
+        assert_eq!(feed[1], feed[2]);
+        let mut y = w(f.composition[1]);
+        for _ in 0..8 {
+            let (c, _, cy, h, volume) = state(y, w(f.volume));
+            let residual = w(2.) * y.log() - (one - y - y).log() + c - target;
+            if residual.abs() <= w(8.) * target.abs() * Wide::EPSILON {
+                let n = (w(feed[0]) + w(feed[1])) / (one - y);
+                assert!((n - w(f.amount)).abs() < w(1e-10));
+                assert!((y - w(f.composition[1])).abs() < w(1e-10));
+                assert!((volume.recip() - w(f.volume).recip()).abs() < w(1e-6));
+                // The solvent formation enthalpy cancels on the conserved
+                // water basis. The remaining standard term follows from K(T).
+                return n * (h + y * rt * (one + t * target_t));
+            }
+            y -= residual / (w(2.) / y + w(2.) / (one - y - y) + cy);
+            assert!(y > Wide::ZERO && y < w(0.5));
+        }
+        panic!("wide reaction did not close");
+    };
+    let a = endpoint(row.problem.as_ref().unwrap(), p.solved.as_ref().unwrap());
+    let b = endpoint(
+        row.final_problem.as_ref().unwrap(),
+        p.final_solved.as_ref().unwrap(),
+    );
+    (b - a) / w(row.feed_amount) - fine.3
+}
+
 /// native.regression.ionic-addition
 #[test]
 fn check_ionic_addition_enthalpy() {
@@ -1440,9 +1530,12 @@ fn check_ionic_addition_enthalpy() {
             let f = |d| {
                 let mut z = x.clone();
                 z[j] += d;
-                output(&p, &r, &z)[0]
+                let mut eval = ObservationEvaluator::new(&p, &r).unwrap();
+                ionic_heat_wide(eval.evaluate(&z, false).unwrap())
             };
-            (f(h) - f(-h)) / (2. * h * r.coordinates.coordinates[j].scale)
+            ((f(h) - f(-h)) / Wide::from_f64(2. * h * r.coordinates.coordinates[j].scale))
+                .checked_f64()
+                .unwrap()
         });
         let y = (4. * c - b) / 3.;
         agree((4. * b - a) / 3., y, 1e-7 * y.abs(), 0.);

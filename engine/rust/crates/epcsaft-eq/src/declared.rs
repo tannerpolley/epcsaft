@@ -484,7 +484,13 @@ impl DeclaredResult {
         self.inner.success
     }
     pub fn state(&self) -> Option<&PhasePoint> {
-        self.inner.state.as_ref()
+        // A coalesced endpoint is retained as driver evidence only.
+        self.inner.state.as_ref().filter(|_| {
+            !matches!(
+                self.inner.topology_event,
+                driver::TopologyEvent::Coalescence(..)
+            )
+        })
     }
     pub fn coordinates(&self) -> &[f64] {
         self.inner.coordinates()

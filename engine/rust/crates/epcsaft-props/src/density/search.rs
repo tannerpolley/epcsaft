@@ -129,7 +129,8 @@ impl<'a> Isotherm<'a> {
                 Taylor::from_f64(t),
                 x.iter().copied().map(Taylor::from_f64).collect(),
                 constants(p),
-            ),
+            )
+            .with_association_criterion(opts.criterion(SolverOption::Association)),
             polar_path: domain::polar_path(p, t, x),
             started: Instant::now(),
             loops: Default::default(),
@@ -173,7 +174,33 @@ impl<'a> Isotherm<'a> {
             false,
         );
         let point =
-            result.inspect_err(|err| retain_failure(&mut self.first, err, "density scan"))?;
+            match result.inspect_err(|err| retain_failure(&mut self.first, err, "density scan")) {
+                Ok(point) => point,
+                Err(Failure::Convergence(c))
+                    if c.stop == Stop::ConvergedToFloor
+                        && c.criterion
+                            .is_some_and(|v| v.name == policy::ASSOCIATION_RESIDUAL.name) =>
+                {
+                    let q = wider_pressure(self.p, self.t, r, self.x, self.ws)?;
+                    if !q.uncertainty.is_finite()
+                        || !q.association_refinement.is_some_and(|v| {
+                            v.residual <= self.opts.value(SolverOption::Association)
+                        })
+                    {
+                        return Err(Failure::Convergence(c));
+                    }
+                    Sample {
+                        rho: r,
+                        pressure: q.pressure,
+                        slope: q.slope,
+                        curvature: q.curvature,
+                        uncertainty: q.uncertainty,
+                        site: q.site_uncertainty,
+                        fold_gap: None,
+                    }
+                }
+                Err(e) => return Err(e),
+            };
         self.ws.cache.insert(r.to_bits(), point);
         Ok(point)
     }
@@ -514,29 +541,6 @@ impl<'a> Isotherm<'a> {
         for r in grid {
             let point = match self.at(r) {
                 Ok(p) => p,
-                Err(Failure::Convergence(c))
-                    if c.stop == Stop::ConvergedToFloor
-                        && c.criterion
-                            .is_some_and(|v| v.name == policy::ASSOCIATION_RESIDUAL.name) =>
-                {
-                    let q = wider_pressure(self.p, self.t, r, self.x, self.ws)?;
-                    if !q.uncertainty.is_finite()
-                        || !q
-                            .association_refinement
-                            .is_some_and(|v| v.residual <= policy::ASSOCIATION_RESIDUAL.value)
-                    {
-                        return Err(Failure::Convergence(c).into());
-                    }
-                    Sample {
-                        rho: r,
-                        pressure: q.pressure,
-                        slope: q.slope,
-                        curvature: q.curvature,
-                        uncertainty: q.uncertainty,
-                        site: q.site_uncertainty,
-                        fold_gap: None,
-                    }
-                }
                 Err(e) => {
                     return Err(
                         self.structure(format!("high-density spinodal screening unresolved: {e}"))

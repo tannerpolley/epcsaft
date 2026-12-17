@@ -296,6 +296,12 @@ pub(super) fn predict(
             problem: Some(end),
             ..Default::default()
         };
+        // The last fixed-TP endpoint may qualify through the physical
+        // corrector with max_iter = 0. Keep the same shared work ledger.
+        let prior_cap = work.attempt_iterations;
+        if work.remaining.iterations == 0 {
+            work.attempt_iterations = Some(0);
+        }
         let last = predict_with(
             m,
             &item,
@@ -306,6 +312,7 @@ pub(super) fn predict(
             None,
             Some(work),
         );
+        work.attempt_iterations = prior_cap;
         p.final_solved = last.solved;
         p.final_compiled = last.compiled;
         if p.first_numerical_failure.is_none() {

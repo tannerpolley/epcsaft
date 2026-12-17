@@ -397,7 +397,7 @@ pub struct ObservationInputDirection {
 }
 #[derive(Clone)]
 pub struct Prediction {
-    model: Option<HelmholtzModel>,
+    pub(crate) model: Option<HelmholtzModel>,
     source: Option<Arc<Observation>>,
     stages: Vec<Prediction>,
     loading_column: Option<usize>,

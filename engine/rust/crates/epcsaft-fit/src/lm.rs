@@ -497,7 +497,11 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                         }
                         continue;
                     }
-                    if previous_cost > 0.0 && change.abs() <= roundoff && predicted <= roundoff {
+                    if small_step
+                        || (previous_cost > 0.0
+                            && change.abs() <= roundoff
+                            && predicted <= roundoff)
+                    {
                         converged = true;
                         roundoff_stop = true;
                         self.record(false, radius);

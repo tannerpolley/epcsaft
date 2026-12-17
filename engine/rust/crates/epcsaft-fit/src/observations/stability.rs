@@ -186,7 +186,12 @@ pub(super) fn gradient(
         let Some(&v) = trial.quantities.get("volume_m3_per_mol") else {
             return g;
         };
-        let Ok(eos) = m.evaluate(t, v, &trial.composition, DerivativeOrder::Gradient) else {
+        let Ok(eos) = m.evaluate(
+            t,
+            v,
+            &trial.composition,
+            DerivativeOrder::PhaseParameterGradient,
+        ) else {
             return g;
         };
         let current: Vec<_> = dirs
