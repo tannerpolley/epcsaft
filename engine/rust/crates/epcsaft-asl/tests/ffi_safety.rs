@@ -9,15 +9,17 @@ thread_local! {
     static PROPERTY: Cell<Option<Callback>> = const { Cell::new(None) };
 }
 
+#[allow(unsafe_code)]
 extern "C" fn record(
-    _: *const c_char,
+    name: *const c_char,
     f: Callback,
     _: c_int,
     _: c_int,
     _: *mut c_void,
     _: *mut AmplExports,
 ) {
-    if PROPERTY.get().is_none() {
+    // SAFETY: Registration passes a static terminated function name.
+    if unsafe { CStr::from_ptr(name) } == c"epcsaft_pressure_property" {
         PROPERTY.set(Some(f))
     }
 }

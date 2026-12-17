@@ -85,13 +85,31 @@ pub(crate) fn solve(
     }
     Ok(r)
 }
+pub(crate) fn critical_system(
+    m: &HelmholtzModel,
+    t: f64,
+    pressure: f64,
+    density_guess: f64,
+) -> Result<CompiledSystem> {
+    let mut a = inputs(m, Intensive::Free(None), Intensive::Free(None))?;
+    a.specification.temperature = Intensive::Free(Some(t));
+    a.specification.pressure = Intensive::Free(Some(pressure));
+    compile_special(
+        &CompiledModel::Helmholtz(m.clone()),
+        &DeclaredTopology::new(liquid(), vec![])?,
+        &a,
+        &Condition::Critical {
+            density_guess,
+            mode_guess: vec![],
+        },
+    )
+}
 pub(crate) fn critical(
     b: &mut dyn NlpBackend,
     m: &HelmholtzModel,
     seed: Option<[f64; 3]>,
     w: &mut DriverLimits,
 ) -> Result<(f64, f64)> {
-    let mut a = inputs(m, Intensive::Free(None), Intensive::Free(None))?;
     let [t, pressure, density_guess] = if let Some(s) = seed {
         s
     } else {
@@ -103,17 +121,7 @@ pub(crate) fn critical(
             0.12 / m.packing_fraction_coefficient(t, &[1.]).map_err(refused)?,
         ]
     };
-    a.specification.temperature = Intensive::Free(Some(t));
-    a.specification.pressure = Intensive::Free(Some(pressure));
-    let c = compile_special(
-        &CompiledModel::Helmholtz(m.clone()),
-        &DeclaredTopology::new(liquid(), vec![])?,
-        &a,
-        &Condition::Critical {
-            density_guess,
-            mode_guess: vec![],
-        },
-    )?;
+    let c = critical_system(m, t, pressure, density_guess)?;
     let at = solve(b, &c, w)?.state.unwrap();
     require(
         positive(at.pressure) && positive(at.temperature),
@@ -175,6 +183,7 @@ fn query(
     m: &HelmholtzModel,
     t: Intensive,
     pressure: Intensive,
+    reference: bool,
     w: &mut DriverLimits,
 ) -> Result<PureSaturation> {
     let a = inputs(m, t, pressure)?;
@@ -191,7 +200,23 @@ fn query(
         &CompiledModel::Helmholtz(m.clone()),
         &DeclaredProblem::new(topology, a)?,
     )?;
-    let r = solve(b, &c, w)?;
+    let r = if reference {
+        if let Some(error) = &w.first_defect {
+            return Err(DeclaredError::DriverDefect(error.clone()));
+        }
+        if w.exhausted() {
+            return Err(DeclaredError::Budget(None));
+        }
+        let r = crate::driver::two_density::run(&c, &boundary_start(&c)?, true, w)?;
+        if !r.success || !r.requested_tolerance_met {
+            return Err(r
+                .failure
+                .unwrap_or_else(|| refused(("unresolved saturation reference", r.residual_norm))));
+        }
+        r
+    } else {
+        solve(b, &c, w)?
+    };
     let at = r.state.as_ref().unwrap();
     let rho = densities(at);
     require(
@@ -256,6 +281,14 @@ fn query(
         backward_error,
     })
 }
+pub(crate) fn saturation_reference(
+    b: &mut dyn NlpBackend,
+    m: &HelmholtzModel,
+    t: f64,
+    w: &mut DriverLimits,
+) -> Result<PureSaturation> {
+    query(b, m, Intensive::Fixed(t), Intensive::Free(None), true, w)
+}
 pub fn pure_saturation_pressure(
     b: &mut dyn NlpBackend,
     m: &HelmholtzModel,
@@ -263,7 +296,7 @@ pub fn pure_saturation_pressure(
     w: &mut DriverLimits,
 ) -> Result<PureSaturation> {
     require(positive(t), "invalid temperature")?;
-    query(b, m, Intensive::Fixed(t), Intensive::Free(None), w)
+    query(b, m, Intensive::Fixed(t), Intensive::Free(None), false, w)
 }
 pub fn pure_saturation_temperature(
     b: &mut dyn NlpBackend,
@@ -298,6 +331,7 @@ pub fn pure_saturation_temperature(
                 m,
                 Intensive::Free(Some(t)),
                 Intensive::Fixed(pressure),
+                false,
                 w,
             );
         }

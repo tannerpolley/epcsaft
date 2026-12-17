@@ -3,7 +3,9 @@ use super::{addition, trials::*};
 use crate::{
     compile::{CompiledModel, CompiledSystem, compile_declared},
     declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology, resolve_feed},
-    driver::{DriverLimits, EquilibriumResult, StartPoint, TopologyEvent, try_solve_compiled},
+    driver::{
+        DriverLimits, EquilibriumResult, SolveOrigin, StartPoint, TopologyEvent, try_solve_compiled,
+    },
     nlp::NlpBackend,
     problem::*,
 };
@@ -84,7 +86,9 @@ impl Controller<'_> {
         }
         self.calls += 1;
         self.record.declaration_invocations += 1;
-        match try_solve_compiled(c, start, self.backend, self.work) {
+        let mut seed = start.clone();
+        seed.origin = SolveOrigin::Discovery;
+        match try_solve_compiled(c, &seed, self.backend, self.work) {
             Err(e @ DeclaredError::DriverDefect(_)) => Err(e),
             Err(e) => {
                 self.record.failures.push(format!("{role}: {e:?}"));

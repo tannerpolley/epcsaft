@@ -335,12 +335,23 @@ pub(super) fn root(
     x: &[f64],
     kind: PhaseKind,
 ) -> Result<DensityRoot> {
+    counted_root(m, t, p, x, kind, &mut 0)
+}
+pub(super) fn counted_root(
+    m: &HelmholtzModel,
+    t: f64,
+    p: f64,
+    x: &[f64],
+    kind: PhaseKind,
+    evaluations: &mut usize,
+) -> Result<DensityRoot> {
     let branch = match kind {
         PhaseKind::Liquid => DensityBranch::Liquid,
         PhaseKind::Vapor => DensityBranch::Vapor,
     };
-    let r = m
-        .density_root(
+    let r = epcsaft_props::workspace::with_workspace_result(m, |ws| {
+        ws.density.evaluations = 0;
+        let result = m.density_root_with_workspace(
             t,
             p,
             x,
@@ -348,8 +359,12 @@ pub(super) fn root(
                 branch,
                 ..Default::default()
             },
-        )
-        .map_err(invalid)?;
+            ws,
+        );
+        *evaluations += ws.density.evaluations;
+        result
+    })
+    .map_err(invalid)?;
     require(r.regular(), "unresolved pressure root")?;
     Ok(r)
 }
@@ -365,14 +380,14 @@ pub(super) fn energy(
         .evaluate(t, v, x, DerivativeOrder::IsothermalPhaseGradient)
         .map_err(invalid)?;
     let pv = p * v / (R * t);
-    let mut g = d.value + pv;
-    let mut magnitude = d.value.abs() + pv.abs();
+    let ideal = epcsaft_props::ideal::mechanical(x, v, 1., true).map_err(invalid)?;
+    let g = d.value + ideal + pv + dot(x, std);
+    let mut magnitude = d.value.abs();
     let mut euler = v * d.gradient[1];
     let mut mu = vec![0.; x.len()];
     for (i, &w) in x.iter().enumerate().filter(|(_, w)| **w > 0.) {
         let a = (w / v).ln() + std[i];
         mu[i] = a + d.gradient[2 + i];
-        g += w * (a - 1.);
         magnitude += (w * (a - 1.)).abs();
         euler += w * d.gradient[i + 2];
     }
@@ -380,12 +395,15 @@ pub(super) fn energy(
     let eps = (2 * x.len() + 4) as f64 * f64::EPSILON;
     let association = (1. + v.abs()) * d.gradient_floor;
     let defect = (d.value - euler).abs();
-    let sum = eps / (1. - eps) * magnitude;
+    let sum = eps / (1. - eps) * (magnitude + pv.abs());
     Ok((
         Values::from([
             ("g_over_rt".into(), g),
             ("volume_m3_per_mol".into(), v),
-            ("pressure_row".into(), 1. - v * d.gradient[1] - pv),
+            (
+                "pressure_row".into(),
+                v * (v.recip() - d.gradient[1] - p / (R * t)),
+            ),
             ("association_energy_estimate_over_rt".into(), association),
             ("euler_defect_over_rt".into(), defect),
             ("summation_estimate_over_rt".into(), sum),
@@ -420,7 +438,10 @@ fn projected_errors(c: &CompiledSystem, r: &EquilibriumResult) -> Result<Vec<f64
         .enumerate()
         .filter_map(|(j, v)| v.map(|_| j))
         .collect();
-    let e = equilibrium_numerical_estimates(&state).map_err(invalid)?;
+    let mut e = equilibrium_numerical_estimates(&state).map_err(invalid)?;
+    // The accepted parent owns the defining residual. Thermal replay for
+    // the action Jacobian can otherwise introduce a different rounding error.
+    e.residual.clone_from(&r.raw_residuals);
     let start = c.layout().primal_size();
     let standard = &r.state.as_ref().unwrap().standard;
     require(
@@ -883,15 +904,14 @@ impl Search<'_, '_> {
                 .any(|&i| a.c.inputs().species[i].charge != 0)
             && a.reservoir.is_none()
         {
-            let offset = (at.pressure / (R * at.temperature)).ln();
             let plane = TangentPlane {
                 model: a.model,
                 temperature: at.temperature,
                 pressure: at.pressure,
                 kind: t.phase.kind,
-                d: a.shift.iter().map(|v| -v - offset).collect(),
+                d: a.shift.clone(),
             };
-            let search = plane.minimize(x);
+            let search = plane.minimize_shifted(x);
             t.quantities
                 .insert("tangent_plane_iterations".into(), search.iterations as f64);
             t.quantities.insert(

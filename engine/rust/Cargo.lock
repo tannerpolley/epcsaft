@@ -187,6 +187,7 @@ name = "epcsaft-asl"
 version = "0.0.0"
 dependencies = [
  "epcsaft-core",
+ "epcsaft-eq",
  "epcsaft-props",
 ]
 
@@ -225,6 +226,7 @@ version = "0.0.0"
 dependencies = [
  "epcsaft-core",
  "epcsaft-eos",
+ "epcsaft-eq",
  "epcsaft-props",
  "proc-macro2",
  "serde",
@@ -245,6 +247,7 @@ name = "epcsaft-py"
 version = "0.0.0"
 dependencies = [
  "epcsaft-core",
+ "epcsaft-eq",
  "epcsaft-props",
  "pyo3",
 ]

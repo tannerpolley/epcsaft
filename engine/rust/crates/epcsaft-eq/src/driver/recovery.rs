@@ -105,7 +105,10 @@ fn source_eligible(c: &CompiledSystem) -> bool {
             .all(|p| p.support.len() == c.n_feed().len())
         && c.n_feed().iter().copied().all(positive)
 }
-fn combine(mut first: EquilibriumResult, mut selected: EquilibriumResult) -> EquilibriumResult {
+pub(super) fn combine(
+    mut first: EquilibriumResult,
+    mut selected: EquilibriumResult,
+) -> EquilibriumResult {
     selected.first_failure = first
         .first_failure
         .or(first.failure)
@@ -186,7 +189,7 @@ pub fn solve_compiled_with_recovery(
 // At fixed T, the present phases at the pressure seed give the
 // reactive boundary composition. This is a genuine nested solve with the
 // same budget, including all failed work and the first callback defect.
-fn speciate(
+pub(super) fn speciate(
     c: &CompiledSystem,
     backend: &mut dyn NlpBackend,
     limits: &mut DriverLimits,
@@ -309,9 +312,10 @@ pub fn continue_compiled(
         }
         let warm = start.warm.is_some();
         let fast = if !warm
-            && start.coordinates.is_empty()
-            && start.origin == SolveOrigin::Declaration
-            && newton_eligible(c)
+            && ((start.coordinates.is_empty() && start.origin == SolveOrigin::Declaration)
+                || start.origin == SolveOrigin::Discovery
+                || c.inputs().loading.is_some())
+            && attempt::eligible(c, start.origin == SolveOrigin::Discovery)
         {
             let result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
             if result.success || limits.exhausted() {

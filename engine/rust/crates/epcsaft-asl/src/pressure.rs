@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Pressure coordinates (T, P, weights, active values). Share the physical
 //! center across row families and masks, caching only the requested orders.
 use crate::{Request, Row, packed};
@@ -24,7 +25,7 @@ use std::{
 };
 
 pub(crate) struct Property {
-    model: HelmholtzModel,
+    pub(crate) model: HelmholtzModel,
     identity: bool,
     solvent: Option<usize>,
     solids: Vec<SolidRow>,
@@ -778,6 +779,7 @@ mod tests {
     fn pressure_center_counts_and_signed_zero() {
         let mut context = Property::prepare(WIRE).unwrap();
         let mut r = Request {
+            gradient: true,
             record: WIRE,
             q: &[300., 1e5, 1., 0., 0.],
             live: &[true, false, false, false, false],

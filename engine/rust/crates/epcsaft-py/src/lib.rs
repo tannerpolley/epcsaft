@@ -162,6 +162,7 @@ fn describe(obj: &Bound<'_, PyAny>, name: &str, fields: &[&str]) -> PyResult<Str
 mod actions;
 mod diagnostics;
 mod domains;
+mod equilibrium;
 mod errors;
 mod model;
 mod parameters;
@@ -179,5 +180,6 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     actions::register(module)?;
     state::register(module)?;
     records::register(module)?;
-    reference::register(module)
+    reference::register(module)?;
+    equilibrium::register(module)
 }

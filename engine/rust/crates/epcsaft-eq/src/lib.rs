@@ -31,3 +31,13 @@ pub mod spinodal;
 pub mod stability;
 pub mod stoichiometry;
 pub mod superancillary;
+
+pub mod asl_record;
+pub mod comparison;
+pub mod pathology;
+pub use asl_record::{AslFeedMap, AslPhase, AslSolid, EquilibriumAslRecord};
+pub use comparison::*;
+pub use driver::{EquilibriumStart, EquilibriumStartsResult, solve_equilibrium_starts};
+pub use pathology::*;
+pub use sensitivity::{solved_state_difference, solved_state_observable_id};
+pub use stability::cooling_onset;

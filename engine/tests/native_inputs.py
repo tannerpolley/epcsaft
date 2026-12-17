@@ -26,7 +26,6 @@ from epcsaft import (
     Parameters,
     ThermochemistryRecord,
     _core,
-    regression,
 )
 from epcsaft.equilibrium import (
     Amounts, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial, ReactionReference,
@@ -274,8 +273,12 @@ def water_isobutanol(theta: Sequence[float] | None = None, active: bool = True) 
         iso = next(c for c in mapping["components"] if c["component_id"] == "isobutanol")
         next(k for k in iso["coefficients"] if k["identity"].endswith("dispersion_energy_over_k"))["value"]["magnitude"] = theta[1]
     p = Parameters.from_mapping(mapping, components=WATER_ISOBUTANOL)
+    if not active:
+        return Mixture(p, active_parameters=None)
+    from epcsaft import regression
+
     return Mixture(p, active_parameters=[regression.active_parameter(p, "k_ij", ("isobutanol", "water")),
-                   regression.active_parameter(p, "dispersion_energy_over_k", "isobutanol")] if active else None)
+                   regression.active_parameter(p, "dispersion_energy_over_k", "isobutanol")])
 
 
 def water_isobutanol_problem(feed: Sequence[float] = (0.7, 0.3), T: float = 298.15) -> Problem:

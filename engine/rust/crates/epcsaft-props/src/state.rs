@@ -390,19 +390,31 @@ impl HelmholtzModel {
         } else {
             DerivativeOrder::StateHessian
         };
-        let mut d = match self.evaluate_point(ws, t, v, x, order) {
-            Ok(energy) => return Ok(StateDerivatives { energy, status }),
-            Err(Failure::Unavailable { .. }) if x.contains(&0.) => {
-                self.evaluate_point(ws, t, v, x, DerivativeOrder::PhaseHessian)?
+        // A dry solvent cannot have ordinary ionic insertion derivatives.
+        // Restrict the chart up front instead of evaluating the solvent and
+        // then repeating it once for each refused ion.
+        let charge = &self.parameters().fixed.charge_number;
+        let dry = x.contains(&0.)
+            && charge.iter().any(|&z| z != 0)
+            && !epcsaft_eos::helmholtz::has_ions(charge, x);
+        if !dry {
+            match self.evaluate_point(ws, t, v, x, order) {
+                Ok(energy) => return Ok(StateDerivatives { energy, status }),
+                Err(Failure::Unavailable { .. }) if x.contains(&0.) => {}
+                Err(e) => return Err(e),
             }
-            Err(e) => return Err(e),
-        };
+        }
+        let mut d = self.evaluate_columns(ws, t, v, x, DerivativeOrder::PhaseHessian, true)?;
         let width = d.gradient.len();
         let physical = 2 + x.len();
         let theta = self.active_parameter_values();
         let end = if fixed { physical } else { width };
         for i in 2..end {
             if i < physical && x[i - 2] > 0. {
+                continue;
+            }
+            if dry && i < physical && charge[i - 2] != 0 {
+                status[i - 2] = Status::IonicInsertion;
                 continue;
             }
             for j in 0..physical {

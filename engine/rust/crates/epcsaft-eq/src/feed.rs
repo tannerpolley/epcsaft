@@ -114,7 +114,16 @@ pub(crate) fn check_composition(species: &[Species], x: &[f64], tol: f64) -> Res
         .zip(x)
         .map(|(s, v)| f64::from(s.charge) * v)
         .sum::<f64>();
-    require(charge.abs() <= tol, "non-electroneutral composition")
+    if charge.abs() <= tol {
+        Ok(())
+    } else {
+        use epcsaft_core::convergence::optional_number;
+        Err(DeclaredError::InvalidInput(format!(
+            "non-electroneutral composition: charge sum {}; expected 0 within {}",
+            optional_number(Some(charge)),
+            optional_number(Some(tol))
+        )))
+    }
 }
 
 /// Return normalized mole fractions and total mol after removing the admitted
@@ -127,7 +136,12 @@ pub fn feed_inventory(
     let mut n = resolve_feed(species, feed, tolerance)?;
     let mut total = n.iter().sum::<f64>();
     let mut x: Vec<_> = n.iter().map(|v| v / total).collect();
-    check_composition(species, &x, tolerance.composition_sum)?;
+    check_composition(species, &x, tolerance.composition_sum).map_err(|e| match e {
+        DeclaredError::InvalidInput(detail) => {
+            DeclaredError::InvalidInput(format!("feed carries net z: {detail}"))
+        }
+        other => other,
+    })?;
     let mut positive_charge = 0.0;
     let mut negative_charge = 0.0;
     for (s, v) in species.iter().zip(&n) {

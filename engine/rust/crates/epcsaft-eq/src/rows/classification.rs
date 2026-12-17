@@ -48,7 +48,7 @@ pub fn chemical_row(
         .copied()
         .unwrap_or(0.);
     Ok(
-        fraction.ln() - f.volume.ln() + f.derivative.gradient[2 + i] + at.standard.derivative[0][i]
+        (fraction / f.volume).ln() + f.derivative.gradient[2 + i] + at.standard.derivative[0][i]
             - reaction::species_plane(c, &at.point, i)
             - electric * c.inputs().species[i].charge as f64,
     )
@@ -331,6 +331,59 @@ pub fn classified_residuals(c: &CompiledSystem, at: &PhasePoint, values: &[f64])
     }
     result
 }
+/// Replay the returned logarithmic state before cancellation in the pure
+/// coexistence rows. The reported coordinates remain the binary64 endpoint.
+pub(crate) fn pure_residual(c: &CompiledSystem, at: &PhasePoint) -> Result<Option<Vec<f64>>> {
+    use WiderFloat as W;
+    if !crate::driver::two_density::eligible(c)
+        || at.clamped.iter().any(Option::is_some)
+        || c.inputs().prescribed_liquid_composition.is_some()
+        || c.inputs().loading.is_some()
+    {
+        return Ok(None);
+    }
+    let m = c.model().helmholtz().unwrap();
+    let k = W::from_f64;
+    let t = k(at.temperature);
+    let theta = m
+        .active_parameter_values()
+        .into_iter()
+        .map(k)
+        .collect::<Vec<_>>();
+    let point = at.point.iter().copied().map(k).collect::<Vec<_>>();
+    let mut phases = Vec::new();
+    for block in c.layout().phases() {
+        let x = point[block.composition.start].exp();
+        let v = phase::packing(m, t, &[x], &theta) / point[block.volume.unwrap()].exp();
+        let pure = m.pure_isothermal(t, v, x).map_err(invalid)?;
+        phases.push((x, v, pure));
+    }
+    let mut residual = Vec::new();
+    for row in c.layout().rows() {
+        let (x, v, pure) = &phases[row.phase];
+        let value = match row.kind {
+            RowKind::Chemical => {
+                pure.chemical_potential_over_rt + k(at.standard.derivative[0][0])
+                    - reaction::species_plane(c, &point, 0)
+            }
+            RowKind::Pressure => {
+                *v * (W::ONE / *v - pure.derivative.gradient[1] - k(at.pressure) / (k(R) * t))
+            }
+            RowKind::Normalization => *x - W::ONE,
+            RowKind::Moiety => {
+                let total = phases
+                    .iter()
+                    .zip(&at.phases)
+                    .fold(W::ZERO, |s, ((x, _, _), f)| s + k(f.amount) * *x);
+                k(c.b()[(row.index, 0)]) * (total - k(at.feed[0])) / k(at.feed_total)
+            }
+            _ => return Ok(None),
+        };
+        residual.push(value.checked_f64().map_err(invalid)?);
+    }
+    Ok(Some(residual))
+}
+
 #[derive(Clone, Debug)]
 pub struct RowUncertainty {
     pub terms: Vec<f64>,
@@ -346,16 +399,26 @@ pub fn row_uncertainty_at(c: &CompiledSystem, at: &PhasePoint) -> Result<RowUnce
         if let Some(m) = c.model().helmholtz().filter(|_| !at.thermal) {
             let k = WiderFloat::from_f64;
             let x = f.composition.iter().copied().map(k).collect::<Vec<_>>();
-            let wide = m
-                .isothermal(k(at.temperature), k(f.volume), &x)
-                .map_err(invalid)?;
+            // Only first derivatives enter the row error. Replaying the
+            // full Hessian would require unrelated second-order site solves.
+            let mut seed = vec![WiderFloat::ZERO; 2 + x.len() + m.active_parameters().len()];
             for (j, e) in error
                 .iter_mut()
                 .enumerate()
                 .take(2 + f.composition.len())
                 .skip(1)
             {
-                let diff = (wide.gradient[j] - k(d.gradient[j]))
+                if j >= 2 && f.composition[j - 2] == 0. && c.inputs().species[j - 2].charge != 0 {
+                    continue;
+                }
+                let h = if j == 1 { f.volume } else { 1. };
+                seed[j] = k(h);
+                let wide = m
+                    .residual_contraction(k(at.temperature), k(f.volume), &x, &[&seed])
+                    .map_err(invalid)?
+                    / k(h);
+                seed[j] = WiderFloat::ZERO;
+                let diff = (wide - k(d.gradient[j]))
                     .abs()
                     .checked_f64()
                     .map_err(invalid)?;
@@ -366,10 +429,11 @@ pub fn row_uncertainty_at(c: &CompiledSystem, at: &PhasePoint) -> Result<RowUnce
                         .chain(f.composition.iter().copied())
                         .collect::<Vec<_>>();
                     let mut axis = vec![0.; path.len()];
-                    axis[j] = 1.;
+                    axis[j] = h;
                     *e = e.max(
                         m.residual_coefficient_errors(&[path, axis], &d.site_fractions)
-                            .map_err(invalid)?[1],
+                            .map_err(invalid)?[1]
+                            / h,
                     );
                 }
             }
@@ -458,4 +522,20 @@ pub fn lever_jacobian(c: &CompiledSystem, point: &[f64]) -> Result<Vec<f64>> {
         state[1].fill(0.);
     }
     Ok(jac)
+}
+
+/// Temperature and log molar density in the pure critical chart.
+pub(crate) fn critical_gradients(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+) -> Result<crate::math::Matrix> {
+    let n = at.point.len();
+    let mut g = crate::math::Matrix::from_fn(2, n, |_, _| 0.);
+    for j in 0..n {
+        let geo = Geometry::new(c, &first(at, j), &[])?;
+        let f = &geo.phases[0];
+        g[(0, j)] = geo.t.mixed();
+        g[(1, j)] = (sum(&f.x) / f.v).log().mixed();
+    }
+    Ok(g)
 }

@@ -414,8 +414,12 @@ fn bounded_search_and_first_defect() {
     assert!(d.declaration().is_err());
     let mut f = Fault(0);
     let mut work = DriverLimits::default();
+    // Neutral single-phase discovery can converge without invoking the
+    // backend. Ionic discovery must still propagate its first defect.
+    let ions = model(&[0, 1, -1]);
+    let charged = inputs(&ions, vec![2., 0.1, 0.1]);
     assert!(matches!(
-        discover_phases(&mut f, &m, &a, &Default::default(), &mut work),
+        discover_phases(&mut f, &ions, &charged, &Default::default(), &mut work),
         Err(DeclaredError::DriverDefect(_))
     ));
     assert_eq!(f.0, 1);

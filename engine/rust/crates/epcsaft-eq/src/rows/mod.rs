@@ -136,7 +136,13 @@ fn kernel<S: Lanes<Real = f64>>(
                         .and_then(|j| y.get(j))
                         .copied()
                         .unwrap_or(S::ZERO);
-                    f.x[i].log() - f.v.log() + gradients[p][2 + i] + out.plane[i]
+                    let log_density = if S::DEGREE == 0 {
+                        (f.x[i] / f.v).log()
+                    } else {
+                        f.x[i].log() - f.v.log()
+                    };
+                    log_density + gradients[p][2 + i] + standards[i]
+                        - reaction::species_plane(c, y, i)
                         - k(c.inputs().species[i].charge as f64) * electric
                 }
                 RowKind::Pressure => {
@@ -145,7 +151,11 @@ fn kernel<S: Lanes<Real = f64>>(
                     } else {
                         S::ONE
                     };
-                    ideal - f.v * (gradients[p][1] + geo.p / rt)
+                    if S::DEGREE == 0 {
+                        f.v * (ideal / f.v - gradients[p][1] - geo.p / rt)
+                    } else {
+                        ideal - geo.p * f.v / rt - f.v * gradients[p][1]
+                    }
                 }
                 RowKind::SolidAffinity => {
                     if at.present[i] {
