@@ -4,6 +4,8 @@ use super::*;
 use crate::density::DensityStart;
 use epcsaft_core::convergence::{DifferenceCheck, admit_difference_parameters, difference_check};
 
+type ReferenceValue = Result<(f64, f64), PropertyActionStatus>;
+
 impl Path<'_> {
     fn close(&mut self, root: &DensityRoot) -> Result<f64, PropertyActionStatus> {
         if !root.regular() {
@@ -109,22 +111,37 @@ impl HelmholtzModel {
         d: &[PressureActionDirection],
         root: &DensityRoot,
         weights: &[f64],
-    ) -> Result<(f64, f64), PropertyActionStatus> {
+    ) -> ReferenceValue {
+        self.reference_contraction(t, p, x, d, root)?(weights)
+    }
+
+    // A pressure lift and its cached species insertions serve every reaction
+    // at this center and labelled direction.
+    pub(crate) fn reference_contraction<'a>(
+        &'a self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+    ) -> Result<impl Fn(&[f64]) -> ReferenceValue + use<'a>, PropertyActionStatus> {
         let mut a = Path::new(self, t, root.molar_density, x, d, Some(p));
         a.close(root)?;
-        let mut mu = J::ZERO;
-        for (i, &w) in weights.iter().enumerate().filter(|(_, w)| **w != 0.) {
-            a.support(Some(i))?;
-            mu += J::from_f64(w) * a.f(&[i + 2])?;
-        }
-        // Cancel the common density gauge before combining reaction terms.
-        let v = J::ONE / a.rho;
         let mask = (1 << d.len()) - 1;
-        let value = mu.lanes()[mask] + weights.iter().sum::<f64>() * a.rho.log().lanes()[mask];
-        let volume = v.lanes()[mask];
-        (value.is_finite() && volume.is_finite())
-            .then_some((value, volume))
-            .ok_or(Nonfinite)
+        Ok(move |weights: &[f64]| {
+            let mut mu = J::ZERO;
+            for (i, &w) in weights.iter().enumerate().filter(|(_, w)| **w != 0.) {
+                a.support(Some(i))?;
+                mu += J::from_f64(w) * a.f(&[i + 2])?;
+            }
+            // Cancel the common density gauge before combining reaction terms.
+            let v = J::ONE / a.rho;
+            let value = mu.lanes()[mask] + weights.iter().sum::<f64>() * a.rho.log().lanes()[mask];
+            let volume = v.lanes()[mask];
+            (value.is_finite() && volume.is_finite())
+                .then_some((value, volume))
+                .ok_or(Nonfinite)
+        })
     }
     pub(super) fn pressure_center(
         &self,

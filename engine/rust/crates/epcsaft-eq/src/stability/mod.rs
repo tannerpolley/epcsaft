@@ -12,7 +12,10 @@ mod split;
 mod trials;
 
 pub use crate::problem::{StabilityDescent, StabilityTrial};
-pub use discovery::{DiscoveryResult, DiscoveryTermination, discover_from, discover_phases};
+pub use discovery::{
+    DiscoveryResult, DiscoveryTermination, discover_from, discover_phases, recovery_stability,
+    vanished_phase_stability,
+};
 pub use measure::{prepare_supplied_trials, stability_measure, supplied_trial_measure};
 pub use trials::{
     GridOptions, ObservationTrials, PreparedSuppliedTrials, StabilityMeasure, StabilityOptions,

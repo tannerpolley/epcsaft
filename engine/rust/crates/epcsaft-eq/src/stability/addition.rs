@@ -366,3 +366,40 @@ pub(super) fn remove(
     )?;
     declaration(c, phases, seed, &at.point)
 }
+
+/// Recheck condensed-domain liquids on the accepted label root before
+/// publishing a lower-G addition, retaining the actual anchor distances.
+pub(super) fn liquid_anchors(result: &EquilibriumResult) -> Result<Values> {
+    let mut anchors = Values::new();
+    let c = &result.compiled;
+    let m = model(c)?;
+    let fixed = &m.parameters().fixed;
+    if !epcsaft_core::parameters::condensed_only_permittivity(fixed.permittivity_form) {
+        return Ok(anchors);
+    }
+    let at = result
+        .state
+        .as_ref()
+        .ok_or_else(|| invalid("missing addition state"))?;
+    for (p, f) in c.phases().iter().zip(&at.phases) {
+        if p.kind != PhaseKind::Liquid || !p.support.iter().any(|&i| fixed.charge_number[i] != 0) {
+            continue;
+        }
+        let liquid = root(m, at.temperature, at.pressure, &f.composition, p.kind)?;
+        let distance = (liquid.molar_density * f.volume).ln().abs();
+        require(
+            liquid.density_side() == epcsaft_props::density::DensitySide::Liquid
+                && distance <= policy::DENSITY_ANCHOR_LOG_WINDOW.value,
+            "addition outside condensed domain",
+        )?;
+        anchors.insert(
+            format!("addition_{}_root_residual", p.name),
+            liquid.convergence.residual,
+        );
+        anchors.insert(
+            format!("addition_{}_root_log_displacement", p.name),
+            distance,
+        );
+    }
+    Ok(anchors)
+}

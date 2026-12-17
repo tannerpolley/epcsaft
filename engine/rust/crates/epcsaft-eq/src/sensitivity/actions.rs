@@ -107,9 +107,12 @@ impl SolvedStateActionDirection {
         let n = a.species.len();
         let w = rows::control_width(c);
         require(
-            (!a.specification.temperature.is_free() || self.temperature_k == 0.)
-                && (!a.specification.pressure.is_free() || self.pressure_pa == 0.),
-            "a free intensive is an output",
+            !a.specification.temperature.is_free() || self.temperature_k == 0.,
+            "free temperature is a solved output, not an external control",
+        )?;
+        require(
+            !a.specification.pressure.is_free() || self.pressure_pa == 0.,
+            "free pressure is a solved output, not an external control",
         )?;
         let mut v = vec![0.; rows::extended_control_width(c)];
         v[0] = self.temperature_k;
@@ -176,7 +179,7 @@ pub struct SolvedStateActionBatch {
     pub linear_solves: usize,
 }
 impl SolvedStateActionBatch {
-    pub(super) fn refused(os: &[SolvedStateObservable], order: usize, status: Status) -> Self {
+    pub fn refused(os: &[SolvedStateObservable], order: usize, status: Status) -> Self {
         Self {
             order,
             results: os
@@ -637,6 +640,17 @@ impl<'a> Center<'a> {
         Ok(Path { rows, state, error })
     }
     pub fn first_amount(&self, d: &[f64], column: usize) -> Admitted<f64> {
+        let c = self.state.system;
+        // On a single, mole-conserving fluid chart the balance fixes dn
+        // exactly. A roundoff-sized thermal tangent must not move a trace.
+        if c.phases().len() == 1
+            && c.solids().is_empty()
+            && c.conserves_total_moles()
+            && c.layout().phases()[0].amount == Some(column)
+            && c.inputs().loading.is_none()
+        {
+            return Ok(d[2..2 + c.n_feed().len()].iter().sum());
+        }
         let state = [self.at.point.clone(), vec![0.; self.at.point.len()]];
         let partial = self.series(&state, d)?;
         Ok(self
@@ -805,6 +819,10 @@ impl<'a> Center<'a> {
         }
         for (item, s) in batch.results.iter_mut().zip(sum) {
             if let Some(e) = failure {
+                if item.observable.kind == Kind::EquilibriumIsobaricHeatCapacity && order == 1 {
+                    // The thermal tangent is independent of the refused source direction.
+                    item.value = self.cp(&vec![0.; ds[0].len()]).0.value;
+                }
                 item.status = e;
                 continue;
             }
@@ -868,11 +886,16 @@ pub(super) fn validate(
     os: &[SolvedStateObservable],
     ds: &[SolvedStateActionDirection],
 ) -> problem::Result<Vec<Vec<f64>>> {
+    require(!os.is_empty(), "no solved-state observables")?;
+    validate_boundary(s, os, ds)
+}
+pub(super) fn validate_boundary(
+    s: &QualifiedState<'_>,
+    os: &[SolvedStateObservable],
+    ds: &[SolvedStateActionDirection],
+) -> problem::Result<Vec<Vec<f64>>> {
     s.validate()?;
-    require(
-        !os.is_empty() && !ds.is_empty(),
-        "empty solved-state request",
-    )?;
+    require(!ds.is_empty(), "solved-state action order")?;
     for (i, &o) in os.iter().enumerate() {
         validate_observable(s, o)?;
         require(!os[..i].contains(&o), "duplicate solved-state selector")?;
@@ -988,6 +1011,45 @@ pub fn solved_state_observable_value(
         }),
         Err(status) => refused(status),
     }
+}
+/// Use the driver's explicit weak set for classified solids. A strictly
+/// negative affinity outside its propagated error can be smaller than the
+/// row tolerance. Reapplying that tolerance would discard a resolved face.
+pub fn classified_solid_actions(
+    result: &crate::driver::EquilibriumResult,
+    os: &[SolvedStateObservable],
+    ds: &[SolvedStateActionDirection],
+    independent: bool,
+) -> problem::Result<Vec<SolvedStateActionBatch>> {
+    let state = result.action_state();
+    require(independent || ds.len() <= 3, "action order exceeds three")?;
+    let controls = validate(&state, os, ds)?;
+    let face = result
+        .solid_candidate
+        .as_ref()
+        .ok_or_else(|| problem::DeclaredError::InvalidInput("unclassified solids".into()))?;
+    let resolved = face.status.iter().enumerate().all(|(i, status)| {
+        use crate::solids::SolidStatus::*;
+        match status {
+            Pinned | Tied => true,
+            Present => face.rows[i].amount_mol > face.margins[i],
+            Absent => face.rows[i].affinity < -face.margins[i],
+            Weak => false,
+        }
+    });
+    let mut center = if resolved {
+        Center::solid_limit(&state)
+    } else {
+        Err(Status::PhaseBoundaryNotDifferentiable)
+    };
+    let width = if independent { 1 } else { controls.len() };
+    Ok(controls
+        .chunks(width)
+        .map(|d| match &mut center {
+            Ok(center) => center.evaluate(os, d),
+            Err(status) => SolvedStateActionBatch::refused(os, width, *status),
+        })
+        .collect())
 }
 /// One mixed derivative, in physical units, for each requested row.
 pub fn solved_state_actions(

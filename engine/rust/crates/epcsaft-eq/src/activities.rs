@@ -127,6 +127,34 @@ fn references(
     let values = model
         .reaction_references(t, p, &declaration(d)?, &rows, order)
         .map_err(|e| refused(RefusedOperation::SourceRecovery, format!("{e:?}")))?;
+    // A missing pure standard is a declaration refusal, distinct from
+    // failure of a higher derivative of an admitted standard.
+    for (&row, diagnostic) in indices.iter().zip(values.iter()) {
+        for (i, kind) in d.species_reference.iter().enumerate() {
+            if *kind != SpeciesReference::PureGas
+                || laws[row].stoichiometry[i] == 0.
+                || diagnostic.species[i].is_some()
+            {
+                continue;
+            }
+            let mut x = vec![0.; diagnostic.species.len()];
+            x[i] = 1.;
+            let reference = model
+                .close_reference(
+                    t,
+                    diagnostic.reference_pressure_pa,
+                    &x,
+                    DensityBranch::Vapor,
+                )
+                .map_err(invalid)?;
+            if reference.status == refs::MixingStatus::BranchUnavailable {
+                return Err(DeclaredError::InvalidInput(format!(
+                    "pure reference species {i}: vapor branch not established by the finite search: {}",
+                    reference.cause
+                )));
+            }
+        }
+    }
     Ok(indices
         .into_iter()
         .zip(values.iter())
@@ -524,10 +552,19 @@ fn activities(log_activities: Vec<Option<f64>>) -> SpeciesActivities {
         activities,
     }
 }
-fn snapshot(c: &CompiledSystem, s: &PhaseSnapshot<'_>, close: bool) -> Result<SpeciesActivities> {
+fn snapshot(
+    model: &CompiledModel,
+    species: &[Species],
+    tol: f64,
+    s: &PhaseSnapshot<'_>,
+    close: bool,
+) -> Result<SpeciesActivities> {
     let x = s.mole_fractions;
-    let a = c.inputs();
-    check_composition(&a.species, x, a.policy.tolerances.composition_sum)?;
+    require(
+        (x.iter().sum::<f64>() - 1.).abs() <= tol,
+        "snapshot mole fractions must sum to one",
+    )?;
+    check_composition(species, x, tol)?;
     require(
         positive(s.temperature)
             && positive(s.pressure)
@@ -538,22 +575,22 @@ fn snapshot(c: &CompiledSystem, s: &PhaseSnapshot<'_>, close: bool) -> Result<Sp
     )?;
     require(
         s.kind != PhaseKind::Vapor
-            || c.model().admits_charged_vapor()
-            || a.species
+            || model.admits_charged_vapor()
+            || species
                 .iter()
                 .zip(x)
                 .all(|(s, &v)| v == 0. || s.charge == 0),
         "charged vapor outside permittivity domain",
     )?;
     if s.standard_state_id
-        .is_some_and(|id| id != c.model().standard_state_id())
+        .is_some_and(|id| id != model.standard_state_id())
     {
         return Err(refused(
             RefusedOperation::SourceRecovery,
             "snapshot standard mismatch",
         ));
     }
-    if a.model.is_ideal_solution() {
+    if model.kind().is_ideal_solution() {
         require(
             s.kind == PhaseKind::Liquid,
             "ideal solution requires liquid",
@@ -562,7 +599,7 @@ fn snapshot(c: &CompiledSystem, s: &PhaseSnapshot<'_>, close: bool) -> Result<Sp
     let t = s.temperature;
     let p = s.pressure;
     let mut logs: Vec<_> = x.iter().map(|v| Some(v.ln())).collect();
-    match c.model() {
+    match model {
         CompiledModel::Helmholtz(m) => {
             let state = if let Some(rho) = s.molar_density.filter(|_| !close) {
                 m.state(t, rho, x, false, Default::default())
@@ -681,7 +718,13 @@ pub fn reaction_activities(
     c: &CompiledSystem,
     s: &PhaseSnapshot<'_>,
 ) -> Result<Vec<ReactionActivities>> {
-    let density = snapshot(c, s, false)?;
+    let density = snapshot(
+        c.model(),
+        &c.inputs().species,
+        c.inputs().policy.tolerances.composition_sum,
+        s,
+        false,
+    )?;
     let (t, p) = (s.temperature, s.pressure);
     let a = c.inputs();
     let mut columns = None;
@@ -796,18 +839,20 @@ pub fn reaction_activities(
 }
 
 fn driving_snapshot(
-    c: &CompiledSystem,
+    model: &CompiledModel,
+    species: &[Species],
+    tol: f64,
     s: &PhaseSnapshot<'_>,
     nu: &[f64],
 ) -> Result<std::result::Result<SpeciesActivities, DrivingForce>> {
     use DrivingForceStatus::*;
-    if !neutral(&c.inputs().species, nu) {
+    if !neutral(species, nu) {
         return Ok(Err(DrivingForce::missing(
             GaugeDependent,
             "net charge requires electrochemical potential",
         )));
     }
-    let values = match snapshot(c, s, true) {
+    let values = match snapshot(model, species, tol, s, true) {
         Ok(v) => v,
         Err(DeclaredError::RefusedOperation { operation, detail }) => {
             return Ok(Err(DrivingForce::missing(
@@ -843,18 +888,53 @@ pub fn reaction_affinity(
         .reactions
         .get(reaction_index)
         .ok_or_else(|| invalid("reaction index"))?;
+    snapshot_affinity(
+        c.model(),
+        &a.species,
+        a.policy.tolerances.composition_sum,
+        s,
+        r,
+        a.source_reference.as_ref(),
+    )
+}
+
+/// A measured snapshot has no equilibrium inventory, independent reaction
+/// basis or feasible phase topology. Only its activity convention is needed.
+pub fn snapshot_affinity(
+    model: &CompiledModel,
+    species: &[Species],
+    tol: f64,
+    s: &PhaseSnapshot<'_>,
+    r: &ReactionSpec,
+    source: Option<&NeutralReference>,
+) -> Result<DrivingForce> {
     let nu = &r.stoichiometry;
-    let values = match driving_snapshot(c, s, nu)? {
+    require(
+        nu.len() == species.len()
+            && nu.iter().all(|v| v.is_finite())
+            && nu.iter().any(|&v| v != 0.),
+        "reaction requires a finite nonzero stoichiometry",
+    )?;
+    let values = match driving_snapshot(model, species, tol, s, nu)? {
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
     let t = s.temperature;
     let target = (|| {
+        if model.kind().is_ideal_solution()
+            && (r.reference.is_some() || matches!(r.law, ReactionLaw::AffinityJPerMol(_)))
+        {
+            return Err(invalid(
+                "ideal solution refuses reaction references and affinities",
+            ));
+        }
         let d = if r.reference.is_some() {
             Some(
                 references(
-                    c.model().helmholtz().unwrap(),
-                    a.source_reference.as_ref().unwrap(),
+                    model
+                        .helmholtz()
+                        .ok_or_else(|| invalid("reference requires EOS"))?,
+                    source.ok_or_else(|| invalid("missing source reference"))?,
                     std::slice::from_ref(r),
                     t,
                     s.pressure,
@@ -865,7 +945,7 @@ pub fn reaction_affinity(
         } else {
             None
         };
-        reaction_target(c.model(), r, t, d.as_ref(), 0)
+        reaction_target(model, r, t, d.as_ref(), 0)
     })();
     match target {
         Ok(v) => Ok(DrivingForce::new(
@@ -884,19 +964,40 @@ pub fn phase_transfer_driving_force(
     receiver: &PhaseSnapshot<'_>,
     transfer: &[f64],
 ) -> Result<DrivingForce> {
+    snapshot_transfer(
+        c.model(),
+        &c.inputs().species,
+        c.inputs().policy.tolerances.composition_sum,
+        donor,
+        receiver,
+        transfer,
+    )
+}
+
+pub fn snapshot_transfer(
+    model: &CompiledModel,
+    species: &[Species],
+    tol: f64,
+    donor: &PhaseSnapshot<'_>,
+    receiver: &PhaseSnapshot<'_>,
+    transfer: &[f64],
+) -> Result<DrivingForce> {
     require(
-        c.model().helmholtz().is_some()
-            && donor.temperature == receiver.temperature
-            && transfer.len() == c.inputs().species.len()
+        donor.temperature == receiver.temperature,
+        "phase transfer requires equal temperature",
+    )?;
+    require(
+        model.helmholtz().is_some()
+            && transfer.len() == species.len()
             && transfer.iter().all(|v| v.is_finite())
             && transfer.iter().any(|&v| v != 0.),
         "invalid phase transfer",
     )?;
-    let from = match driving_snapshot(c, donor, transfer)? {
+    let from = match driving_snapshot(model, species, tol, donor, transfer)? {
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
-    let to = match driving_snapshot(c, receiver, transfer)? {
+    let to = match driving_snapshot(model, species, tol, receiver, transfer)? {
         Ok(v) => v,
         Err(e) => return Ok(e),
     };
@@ -962,4 +1063,239 @@ pub fn salt_solute_molalities(
         "salt molality overflow",
     )?;
     Ok(values)
+}
+/// Complete only the requested caloric columns. The density-gauge reaction
+/// target is g(T), so the ideal enthalpy constraint is g - T g' + Δν RT.
+pub fn phase_caloric(
+    c: &CompiledSystem,
+    state: &epcsaft_props::State,
+    pressure: f64,
+    quantity: epcsaft_props::CaloricQuantity,
+    basis: epcsaft_props::CaloricBasis,
+    mass: bool,
+) -> Result<f64> {
+    use epcsaft_props::{CaloricBasis::*, CaloricQuantity::*, ideal};
+    let a = c.inputs();
+    let x = &state.composition;
+    let t = state.temperature;
+    let label = |q| match q {
+        Enthalpy => "enthalpy",
+        Entropy => "entropy",
+        Gibbs => "Gibbs energy",
+    };
+    let context = |i: usize, q| {
+        format!(
+            "species {} {} on {basis:?} basis",
+            a.species[i].id,
+            label(q)
+        )
+    };
+    let record = c
+        .model()
+        .helmholtz()
+        .and_then(|m| m.thermochemistry())
+        .ok_or_else(|| {
+            DeclaredError::InvalidInput(format!(
+                "{}: missing thermal record",
+                context(x.iter().position(|v| *v > 0.).unwrap_or(0), quantity)
+            ))
+        })?;
+    let nu = reaction_matrix(a);
+    let required = |i: usize| x[i] > 0. || (0..nu.rows()).any(|r| nu[(r, i)] != 0.);
+    let missing: Vec<_> = (0..x.len())
+        .filter(|&i| required(i) && record.component_intervals[i].is_empty())
+        .collect();
+    if c.reference_diagnostics().is_empty()
+        && missing.is_empty()
+        && (basis == Declared
+            || a.reactions
+                .iter()
+                .all(|r| r.law == ReactionLaw::SpeciesThermochemistry))
+    {
+        return state
+            .caloric_on_basis(quantity, basis, mass)
+            .map_err(|e| DeclaredError::InvalidInput(e.to_string()));
+    }
+    let metadata = |i: usize| record.formation_references.get(i).and_then(Option::as_ref);
+    let mut anchor = None;
+    let mut thermal = vec![[0.; 2]; x.len()];
+    for (i, v) in thermal.iter_mut().enumerate().filter(|(i, _)| required(*i)) {
+        if basis != Declared {
+            if let Some(reference) = metadata(i) {
+                let key = (&reference.reference_state, reference.reference_temperature);
+                require(
+                    anchor.is_none_or(|a| a == key),
+                    &format!(
+                        "{}: incompatible reacting anchor reference state or temperature",
+                        context(i, quantity)
+                    ),
+                )?;
+                anchor = Some(key);
+            } else if !missing.contains(&i) {
+                return Err(DeclaredError::InvalidInput(format!(
+                    "{}: missing formation reference declaration",
+                    context(i, quantity)
+                )));
+            }
+        }
+        if missing.contains(&i) {
+            continue;
+        }
+        let interval = ideal::interval(&record.component_intervals[i], t).ok_or_else(|| {
+            DeclaredError::InvalidInput(format!(
+                "{}: temperature outside thermal interval",
+                context(i, quantity)
+            ))
+        })?;
+        let value =
+            ideal::thermal(&interval.correlation, t, record.standard_pressure).map_err(invalid)?;
+        *v = [value.h, value.s];
+    }
+    let factor = |indices: &[usize]| {
+        let m = Matrix::from_fn(nu.rows(), indices.len(), |r, j| nu[(r, indices[j])]);
+        PivotedQr::factor(&m, lu_controls(&m)).map_err(invalid)
+    };
+    let qr = factor(&missing)?;
+    if qr.rank < missing.len() {
+        let charge: Vec<_> = a.species.iter().map(|s| s.charge as f64).collect();
+        require(
+            qr.rank + 1 == missing.len()
+                && charge.iter().any(|&z| z != 0.)
+                && charge
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &z)| z == 0. || missing.contains(&i))
+                && (0..nu.rows()).all(|r| exact_zero_dot(nu.row(r), &charge).unwrap_or(false)),
+            &format!(
+                "{}: missing thermal record, undetermined neutral caloric reference",
+                context(missing[0], quantity)
+            ),
+        )?;
+    }
+    let series = reaction_standard_series(c.model(), a, t, pressure, 1)?;
+    let mut result = 0.;
+    for (j, term) in [Enthalpy, Entropy].into_iter().enumerate() {
+        if quantity != Gibbs && quantity != term {
+            continue;
+        }
+        let mut values: Vec<_> = thermal.iter().map(|v| v[j]).collect();
+        let dot = |r: usize, v: &[f64]| crate::stoichiometry::dot(nu.row(r), v);
+        let consistent = |r: usize, v: &[f64], target: f64| {
+            let scale = nu
+                .row(r)
+                .iter()
+                .zip(v)
+                .fold(target.abs(), |s, (a, b)| s + (a * b).abs());
+            (dot(r, v) - target).abs() <= f64::EPSILON.sqrt() * scale.max(1.)
+        };
+        if basis != Declared {
+            let mut offsets = vec![0.; x.len()];
+            let mut unknown = vec![];
+            for i in (0..x.len()).filter(|&i| required(i)) {
+                let (curve, offset) = metadata(i).map_or((Declared, None), |v| {
+                    if j == 0 {
+                        (v.enthalpy_basis, v.enthalpy_offset)
+                    } else {
+                        (v.entropy_basis, v.entropy_offset)
+                    }
+                });
+                if let Some(v) = offset {
+                    offsets[i] = v
+                } else {
+                    unknown.push(i)
+                }
+                if missing.contains(&i) {
+                    continue;
+                }
+                require(
+                    curve != Declared,
+                    &format!("{}: untagged thermal curve", context(i, term)),
+                )?;
+                if curve != basis {
+                    let d = offset.ok_or_else(|| {
+                        DeclaredError::InvalidInput(format!(
+                            "{}: missing formation offset",
+                            context(i, term)
+                        ))
+                    })?;
+                    values[i] += if basis == Formation { d } else { -d };
+                }
+            }
+            if missing.iter().any(|i| !unknown.contains(i)) {
+                let rhs: Vec<_> = (0..nu.rows()).map(|r| -dot(r, &offsets)).collect();
+                for (&i, v) in unknown
+                    .iter()
+                    .zip(factor(&unknown)?.minimum_norm(&rhs).map_err(invalid)?)
+                {
+                    offsets[i] = v
+                }
+                for r in 0..nu.rows() {
+                    if let Some(&i) = missing
+                        .iter()
+                        .find(|&&i| nu[(r, i)] != 0. && !unknown.contains(&i))
+                    {
+                        require(
+                            consistent(r, &offsets, 0.),
+                            &format!("{}: contradictory anchor offset", context(i, term)),
+                        )?;
+                    }
+                }
+            }
+        }
+        let targets: Vec<_> = (0..nu.rows())
+            .map(|r| {
+                let dn = nu.row(r).iter().sum::<f64>();
+                if j == 0 {
+                    series.targets[0][r] - t * series.targets[1][r] + dn * R * t
+                } else {
+                    -series.targets[1][r] + dn * R * (1. + (R * t / record.standard_pressure).ln())
+                }
+            })
+            .collect();
+        let rhs: Vec<_> = targets
+            .iter()
+            .enumerate()
+            .map(|(r, target)| target - dot(r, &values))
+            .collect();
+        for (&i, v) in missing.iter().zip(qr.minimum_norm(&rhs).map_err(invalid)?) {
+            values[i] = v
+        }
+        for (r, &target) in targets.iter().enumerate() {
+            require(
+                consistent(r, &values, target),
+                &format!(
+                    "supplied records inconsistent with reaction {} on {basis:?} basis",
+                    a.reactions[r].name
+                ),
+            )?;
+        }
+        let residual = if j == 0 {
+            epcsaft_props::PropertyObservable::ResidualEnthalpy
+        } else {
+            epcsaft_props::PropertyObservable::ResidualEntropy
+        };
+        let mut total = state
+            .caloric(residual)
+            .ok_or_else(|| invalid("missing residual caloric"))?;
+        for (&xi, v) in x.iter().zip(values).filter(|(xi, _)| **xi > 0.) {
+            total += xi
+                * (v - if j == 1 {
+                    R * (xi * state.molar_density * R * t / record.standard_pressure).ln()
+                } else {
+                    0.
+                });
+        }
+        result += if j == 1 && quantity == Gibbs {
+            -t * total
+        } else {
+            total
+        };
+    }
+    if mass {
+        result = state
+            .mass_specific(Some(result))
+            .ok_or_else(|| invalid("missing phase molar mass"))?
+    }
+    require(result.is_finite(), "nonfinite phase caloric")?;
+    Ok(result)
 }

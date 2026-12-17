@@ -258,6 +258,11 @@ pub fn prepare_point(
     }
     let standard = if let Some(a) = c.fixed_standard() {
         a.clone()
+    } else if !thermal
+        && c.inputs().specification.pressure.is_free()
+        && !c.reference_diagnostics().is_empty()
+    {
+        reaction::pressure_standard(c, geo.t, geo.p)?
     } else {
         reaction_standard_series(c.model(), c.inputs(), geo.t, geo.p, 2)?.standard
     };

@@ -146,7 +146,7 @@ manifest-path = "rust/crates/epcsaft-py/Cargo.toml"
 python-source = "src"
 module-name = "epcsaft._core"
 bindings = "pyo3"
-include = [{{path = "src/epcsaft/{library}", format = "wheel"}}]
+include = [{{path = "epcsaft/{library}", format = "wheel"}}]
 """)
     compat = (
         ["--compatibility", "manylinux_2_28"]

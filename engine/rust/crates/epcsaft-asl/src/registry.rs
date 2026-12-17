@@ -239,13 +239,26 @@ pub(crate) fn evaluate(
             Property::prepare,
             |context| context.evaluate(request, family == Family::Caloric),
         ),
-        _ => prepared(
-            &EQUILIBRIUM,
-            family.name(),
-            request.record,
-            Equilibrium::prepare,
-            |s| s.evaluate(request, family, value_only),
-        ),
+        _ => {
+            let o = crate::equilibrium::observable(request, family);
+            prepared(
+                &EQUILIBRIUM,
+                family.name(),
+                request.record,
+                |raw| Equilibrium::prepare(raw, o),
+                |s| s.evaluate(request, o, value_only),
+            )
+            .map_err(|e| {
+                if e.starts_with("epcsaft_equilibrium:") {
+                    e
+                } else {
+                    format!(
+                        "epcsaft_equilibrium:untyped:{}: {e}",
+                        epcsaft_eq::solved_state_observable_id(&o)
+                    )
+                }
+            })
+        }
     }
 }
 

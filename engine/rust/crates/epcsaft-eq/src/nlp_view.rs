@@ -35,6 +35,7 @@ pub struct EquilibriumNlpView {
     indices: Vec<usize>,
     cache: Cache,
     pub work: Work,
+    pub(crate) contract_phases: bool,
     started: Instant,
 }
 fn defect(message: &str) -> DriverDefect {
@@ -116,6 +117,7 @@ impl EquilibriumNlpView {
             indices,
             cache: Cache::default(),
             work: Work::default(),
+            contract_phases: true,
             started: Instant::now(),
         };
         view.reset_chart(start, physical_amounts)?;
@@ -394,7 +396,7 @@ impl NlpProblem for EquilibriumNlpView {
             {
                 v.cache.constraints = Some((
                     lambda.to_vec(),
-                    constraint_hessian_at(&v.system, at, lambda)?,
+                    constraint_curvature(&v.system, at, lambda, v.contract_phases)?,
                 ));
             }
             let f = v.cache.objective.as_ref().unwrap();

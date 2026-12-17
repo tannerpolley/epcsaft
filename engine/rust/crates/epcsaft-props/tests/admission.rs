@@ -644,3 +644,33 @@ fn ideal_model_keeps_basis_and_advisory_bounds_across_rebinding() {
     add(&mut d, "sigma_constant", &[0], 2., A);
     assert!(build_parameters(&d).is_err());
 }
+
+#[test]
+fn refusal_names_the_first_invalid_source_even_with_another_nonfinite_entry() {
+    let mut d = bimsa();
+    let first = d
+        .entries
+        .iter_mut()
+        .find(|e| e.field == "msa_diameter")
+        .unwrap();
+    first.identity = "ion-size/first".into();
+    first.magnitude = -1.;
+    d.entries.last_mut().unwrap().magnitude = f64::NAN;
+    assert!(matches!(
+        build_parameters(&d),
+        Err(Failure::Declaration(message, None)) if message == "invalid ion-size/first"
+    ));
+}
+
+#[test]
+fn missing_pair_names_are_canonical_in_both_component_orders() {
+    let mut d = base(&[0, 0]);
+    d.entries.retain(|e| e.field != "k_ij");
+    for _ in 0..2 {
+        assert!(matches!(
+            build_parameters(&d),
+            Err(Failure::Declaration(message, None)) if message == "missing pair/species-0/species-1/k_ij"
+        ));
+        d.component_ids.reverse();
+    }
+}

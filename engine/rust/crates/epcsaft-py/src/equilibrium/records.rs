@@ -491,16 +491,29 @@ fn solid_activities(result: &EquilibriumResult) -> PyResult<Vec<Option<f64>>> {
 fn reaction_activities(
     py: Python<'_>,
     model: &Any<'_>,
-    result: &EquilibriumResult,
+    result: &Bound<'_, EquilibriumResult>,
 ) -> PyResult<Vec<Object>> {
-    let m = Model::read(model, vec![])?;
+    let owner = result.getattr("_origin_model").ok();
+    let result = result.borrow();
     let c = &result.0.compiled;
-    if m.kind.kind() != c.model().kind() {
-        return Err(ParameterError::new_err("model mismatch"));
+    let matches = if let Ok(h) = model.extract::<PyRef<HelmholtzModel>>() {
+        result._belongs_to(&h)
+    } else {
+        owner.is_some_and(|o| o.is(model))
+    };
+    if !matches {
+        return Err(ParameterError::new_err("model/result mismatch"));
     }
     let mut out = vec![];
-    let Some(a) = &result.0.state else {
-        return Ok(out);
+    let Some(a) = result
+        .0
+        .state
+        .as_ref()
+        .filter(|_| result.0.success && !result.amounts().is_empty())
+    else {
+        return Err(ParameterError::new_err(
+            "reaction activities: physical state or declaration unavailable",
+        ));
     };
     for (i, f) in a.phases.iter().enumerate() {
         let s = act::PhaseSnapshot {
@@ -580,60 +593,54 @@ impl Snapshot {
             standard_state_id: self.standard.as_deref(),
         }
     }
-    fn compile(
-        &self,
-        m: Model,
-        reactions: Vec<q::ReactionSpec>,
-        source_reference: Option<q::NeutralReference>,
-    ) -> Native<compile::CompiledSystem> {
-        let topology = DeclaredTopology::new(
-            q::PhaseSpec {
-                name: "snapshot".into(),
-                kind: self.kind,
-                support: self
-                    .support
-                    .clone()
-                    .unwrap_or_else(|| (0..m.species.len()).collect()),
-                amount: q::AmountKind::Free,
-                composition_guess: vec![],
-                packing_guess: None,
-            },
-            vec![],
-        )?;
-        let a = DeclaredInputs {
-            model: m.kind.kind(),
-            species: m.species,
-            specification: q::Specification {
-                temperature: q::Intensive::Fixed(self.t),
-                pressure: q::Intensive::Fixed(self.p),
-                targets: vec![],
-            },
-            feed: q::Feed {
-                kind: q::FeedKind::MoleFractions,
-                values: self.x.clone(),
-                solvent: vec![],
-                solvent_mass_kg: 1.,
-            },
-            prescribed_liquid_composition: None,
-            reactions,
-            standard_gibbs_j_per_mol: vec![],
-            source_reference,
-            solids: vec![],
-            loading: None,
-            policy: m.policy,
-            limits: Default::default(),
-        };
-        compile::compile_declared(&m.kind, &DeclaredProblem::new(topology, a)?)
+    fn validate_support(&self, n: usize) -> PyResult<()> {
+        if let Some(support) = &self.support {
+            if support.is_empty()
+                || support
+                    .iter()
+                    .enumerate()
+                    .any(|(k, &i)| i >= n || support[..k].contains(&i))
+            {
+                return Err(ParameterError::new_err("invalid snapshot support"));
+            }
+            if self
+                .x
+                .iter()
+                .enumerate()
+                .any(|(i, &x)| x != 0. && !support.contains(&i))
+            {
+                return Err(ParameterError::new_err(
+                    "nonzero mole fraction outside snapshot support",
+                ));
+            }
+        }
+        Ok(())
     }
 }
-fn force(py: Python<'_>, r: act::DrivingForce) -> Output {
+fn force(
+    py: Python<'_>,
+    r: act::DrivingForce,
+    model: Option<&HelmholtzModel>,
+    phases: &[&Snapshot],
+) -> Output {
+    let mut rows = vec![];
+    if let Some(m) = model.filter(|m| m.bounds.is_some() && r.reduced.is_some()) {
+        let x = phases
+            .iter()
+            .flat_map(|s| s.x.iter().copied())
+            .collect::<Vec<_>>();
+        for (i, s) in phases.iter().enumerate() {
+            solve::phase_domains(m, &mut rows, 0, i, &x, s.t, s.p)?;
+        }
+    }
     output!(
         py,
         DrivingForce,
         status = r.status.view(py)?,
         affinity_j_per_mol = r.j_per_mol,
         affinity_over_rt = r.reduced,
-        cause = r.cause
+        cause = r.cause,
+        domain_violations = solve::warn_domains(py, &rows)?
     )
 }
 #[pyfunction(signature=(model,phase,reaction,conserved_rows,source_reference=None))]
@@ -649,19 +656,40 @@ fn reaction_affinity(
     let s = Snapshot::read(phase)?;
     let v = types::reaction(reaction)?;
     let n = m.species.len();
-    if conserved_rows.iter().any(|r| r.len() != n) {
-        return Err(ParameterError::new_err("conserved row width"));
+    s.validate_support(n)?;
+    if conserved_rows.is_empty()
+        || conserved_rows
+            .iter()
+            .any(|r| r.len() != n || r.iter().all(|&x| x == 0.) || r.iter().any(|x| !x.is_finite()))
+    {
+        return Err(ParameterError::new_err(
+            "expected finite conserved rows of species width",
+        ));
     }
-    let groups = eq::math::Matrix::from_fn(conserved_rows.len(), n, |i, j| conserved_rows[i][j]);
+    if conserved_rows
+        .iter()
+        .any(|r| !epcsaft_core::identity::exact_zero_dot(r, &v.stoichiometry).unwrap_or(false))
+    {
+        return Err(ParameterError::new_err(
+            "reaction does not balance conserved rows",
+        ));
+    }
+    let source = reference(source_reference);
+    let r = run(py, "reaction_affinity", || {
+        act::snapshot_affinity(
+            &m.kind,
+            &m.species,
+            m.policy.tolerances.composition_sum,
+            &s.native(),
+            &v,
+            source.as_ref(),
+        )
+    })?;
     force(
         py,
-        run(py, "reaction_affinity", || {
-            let c = s.compile(m, vec![v], reference(source_reference))?;
-            c.stoichiometry()
-                .verify_groups(&groups)
-                .map_err(|e| q::DeclaredError::InvalidInput(format!("{e:?}")))?;
-            act::reaction_affinity(&c, &s.native(), 0)
-        })?,
+        r,
+        model.extract::<PyRef<HelmholtzModel>>().ok().as_deref(),
+        &[&s],
     )
 }
 #[pyfunction]
@@ -675,17 +703,19 @@ fn phase_transfer_driving_force(
     let m = Model::eos(model, vec![])?;
     let a = Snapshot::read(donor)?;
     let b = Snapshot::read(receiver)?;
-    force(
-        py,
-        run(py, "phase_transfer_driving_force", || {
-            act::phase_transfer_driving_force(
-                &a.compile(m, vec![], None)?,
-                &a.native(),
-                &b.native(),
-                &transfer,
-            )
-        })?,
-    )
+    a.validate_support(m.species.len())?;
+    b.validate_support(m.species.len())?;
+    let r = run(py, "phase_transfer_driving_force", || {
+        act::snapshot_transfer(
+            &m.kind,
+            &m.species,
+            m.policy.tolerances.composition_sum,
+            &a.native(),
+            &b.native(),
+            &transfer,
+        )
+    })?;
+    force(py, r, Some(model), &[&a, &b])
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     classes!(

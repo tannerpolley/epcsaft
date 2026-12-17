@@ -214,7 +214,7 @@ impl SolidSpec {
         let q = self
             .correlation
             .as_ref()
-            .ok_or_else(|| ParameterError::new_err("solid correlation required"))?;
+            .ok_or_else(|| ParameterError::new_err("ASL solid rows require a ln K(T) law"))?;
         Ok(asl::SolidRow {
             name: self.name.clone(),
             stoichiometry: self.stoichiometry.clone(),

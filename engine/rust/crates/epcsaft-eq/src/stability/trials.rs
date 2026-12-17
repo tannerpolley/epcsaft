@@ -25,6 +25,8 @@ pub(super) type Removed = (PhaseSpec, Vec<f64>);
 pub enum StabilitySearchMode {
     #[default]
     Full,
+    Fast,
+    FastTested,
     Optimize,
     Refine,
     Supplied,
@@ -71,8 +73,17 @@ impl PreparedSuppliedTrials {
         self.trials.is_empty()
     }
 }
+#[derive(Default)]
+pub(super) struct TrialSolves(BTreeMap<usize, EquilibriumResult>);
+impl std::fmt::Debug for TrialSolves {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_set().entries(self.0.keys()).finish()
+    }
+}
+
 #[derive(Default, Debug)]
 pub struct StabilityReport {
+    pub(super) optimizers: TrialSolves,
     pub completed: bool,
     pub no_descent_in_trial_set: bool,
     pub message: String,
@@ -82,6 +93,8 @@ pub struct StabilityReport {
     pub plane_over_rt: Vec<f64>,
     pub present_phases: Vec<Values>,
     pub trial_invocations: usize,
+    pub parent_declarations: usize,
+    pub parent_work: Work,
     /// Indices reference the shared raw schedule. An unvisited suffix is
     /// absent from trials when a budget ends a grid search early.
     pub grid_rows: Vec<grid::RowEvidence>,
@@ -92,6 +105,37 @@ pub struct StabilityReport {
     pub prevented_precipitation: Vec<usize>,
 }
 impl StabilityReport {
+    /// Only shared-driver trials have a native equilibrium endpoint.
+    pub fn optimizer(&self, trial: usize) -> Option<&EquilibriumResult> {
+        self.optimizers.0.get(&trial)
+    }
+    pub fn split_refinements(&mut self, index: usize) -> Self {
+        let optimizers = self
+            .optimizers
+            .0
+            .split_off(&index)
+            .into_iter()
+            .map(|(i, r)| (i - index, r))
+            .collect();
+        let trials = self.trials.split_off(index);
+        self.trial_invocations = self.trial_invocations.saturating_sub(trials.len());
+        Self {
+            completed: self.completed,
+            trial_invocations: trials.len(),
+            trials,
+            optimizers: TrialSolves(optimizers),
+            ..Default::default()
+        }
+    }
+    pub(super) fn record_parents(&mut self, parents: &[EquilibriumResult]) {
+        self.parent_declarations = parents.len();
+        for r in parents {
+            self.parent_work.attempts += r.work_consumed.attempts;
+            self.parent_work.iterations += r.work_consumed.iterations;
+            self.parent_work.evaluations += r.work_consumed.evaluations;
+            self.parent_work.hessian_calls += r.work_consumed.hessian_calls;
+        }
+    }
     pub fn descent(&self) -> StabilityDescent {
         if self.trials.iter().any(|t| t.resolved_descent) {
             StabilityDescent::ResolvedDescent
@@ -687,7 +731,7 @@ fn seeds(
     parent: &Parent<'_>,
     p: &PhaseSpec,
     removed: &[Removed],
-    full: bool,
+    mode: StabilitySearchMode,
 ) -> Result<Vec<(String, Vec<f64>)>> {
     let z = &parent.model.parameters().fixed.charge_number;
     let s = &p.support;
@@ -707,20 +751,17 @@ fn seeds(
             seeds.push(("removed-phase".into(), x.clone()));
         }
     }
-    if !p.composition_guess.is_empty() {
+    if parent.reservoir.is_some() && !p.composition_guess.is_empty() {
         let x = explicit_seed(p, z)?;
-        seeds.push((
-            if parent.reservoir.is_some() {
-                "declared-liquid"
-            } else {
-                "declared-phase"
-            }
-            .into(),
-            x,
-        ));
+        seeds.push(("declared-liquid".into(), x));
     }
-    seeds.push(("positive-neutral-base".into(), base.clone()));
-    if s.len() > 1 {
+    let fast = mode == StabilitySearchMode::Fast;
+    if !fast || s.iter().any(|&i| z[i] != 0) {
+        seeds.push(("positive-neutral-base".into(), base.clone()));
+    } else if p.kind == PhaseKind::Liquid && s.len() == 1 {
+        seeds.push((format!("near-pure-{}", s[0]), base.clone()));
+    }
+    if s.len() > 1 && !(fast && p.kind == PhaseKind::Vapor) {
         for &j in s.iter().filter(|&&i| z[i] == 0) {
             let rest = s
                 .iter()
@@ -744,7 +785,12 @@ fn seeds(
             x[i] = (pivot - parent.shift[i]).exp();
         }
         seeds.push(("ideal-gas".into(), x));
-    } else if full && s.iter().any(|&i| z[i] == 0) && s.iter().any(|&i| z[i] > 0) {
+    } else if matches!(
+        mode,
+        StabilitySearchMode::Full | StabilitySearchMode::Fitting
+    ) && s.iter().any(|&i| z[i] == 0)
+        && s.iter().any(|&i| z[i] > 0)
+    {
         let q = |i: usize| f64::from(z[i]) * center[i];
         let a = *s.iter().max_by(|&&i, &&j| q(i).total_cmp(&q(j))).unwrap();
         let b = *s.iter().min_by(|&&i, &&j| q(i).total_cmp(&q(j))).unwrap();
@@ -884,11 +930,13 @@ pub(super) struct Search<'a, 'b> {
     pub options: &'a StabilityOptions,
     pub backend: &'a mut dyn NlpBackend,
     pub work: &'a mut DriverLimits,
+    pub(super) optimizers: TrialSolves,
 }
 impl Search<'_, '_> {
     fn optimize(
         &mut self,
         t: &mut StabilityTrial,
+        index: usize,
         x: &[f64],
         eta: f64,
     ) -> Result<(Vec<f64>, f64, f64, f64)> {
@@ -911,7 +959,10 @@ impl Search<'_, '_> {
                 kind: t.phase.kind,
                 d: a.shift.clone(),
             };
-            let search = plane.minimize_shifted(x);
+            let search = epcsaft_props::workspace::with_trace_span("tangent_plane_trial", || {
+                Ok(plane.minimize_shifted(x))
+            })
+            .map_err(invalid)?;
             t.quantities
                 .insert("tangent_plane_iterations".into(), search.iterations as f64);
             t.quantities.insert(
@@ -957,18 +1008,23 @@ impl Search<'_, '_> {
         let r = try_solve_compiled(&system, &StartPoint::default(), self.backend, self.work)?;
         t.raw_coordinates = r.coordinates().to_vec();
         t.raw_residuals = r.raw_residuals.clone();
-        t.optimizer = r.optimizer_outcome;
+        t.optimizer = r.optimizer_outcome.clone();
+        let r = self.optimizers.0.entry(index).or_insert(r);
         if !r.success {
             return Err(r
                 .failure
+                .clone()
                 .unwrap_or_else(|| invalid(format!("trial solve residual {}", r.residual_norm))));
         }
-        let end = r.state.ok_or_else(|| invalid("trial state unavailable"))?;
+        let end = r
+            .state
+            .as_ref()
+            .ok_or_else(|| invalid("trial state unavailable"))?;
         let dual = dot(
             system.balance(),
             &end.point[system.layout().primal_size()..],
         );
-        for bound in r.clamped_species {
+        for bound in &r.clamped_species {
             t.quantities
                 .insert(format!("clamped_{}", bound.species), bound.fraction);
         }
@@ -1008,7 +1064,7 @@ impl Search<'_, '_> {
         let mut dual = None;
         let mut x = x;
         if !supplied && !grid {
-            let (w, e, d, residual) = self.optimize(t, &x, eta)?;
+            let (w, e, d, residual) = self.optimize(t, r.trials.len(), &x, eta)?;
             eta = e;
             dual = Some(d);
             t.quantities.insert("optimizer_success".into(), 1.);
@@ -1087,14 +1143,31 @@ impl Search<'_, '_> {
                 density = root(a.model, temp, p, &x, sibling)?;
             }
             let side = density.density_side();
-            require(
-                (density.molar_density * v).ln().abs() <= policy::DENSITY_ANCHOR_LOG_WINDOW.value,
-                "trial outside pressure-root window",
-            )?;
-            require(
-                !condensed || side == DensitySide::Liquid,
-                "charged trial outside condensed domain",
-            )?;
+            let distance = (density.molar_density * v).ln().abs();
+            let anchored = distance <= policy::DENSITY_ANCHOR_LOG_WINDOW.value;
+            if condensed {
+                t.quantities.insert(
+                    "condensed_root_residual".into(),
+                    density.convergence.residual,
+                );
+                t.quantities
+                    .insert("condensed_root_log_displacement".into(), distance);
+                if let Some(rho) = density.density_loop.negative_slope_density {
+                    t.quantities
+                        .insert("negative_slope_density_mol_m3".into(), rho);
+                }
+                require(
+                    anchored && side == DensitySide::Liquid,
+                    "charged trial outside the condensed domain of density-independent permittivity",
+                )?;
+            }
+            if a.reservoir.is_some() {
+                t.quantities
+                    .insert("liquid_root_residual".into(), density.convergence.residual);
+                t.quantities
+                    .insert("liquid_root_log_displacement".into(), distance);
+            }
+            require(anchored, "trial outside pressure-root window")?;
             require(
                 !grid
                     || matches!(
@@ -1216,7 +1289,14 @@ impl Search<'_, '_> {
                 t.message += &format!(" {e:?}");
             }
             Err(e) => {
-                t.message += &format!(" {e:?}");
+                let detail = match e {
+                    DeclaredError::InvalidInput(message) => message,
+                    other => format!("{other:?}"),
+                };
+                if !t.message.is_empty() {
+                    t.message.push_str("; ");
+                }
+                t.message.push_str(&detail);
                 if t.evidence == "evaluated" || t.evidence == "no_resolved_descent" {
                     t.evidence = "unresolved".into();
                 }
@@ -1266,11 +1346,13 @@ pub(super) fn run(
         ..Default::default()
     };
     let parent = Parent::new(c, result, &mut r)?;
+    let refine;
     let mut search = Search {
         parent: &parent,
         options: o,
         backend,
         work,
+        optimizers: TrialSolves::default(),
     };
     let budget = o.trial_budget.unwrap_or(usize::MAX);
     if let Some(g) = &o.grid {
@@ -1313,7 +1395,7 @@ pub(super) fn run(
         r.trial_invocations = r.trials.len();
         r.completed &= !r.trials.iter().any(|t| t.evidence == "budget_exhausted");
         if g.refine && r.completed {
-            let refine = StabilityOptions {
+            refine = StabilityOptions {
                 mode: StabilitySearchMode::Refine,
                 ..o.clone()
             };
@@ -1354,15 +1436,7 @@ pub(super) fn run(
                 starts.push((k, "supplied-composition".into(), x));
             } else {
                 let mut seen = vec![];
-                for (name, x) in seeds(
-                    &parent,
-                    p,
-                    removed,
-                    matches!(
-                        o.mode,
-                        StabilitySearchMode::Full | StabilitySearchMode::Fitting
-                    ),
-                )? {
+                for (name, x) in seeds(&parent, p, removed, o.mode)? {
                     let w = reconstruct(p, z, &x, false);
                     if let Ok(v) = &w {
                         if seen.contains(v) {
@@ -1391,7 +1465,8 @@ pub(super) fn run(
             r.trial_invocations += 1;
             match search.visit(&r, p, name, x, false) {
                 Ok(t) => {
-                    r.completed &= t.evidence != "budget_exhausted";
+                    r.completed &= t.evidence != "budget_exhausted"
+                        && !(o.mode == StabilitySearchMode::Fast && t.resolved_descent);
                     r.trials.push(t);
                     if !r.completed {
                         break;
@@ -1405,17 +1480,25 @@ pub(super) fn run(
             }
         }
     }
+    r.optimizers = search.optimizers;
     r.no_descent_in_trial_set = !supplied
         && r.completed
         && !r.trials.is_empty()
         && r.witnesses().next().is_none()
         && r.undecided().is_empty();
     r.message = if !r.completed {
-        "search incomplete: trial or work budget exhausted".into()
+        if r.witnesses().next().is_some() && o.mode == StabilitySearchMode::Fast {
+            "fast search stopped at a resolved descending split".into()
+        } else if r.trial_invocations >= budget {
+            "trial budget exhausted".into()
+        } else {
+            "work budget exhausted".into()
+        }
+    } else if r.witnesses().next().is_some() {
+        "numerically resolved descending split with estimated uncertainty".into()
     } else {
         format!(
-            "finite trial set: {:?}, {} unresolved",
-            r.descent(),
+            "no witness in the recorded trial set; unresolved trials {}; not a global stability certificate: a split outside this finite trial set is not excluded",
             r.undecided().len()
         )
     };
@@ -1463,6 +1546,7 @@ pub(super) fn reservoir_test(
         })
         .collect();
     let mut reach = 0_f64;
+    let mut inventory_error = 0_f64;
     for k in 0..b.rows() {
         let defect: Vec<_> = (0..n)
             .map(|j| dot(scaled.row(k), &transfer.column(j)) - scaled[(k, j)])
@@ -1472,8 +1556,10 @@ pub(super) fn reservoir_test(
             reach = reach.max((defect[i] - charge[i] * gauge).abs());
         }
         let f = &parent.at.phases[0];
+        inventory_error = inventory_error
+            .max((f.amount * dot(b.row(k), &f.composition) - original.balance()[k]).abs());
         require(
-            (f.amount * dot(b.row(k), &f.composition) - original.balance()[k]).abs()
+            inventory_error
                 <= policy::ADDITION_MATERIAL_BALANCE.value * original.feed_total().max(1.),
             "vapor fails original inventory",
         )?;
@@ -1486,10 +1572,14 @@ pub(super) fn reservoir_test(
     r.plane_over_rt = (0..n)
         .map(|i| dot(&transfer.column(i), &parent.mu[0]))
         .collect();
+    let residual = s
+        .iter()
+        .map(|&i| (r.plane_over_rt[i] - parent.mu[0][i]).abs())
+        .fold(0., f64::max);
+    r.present_phases[0].insert("reservoir_plane_residual_over_rt".into(), residual);
+    r.present_phases[0].insert("reservoir_inventory_error_mol".into(), inventory_error);
     require(
-        s.iter().all(|&i| {
-            (r.plane_over_rt[i] - parent.mu[0][i]).abs() <= original.inputs().policy.tolerances.row
-        }),
+        residual <= original.inputs().policy.tolerances.row,
         "vapor reservoir plane residual",
     )?;
     parent.shift = r
@@ -1503,10 +1593,11 @@ pub(super) fn reservoir_test(
         parent: &parent,
         backend,
         work,
+        optimizers: TrialSolves::default(),
         options: o,
     };
     let mut seen = vec![];
-    for (mut name, x) in seeds(&parent, liquid, removed, false)? {
+    for (mut name, x) in seeds(&parent, liquid, removed, StabilitySearchMode::Optimize)? {
         let x = reconstruct(liquid, z, &x, false)?;
         if seen.contains(&x) {
             continue;
@@ -1533,10 +1624,20 @@ pub(super) fn reservoir_test(
             break;
         }
     }
+    r.optimizers = search.optimizers;
     r.no_descent_in_trial_set = r.completed
         && !r.trials.is_empty()
         && r.witnesses().next().is_none()
         && r.undecided().is_empty();
-    r.message = format!("vapor reservoir liquid test: {:?}", r.descent());
+    r.message = if !r.completed && o.trial_budget.is_some_and(|b| r.trial_invocations >= b) {
+        "trial budget exhausted".into()
+    } else {
+        match r.descent() {
+            StabilityDescent::ResolvedDescent => "a liquid trial descends from the surviving vapor",
+            StabilityDescent::NoWitness => "no descent against liquid trials in this finite search",
+            StabilityDescent::Undecided => "liquid trial search unresolved",
+        }
+        .into()
+    };
     Ok(r)
 }
