@@ -509,7 +509,13 @@ impl<'a> SolvedDeclared<'a> {
         self.result.state().expect("qualified endpoint")
     }
     fn descriptor(&self) -> sensitivity::QualifiedState<'a> {
-        let r = &self.result.inner;
+        self.result.inner.action_state()
+    }
+}
+
+impl driver::EquilibriumResult {
+    pub fn action_state(&self) -> sensitivity::QualifiedState<'_> {
+        let r = self;
         let mut q = sensitivity::QualifiedState::new(&r.compiled, r.coordinates());
         q.classified_residual_norm = r.residual_norm;
         q.raw_residual_norm = r.raw_residuals.iter().map(|v| v.abs()).fold(0.0, f64::max);
@@ -518,10 +524,10 @@ impl<'a> SolvedDeclared<'a> {
         if let Some(face) = &r.solid_candidate {
             q.weak_solids = face.weak.iter().map(|w| w.solid).collect();
         }
-        q.clamped_rows = self
-            .state()
-            .clamped
+        q.clamped_rows = r
+            .state
             .iter()
+            .flat_map(|s| &s.clamped)
             .enumerate()
             .filter_map(|(i, v)| v.map(|_| i))
             .collect();

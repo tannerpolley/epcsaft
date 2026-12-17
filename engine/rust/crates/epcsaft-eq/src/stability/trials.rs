@@ -335,12 +335,23 @@ pub(super) fn root(
     x: &[f64],
     kind: PhaseKind,
 ) -> Result<DensityRoot> {
+    counted_root(m, t, p, x, kind, &mut 0)
+}
+pub(super) fn counted_root(
+    m: &HelmholtzModel,
+    t: f64,
+    p: f64,
+    x: &[f64],
+    kind: PhaseKind,
+    evaluations: &mut usize,
+) -> Result<DensityRoot> {
     let branch = match kind {
         PhaseKind::Liquid => DensityBranch::Liquid,
         PhaseKind::Vapor => DensityBranch::Vapor,
     };
-    let r = m
-        .density_root(
+    let r = epcsaft_props::workspace::with_workspace_result(m, |ws| {
+        ws.density.evaluations = 0;
+        let result = m.density_root_with_workspace(
             t,
             p,
             x,
@@ -348,8 +359,12 @@ pub(super) fn root(
                 branch,
                 ..Default::default()
             },
-        )
-        .map_err(invalid)?;
+            ws,
+        );
+        *evaluations += ws.density.evaluations;
+        result
+    })
+    .map_err(invalid)?;
     require(r.regular(), "unresolved pressure root")?;
     Ok(r)
 }

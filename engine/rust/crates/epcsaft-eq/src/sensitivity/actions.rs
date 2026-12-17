@@ -763,10 +763,7 @@ impl<'a> Center<'a> {
         batch
     }
 }
-fn validate_observable(
-    s: &QualifiedState<'_>,
-    o: SolvedStateObservable,
-) -> problem::Result<()> {
+fn validate_observable(s: &QualifiedState<'_>, o: SolvedStateObservable) -> problem::Result<()> {
     o.validate(s.system)?;
     if matches!(
         o.kind,

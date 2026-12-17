@@ -1073,3 +1073,11 @@ fn adjust_probe(m: &HelmholtzModel, w: &mut [f64]) {
         }
     }
 }
+
+impl CompiledSystem {
+    /// Temporary initialization copy. Keep the original declaration and inventory face.
+    pub(crate) fn set_seed(&mut self, topology: DeclaredTopology, specification: Specification) {
+        self.topology = topology;
+        self.inputs.specification = specification;
+    }
+}

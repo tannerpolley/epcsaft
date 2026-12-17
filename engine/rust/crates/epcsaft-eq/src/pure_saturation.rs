@@ -85,13 +85,31 @@ pub(crate) fn solve(
     }
     Ok(r)
 }
+pub(crate) fn critical_system(
+    m: &HelmholtzModel,
+    t: f64,
+    pressure: f64,
+    density_guess: f64,
+) -> Result<CompiledSystem> {
+    let mut a = inputs(m, Intensive::Free(None), Intensive::Free(None))?;
+    a.specification.temperature = Intensive::Free(Some(t));
+    a.specification.pressure = Intensive::Free(Some(pressure));
+    compile_special(
+        &CompiledModel::Helmholtz(m.clone()),
+        &DeclaredTopology::new(liquid(), vec![])?,
+        &a,
+        &Condition::Critical {
+            density_guess,
+            mode_guess: vec![],
+        },
+    )
+}
 pub(crate) fn critical(
     b: &mut dyn NlpBackend,
     m: &HelmholtzModel,
     seed: Option<[f64; 3]>,
     w: &mut DriverLimits,
 ) -> Result<(f64, f64)> {
-    let mut a = inputs(m, Intensive::Free(None), Intensive::Free(None))?;
     let [t, pressure, density_guess] = if let Some(s) = seed {
         s
     } else {
@@ -103,17 +121,7 @@ pub(crate) fn critical(
             0.12 / m.packing_fraction_coefficient(t, &[1.]).map_err(refused)?,
         ]
     };
-    a.specification.temperature = Intensive::Free(Some(t));
-    a.specification.pressure = Intensive::Free(Some(pressure));
-    let c = compile_special(
-        &CompiledModel::Helmholtz(m.clone()),
-        &DeclaredTopology::new(liquid(), vec![])?,
-        &a,
-        &Condition::Critical {
-            density_guess,
-            mode_guess: vec![],
-        },
-    )?;
+    let c = critical_system(m, t, pressure, density_guess)?;
     let at = solve(b, &c, w)?.state.unwrap();
     require(
         positive(at.pressure) && positive(at.temperature),

@@ -340,3 +340,8 @@ pub fn try_solve_compiled(
 ) -> Result<EquilibriumResult> {
     solve_compiled_with_recovery(c, start, backend, limits, None)
 }
+
+mod starts;
+mod two_density;
+pub use starts::{EquilibriumStart, EquilibriumStartsResult, solve_equilibrium_starts};
+pub(crate) use starts::{attempt_limits, check_limits, description};
