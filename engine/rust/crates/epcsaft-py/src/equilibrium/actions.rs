@@ -876,8 +876,21 @@ fn boundary_actions(
         .getattr("side")?
         .getattr("name")?
         .extract::<String>()?;
+    let precedence = |s: &str| match s {
+        "SingularJacobian" => 4u8,
+        "Unavailable" => 3,
+        "GrazingEvent" => 2,
+        "InconsistentEventSide" => 1,
+        _ => 0,
+    };
     let mut status = "Transverse";
     let mut cause = String::new();
+    let mut record_status = |next_status: &'static str, next_cause: String| {
+        if precedence(next_status) > precedence(status) {
+            status = next_status;
+            cause = next_cause;
+        }
+    };
     for ((key, present, sign, excluded), decl) in [
         ("before", !entering, -1., "After"),
         ("after", entering, 1., "Before"),
@@ -891,11 +904,9 @@ fn boundary_actions(
         if let Some(v) = v {
             rate = v.limit.path_rate;
             if v.slope.abs() <= v.error() {
-                status = "GrazingEvent";
-                cause = "grazing_event".into();
+                record_status("GrazingEvent", "grazing_event".into());
             } else if sign * v.slope < 0. {
-                status = "InconsistentEventSide";
-                cause = "inconsistent_event_side".into();
+                record_status("InconsistentEventSide", "inconsistent_event_side".into());
             } else if side != excluded && !os.is_empty() {
                 actions = Some(batch(
                     py,
@@ -906,12 +917,12 @@ fn boundary_actions(
                 )?);
             }
         } else {
-            status = if failure == "singular_jacobian" {
+            let next = if failure == "singular_jacobian" {
                 "SingularJacobian"
             } else {
                 "Unavailable"
             };
-            cause = failure;
+            record_status(next, failure);
         }
         kw.set_item(
             key,
