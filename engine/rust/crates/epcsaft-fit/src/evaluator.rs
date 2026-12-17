@@ -997,18 +997,6 @@ impl ObservationEvaluator {
                 }
                 let mut inputs = vec![];
                 let mut indices = vec![];
-                if obs::spec(row.kind).owner == obs::ObservationOwner::Direct {
-                    inputs.extend(
-                        self.coordinates
-                            .coordinates
-                            .iter()
-                            .filter_map(|c| c.reaction.clone())
-                            .map(|reaction| Direction {
-                                reaction: Some(reaction),
-                                ..Default::default()
-                            }),
-                    );
-                }
                 if let Some(m) = &measure {
                     for (j, c) in m
                         .columns()
@@ -1025,8 +1013,7 @@ impl ObservationEvaluator {
                         &model,
                         &members,
                         &center,
-                        (obs::spec(row.kind).owner != obs::ObservationOwner::Direct)
-                            .then_some(&self.coordinates),
+                        Some(&self.coordinates),
                         &inputs,
                         Some(&chain),
                         Some(cache),

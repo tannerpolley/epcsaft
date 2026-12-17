@@ -1876,9 +1876,14 @@ impl bootstrap::BootstrapModel for Bootstrap<'_> {
         self.predictions
             .iter()
             .map(|row| {
+                let mut prediction = row.clone();
+                prediction.observed = 0.;
+                prediction.form = ResidualForm::Difference;
+                prediction.scale = 1.;
                 let mut r = self.r.clone();
-                r.observations = vec![row.clone()];
+                r.observations = vec![prediction];
                 r.weights.clear();
+                r.multiplicities.clear();
                 r.required_predictions.clear();
                 r.groups.clear();
                 r.uncertainty = None;

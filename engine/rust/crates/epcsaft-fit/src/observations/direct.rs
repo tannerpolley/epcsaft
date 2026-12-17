@@ -637,6 +637,18 @@ pub(super) fn evaluate(
             value: 1.,
         }),
         Some(Input(i)) => {
+            if i.reaction.is_some() && r.kind != LogEquilibriumConstant {
+                if i.temperature != 0.
+                    || i.pressure != 0.
+                    || i.molality != 0.
+                    || i.analytical_solute_molality != 0.
+                    || !i.feed.is_empty()
+                    || !i.composition.is_empty()
+                {
+                    return Err(NoAction);
+                }
+                return Ok(0.);
+            }
             if s.reference
                 || s.virial
                 || (s.electrolyte && !activity(r.kind))
@@ -669,12 +681,6 @@ pub(super) fn evaluate(
             }
             d.temperature = i.temperature;
             d.pressure = i.pressure;
-            if i.reaction.is_some() && r.kind != LogEquilibriumConstant {
-                if i.temperature != 0. || i.pressure != 0. || i.molality != 0. || !dx.is_empty() {
-                    return Err(NoAction);
-                }
-                return Ok(0.);
-            }
         }
         None => {}
     }

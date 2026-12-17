@@ -656,3 +656,195 @@ fn native_hydration_hold_rebuilds_the_dependent_action() {
     near(e.accepted.as_ref().unwrap().chart.physical[1], committed);
     near(e.evaluate(&[0.], true).unwrap().chart.physical[1], 3.1);
 }
+
+#[test]
+fn joint_direct_virial_and_reaction_coordinate_columns_stay_zero_and_converge() {
+    use epcsaft_eq::declared::ReactionLogPolynomial as Law;
+    use epcsaft_fit::{
+        coordinates::ReactionCoefficient,
+        observations::{ObservationInputDirection, ResidualForm},
+    };
+    use epcsaft_props::HelmholtzModel;
+    let p = seed();
+    let model = HelmholtzModel::new(p.clone(), vec![]).unwrap();
+    let mut virial = Observation {
+        kind: K::SecondVirial,
+        temperature: 320.,
+        composition: vec![1.],
+        form: ResidualForm::Difference,
+        scale: 1e-4,
+        ..Default::default()
+    };
+    virial.observed = epcsaft_fit::observations::predict(&model, &virial)
+        .value
+        .unwrap();
+    let reaction_law = Law {
+        coefficients: [2.5, -100., 0., 0., 0., 0.],
+        reference_temperature: 300.,
+        temperature_min: 250.,
+        temperature_max: 450.,
+        standard_state_id: "eos".into(),
+    };
+    let mut lnk = Observation {
+        kind: K::LogEquilibriumConstant,
+        temperature: 320.,
+        reaction: "rxn".into(),
+        reactions: vec![ReactionSpec {
+            name: "rxn".into(),
+            stoichiometry: vec![1.],
+            law: ReactionLaw::Correlation(reaction_law),
+            reference: None,
+        }],
+        form: ResidualForm::Difference,
+        scale: 1.,
+        ..Default::default()
+    };
+    lnk.observed = 3.0 - 100. / 320.;
+    let mut r = Request {
+        controls: controls(),
+        observations: vec![virial.clone(), lnk],
+        calibration_laws: [(
+            "rxn".into(),
+            ReactionLogPolynomial {
+                a: 2.5,
+                b: -100.,
+                reference_temperature: 300.,
+                temperature_min: 250.,
+                temperature_max: 450.,
+                standard_state_id: "eos".into(),
+                ..Default::default()
+            },
+        )]
+        .into(),
+        ..Default::default()
+    };
+    r.coordinates.coordinates.push(Coordinate {
+        targets: vec![CoordinateTarget::new(
+            ParameterFamily::DispersionEnergyOverK,
+            vec![0],
+        )],
+        origin: 330.,
+        scale: 10.,
+        lower: 300.,
+        upper: 380.,
+        ..Default::default()
+    });
+    r.coordinates.coordinates.push(Coordinate {
+        reaction: Some(ReactionCoordinate {
+            name: "rxn".into(),
+            coefficient: ReactionCoefficient::A,
+            ..Default::default()
+        }),
+        origin: 2.5,
+        scale: 1.,
+        lower: 0.,
+        upper: 5.,
+        ..Default::default()
+    });
+    // Also verify standalone direct differentiate with a pure reaction input direction.
+    let direct_grad = epcsaft_fit::observations::differentiate(
+        &model,
+        &virial,
+        &[ObservationInputDirection {
+            reaction: Some(ReactionCoordinate {
+                name: "rxn".into(),
+                coefficient: ReactionCoefficient::A,
+                ..Default::default()
+            }),
+            ..Default::default()
+        }],
+    );
+    assert_eq!(direct_grad.status, ObservationStatus::Available);
+    assert_eq!(direct_grad.value, vec![0.]);
+    let mut eval = ObservationEvaluator::new(&p, &r).unwrap();
+    let pt = eval.evaluate(&[0., 0.], true).unwrap();
+    assert_eq!(
+        pt.statuses,
+        [ObservationStatus::Available, ObservationStatus::Available]
+    );
+    assert_eq!(pt.optimizer_gradient[(0, 1)], 0.);
+    let out = fit(&p, &r, &[]).unwrap();
+    assert!(out.usable && out.settled());
+    near(out.physical[0], 340.);
+    near(out.physical[1], 3.0);
+}
+
+#[test]
+fn bootstrap_predictions_clear_multiplicities_and_normalize_log_ratio_rows() {
+    use epcsaft_fit::observations::ResidualForm;
+    use epcsaft_props::HelmholtzModel;
+    let p = seed();
+    let model = HelmholtzModel::new(p.clone(), vec![]).unwrap();
+    let mut obs = Vec::new();
+    for t in [295., 305., 315., 325.] {
+        let mut row = Observation {
+            temperature: t,
+            ..density()
+        };
+        row.observed = epcsaft_fit::observations::predict(&model, &row)
+            .value
+            .unwrap();
+        obs.push(row);
+    }
+    let mut r = Request {
+        controls: FitControls {
+            loss: FitLoss {
+                kind: LossKind::Huber,
+                scale: 1.,
+            },
+            ..controls()
+        },
+        observations: obs,
+        multiplicities: vec![1, 2, 1, 1],
+        ..Default::default()
+    };
+    r.coordinates.coordinates.push(Coordinate {
+        targets: vec![CoordinateTarget::new(
+            ParameterFamily::DispersionEnergyOverK,
+            vec![0],
+        )],
+        origin: 335.,
+        scale: 10.,
+        lower: 300.,
+        upper: 380.,
+        ..Default::default()
+    });
+    let base = fit(&p, &r, &[]).unwrap();
+    assert!(base.usable && base.settled());
+    let pred_row = Observation {
+        temperature: 310.,
+        form: ResidualForm::LogRatio,
+        observed: 0.,
+        ..density()
+    };
+    let expected = epcsaft_fit::observations::predict(
+        &model,
+        &Observation {
+            observed: 1.,
+            ..pred_row.clone()
+        },
+    )
+    .value
+    .unwrap();
+    let boot = bootstrap_fit(
+        &p,
+        &r,
+        &base,
+        BootstrapOptions {
+            draws: &[
+                Resample::Multiplicities(vec![1, 1, 1, 1]),
+                Resample::Multiplicities(vec![2, 0, 1, 1]),
+            ],
+            levels: &[0.9],
+            starts: Some(std::slice::from_ref(&base.optimizer)),
+            predictions: &[pred_row],
+        },
+        Execution::default(),
+    )
+    .unwrap();
+    assert_eq!(boot.predictions.len(), 1);
+    assert_eq!(boot.predictions[0].missing, 0);
+    assert_eq!(boot.records.len(), 2);
+    assert!(boot.records.iter().all(|rec| rec.predictions[0].is_ok()));
+    near(boot.predictions[0].mean.unwrap(), expected);
+}
