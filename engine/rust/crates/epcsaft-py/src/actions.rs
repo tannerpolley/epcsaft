@@ -209,7 +209,12 @@ impl PropertyActionBatch {
     }
     #[getter]
     fn density_convergence(&self, py: Python<'_>) -> Output {
-        self.0.root.as_ref().map(|r| r.convergence.clone()).view(py)
+        self.0
+            .root
+            .as_ref()
+            .filter(|r| r.convergence.stop != epcsaft_core::convergence::Stop::Converged)
+            .map(|r| r.convergence.clone())
+            .view(py)
     }
     #[getter]
     fn density_pressure_closure(&self, py: Python<'_>) -> Output {
