@@ -162,19 +162,30 @@ pub const OPTIONS: [policy::SolverOption; 6] =
     [Association, Density, Row, Function, Gradient, Parameter];
 impl View for SolverOptions {
     fn view(&self, py: Python<'_>) -> Output {
-        let rows = PyList::empty(py);
-        for (i, &option) in OPTIONS[..3].iter().enumerate() {
-            let row = PyDict::new(py);
-            row.set_item("name", policy::SOLVER_POLICIES[i].name)?;
-            row.set_item("unit", policy::SOLVER_UNITS[i])?;
-            row.set_item("value", self.value(option))?;
-            row.set_item("default", policy::SOLVER_POLICIES[i].value)?;
-            rows.append(row)?;
-        }
-        Ok(rows.into_any().unbind())
+        option_rows(py, self, &OPTIONS[..3])
     }
 }
+pub fn option_rows(
+    py: Python<'_>,
+    options: &SolverOptions,
+    selection: &[policy::SolverOption],
+) -> Output {
+    let rows = PyList::empty(py);
+    for &option in selection {
+        let i = option as usize;
+        let row = PyDict::new(py);
+        row.set_item("name", policy::SOLVER_POLICIES[i].name)?;
+        row.set_item("unit", policy::SOLVER_UNITS[i])?;
+        row.set_item("value", options.value(option))?;
+        row.set_item("default", policy::SOLVER_POLICIES[i].value)?;
+        rows.append(row)?;
+    }
+    Ok(rows.into_any().unbind())
+}
 pub fn options(mapping: Option<&Bound<'_, PyAny>>) -> PyResult<SolverOptions> {
+    scoped_options(mapping, 0b111)
+}
+pub fn scoped_options(mapping: Option<&Bound<'_, PyAny>>, scope: u8) -> PyResult<SolverOptions> {
     let mut options = SolverOptions::default();
     if let Some(mapping) = mapping {
         let dict = mapping.py().get_type::<PyDict>().call1((mapping,))?;
@@ -189,7 +200,7 @@ pub fn options(mapping: Option<&Bound<'_, PyAny>>) -> PyResult<SolverOptions> {
                 )));
             }
             options
-                .set_named(&name, v.extract()?, 0b111)
+                .set_named(&name, v.extract()?, scope)
                 .map_err(errors::native)?;
         }
     }

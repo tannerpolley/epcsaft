@@ -334,7 +334,10 @@ fn policy(row: f64) -> q::EquilibriumPolicy {
 }
 impl Model {
     pub fn eos(m: &HelmholtzModel, ids: Vec<String>) -> PyResult<Self> {
-        let p = m.inner.parameters();
+        Self::native(&m.inner, ids)
+    }
+    pub fn native(m: &props::HelmholtzModel, ids: Vec<String>) -> PyResult<Self> {
+        let p = m.parameters();
         let n = p.component_count();
         if !ids.is_empty() && ids.len() != n {
             return Err(ParameterError::new_err(
@@ -354,9 +357,9 @@ impl Model {
             })
             .collect();
         Ok(Self {
-            kind: CompiledModel::Helmholtz((*m.inner).clone()),
+            kind: CompiledModel::Helmholtz(m.clone()),
             species,
-            policy: policy(m.inner.solver_options().value(policy::SolverOption::Row)),
+            policy: policy(m.solver_options().value(policy::SolverOption::Row)),
         })
     }
     pub fn read(m: &Any<'_>, ids: Vec<String>) -> PyResult<Self> {
@@ -606,18 +609,7 @@ fn condition(p: &Any<'_>) -> PyResult<Option<layout::Condition>> {
     Ok(conditions.pop())
 }
 pub fn compiled(m: &Model, p: &Any<'_>) -> PyResult<compile::CompiledSystem> {
-    let mut phases = get!(p, phases, Vec<Any>)
-        .iter()
-        .map(|v| phase(v, m.species.len()))
-        .collect::<PyResult<Vec<_>>>()?
-        .into_iter();
-    let top = DeclaredTopology::new(
-        phases
-            .next()
-            .ok_or_else(|| ParameterError::new_err("at least one declared phase is required"))?,
-        phases.collect(),
-    )
-    .map_err(error)?;
+    let top = topology(m, p)?;
     let inputs = inputs(m, p)?;
     let special = condition(p)?;
     run(p.py(), "compile_problem", || match special {
@@ -668,4 +660,20 @@ fn salt_solute_molalities(
         })
         .collect::<Vec<_>>();
     act::salt_solute_molalities(&model.inner, solvent, &salts).map_err(error)
+}
+
+pub fn topology(m: &Model, p: &Any<'_>) -> PyResult<DeclaredTopology> {
+    let mut phases = get!(p, phases, Vec<Any>)
+        .iter()
+        .map(|v| phase(v, m.species.len()))
+        .collect::<PyResult<Vec<_>>>()?
+        .into_iter();
+    let top = DeclaredTopology::new(
+        phases
+            .next()
+            .ok_or_else(|| ParameterError::new_err("at least one declared phase is required"))?,
+        phases.collect(),
+    )
+    .map_err(error)?;
+    Ok(top)
 }

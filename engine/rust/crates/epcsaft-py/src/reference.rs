@@ -119,6 +119,19 @@ fn mixing_properties(
             &values(pure_branches),
         )
         .map_err(native)?;
+    model.point(
+        py,
+        mixing_view(py, &v, quantities)?,
+        &composition,
+        temperature,
+        Some(pressure),
+    )
+}
+pub(crate) fn mixing_view(
+    py: Python<'_>,
+    v: &r::MixingProperties,
+    quantities: Vec<Object>,
+) -> Output {
     let mut rows = vec![];
     for quantity in quantities {
         if !quantity
@@ -161,13 +174,7 @@ fn mixing_properties(
         pure: v.pure.view(py)?,
         results: rows.into_py_any(py)?,
     };
-    model.point(
-        py,
-        result.into_py_any(py)?,
-        &composition,
-        temperature,
-        Some(pressure),
-    )
+    result.into_py_any(py)
 }
 record!(
     ReferenceDerivative,
@@ -352,7 +359,12 @@ domain_record!(SolventActivity,AtPressure<r::SolventActivity>,[solvent_activity,
             .map_err(errors::density)?.view(py)
     }
 );
-domain_record!(ElectrolyteActivity,WithReference<r::ElectrolyteActivity>,[mean_ionic_mole_fraction_scale,mean_ionic_log_molality_scale,mean_ionic_molality_scale,mean_ionic_molarity_scale,ionic_strength_mol_per_kg,ionic_strength_mol_per_m3,solute_molalities,solute_molarities,mean_ionic_parameter_derivative]
+domain_record!(ElectrolyteActivity,WithReference<r::ElectrolyteActivity>,[mean_ionic_mole_fraction_scale,mean_ionic_log_molality_scale,mean_ionic_molality_scale,mean_ionic_molarity_scale,ionic_strength_mol_per_kg,ionic_strength_mol_per_m3,solute_molalities,solute_molarities]
+    #[getter]fn mean_ionic_parameter_derivative(&self,py:Python<'_>)->Output{
+        self.0.mean_ionic_parameter_derivative.iter().map(|&action|
+            props::actions::ResidualEnergyAction{action,status:availability(action)}
+        ).collect::<Vec<_>>().view(py)
+    }
     #[getter]fn solver_options(&self,py:Python<'_>)->Output{self.0.options.view(py)}
     #[getter]fn reference_solvent_fractions(&self)->Vec<f64>{self.0.solvent_fractions.clone()}
     #[getter]fn single_ion(&self)->(f64,f64){self.0.single_ion.into()}
@@ -944,4 +956,22 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "apparent_formula_properties",
         m.getattr("apparent_properties")?,
     )
+}
+
+pub(crate) fn insertion_view(
+    py: Python<'_>,
+    model: Arc<props::HelmholtzModel>,
+    temperature: f64,
+    pressure: f64,
+    composition: &[f64],
+    value: r::HenryConstant,
+) -> Output {
+    AtPressure {
+        model,
+        temperature,
+        pressure,
+        composition: Arc::from(composition),
+        value,
+    }
+    .view(py)
 }

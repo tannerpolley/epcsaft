@@ -17,7 +17,7 @@ class Boundary(unittest.TestCase):
         self.assertTrue(Path(ep.__file__).is_relative_to(sys.prefix))
         self.assertTrue(ep.installed_packet_root().is_dir())
         for name in ("regression", "capeopen"):
-            self.assertIsNone(find_spec(f"epcsaft.{name}"))
+            self.assertIsNotNone(find_spec(f"epcsaft.{name}"))
         for name in ("Superancillary", "DensityPathologyReport", "StatePoint"):
             self.assertTrue(hasattr(ep, name))
         for name in ep.__all__:
@@ -25,7 +25,7 @@ class Boundary(unittest.TestCase):
         stub = Path(ep.__file__).with_name("_core.pyi")
         names = {n.name for n in ast.parse(stub.read_text()).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
         self.assertEqual(names.difference(dir(core)), set())
-        self.assertNotIn("FitResult", names)
+        self.assertIn("FitResult", names)
         self.assertTrue({"EquilibriumProblem", "Superancillary", "ContinuationResult"} <= names)
         for name in ("AmountKind", "AmountSpec", "SolidSpec", "SpeciesReference", "ReferenceSourceBasis",
                      "ReactionReference", "NeutralReferenceDeclaration", "property_asl_record",

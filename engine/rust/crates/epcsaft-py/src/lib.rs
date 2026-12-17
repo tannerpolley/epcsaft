@@ -168,6 +168,7 @@ mod model;
 mod parameters;
 mod records;
 mod reference;
+mod regression;
 mod state;
 
 #[pymodule]
@@ -181,5 +182,6 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     state::register(module)?;
     records::register(module)?;
     reference::register(module)?;
-    equilibrium::register(module)
+    equilibrium::register(module)?;
+    regression::register(module)
 }

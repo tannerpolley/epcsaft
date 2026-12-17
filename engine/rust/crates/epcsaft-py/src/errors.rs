@@ -52,6 +52,19 @@ pub fn native(e: Failure) -> PyErr {
         Failure::Declaration(msg, None) if msg.starts_with("IonicReferenceBackground:") => {
             IonicReferenceBackground::new_err(msg)
         }
+        Failure::Declaration(msg, None)
+            if msg == "active polar moment and count must be positive" =>
+        {
+            ParameterError::new_err(
+                "polar moment must be positive and polar count must be positive",
+            )
+        }
+        Failure::Declaration(msg, None) if msg == "unconsumed permittivity term" => {
+            ParameterError::new_err("permittivity term is not consumed")
+        }
+        Failure::Declaration(msg, None) if msg == "undeclared or invalid polar pair" => {
+            ParameterError::new_err("undeclared or invalid polar pair (k_ij_qq or k_ij_mu_q)")
+        }
         Failure::Declaration(msg, None) => ParameterError::new_err(msg),
         Failure::Shape(msg) => ParameterError::new_err(msg),
         Failure::Convergence(c) => attach(
