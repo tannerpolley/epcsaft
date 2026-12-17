@@ -1,4 +1,4 @@
-use crate::compare::{Expected, Row};
+use crate::compare::{Expected, Key, Row};
 use std::{
     collections::{HashMap, HashSet},
     fs,
@@ -56,14 +56,17 @@ fn validate(cases: &[RequestCase]) -> Result<(), String> {
     if cases.is_empty() {
         return Err("empty suite".into());
     }
+    let equilibrium = cases[0].op.starts_with("eq.");
     for c in cases {
-        if !token(&c.id)
+        if c.op.starts_with("eq.") != equilibrium
+            || !token(&c.id)
             || !ids.insert(&c.id)
             || !token(&c.op)
             || c.payload.is_empty()
             || c.payload.iter().any(|s| !token(s))
             || c.rows.is_empty()
-            || (c.payload[0].starts_with("props.") && !crate::stage2::valid_payload(c))
+            || ((c.payload[0].starts_with("props.") || c.op.starts_with("eq."))
+                && !crate::stage2::valid_payload(c))
         {
             return Err(format!("invalid case {}", c.id));
         }
@@ -222,19 +225,45 @@ impl Batch {
         }
         self.revision = "epcsaft-cpp".into();
         for c in cases {
-            for e in &c.rows {
-                let k = &e.candidate.key;
-                let fields = next()?.split('\t').collect::<Vec<_>>();
+            let start = self.rows.len();
+            let mut keys = HashSet::new();
+            loop {
+                let line = next()?;
+                let count = self.rows.len() - start;
+                if line.starts_with("CASE_END\t") {
+                    if count == 0
+                        || line != format!("CASE_END\t{}\t{count}", c.id)
+                        || (!c.op.starts_with("eq.") && count != c.rows.len())
+                    {
+                        return Err(format!("invalid CASE_END for {}", c.id));
+                    }
+                    break;
+                }
+                let fields = line.split('\t').collect::<Vec<_>>();
                 let ["ROW", id, name, order, indices, unit, status, bits, cause] =
                     fields.as_slice()
                 else {
-                    return Err(format!("invalid row for {k:?}"));
+                    return Err(format!("invalid row for {}", c.id));
                 };
-                if *id != k.case
-                    || *name != k.observable
-                    || *order != k.order.to_string()
-                    || *indices != k.indices
-                    || *unit != k.unit
+                let n = order.parse::<u8>().map_err(|_| "invalid order")?;
+                let k = Key {
+                    case: (*id).into(),
+                    observable: (*name).into(),
+                    order: n,
+                    indices: (*indices).into(),
+                    unit: (*unit).into(),
+                };
+                // Equilibrium can change the number of states or trials. Preserve
+                // both inventories and check their order in the keyed comparison.
+                if *id != c.id
+                    || !token(name)
+                    || !token(unit)
+                    || n > 6
+                    || *order != n.to_string()
+                    || !tuple(n, indices)
+                    || !keys.insert(k.clone())
+                    || (!c.op.starts_with("eq.")
+                        && c.rows.get(count).is_none_or(|e| e.candidate.key != k))
                 {
                     return Err(format!("unexpected row for {k:?}"));
                 }
@@ -257,13 +286,10 @@ impl Batch {
                     _ => return Err(format!("invalid status for {k:?}")),
                 };
                 self.rows.push(Row {
-                    key: k.clone(),
+                    key: k,
                     value,
                     cause: (*cause).into(),
                 });
-            }
-            if next()? != format!("CASE_END\t{}\t{}", c.id, c.rows.len()) {
-                return Err(format!("invalid CASE_END for {}", c.id));
             }
         }
         if next()? != format!("END\t{}\t{}", cases.len(), self.rows.len()) || lines.next().is_some()
