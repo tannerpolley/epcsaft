@@ -19,6 +19,11 @@ type Native<T> = Result<T, q::DeclaredError>;
 pub(crate) fn error(e: q::DeclaredError) -> PyErr {
     match e {
         q::DeclaredError::InvalidInput(s) => ParameterError::new_err(s),
+        q::DeclaredError::RefusedOperation { detail, .. }
+            if detail.contains("ion-pair Ebeling b outside") =>
+        {
+            ParameterError::new_err(detail)
+        }
         q::DeclaredError::RefusedOperation { detail, .. } => EosError::new_err(detail),
         other => EosError::new_err(format!("{other:?}")),
     }
@@ -48,8 +53,32 @@ macro_rules! output {($py:expr,$name:ident,$($key:ident=$value:expr),* $(,)?)=>{
  $(kw.set_item(stringify!($key),$value)?;)*
  class($py,stringify!($name))?.call((),Some(&kw)).map(Bound::unbind)
 }}}
-pub(crate) mod types;
-use types::*;
+#[path = "types.rs"]
+mod bindings;
+use bindings::*;
+
+/// Only explicit phase declarations and a single critical state may enter a fit.
+pub(crate) mod types {
+    pub use super::bindings::{Model, inputs, limits, reaction};
+    use super::*;
+
+    pub fn topology(m: &Model, p: &Any<'_>) -> PyResult<DeclaredTopology> {
+        let top = bindings::topology(m, p)?;
+        if !p.getattr("spinodal")?.is_none()
+            || !p.getattr("envelope")?.is_none()
+            || get!(p, azeotrope, bool)
+        {
+            return Err(ParameterError::new_err(
+                "unsupported fit equilibrium condition",
+            ));
+        }
+        Ok(if let Some(v) = get!(p, critical, Option<Any>) {
+            top.with_critical_state(get!(v, density_guess_mol_per_m3), get!(v, mode_guess))
+        } else {
+            top
+        })
+    }
+}
 pub(crate) mod solve;
 use solve::{CompiledSystem, EquilibriumResult};
 mod actions;
@@ -67,7 +96,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "IDEAL_MOLARITY_STANDARD_STATE_ID",
         act::IDEAL_MOLARITY_STANDARD_STATE_ID,
     )?;
-    types::register(m)?;
+    bindings::register(m)?;
     solve::register(m)?;
     actions::register(m)?;
     records::register(m)?;

@@ -1,5 +1,5 @@
 //! Coordinate and defining-row order from equilibrium/request_compile.cpp.
-//! Special conditions are a separate compiler input and cannot enter a fitting request.
+//! Only single-state critical conditions can accompany a fitting declaration.
 use crate::declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology, validate_common};
 use crate::feed::{check_composition, neutral};
 use crate::problem::{
@@ -127,7 +127,12 @@ pub struct Layout {
 
 impl Layout {
     pub fn new(problem: &DeclaredProblem, balance: BalanceShape) -> Result<Self> {
-        Self::build(problem.topology(), problem.inputs(), balance, None)
+        Self::build(
+            problem.topology(),
+            problem.inputs(),
+            balance,
+            problem.topology().critical.as_ref(),
+        )
     }
 
     pub fn special(

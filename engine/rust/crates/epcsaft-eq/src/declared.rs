@@ -28,6 +28,7 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredTopology {
     phases: Vec<PhaseSpec>,
+    pub(crate) critical: Option<crate::layout::Condition>,
 }
 
 impl DeclaredTopology {
@@ -53,7 +54,19 @@ impl DeclaredTopology {
                 "invalid phase guess",
             )?;
         }
-        Ok(Self { phases })
+        Ok(Self {
+            phases,
+            critical: None,
+        })
+    }
+    /// Seed for one declared critical state. The full specification is checked
+    /// when the feed and free intensives are bound in DeclaredProblem::new.
+    pub fn with_critical_state(mut self, density_guess: f64, mode_guess: Vec<f64>) -> Self {
+        self.critical = Some(crate::layout::Condition::Critical {
+            density_guess,
+            mode_guess,
+        });
+        self
     }
     pub fn phases(&self) -> &[PhaseSpec] {
         &self.phases
@@ -109,7 +122,12 @@ impl DeclaredProblem {
         }
         inputs.specification.targets.sort_by_key(|(k, _)| *k);
         let (composition, total_mol) = validate_common(&topology, &inputs)?;
-        crate::layout::validate_specification(&topology, &inputs, &composition, None)?;
+        crate::layout::validate_specification(
+            &topology,
+            &inputs,
+            &composition,
+            topology.critical.as_ref(),
+        )?;
         Ok(Self {
             topology,
             inputs,
@@ -166,6 +184,7 @@ impl DeclaredProblem {
             && s.targets.iter().zip(&t.targets).all(|((k, x), (l, y))| {
                 k == l && std::mem::discriminant(x) == std::mem::discriminant(y)
             })
+            && self.topology.critical.is_some() == next.topology.critical.is_some()
             && self.topology.phases.len() == next.topology.phases.len()
             && self
                 .topology
@@ -507,6 +526,20 @@ impl DeclaredResult {
     pub fn attempts(&self) -> &[Attempt] {
         &self.inner.attempts
     }
+    pub fn solver_status(&self) -> &'static str {
+        if !self.inner.success {
+            "FAILED"
+        } else if self
+            .inner
+            .attempts
+            .last()
+            .is_some_and(|attempt| attempt.kind == driver::AttemptKind::Newton)
+        {
+            "NEWTON_CONVERGED"
+        } else {
+            "SUCCESS"
+        }
+    }
     pub fn work_consumed(&self) -> Work {
         self.inner.work_consumed
     }
@@ -544,7 +577,12 @@ impl<'a> SolvedDeclared<'a> {
         self.result.state().expect("qualified endpoint")
     }
     fn descriptor(&self) -> sensitivity::QualifiedState<'a> {
-        self.result.inner.action_state()
+        let mut state = self.result.inner.action_state();
+        // The fit holds declared pins fixed. Keep the full incident face in
+        // the driver for explicit boundary actions that release those pins.
+        let solids = state.system.solids();
+        state.weak_solids.retain(|&i| solids[i].column.is_some());
+        state
     }
 }
 
@@ -581,7 +619,8 @@ pub fn try_solve_compiled(
     start: Option<&DeclaredStart>,
     work: &mut DriverLimits,
 ) -> Result<DeclaredResult> {
-    let cold = driver::StartPoint::default();
+    let critical = c.problem().topology().critical.is_some();
+    let cold;
     let start = if let Some(s) = start {
         require(
             Arc::ptr_eq(&c.lineage, &s.lineage),
@@ -589,8 +628,19 @@ pub fn try_solve_compiled(
         )?;
         &s.inner
     } else {
+        cold = if critical {
+            crate::boundary::boundary_start(&c.inner)?
+        } else {
+            driver::StartPoint::default()
+        };
         &cold
     };
+    if critical {
+        return Ok(DeclaredResult {
+            inner: crate::boundary::correct(b, &c.inner, start, work)?,
+            lineage: c.lineage.clone(),
+        });
+    }
     let mut source_recovery = crate::source::source_recovery;
     Ok(DeclaredResult {
         inner: driver::solve_compiled_with_recovery(

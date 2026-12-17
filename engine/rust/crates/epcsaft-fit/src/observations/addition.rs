@@ -140,6 +140,8 @@ fn cap(
         p.message = format!("saturation: {e:?}");
         Status::CentralSolveUnavailable
     })?;
+    p.first_numerical_failure
+        .clone_from(&report.first_numerical_failure);
     p.saturation = Some(Arc::new(report));
     let report = p.saturation.as_ref().unwrap();
     if !report.complete || !report.unresolved.is_empty() {
@@ -228,7 +230,9 @@ pub(super) fn predict(
                         evaluations: work.consumed.evaluations,
                         ..Default::default()
                     });
-                    p.first_numerical_failure = p.refusal_convergence.clone();
+                    p.first_numerical_failure = p
+                        .first_numerical_failure
+                        .or_else(|| p.refusal_convergence.clone());
                 }
                 return p;
             }
@@ -273,7 +277,7 @@ pub(super) fn predict(
     });
     if first.status != Status::Available {
         p.fail(first.status, format!("initial: {}", first.message));
-        p.first_numerical_failure = first.first_numerical_failure;
+        p.first_numerical_failure = p.first_numerical_failure.or(first.first_numerical_failure);
         p.refusal_convergence = first.refusal_convergence;
         return p;
     }
@@ -284,7 +288,9 @@ pub(super) fn predict(
     p.solved = first.solved.clone();
     p.compiled = first.compiled.clone();
     p.convergence = first.convergence.clone();
-    p.first_numerical_failure = first.first_numerical_failure.clone();
+    p.first_numerical_failure = p
+        .first_numerical_failure
+        .or_else(|| first.first_numerical_failure.clone());
     let h = if capped && p.cap_branch != "source_cap" {
         // The search owns its non-cloneable accepted result. Read and
         // differentiate that same endpoint without re-solving the bubble.
@@ -347,6 +353,10 @@ pub(super) fn predict(
             }
             v
         });
+    if p.first_numerical_failure.is_none() {
+        p.first_numerical_failure
+            .clone_from(&heat.first_numerical_failure);
+    }
     if heat.status != Status::Available {
         p.fail(heat.status, format!("feed: {}", heat.message));
         return p;

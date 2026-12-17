@@ -150,6 +150,37 @@ impl FullPivLU {
             return Err(MathError::Dimension);
         }
         finite(b)?;
+        let mut x = self.substitute(b, transpose, input, output)?;
+        if self.residual_ok(b, &x, transpose)? {
+            return Ok(x);
+        }
+        // A large RHS in another row can contaminate a small equation during
+        // elimination. Refine against the original matrix using the same pivots.
+        if self.rank() == input.len() && input.len() == output.len() {
+            let r: Vec<_> = b
+                .iter()
+                .enumerate()
+                .map(|(i, &rhs)| defect(rhs, self.products(i, &x, transpose)))
+                .collect();
+            let delta = self.substitute(&r, transpose, input, output)?;
+            for (v, d) in x.iter_mut().zip(delta) {
+                *v += d;
+            }
+            finite(&x)?;
+            if self.residual_ok(b, &x, transpose)? {
+                return Ok(x);
+            }
+        }
+        Err(MathError::Residual)
+    }
+
+    fn substitute(
+        &self,
+        b: &[f64],
+        transpose: bool,
+        input: &[usize],
+        output: &[usize],
+    ) -> Result<Vec<f64>, MathError> {
         let mut z = vec![0.0; output.len()];
         let extent = self.pivots.last().map_or(0, |i| i + 1);
         if transpose {
@@ -178,11 +209,23 @@ impl FullPivLU {
         for (&index, value) in output.iter().zip(z) {
             x[index] = value;
         }
+        Ok(x)
+    }
+
+    fn products<'a>(
+        &'a self,
+        i: usize,
+        x: &'a [f64],
+        transpose: bool,
+    ) -> impl Iterator<Item = (f64, f64)> + Clone + 'a {
+        x.iter()
+            .enumerate()
+            .map(move |(j, &v)| (self.original[if transpose { (j, i) } else { (i, j) }], v))
+    }
+
+    fn residual_ok(&self, b: &[f64], x: &[f64], transpose: bool) -> Result<bool, MathError> {
         for (i, &rhs) in b.iter().enumerate() {
-            let terms = x
-                .iter()
-                .enumerate()
-                .map(|(j, &v)| (self.original[if transpose { (j, i) } else { (i, j) }], v));
+            let terms = self.products(i, x, transpose);
             let scale = terms
                 .clone()
                 .map(|(a, v)| (a * v).abs())
@@ -190,13 +233,13 @@ impl FullPivLU {
                 .max(rhs.abs())
                 .max(1.0);
             let r = defect(rhs, terms);
-            if !r.is_finite()
-                || !scale.is_finite()
-                || r.abs() > self.controls.residual_tolerance * scale
-            {
+            if !r.is_finite() || !scale.is_finite() {
                 return Err(MathError::Residual);
             }
+            if r.abs() > self.controls.residual_tolerance * scale {
+                return Ok(false);
+            }
         }
-        Ok(x)
+        Ok(true)
     }
 }

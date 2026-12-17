@@ -323,6 +323,7 @@ pub(super) fn solve(
             let success = state.success() && state.state().is_some() && !topology && !absent;
             out.convergence = Some(Convergence {
                 residual: state.residual_norm(),
+                floor: Some(state.diagnostics().floor).filter(|v| v.is_finite() && *v > 0.),
                 criterion: Some(epcsaft_core::numerical_policy::Tolerance {
                     value: p.inputs().policy.tolerances.row,
                     ..epcsaft_core::numerical_policy::EQUILIBRIUM_ROW_RESIDUAL

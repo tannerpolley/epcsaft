@@ -83,6 +83,15 @@ pub struct Point {
     pub ideal_improved: bool,
 }
 impl Point {
+    pub fn message(&self) -> &str {
+        self.rejection.as_deref().unwrap_or_else(|| {
+            if self.solution.is_some() {
+                crate::api::CONSTRAINED_MESSAGE
+            } else {
+                ""
+            }
+        })
+    }
     pub fn usable(&self) -> bool {
         self.status == PointStatus::Solved
     }

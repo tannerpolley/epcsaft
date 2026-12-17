@@ -91,7 +91,9 @@ pub(super) fn failed(p: &Prediction, status: Status) -> PredictionGradient {
     PredictionGradient {
         central_value: p.value,
         status,
-        message: if p.status == status {
+        message: if status == Status::Available {
+            String::new()
+        } else if p.status == status {
             p.message.clone()
         } else {
             status.as_str().into()
