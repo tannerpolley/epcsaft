@@ -377,7 +377,6 @@ impl<'a> Path<'a> {
             return self.ideal(kind, false);
         }
         self.support(i)?;
-        let r = J::from_f64(R);
         let t = self.t;
         let rho = self.rho;
         match o {
@@ -399,15 +398,25 @@ impl<'a> Path<'a> {
                 Ok(value)
             }
             LogFugacityCoefficient => {
-                let z = if let Some(p) = self.target {
-                    p / (r * t * rho)
+                let log_z = if let Some(p) = self.target {
+                    // Keep the direct Z value. Differentiate its logarithm by
+                    // factor so independent P and T labels have no cancelling
+                    // cross terms that can swamp the mixed density response.
+                    let z = p.center() / (R * t.center() * rho.center());
+                    if z <= 0. {
+                        return Err(CentralPropertyUnavailable);
+                    }
+                    let mut lanes = *(p.log() - t.log() - rho.log()).lanes();
+                    lanes[0] = z.ln();
+                    J::from_lanes(lanes)
                 } else {
-                    self.value(CompressibilityFactor, None)?
+                    let z = self.value(CompressibilityFactor, None)?;
+                    if z.center() <= 0. {
+                        return Err(CentralPropertyUnavailable);
+                    }
+                    z.log()
                 };
-                if z.center() <= 0. {
-                    return Err(CentralPropertyUnavailable);
-                }
-                Ok(self.f(&[2 + i.unwrap()])? - z.log())
+                Ok(self.f(&[2 + i.unwrap()])? - log_z)
             }
             TotalGibbs => {
                 Ok(self.value(TotalEnthalpy, None)?
