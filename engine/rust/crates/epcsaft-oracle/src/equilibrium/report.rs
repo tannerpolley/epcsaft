@@ -289,6 +289,15 @@ impl Rows<'_> {
                         v,
                         if name.contains("_mol") { "mol" } else { "1" },
                     );
+                    // A trial returning to its parent has TPD / RT = 0.
+                    if name == "tpd_over_rt"
+                        && t.present_phase_comparisons.iter().any(|d| {
+                            d.composition_max_distance.max(d.volume_log_distance)
+                                <= policy::PHASE_COINCIDENCE_DISTANCE.value
+                        })
+                    {
+                        self.1.last_mut().unwrap().natural_scale = Some(1.);
+                    }
                 }
             }
         }

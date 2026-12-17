@@ -118,6 +118,9 @@ impl<'a> TangentPlane<'a> {
     }
 
     pub fn evaluate(&self, w: &[f64]) -> Result<TpdPoint, TpdError> {
+        self.evaluate_plane(w, false)
+    }
+    fn evaluate_plane(&self, w: &[f64], shifted: bool) -> Result<TpdPoint, TpdError> {
         let total = w.iter().sum::<f64>();
         let params = self.model.parameters();
         if !total.is_finite()
@@ -167,10 +170,19 @@ impl<'a> TangentPlane<'a> {
         let mut tpd = 0.0;
         for &i in &support {
             let ln_phi = f.gradient[2 + i] - ln_z;
-            let g = w[i].ln() + ln_phi - self.d[i];
+            let g = if shifted {
+                w[i].ln() + f.gradient[2 + i] + density.ln() + self.d[i]
+            } else {
+                w[i].ln() + ln_phi - self.d[i]
+            };
             gradient.push(g);
             dot += w[i] * g;
-            tpd += x[i] * (x[i].ln() + ln_phi - self.d[i]);
+            tpd += x[i]
+                * if shifted {
+                    g - total.ln()
+                } else {
+                    x[i].ln() + ln_phi - self.d[i]
+                };
         }
         let tm = 1.0 + dot - total;
         if !tm.is_finite() || !tpd.is_finite() {
@@ -254,10 +266,18 @@ impl<'a> TangentPlane<'a> {
     }
 
     pub fn minimize(&self, seed: &[f64]) -> TpdSearch {
+        self.search(seed, false)
+    }
+    // The equilibrium driver has the density-gauge offset (standard minus
+    // plane) directly. Avoid subtracting and restoring ln(P/RT) in each trial.
+    pub(super) fn minimize_shifted(&self, seed: &[f64]) -> TpdSearch {
+        self.search(seed, true)
+    }
+    fn search(&self, seed: &[f64], shifted: bool) -> TpdSearch {
         let mut out = TpdSearch::default();
         let at = |w: &[f64], out: &mut TpdSearch| {
             out.evaluations += 1;
-            let p = self.evaluate(w)?;
+            let p = self.evaluate_plane(w, shifted)?;
             if out.first_numerical_failure.is_none() {
                 out.first_numerical_failure = p.first_numerical_failure.clone();
             }

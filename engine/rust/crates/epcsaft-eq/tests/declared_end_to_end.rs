@@ -304,10 +304,9 @@ fn source_defect() {
 fn loading_defect() {
     defect(|b, w| search_loading(b, &bubble(), &search(1e6), w));
 }
-#[test]
-fn observation_defect() {
-    // A reacting trial uses the injected optimizer. A neutral nonreacting
-    // trial can converge entirely inside the tangent-plane minimizer.
+// Reacting cells require the injected optimizer even when the neutral
+// discovery and tangent-plane shortcuts can converge without a backend.
+fn reacting_trial() -> (HelmholtzModel, DeclaredInputs) {
     let m = fluid(3);
     let mut a = inputs(&m, vec![2., 1., 1.]);
     a.specification.temperature = Intensive::Fixed(180.);
@@ -322,6 +321,11 @@ fn observation_defect() {
         reaction_rank(&a.species, &a.reactions, &a.policy).unwrap(),
         1
     );
+    (m, a)
+}
+#[test]
+fn observation_defect() {
+    let (m, a) = reacting_trial();
     let topology = DeclaredTopology::new(phase(Liquid, Free, &[0, 1, 2]), vec![]).unwrap();
     let c = compile_problem(
         &CompiledModel::Helmholtz(m),
@@ -338,6 +342,6 @@ fn saturation_defect() {
 }
 #[test]
 fn discovery_defect() {
-    let m = fluid(2);
-    defect(|b, w| discover_phases(b, &m, binary(&m, 1e6).inputs(), &Default::default(), w));
+    let (m, a) = reacting_trial();
+    defect(|b, w| discover_phases(b, &m, &a, &Default::default(), w));
 }

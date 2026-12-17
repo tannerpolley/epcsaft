@@ -9,7 +9,7 @@ use epcsaft_props::{
     energy::PureIsothermalValues,
 };
 
-pub(super) fn eligible(c: &CompiledSystem) -> bool {
+pub(crate) fn eligible(c: &CompiledSystem) -> bool {
     newton_eligible(c)
         && c.model().kind() == ModelKind::Helmholtz
         && c.inputs().source_reference.is_none()
@@ -92,6 +92,7 @@ fn refine(
     u: [f64; 2],
     liquid: usize,
     replay_vapor: bool,
+    reference: bool,
     w: &mut DriverLimits,
 ) -> Result<polish::Point> {
     let m = c.model().helmholtz().unwrap();
@@ -116,7 +117,10 @@ fn refine(
         let delta = [(b * y - e * x) / det, (d * x - a * y) / det];
         let small = max(delta) <= Wide::from_f64(policy::EQUILIBRIUM_POLISH_CORRECTION.value);
         let next = |alpha: Wide| [at.u[0] + alpha * delta[0], at.u[1] + alpha * delta[1]];
-        if max(at.residual) <= at.floor || next(Wide::ONE) == at.u || (!replay_vapor && small) {
+        if max(at.residual) <= at.floor
+            || next(Wide::ONE) == at.u
+            || (!reference && !replay_vapor && small)
+        {
             break;
         }
         if w.exhausted() {
@@ -142,15 +146,14 @@ fn refine(
             at = candidate
         } else {
             require(
-                replay_vapor && small,
+                reference || (replay_vapor && small),
                 "two-density correction did not contract at working precision",
             )?;
             break;
         }
     }
-    let packing = m
-        .packing_fraction_coefficient(c.seed_temperature(), &[1.])
-        .map_err(refusal)?;
+    let packing =
+        rows::phase::packing(m, c.seed_temperature(), &[1.], &m.active_parameter_values());
     let shift = Wide::from_f64(packing).log();
     let mut y = p.at.point.clone();
     for (i, u) in [liquid, 1 - liquid].into_iter().zip(at.u) {
@@ -233,9 +236,10 @@ fn improve(
         }
     }
 }
-pub(super) fn run(
+pub(crate) fn run(
     c: &CompiledSystem,
     start: &StartPoint,
+    reference: bool,
     w: &mut DriverLimits,
 ) -> Result<EquilibriumResult> {
     let before = w.consumed;
@@ -246,10 +250,8 @@ pub(super) fn run(
     });
     let result = (|| {
         let m = c.model().helmholtz().unwrap();
-        let shift = m
-            .packing_fraction_coefficient(c.seed_temperature(), &[1.])
-            .map_err(refusal)?
-            .ln();
+        let shift =
+            rows::phase::packing(m, c.seed_temperature(), &[1.], &m.active_parameter_values()).ln();
         let l = usize::from(c.phases()[0].kind == PhaseKind::Vapor);
         let blocks = c.layout().phases();
         let indices = [l, 1 - l].map(|i| blocks[i].volume.unwrap());
@@ -300,8 +302,11 @@ pub(super) fn run(
                         1 - l,
                         m.solver_options().value(policy::SolverOption::Density),
                     );
-                    let p = if error > policy::TWO_DENSITY_FORWARD_ERROR.value || pressure_replay {
-                        refine(c, &p, u, l, pressure_replay, w)?
+                    let p = if reference
+                        || error > policy::TWO_DENSITY_FORWARD_ERROR.value
+                        || pressure_replay
+                    {
+                        refine(c, &p, u, l, pressure_replay, reference, w)?
                     } else {
                         p
                     };

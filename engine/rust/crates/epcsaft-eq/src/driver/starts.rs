@@ -425,7 +425,7 @@ pub fn solve_equilibrium_starts(
                 let (start, nested) = ordered_seed(c, seed, backend, &mut w)?;
                 initialized = true;
                 let reduced = if two_density::eligible(c) {
-                    Some(two_density::run(c, &start, &mut w)?)
+                    Some(two_density::run(c, &start, false, &mut w)?)
                 } else {
                     None
                 };

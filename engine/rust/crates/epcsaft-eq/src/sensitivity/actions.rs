@@ -934,7 +934,7 @@ pub struct EquilibriumNumericalEstimates {
     pub physical_scale: Vec<f64>,
     pub jacobian: Matrix,
     pub coordinates: LinearError,
-    /// The row owner currently exports binary64 residuals only.
+    /// The defining residual was evaluated in wider arithmetic before export.
     pub wider_residual_available: bool,
 }
 pub fn equilibrium_numerical_estimates(
@@ -943,13 +943,6 @@ pub fn equilibrium_numerical_estimates(
     let center = Center::new(s)?;
     let c = s.system;
     let n = s.point.len();
-    let residual = center
-        .series(
-            std::slice::from_ref(&center.at.point),
-            &vec![0.; rows::extended_control_width(c)],
-        )?
-        .rows
-        .remove(0);
     // Isothermal replay lets the row owner compare the phase gradient in
     // wider arithmetic, including the implicit association error.
     let floor_point = rows::prepare_point(
@@ -962,6 +955,18 @@ pub fn equilibrium_numerical_estimates(
         },
     )
     .map_err(row_status)?;
+    let wide = rows::pure_residual(c, &floor_point).map_err(row_status)?;
+    let wider_residual_available = wide.is_some();
+    let residual = match wide {
+        Some(rows) => rows,
+        None => center
+            .series(
+                std::slice::from_ref(&center.at.point),
+                &vec![0.; rows::extended_control_width(c)],
+            )?
+            .rows
+            .remove(0),
+    };
     let u = rows::row_uncertainty_at(c, &floor_point).map_err(row_status)?;
     let physical_scale = scales(c, &center.at);
     let mut row_floor = vec![0.; n];
@@ -992,7 +997,7 @@ pub fn equilibrium_numerical_estimates(
         physical_scale,
         jacobian,
         coordinates,
-        wider_residual_available: false,
+        wider_residual_available,
     })
 }
 pub fn project_numerical_estimate(

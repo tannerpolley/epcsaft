@@ -63,6 +63,17 @@ fn methane() {
         s.central.correction,
         s.central.correction_floor
     );
+    let c = &s.central.compiled;
+    let state = epcsaft_eq::sensitivity::QualifiedState::new(c, s.central.coordinates());
+    let estimates = epcsaft_eq::sensitivity::equilibrium_numerical_estimates(&state).unwrap();
+    assert!(estimates.wider_residual_available);
+    assert_ne!(estimates.residual, s.central.raw_residuals);
+    assert!(
+        estimates
+            .residual
+            .iter()
+            .all(|x| x.abs() <= c.inputs().policy.tolerances.row)
+    );
     let inv = pure_saturation_temperature(b, &m, s.pressure, w).unwrap();
     eprintln!("inv={}", inv.temperature);
     assert!((inv.temperature / 150. - 1.).abs() < 1e-11);
@@ -491,7 +502,7 @@ fn envelope() {
     );
 }
 #[test]
-fn unresolved_reference_keeps_mea_node() {
+fn association_gradient_replay_resolves_mea_loading() {
     use epcsaft_eq::loading::*;
     let c = reactive();
     let mut initial = c.n_feed().to_vec();
@@ -518,8 +529,19 @@ fn unresolved_reference_keeps_mea_node() {
     )
     .unwrap();
 
-    assert!(r.accepted.is_none() && !r.complete && !r.unresolved.is_empty());
-    assert!(r.rejected[0].success && r.rejected[0].estimate_failure.is_some());
+    assert!(r.complete && r.unresolved.is_empty() && r.rejected.is_empty());
+    assert_eq!(r.nodes.len(), 2);
+    assert!(r.nodes[0].mismatch < -r.nodes[0].pressure_error);
+    assert!(r.nodes[1].mismatch > r.nodes[1].pressure_error);
+    let candidate = &r.candidates[r.accepted.unwrap()];
+    let j = candidate
+        .state
+        .compiled
+        .layout()
+        .column(epcsaft_eq::layout::Coordinate::Loading)
+        .unwrap();
+    assert!(candidate.admitted && candidate.radius[j].is_finite());
+    assert!((candidate.loading - search.affine.seed).abs() <= candidate.radius[j]);
 }
 #[test]
 fn loading() {
