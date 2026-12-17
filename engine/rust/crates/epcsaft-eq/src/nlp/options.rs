@@ -57,6 +57,7 @@ acceptable_tol {t}
 constr_viol_tol {t}
 dual_inf_tol {dual}
 acceptable_iter 0
+primal_noise_floor_kappa 0
 max_iter {}
 mu_strategy_fallback no
 presolve no

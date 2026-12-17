@@ -125,20 +125,48 @@ fn wider_replay_rejects_errors_beyond_the_cancellation_budget() {
             &["first.2.action", "second.1.action"][..],
         ),
         ("eq.asl_record.v9", &["hessian.1"][..]),
+        ("eq.asl_record.v10", &["hessian.1"][..]),
     ] {
         let c = suite().iter().find(|c| c.id == case).unwrap();
-        let mut reference: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
+        let reference: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
         let mut witnessed = Vec::new();
+        let mut planted = c.clone();
         let original = compare_rows(std::slice::from_ref(c), &reference);
-        for (r, v) in reference.iter_mut().zip(original) {
+        for (r, v) in planted.rows.iter_mut().zip(original) {
             if let Some(budget) = v.cancellation_budget {
-                witnessed.push(r.key.observable.clone());
-                assert!(v.estimates.unwrap().1 <= budget);
-                *r.value.as_mut().unwrap() += 3. * budget;
+                witnessed.push(r.candidate.key.observable.clone());
+                assert!(
+                    v.estimates.unwrap().1 <= budget,
+                    "{case} {:?} {budget}",
+                    v.estimates
+                );
+                let value = r.candidate.value.as_mut().unwrap();
+                if case == "eq.asl_record.v10" {
+                    *value *= 1. + 1e-10;
+                } else {
+                    *value += 3. * budget;
+                }
             }
         }
         assert_eq!(witnessed, expected);
-        let failed: Vec<_> = compare_rows(std::slice::from_ref(c), &reference)
+        if case == "eq.asl_record.v10" {
+            let mut small = c.clone();
+            let row = small
+                .rows
+                .iter_mut()
+                .find(|r| r.candidate.key.observable == "hessian.1")
+                .unwrap();
+            *row.candidate.value.as_mut().unwrap() *= 1. + 2e-12;
+            let result = compare_rows(&[small], &reference);
+            let mixed = result
+                .iter()
+                .find(|r| r.candidate.key.observable == "hessian.1")
+                .unwrap();
+            assert_eq!(mixed.disposition, Disposition::Fail);
+            assert_eq!(mixed.cause, "mixed_derivative_outside_limit");
+            assert!(mixed.estimates.unwrap().1 < mixed.cancellation_budget.unwrap());
+        }
+        let failed: Vec<_> = compare_rows(&[planted], &reference)
             .into_iter()
             .filter(|v| v.disposition == Disposition::Fail)
             .map(|v| v.candidate.key.observable)
@@ -206,4 +234,97 @@ fn live_equilibrium() {
         "ddb1a5f96257e2d626185f5fac9d63d107b6763ab63ff3dc8d8dbc4e768472c3"
     );
     assert!(passed, "equilibrium parity failed, see {}", dir.display());
+    assert_eq!(summary["passed_strict"], 1715);
+    assert_eq!(summary["passed_rounding_noise"], 90);
+    assert_eq!(summary["matched_refusals"], 2);
+}
+
+#[test]
+fn common_control_requires_a_physical_state_and_the_original_path() {
+    let c = suite()
+        .iter()
+        .find(|c| c.id == "eq.continuation.envelope")
+        .unwrap();
+    let rows: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
+    for name in [
+        "point.19.T",
+        "point.20.phase",
+        "point.23.x.2",
+        "point.25.rho.1",
+        "point.35.P",
+    ] {
+        let mut reference = rows.clone();
+        let row = reference
+            .iter_mut()
+            .find(|r| r.key.observable == name)
+            .unwrap();
+        *row.value.as_mut().unwrap() *= 1. + 1e-8;
+        let result = compare_rows(std::slice::from_ref(c), &reference);
+        assert!(
+            result
+                .iter()
+                .any(|r| r.candidate.key.observable == name && r.disposition == Disposition::Fail),
+            "{name}"
+        );
+    }
+}
+#[test]
+fn stability_diagnostics_cannot_hide_changes_to_the_minimum_or_descent() {
+    let c = suite()
+        .iter()
+        .find(|c| c.id == "eq.stability.binary")
+        .unwrap();
+    let mut baseline: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
+    let donor = "trial.0.donor_capacity_mol";
+    let row = baseline
+        .iter_mut()
+        .find(|r| r.key.observable == donor)
+        .unwrap();
+    assert_eq!(row.value, None);
+    row.value = Some(1.);
+    row.cause = "-".into();
+    *baseline
+        .iter_mut()
+        .find(|r| r.key.observable == "uncertainty")
+        .unwrap()
+        .value
+        .as_mut()
+        .unwrap() += f64::EPSILON;
+    let tied = compare_rows(std::slice::from_ref(c), &baseline);
+    for (name, cause) in [
+        (donor, "unresolved_parent_tie"),
+        ("uncertainty", "tpd_uncertainty_rounding"),
+    ] {
+        let row = tied
+            .iter()
+            .find(|r| r.candidate.key.observable == name)
+            .unwrap();
+        assert_eq!(row.disposition, Disposition::PassRoundingNoise);
+        assert_eq!(row.cause, cause);
+    }
+    for name in [
+        "uncertainty",
+        "minimum",
+        "trial.3.resolved",
+        donor,
+        "trial.0.tpd_over_rt",
+    ] {
+        let mut reference = baseline.clone();
+        let row = reference
+            .iter_mut()
+            .find(|r| r.key.observable == name)
+            .unwrap();
+        *row.value.as_mut().unwrap() += if name == "uncertainty" {
+            4. * f64::EPSILON
+        } else {
+            1e-8
+        };
+        let result = compare_rows(std::slice::from_ref(c), &reference);
+        assert!(
+            result
+                .iter()
+                .any(|r| r.candidate.key.observable == name && r.disposition == Disposition::Fail),
+            "{name}"
+        );
+    }
 }

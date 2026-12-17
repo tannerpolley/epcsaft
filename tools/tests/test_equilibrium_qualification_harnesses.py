@@ -200,3 +200,13 @@ def test_fit_incompatible(controller, capsys):
     with pytest.raises(SystemExit):
         invoke(TIMING, image("rust"), "--equilibrium-only", "--fit")
     assert "not allowed with argument" in capsys.readouterr().err
+
+
+def test_cameretti_residual_is_diagnostic_but_each_band_must_close():
+    residual = "declared_max_residual"
+    assert residual in CORPUS["REPORTED"]
+    for value, valid in [(1e-12, True), (2e-10, False), (float("nan"), False)]:
+        row = {"declared_all_succeeded": True, residual: value, "declared_max_criterion": 1e-10}
+        failures = CORPUS["unmet"]("band", [row], "declared_all_succeeded", residual,
+                                   lambda r: r["declared_max_criterion"])
+        assert bool(failures) != valid

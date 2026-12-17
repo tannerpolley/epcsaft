@@ -469,7 +469,11 @@ fn cause(e: &q::DeclaredError) -> String {
 }
 impl EquilibriumResult {
     fn phases(&self) -> &[rows::PhaseEvaluation] {
-        self.0.state.as_ref().map_or(&[], |v| &v.phases)
+        self.0
+            .state
+            .as_ref()
+            .filter(|_| self.0.success)
+            .map_or(&[], |v| &v.phases)
     }
     fn record(&self) -> cv::Convergence {
         let r = &self.0;
@@ -478,7 +482,7 @@ impl EquilibriumResult {
         cv::Convergence {
             criterion: Some(criterion),
             residual: r.residual_norm,
-            floor: Some(r.floor),
+            floor: (r.floor > 0.).then_some(r.floor),
             iterations: r.work_consumed.iterations,
             evaluations: r.work_consumed.evaluations,
             stop: if r.converged_to_floor {
@@ -616,16 +620,42 @@ impl EquilibriumResult {
     }
     #[getter]
     fn message(&self) -> String {
-        self.0
-            .failure
-            .as_ref()
-            .map_or_else(|| self.solver_status(), cause)
+        if self.0.success && self.0.converged {
+            return "converged".into();
+        }
+        match self.0.failure.as_ref() {
+            Some(q::DeclaredError::RefusedOperation { detail, .. })
+                if self.0.unstable && detail.contains("local phase instability") =>
+            {
+                "local phase instability".into()
+            }
+            Some(q::DeclaredError::Budget(Some(_)))
+                if self
+                    .0
+                    .attempts
+                    .last()
+                    .is_some_and(|a| a.limit == driver::WorkLimit::AttemptIterations) =>
+            {
+                "stalled".into()
+            }
+            Some(e) => cause(e),
+            None => self.solver_status(),
+        }
     }
     #[getter]
     fn solver_status(&self) -> String {
         use eq::nlp::Status::*;
         if self.3.is_some() {
             return "BRANCH_END".into();
+        }
+        if self.0.success
+            && self
+                .0
+                .attempts
+                .last()
+                .is_some_and(|a| a.kind == driver::AttemptKind::LiquidSplit)
+        {
+            return "NEWTON_CONVERGED".into();
         }
         match self.0.optimizer_outcome.as_ref().map(|o| o.status) {
             Some(SolveSucceeded) => "SUCCESS",
@@ -650,11 +680,19 @@ impl EquilibriumResult {
     }
     #[getter]
     fn temperature(&self) -> Option<f64> {
-        self.0.state.as_ref().map(|a| a.temperature)
+        self.0
+            .state
+            .as_ref()
+            .filter(|_| self.0.success)
+            .map(|a| a.temperature)
     }
     #[getter]
     fn pressure(&self) -> Option<f64> {
-        self.0.state.as_ref().map(|a| a.pressure)
+        self.0
+            .state
+            .as_ref()
+            .filter(|_| self.0.success)
+            .map(|a| a.pressure)
     }
     #[getter]
     pub fn amounts(&self) -> Vec<f64> {
@@ -772,7 +810,11 @@ impl EquilibriumResult {
     }
     #[getter]
     fn coordinates(&self) -> Vec<f64> {
-        self.0.coordinates().to_vec()
+        if self.0.success {
+            self.0.coordinates().to_vec()
+        } else {
+            vec![]
+        }
     }
     #[getter]
     fn rows(&self, py: Python<'_>) -> Output {
@@ -810,7 +852,9 @@ impl EquilibriumResult {
     }
     #[getter]
     fn reduced_hessian_minimum(&self) -> Option<f64> {
-        self.0.reduced_hessian_minimum
+        self.0
+            .reduced_hessian_minimum
+            .or_else(|| (self.0.success && self.0.compiled.layout().feasibility()).then_some(0.))
     }
     #[getter]
     fn iterations(&self) -> usize {
@@ -826,6 +870,9 @@ impl EquilibriumResult {
     }
     #[getter]
     fn multipliers(&self) -> Vec<f64> {
+        if !self.0.success {
+            return vec![];
+        }
         self.0
             .coordinates()
             .get(self.0.compiled.layout().primal_size()..)
@@ -834,6 +881,9 @@ impl EquilibriumResult {
     }
     #[getter]
     fn constraint_multipliers(&self) -> Vec<f64> {
+        if !self.0.success {
+            return vec![];
+        }
         let layout = self.0.compiled.layout();
         if layout.feasibility() {
             // The persisted warm-start dual is divided by feed. Report the solver's own rows.
@@ -917,7 +967,7 @@ impl EquilibriumResult {
     #[getter]
     pub fn solid_amounts(&self) -> Vec<f64> {
         let r = &self.0;
-        if r.state.is_none() {
+        if !r.success || r.state.is_none() {
             return vec![];
         }
         r.compiled
@@ -934,7 +984,9 @@ impl EquilibriumResult {
     #[getter]
     fn solid_affinity_decades(&self) -> PyResult<Vec<f64>> {
         let r = &self.0;
-        let Some(a) = &r.state else { return Ok(vec![]) };
+        let Some(a) = r.state.as_ref().filter(|_| r.success) else {
+            return Ok(vec![]);
+        };
         (0..r.compiled.solids().len())
             .map(|i| {
                 rows::solid_affinity(&r.compiled, a, i)
