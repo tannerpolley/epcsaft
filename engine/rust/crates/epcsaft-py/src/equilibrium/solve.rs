@@ -111,7 +111,31 @@ impl CompiledSystem {
     fn rank_records(&self, py: Python<'_>) -> Output {
         let a = rows::prepare_point(&self.0, &self.generic_point()?, Default::default())
             .map_err(error)?;
-        ranks(&a).view(py)
+        let mut records = ranks(&a);
+        let laws = &self.0.inputs().reactions;
+        if !laws.is_empty() {
+            let nu = Matrix::from_fn(laws.len(), self.0.inputs().species.len(), |i, j| {
+                laws[i].stoichiometry[j]
+            });
+            let singular = eq::math::Svd::factor(
+                &nu,
+                eq::math::JacobiControls {
+                    tolerance: f64::EPSILON,
+                    max_sweeps: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
+                },
+            )
+            .map_err(|e| EosError::new_err(format!("{e:?}")))?
+            .values;
+            let threshold = lu(&nu).pivot_tolerance * singular.iter().copied().fold(1., f64::max);
+            records.push(Arc::new(cv::NumericalRank {
+                basis: "reaction_stoichiometry_absolute_svd".into(),
+                dimension: nu.cols(),
+                rank: singular.iter().filter(|&&v| v > threshold).count(),
+                threshold,
+                ..Default::default()
+            }));
+        }
+        records.view(py)
     }
     #[getter]
     fn last_rank(&self, py: Python<'_>) -> Output {
@@ -305,6 +329,14 @@ fn compile_problem(
 ) -> PyResult<CompiledSystem> {
     let m = Model::read(model, component_ids)?;
     let declaration = class(model.py(), "_snapshot")?.call1((problem,))?;
+    if get!(declaration, azeotrope, bool)
+        && get!(declaration.getattr("temperature")?, free, bool)
+            == get!(declaration.getattr("pressure")?, free, bool)
+    {
+        return Err(ParameterError::new_err(
+            "azeotrope cell requires one free intensive",
+        ));
+    }
     Ok(CompiledSystem(
         compiled(&m, &declaration)?,
         declaration.unbind(),
@@ -354,18 +386,83 @@ fn solve_equilibrium(
 fn report_phases(py: Python<'_>, model: &Any<'_>, answer: Object) -> Output {
     if let Ok(h) = model.extract::<PyRef<HelmholtzModel>>() {
         let r = answer.bind(py).extract::<PyRef<EquilibriumResult>>()?;
-        if let Some(a) = &r.0.state {
-            return domains::report(
-                py,
-                &h,
-                answer.clone_ref(py),
-                a.phases
-                    .iter()
-                    .map(|f| (0, f.composition.as_slice(), a.temperature, Some(a.pressure))),
-            );
-        }
+        report_states(py, &h, &answer, [(0, &r.0)])?;
+    } else {
+        answer.setattr(py, "_origin_model", model)?;
     }
     Ok(answer)
+}
+
+// DomainPoint.phase indexes the full phase-major composition for one row.
+pub(super) fn phase_domains(
+    model: &HelmholtzModel,
+    rows: &mut Vec<props::surface::OutsideDomain>,
+    row: usize,
+    phase: usize,
+    x: &[f64],
+    temperature: f64,
+    pressure: f64,
+) -> PyResult<()> {
+    use epcsaft_core::parameters::{OrientationLaw, local_field_permittivity};
+    use props::surface::{DomainParameters, DomainPoint, outside_domains};
+    let f = &model.inner.parameters().fixed;
+    outside_domains(
+        rows,
+        DomainParameters {
+            charge_number: &f.charge_number,
+            molar_mass_kg_per_mol: &f.molar_mass_kg_per_mol,
+            local_field_permittivity: local_field_permittivity(f.permittivity_form),
+            has_iapws_r897_orientation: f
+                .local_field_orientation_law
+                .contains(&OrientationLaw::WaterReference),
+        },
+        model.bounds.as_ref(),
+        DomainPoint {
+            composition: x,
+            temperature: Some(temperature),
+            pressure: Some(pressure),
+            row,
+            phase,
+            ..Default::default()
+        },
+    )
+    .map_err(ParameterError::new_err)
+}
+pub(super) fn warn_domains(py: Python<'_>, rows: &[props::surface::OutsideDomain]) -> Output {
+    if rows.is_empty() {
+        return Ok(py.None());
+    }
+    let list = rows.view(py)?;
+    py.import("epcsaft.parameters")?
+        .call_method1("_warn_domains", (&list,))?;
+    Ok(list)
+}
+pub(super) fn report_states<'a>(
+    py: Python<'_>,
+    model: &HelmholtzModel,
+    answer: &Object,
+    states: impl IntoIterator<Item = (usize, &'a driver::EquilibriumResult)>,
+) -> PyResult<()> {
+    if model.bounds.is_none() {
+        return Ok(());
+    }
+    let mut rows = vec![];
+    for (row, r) in states {
+        if let Some(a) = r.state.as_ref().filter(|_| r.success) {
+            let x = a
+                .phases
+                .iter()
+                .flat_map(|f| f.composition.iter().copied())
+                .collect::<Vec<_>>();
+            for phase in 0..a.phases.len() {
+                phase_domains(model, &mut rows, row, phase, &x, a.temperature, a.pressure)?;
+            }
+        }
+    }
+    if !rows.is_empty() {
+        answer.setattr(py, "_domain_violations", warn_domains(py, &rows)?)?;
+    }
+    Ok(())
 }
 fn same_model(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool {
     match (a.model().helmholtz(), b.model().helmholtz()) {
@@ -479,25 +576,114 @@ impl EquilibriumResult {
         let r = &self.0;
         let mut criterion = policy::EQUILIBRIUM_ROW_RESIDUAL;
         criterion.value = r.compiled.inputs().policy.tolerances.row;
+        let (stop, reason) = match r.topology_event {
+            Event::PhaseDisappearance(_) => (cv::Stop::Infeasible, "phase_disappeared"),
+            Event::Coalescence(..) => (cv::Stop::Infeasible, "phases_coalesced"),
+            _ if !r.success
+                && r.reduced_hessian_equilibrated.is_some()
+                && !r.reduced_hessian_ok =>
+            {
+                (
+                    if r.unstable {
+                        cv::Stop::Infeasible
+                    } else {
+                        cv::Stop::Singular
+                    },
+                    "reduced_hessian_not_positive_definite",
+                )
+            }
+            _ if matches!(r.failure, Some(q::DeclaredError::Budget(_))) => {
+                (cv::Stop::BudgetExhausted, "")
+            }
+            _ if !r.success && (r.converged || r.converged_to_floor) => (cv::Stop::Infeasible, ""),
+            _ if r.converged_to_floor => (cv::Stop::ConvergedToFloor, ""),
+            _ if r.converged => (cv::Stop::Converged, ""),
+            _ => (cv::Stop::Stalled, ""),
+        };
         cv::Convergence {
             criterion: Some(criterion),
             residual: r.residual_norm,
             floor: (r.floor > 0.).then_some(r.floor),
             iterations: r.work_consumed.iterations,
             evaluations: r.work_consumed.evaluations,
-            stop: if r.converged_to_floor {
-                cv::Stop::ConvergedToFloor
-            } else if r.converged {
-                cv::Stop::Converged
-            } else if matches!(r.failure, Some(q::DeclaredError::Budget(_))) {
-                cv::Stop::BudgetExhausted
+            stop,
+            cause: if reason.is_empty() {
+                self.message()
             } else {
-                cv::Stop::Stalled
+                reason.into()
             },
-            cause: self.message(),
             limit: r.attempts.last().map(|a| a.limit).unwrap_or_default(),
             ..Default::default()
         }
+    }
+    fn topology_message(&self) -> Option<String> {
+        let c = &self.0.compiled;
+        let phases = c.phases();
+        let prefix = if c.inputs().prescribed_liquid_composition.is_some() {
+            "unresolved separation: "
+        } else {
+            ""
+        };
+        if let Event::PhaseDisappearance(i) = self.0.topology_event {
+            return Some(format!(
+                "{prefix}phase {} vanished: its amount reached at most PHASE_DISAPPEARANCE_AMOUNT of the feed; the declared split was rejected",
+                phases[i].name
+            ));
+        }
+        let Event::Coalescence(i, j) = self.0.topology_event else {
+            return None;
+        };
+        let a = self.0.state.as_ref()?;
+        let (x, y) = (&a.phases[i], &a.phases[j]);
+        let (sx, sy) = (
+            x.composition.iter().sum::<f64>(),
+            y.composition.iter().sum::<f64>(),
+        );
+        let eta = |i: usize| a.point[c.layout().phases()[i].volume.unwrap()];
+        let d = x
+            .composition
+            .iter()
+            .zip(&y.composition)
+            .map(|(x, y)| (x / sx - y / sy).abs())
+            .fold((eta(i) - eta(j)).abs(), f64::max);
+        let pair = format!(
+            "declared phases {} and {} coalesced",
+            phases[i].name, phases[j].name
+        );
+        let distance =
+            format!(" (phase distance {d} at most PHASE_COINCIDENCE_DISTANCE); phases_coincide");
+        let spec = &c.inputs().specification;
+        let mut fixed = vec![];
+        if let q::Intensive::Fixed(t) = spec.temperature {
+            fixed.push(format!("T = {t} K"))
+        }
+        if let q::Intensive::Fixed(p) = spec.pressure {
+            fixed.push(format!("P = {p} Pa"))
+        }
+        let pinned = |i: usize| phases[i].amount == q::AmountKind::Pinned(0.);
+        if phases.len() == 2
+            && phases[i].kind != phases[j].kind
+            && pinned(i) != pinned(j)
+            && fixed.len() == 1
+        {
+            let kind = if phases[if pinned(i) { i } else { j }].kind == q::PhaseKind::Vapor {
+                "bubble"
+            } else {
+                "dew"
+            };
+            return Some(format!(
+                "{prefix}no distinct {kind} point was found at {}: {pair}{distance}; a critical limit near these conditions is one possible, untested explanation",
+                fixed[0]
+            ));
+        }
+        let at = if fixed.is_empty() {
+            String::new()
+        } else {
+            format!(" at {}", fixed.join(", "))
+        };
+        Some(format!(
+            "{prefix}{pair}{at}{distance}; the declared split was rejected; Discover() searches other phase sets"
+        ))
     }
     fn state(&self, i: usize) -> PyResult<props::State> {
         let f = self
@@ -623,7 +809,37 @@ impl EquilibriumResult {
         if self.0.success && self.0.converged {
             return "converged".into();
         }
+        if let Some(message) = self.topology_message() {
+            return message;
+        }
+        if let Some(minimum) = self
+            .0
+            .reduced_hessian_equilibrated
+            .filter(|_| !self.0.reduced_hessian_ok)
+        {
+            let verdict = if self.0.unstable {
+                "is not positive definite"
+            } else {
+                "is indeterminate"
+            };
+            return format!("reduced_hessian_stability {verdict}: equilibrated minimum {minimum}");
+        }
         match self.0.failure.as_ref() {
+            Some(q::DeclaredError::InvalidInput(detail))
+                if matches!(
+                    detail.as_str(),
+                    "density outside anchored branch" | "density side mismatch"
+                ) && self.0.compiled.phases().len() == 1 =>
+            {
+                format!(
+                    "{} branch not admitted: {detail}",
+                    if self.0.compiled.phases()[0].kind == q::PhaseKind::Liquid {
+                        "liquid"
+                    } else {
+                        "vapor"
+                    }
+                )
+            }
             Some(q::DeclaredError::RefusedOperation { detail, .. })
                 if self.0.unstable && detail.contains("local phase instability") =>
             {
@@ -768,6 +984,9 @@ impl EquilibriumResult {
     }
     #[getter]
     fn first_numerical_failure(&self, py: Python<'_>) -> Output {
+        if let Some(first) = &self.0.first_numerical_failure {
+            return first.view(py);
+        }
         let mut c = self.record();
         if let Some(e) = &self.0.first_failure {
             c.cause = cause(e);
@@ -1040,11 +1259,16 @@ impl EquilibriumResult {
         member(
             py,
             "Attempt",
-            &self
-                .0
-                .attempts
-                .last()
-                .map_or_else(|| "Cold".into(), |a| format!("{:?}", a.kind)),
+            &self.0.attempts.last().map_or_else(
+                || "Cold".into(),
+                |a| {
+                    if a.kind == driver::AttemptKind::LiquidSplit {
+                        "Newton".into()
+                    } else {
+                        format!("{:?}", a.kind)
+                    }
+                },
+            ),
         )
     }
     #[getter]
@@ -1056,7 +1280,19 @@ impl EquilibriumResult {
         self.0
             .solver_settings
             .as_ref()
-            .map(|s| BTreeMap::from([("bound_push".into(), s.bound_push)]))
+            .map(|s| {
+                let t = s.options.tol;
+                BTreeMap::from([
+                    ("bound_push".into(), s.bound_push),
+                    ("tol".into(), t),
+                    ("acceptable_tol".into(), t),
+                    ("constr_viol_tol".into(), t),
+                    (
+                        "dual_inf_tol".into(),
+                        t * (1. / s.options.objective_factor).max(1.),
+                    ),
+                ])
+            })
             .unwrap_or_default()
     }
     #[getter]
@@ -1074,9 +1310,9 @@ impl EquilibriumResult {
     #[getter]
     fn neutral_reference_diagnostics(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
         self.0
-            .compiled
-            .reference_diagnostics()
+            .state
             .iter()
+            .flat_map(|a| &a.standard.reference_diagnostics)
             .map(|r| {
                 output!(
                     py,
@@ -1109,7 +1345,7 @@ impl EquilibriumResult {
             })
             .collect()
     }
-    fn _belongs_to(&self, model: &HelmholtzModel) -> bool {
+    pub(super) fn _belongs_to(&self, model: &HelmholtzModel) -> bool {
         self.0
             .compiled
             .model()
@@ -1128,28 +1364,47 @@ impl EquilibriumResult {
             .map_or_else(Vec::new, |f| f.composition.clone()))
     }
     fn identified_phase_states(&self, py: Python<'_>, compiled: &CompiledSystem) -> Output {
+        use props::density::{
+            DensityBranch as Branch, DensityError, DensityRequest, reported_density_branch,
+        };
+        if !self.0.success {
+            return Vec::<Branch>::new().view(py);
+        }
         check(compiled, self)?;
-        let mut branches = vec![];
+        let mut branches = vec![Branch::Unspecified; self.phases().len()];
         if let Some(m) = self.0.compiled.model().helmholtz() {
             for (i, f) in self.phases().iter().enumerate() {
-                let k = self.0.compiled.phases()[i].kind;
-                let branch = match k {
-                    q::PhaseKind::Liquid => props::density::DensityBranch::Liquid,
-                    q::PhaseKind::Vapor => props::density::DensityBranch::Vapor,
+                let branch = match self.0.compiled.phases()[i].kind {
+                    q::PhaseKind::Liquid => Branch::Liquid,
+                    q::PhaseKind::Vapor => Branch::Vapor,
                 };
-                let state = m
-                    .state_at_pressure(
-                        self.temperature().unwrap(),
-                        self.pressure().unwrap(),
-                        &f.composition,
+                let root = match m.density_root(
+                    self.temperature().unwrap(),
+                    self.pressure().unwrap(),
+                    &f.composition,
+                    DensityRequest {
                         branch,
-                        Some(density(f)),
-                        false,
-                        false,
-                        props::PartialHeatCapacities::Omit,
-                    )
-                    .map_err(errors::density)?;
-                branches.push(state.returned_density_branch())
+                        sibling: true,
+                        ..Default::default()
+                    },
+                ) {
+                    Ok(root) => root,
+                    Err(DensityError::Structure(e)) if e.unresolved_pressure_extremum => continue,
+                    Err(e) => return Err(errors::density(e)),
+                };
+                let anchored = std::iter::once(&root)
+                    .chain(root.sibling.as_deref())
+                    .find(|r| {
+                        (r.molar_density / density(f)).ln().abs()
+                            <= policy::DENSITY_ANCHOR_LOG_WINDOW.value
+                    });
+                if let Some(root) = anchored.filter(|r| {
+                    r.convergence
+                        .criterion
+                        .is_some_and(|c| r.convergence.residual <= c.value)
+                }) {
+                    branches[i] = reported_density_branch(root.density_side());
+                }
             }
         }
         branches.view(py)
@@ -1175,9 +1430,16 @@ impl EquilibriumResult {
         mass: bool,
     ) -> PyResult<f64> {
         check(compiled, self)?;
-        self.state(phase)?
-            .caloric_on_basis(quantity.0, basis.0, mass)
-            .map_err(errors::native)
+        let state = self.state(phase)?;
+        act::phase_caloric(
+            &compiled.0,
+            &state,
+            self.pressure().unwrap(),
+            quantity.0,
+            basis.0,
+            mass,
+        )
+        .map_err(error)
     }
     #[pyo3(signature=(compiled,liquid,vapor,*,mass=false))]
     fn coexistence_enthalpy_gap(
@@ -1189,24 +1451,83 @@ impl EquilibriumResult {
         mass: bool,
     ) -> Output {
         check(compiled, self)?;
-        let h = |i| {
-            self.state(i)?
-                .caloric_on_basis(
-                    props::CaloricQuantity::Enthalpy,
-                    props::CaloricBasis::Declared,
-                    mass,
-                )
-                .map_err(errors::native)
+        if matches!(self.0.topology_event, Event::Coalescence(..)) {
+            return Err(ParameterError::new_err(
+                "coalesced phases have no coexistence enthalpy gap",
+            ));
+        }
+        let phases = compiled.0.phases();
+        if phases.get(liquid).map(|p| p.kind) != Some(q::PhaseKind::Liquid)
+            || phases.get(vapor).map(|p| p.kind) != Some(q::PhaseKind::Vapor)
+        {
+            return Err(ParameterError::new_err(
+                "unpaired phases: select a liquid and a vapor",
+            ));
+        }
+        if !self.0.success
+            || !self.0.requested_tolerance_met
+            || self.0.topology_event != Event::None
+        {
+            return Err(ParameterError::new_err(format!(
+                "unqualified coexistence: {}",
+                self.message()
+            )));
+        }
+        let l = self.state(liquid)?;
+        let v = self.state(vapor)?;
+        if !(l.pressure_density_derivative > 0. && v.pressure_density_derivative > 0.) {
+            return Err(ParameterError::new_err(
+                "unqualified coexistence: nonpositive mechanical slope",
+            ));
+        }
+        let equal = l
+            .composition
+            .iter()
+            .zip(&v.composition)
+            .all(|(a, b)| (a - b).abs() <= policy::COMPOSITION_SUM_TOLERANCE.value);
+        let pure = l.composition == v.composition
+            && l.composition.iter().filter(|&&x| x == 1.).count() == 1;
+        let h = |state: &props::State| {
+            if equal || matches!(compiled.0.condition(), Some(layout::Condition::Azeotrope)) {
+                let value = state.caloric(props::PropertyObservable::ResidualEnthalpy);
+                return if mass {
+                    state.mass_specific(value)
+                } else {
+                    value
+                }
+                .ok_or_else(|| {
+                    ParameterError::new_err("missing residual enthalpy or phase molar mass")
+                });
+            }
+            act::phase_caloric(
+                &compiled.0,
+                state,
+                self.pressure().unwrap(),
+                props::CaloricQuantity::Enthalpy,
+                props::CaloricBasis::Declared,
+                mass,
+            )
+            .map_err(error)
         };
+        let gap = h(&v)? - h(&l)?;
+        if !gap.is_finite() {
+            return Err(ParameterError::new_err(
+                "nonfinite coexistence enthalpy gap",
+            ));
+        }
         output!(
             py,
             CoexistenceEnthalpyGap,
-            value = h(vapor)? - h(liquid)?,
+            value = gap,
             temperature = self.temperature(),
             pressure = self.pressure(),
             liquid_composition = self.phase_mole_fractions(liquid as isize)?,
             vapor_composition = self.phase_mole_fractions(vapor as isize)?,
-            quantity = "enthalpy",
+            quantity = if pure {
+                "enthalpy of vaporization"
+            } else {
+                "phase enthalpy difference"
+            },
             unit = if mass { "J/kg" } else { "J/mol" }
         )
     }
