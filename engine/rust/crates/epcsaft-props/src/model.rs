@@ -209,10 +209,16 @@ impl HelmholtzModel {
             .zip(&self.parameters().fixed.charge_number)
             .map(|(v, &z)| v * f64::from(z))
             .sum::<f64>();
-        require(
-            charge.abs() <= COMPOSITION_SUM_TOLERANCE.value,
-            "non-electroneutral composition",
-        )
+        if charge.abs() > COMPOSITION_SUM_TOLERANCE.value {
+            return Err(Failure::Declaration(
+                format!(
+                    "non-electroneutral composition: charge sum {charge}, expected 0 within {}",
+                    COMPOSITION_SUM_TOLERANCE.value
+                ),
+                None,
+            ));
+        }
+        Ok(())
     }
     pub fn validate_point(&self, t: f64, v: f64, amounts: &[f64]) -> Result<(), Failure> {
         if !positive(t) || !positive(v) {

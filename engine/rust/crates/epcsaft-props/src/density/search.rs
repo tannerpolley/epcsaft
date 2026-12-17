@@ -605,6 +605,9 @@ impl<'a> Isotherm<'a> {
                 return Ok(None);
             }
         }
+        // The structured search may only have recorded an ordinary loop
+        // witness. Preserve it before the secondary fold extends the range.
+        self.loops.first_negative_slope_density = self.loops.outer(Vapor);
         let falling = self.crossing(dense[i], dense[i + 1], true, true, true)?;
         let rising = self.crossing(dense[j], dense[j + 1], true, true, true)?;
         if falling.hi.rho >= rising.lo.rho || falling.best.pressure <= rising.best.pressure {
@@ -784,8 +787,9 @@ impl<'a> Isotherm<'a> {
         }) else {
             return Err(fail(
                 Stop::LeftDomain,
-                "density anchor outside the admitted density domain",
-                f64::NAN,
+                &format!("density anchor outside the admitted density domain, anchor={start}, lower={}, upper={}",
+                    self.domain.offered.lower, self.domain.offered.upper),
+                0.,
                 0,
             )
             .into());
@@ -810,11 +814,16 @@ impl<'a> Isotherm<'a> {
             self.scan(&grid)?
         };
         let mut interval = local;
-        if local.upper * self.domain.packing_coefficient >= DENSE[0]
-            && let Some((down, up, _)) = self.dense(d)?
-        {
+        let in_dense_band = |r: f64| r * self.domain.packing_coefficient >= DENSE[0];
+        let inspect = in_dense_band(start)
+            || matches!(roots.as_slice(), [root]
+            if in_dense_band(root.hi.rho) || (self.subdivide && in_dense_band(local.upper)));
+        if inspect && let Some((down, up, _)) = self.dense(d)? {
             if start > up.best.rho || roots.iter().any(|q| q.best.rho > up.best.rho) {
-                return Err(self.structure("density anchor on screened secondary liquid branch"));
+                return Err(self.structure(format!(
+                    "density anchor on screened secondary liquid branch, anchor={start} mol/m3, downward fold={} mol/m3, upward fold={} mol/m3",
+                    down.best.rho, up.best.rho
+                )));
             }
             interval.upper = interval.upper.min(down.lo.rho);
             self.secondary_witness(up)
@@ -826,25 +835,42 @@ impl<'a> Isotherm<'a> {
                 self.crossing(cross.lo, cross.hi, false, true, false)?
             };
             let r = cross.best.rho;
-            let disconnected = (a.slope < 0.
+            let opposite = a.slope < 0.
                 && if branch == Vapor {
                     r >= start
                 } else {
                     r <= start
-                })
-                || self
-                    .ws
+                };
+            let disconnected = opposite.then_some(start).or_else(|| {
+                self.ws
                     .cache
                     .values()
-                    .any(|p| p.rho > r.min(start) && p.rho < r.max(start) && p.slope < 0.);
-            if !disconnected {
-                return Ok(Candidate {
-                    cross,
-                    interval,
-                    loops: self.loops,
-                    subdivide: self.subdivide,
-                });
+                    .find(|p| {
+                        // A continuation from inside the loop must cross its fold.
+                        // A sample already satisfying the fold stopping criterion
+                        // cannot demonstrate a second unstable interval.
+                        p.rho > r.min(start)
+                            && p.rho < r.max(start)
+                            && p.slope < 0.
+                            && (a.slope >= 0. || p.slope.abs() > ROUND * self.rt)
+                    })
+                    .map(|p| p.rho)
+            });
+            if let Some(witness) = disconnected {
+                return Err(fail(
+                    Stop::Infeasible,
+                    &format!("density anchor {start}, unstable witness {witness} mol/m3"),
+                    self.reduced(a).abs(),
+                    self.ws.evaluations,
+                )
+                .into());
             }
+            return Ok(Candidate {
+                cross,
+                interval,
+                loops: self.loops,
+                subdivide: self.subdivide,
+            });
         }
         Err(fail(
             if roots.is_empty() {
@@ -977,7 +1003,11 @@ impl<'a> Isotherm<'a> {
             stable_root_count: count.filter(|_| self.domain.unresolved.is_none()),
             branch: if self.p.fixed.ideal_gas {
                 Vapor
-            } else if count == Some(1) {
+            } else if count == Some(1)
+                || (count.is_none()
+                    && c.loops.density_side(Unspecified, point.density)
+                        == DensitySide::BetweenLoops)
+            {
                 Unspecified
             } else {
                 requested
