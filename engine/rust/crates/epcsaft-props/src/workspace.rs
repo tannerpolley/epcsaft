@@ -77,10 +77,14 @@ fn active_trace() -> Option<Arc<Mutex<core_trace::Trace>>> {
 }
 
 pub fn trace_probe(name: &'static str, value: f64, iteration: u32) {
+    trace_probe_values(name, &[value], iteration, "");
+}
+
+pub(crate) fn trace_probe_values(name: &'static str, values: &[f64], iteration: u32, reason: &str) {
     if let Some(trace) = active_trace()
         && let Ok(mut trace) = trace.lock()
     {
-        trace.probe(name, &[value], iteration, "");
+        trace.probe(name, values, iteration, reason);
     }
 }
 
@@ -156,13 +160,20 @@ pub fn with_trace_span<T>(
     name: &'static str,
     body: impl FnOnce() -> Result<T, Failure>,
 ) -> Result<T, Failure> {
+    with_trace_span_convergence(name, || (body(), None))
+}
+
+pub(crate) fn with_trace_span_convergence<'a, T>(
+    name: &'static str,
+    body: impl FnOnce() -> (
+        Result<T, Failure>,
+        Option<&'a epcsaft_core::convergence::Convergence>,
+    ),
+) -> Result<T, Failure> {
     let guard = TraceSpanGuard::start(name);
-    let result = body();
+    let (result, record) = body();
     if let Some(span) = guard {
-        match &result {
-            Ok(_) => span.finish(true, None, None),
-            Err(err) => span.finish(false, None, Some(err)),
-        }
+        span.finish(result.is_ok(), record.cloned(), result.as_ref().err());
     }
     result
 }

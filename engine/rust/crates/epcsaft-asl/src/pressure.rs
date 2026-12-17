@@ -566,6 +566,7 @@ impl State {
         if order == 2 {
             for (b, &j) in axes.index.iter().enumerate() {
                 for (a, &i) in axes.index[..=b].iter().enumerate() {
+                    // visit_partials traverses the upper triangle in public coordinate order.
                     let pair = [axes.directions[a].clone(), axes.directions[b].clone()];
                     consume(
                         model

@@ -102,6 +102,9 @@ pub struct ActiveParameter {
 }
 impl ActiveParameter {
     pub fn validate(&self, p: &Parameters) -> Result<(), Failure> {
+        self.validate_coordinate(p, true)
+    }
+    pub(crate) fn validate_coordinate(&self, p: &Parameters, active: bool) -> Result<(), Failure> {
         let f = &p.fixed;
         let family = self.family;
         let ix = &self.indices;
@@ -146,7 +149,8 @@ impl ActiveParameter {
                 "symmetric-bimsa requires one common msa_diameter for both ions",
             );
         }
-        if bi
+        if active
+            && bi
             && matches!(
                 family,
                 BornDiameter | BornCDielectric | IonicRegionRelativePermittivity
@@ -154,7 +158,8 @@ impl ActiveParameter {
         {
             return Err(invalid("symmetric-bimsa does not consume Born coordinates"));
         }
-        if local_field_permittivity(f.permittivity_form)
+        if active
+            && local_field_permittivity(f.permittivity_form)
             && (matches!(
                 family,
                 IonSuppressionCoefficient
@@ -168,6 +173,7 @@ impl ActiveParameter {
             return Err(invalid("unconsumed coordinate on local-field permittivity"));
         }
         match family {
+            _ if !active && !matches!(family, KijQQ | KijMuQ | MsaDiameter) => {}
             DebyeHuckelDiameter => require(
                 !msa_screening(f.electrolyte_form),
                 "screening diameter with MSA",
@@ -222,7 +228,7 @@ impl ActiveParameter {
         }
         let n = p.component_count();
         let s = p.site_count();
-        if f.association_volume_scale == AssociationVolumeScale::DiameterCubed {
+        if active && f.association_volume_scale == AssociationVolumeScale::DiameterCubed {
             for (edge, &kind) in f.association_active.iter().enumerate() {
                 if !association_uses_size_mixing(kind) {
                     continue;
@@ -252,12 +258,15 @@ impl ActiveParameter {
                 let j = i % w * w + i / w;
                 require(
                     if i == j {
-                        site && ix.len() == 1
+                        (site || !active) && ix.len() == 1
                     } else {
                         i < j && ix.as_slice() == [i, j]
                     },
                     "reciprocal parameter coordinate",
                 )?;
+                if !active {
+                    return Ok(());
+                }
                 for &k in ix {
                     if site {
                         let edge = f.association_active[k];
@@ -330,18 +339,22 @@ pub(crate) fn lift<S: Scalar>(
     }
     result
 }
-pub(crate) fn verify_slots(a: &Parameters, b: &Parameters) -> Result<(), Failure> {
-    for family in ParameterFamily::ALL {
-        if !epcsaft_core::identity::bitwise_equal(family.values(a), family.values(b)) {
-            return Err(invalid(format!(
-                "fitted {family:?} differs from the document after round-trip"
-            )));
-        }
+pub(crate) fn verify_slots(name: &str, decoded: &[f64], fitted: &[f64]) -> Result<(), Failure> {
+    if decoded.len() != fitted.len() {
+        return Err(invalid(format!(
+            "fitted {name} slot count differs from the document's"
+        )));
     }
-    require(
-        a.fixed == b.fixed,
-        "fitted fixed declarations differ from document",
-    )
+    if let Some(i) = decoded
+        .iter()
+        .zip(fitted)
+        .position(|(a, b)| a.to_bits() != b.to_bits())
+    {
+        return Err(invalid(format!(
+            "fitted {name} slot {i} has no document entry"
+        )));
+    }
+    Ok(())
 }
 
 pub(crate) fn excluded(f: &FixedParameters, i: usize, j: usize) -> bool {

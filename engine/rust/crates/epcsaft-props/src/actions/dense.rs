@@ -147,7 +147,7 @@ impl HelmholtzModel {
                 x,
             )
         {
-            root = Err(e)
+            root = Err(Failure::Domain(e).into())
         }
         let axes = (0..x.len())
             .map(|j| PressureActionDirection {

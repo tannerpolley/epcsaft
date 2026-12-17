@@ -4,6 +4,7 @@ use super::*;
 use epcsaft_core::{
     Base,
     convergence::{Stop, classify},
+    implicit::Lanes,
     trace::retain_first,
 };
 use epcsaft_eos::{State, association, energy, helmholtz::VolumePath};
@@ -166,7 +167,10 @@ fn amounts<S: Scalar>(x: &[f64]) -> Vec<S> {
 
 pub(super) fn ordinary(path: &mut VolumePath<Series>, t: f64, rho: f64) -> Result<Sample, Failure> {
     let rt = R * t;
-    let e = path.residual(Series::seed(1. / rho, 1.))?;
+    let e = crate::workspace::with_trace_span("pressure_series_residual", || {
+        crate::workspace::trace_probe("requested_order", (Series::DEGREE - 1) as f64, 0);
+        path.residual(Series::seed(1. / rho, 1.))
+    })?;
     let p = path.parameters();
     let scratch = path.scratch();
     let pressure = rt * (rho - e.derivative(1));
