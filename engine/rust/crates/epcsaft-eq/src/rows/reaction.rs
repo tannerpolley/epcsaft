@@ -1,0 +1,382 @@
+//! Density-gauge reaction standards, solution plane and S6 solid potentials.
+use super::*;
+use crate::activities::reaction_standard_series;
+
+pub(super) fn species_plane<S: Scalar>(c: &CompiledSystem, y: &[S], i: usize) -> S {
+    y[c.layout().primal_size()..]
+        .iter()
+        .take(c.rank())
+        .enumerate()
+        .fold(S::ZERO, |s, (j, &a)| s + a * S::from_f64(c.b()[(j, i)]))
+}
+
+pub(super) fn mass_action<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    index: usize,
+    y: &[S],
+) -> Result<S> {
+    let k = S::from_f64;
+    let (r, law) = c
+        .inputs()
+        .reactions
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| {
+            c.removed_species()
+                .iter()
+                .all(|&i| r.stoichiometry[i] == 0.)
+        })
+        .nth(index)
+        .ok_or_else(|| invalid("missing active reaction"))?;
+    let shift = k(y
+        .iter()
+        .map(|v| v.center())
+        .fold(f64::NEG_INFINITY, f64::max));
+    let log_total = shift + y.iter().fold(S::ZERO, |s, &v| s + (v - shift).exp()).log();
+    let mut v = -k(c.ideal_log_k()[r]);
+    for (&a, &i) in y.iter().zip(&c.phases()[0].support) {
+        let activity = match c.model() {
+            CompiledModel::IdealMolarity {
+                solution_volume_m3,
+                solvent_index,
+            } => {
+                if *solvent_index == Some(i) {
+                    S::ZERO
+                } else {
+                    a + k(c.feed_total().ln() - solution_volume_m3.ln() - 1000f64.ln())
+                }
+            }
+            _ => a - log_total,
+        };
+        v += k(law.stoichiometry[i]) * activity;
+    }
+    Ok(v)
+}
+fn varies<S: Lanes<Real = f64>>(x: S) -> bool {
+    (1..S::COUNT).any(|j| x.get(j) != 0.)
+}
+fn power<S: Scalar>(v: S, n: usize) -> S {
+    (1..=n).fold(S::ONE, |a, j| a * v / S::from_f64(j as f64))
+}
+pub(super) fn standards<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    g: &Geometry<S>,
+    control: &[S],
+) -> Result<Vec<S>> {
+    let k = S::from_f64;
+    let dt = g.t - k(at.temperature);
+    let dp = g.p - k(at.pressure);
+    let requested;
+    let st = if (varies(dt) || varies(dp)) && at.standard.derivative.len() <= S::DEGREE {
+        requested = reaction_standard_series(
+            c.model(),
+            c.inputs(),
+            at.temperature,
+            at.pressure,
+            S::DEGREE,
+        )?
+        .standard;
+        &requested
+    } else {
+        &at.standard
+    };
+    let mut v = vec![S::ZERO; c.inputs().species.len()];
+    let mut add = |a, b, column: &[f64]| {
+        let weight = power(dt, a) * power(dp, b);
+        for (s, &d) in v.iter_mut().zip(column) {
+            *s += weight * k(d);
+        }
+    };
+    for (a, d) in st.derivative.iter().enumerate() {
+        add(a, 0, d);
+    }
+    add(0, 1, &st.pressure_derivative);
+    add(0, 2, &st.pressure_second_derivative);
+    for (a, b, d) in &st.mixed {
+        add(*a, *b, d);
+    }
+    let start = control_width(c);
+    let end = start + 4 * c.inputs().reactions.len();
+    let source = control
+        .get(start..end)
+        .filter(|v| v.iter().any(|&x| varies(x)));
+    if source.is_some()
+        || (!st.reference_diagnostics.is_empty() && g.theta.iter().any(|&v| varies(v)))
+    {
+        let nu = crate::activities::reaction_matrix(c.inputs());
+        let qr = crate::math::PivotedQr::factor(&nu, crate::compile::lu_controls(&nu))
+            .map_err(invalid)?;
+        let mut rhs = vec![S::ZERO; nu.rows()];
+        for d in st
+            .reference_diagnostics
+            .iter()
+            .filter(|_| g.theta.iter().any(|&v| varies(v)))
+        {
+            let i = d.reaction_index;
+            rhs[i] = -reference_action(c, g, &c.inputs().reactions[i], ReferencePart::Parameters)?;
+        }
+        if let Some(source) = source {
+            for ((q, law), v) in source
+                .chunks_exact(4)
+                .zip(&c.inputs().reactions)
+                .zip(&mut rhs)
+            {
+                let tr = match &law.law {
+                    ReactionLaw::Correlation(a) => a.reference_temperature,
+                    _ => {
+                        require(
+                            !q[1..].iter().any(|&x| varies(x)),
+                            "thermal coefficient action requires a correlation",
+                        )?;
+                        1.
+                    }
+                };
+                *v -= q[0] + q[1] / g.t + q[2] * (g.t / k(tr)).log() + q[3] * g.t;
+            }
+        }
+        for j in 1..S::COUNT {
+            let column = qr
+                .minimum_norm(&rhs.iter().map(|s| s.get(j)).collect::<Vec<_>>())
+                .map_err(invalid)?;
+            for (s, a) in v.iter_mut().zip(column) {
+                s.set(j, s.get(j) + a);
+            }
+        }
+    }
+    Ok(v)
+}
+
+// Reference actions must be taken on the source pressure branch, including
+// mixed thermal/parameter columns. A missing column cannot be replaced by zero.
+#[derive(Clone, Copy, PartialEq)]
+enum ReferencePart {
+    Parameters,
+    Increment,
+    Value,
+    Temperature,
+}
+fn reference_action<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    g: &Geometry<S>,
+    law: &ReactionSpec,
+    part: ReferencePart,
+) -> Result<S> {
+    use epcsaft_props::reference as refs;
+    let m = c
+        .model()
+        .helmholtz()
+        .ok_or_else(|| invalid("missing reference EOS"))?;
+    let d = c
+        .inputs()
+        .source_reference
+        .as_ref()
+        .ok_or_else(|| invalid("missing source reference"))?;
+    let decl = refs::NeutralReferenceDeclaration {
+        solvent_index: d
+            .solvent_index
+            .ok_or_else(|| invalid("missing reference solvent"))?,
+        solute_molality_ratios: d.solute_molality_ratios.clone(),
+        standard_molality_mol_per_kg: d.standard_molality_mol_per_kg,
+        species_reference: d
+            .species_reference
+            .iter()
+            .map(|a| match a {
+                SpeciesReference::PureLiquid => refs::SpeciesReference::PureLiquid,
+                SpeciesReference::PureGas => refs::SpeciesReference::PureGas,
+                SpeciesReference::InfiniteDilution => refs::SpeciesReference::InfiniteDilution,
+            })
+            .collect(),
+    };
+    let r = law
+        .reference
+        .ok_or_else(|| invalid("missing reaction reference"))?;
+    let row = refs::ReactionReference {
+        stoichiometry: law.stoichiometry.clone(),
+        reference_pressure_pa: r.reference_pressure_pa,
+        source_basis: match r.source_basis {
+            ReferenceSourceBasis::CommonMolalityInfiniteDilution => {
+                refs::ReferenceSourceBasis::CommonMolalityInfiniteDilution
+            }
+            ReferenceSourceBasis::RawMoleFractionInfiniteDilution => {
+                refs::ReferenceSourceBasis::RawMoleFractionInfiniteDilution
+            }
+        },
+    };
+    let active = g
+        .theta
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &a)| varies(a).then_some(i))
+        .collect::<Vec<_>>();
+    if S::DEGREE > 2 && !active.is_empty() {
+        return Err(unavailable(
+            "third parameter derivative of reference unavailable",
+        ));
+    }
+    let derivative = usize::from(part == ReferencePart::Temperature);
+    let columns = m
+        .reaction_references_with_parameters(
+            g.t.center(),
+            g.p.center(),
+            &decl,
+            &[row],
+            S::DEGREE + derivative,
+            &active,
+        )
+        .map_err(invalid)?;
+    let delta = |x: S| x - S::from_f64(x.center());
+    let mut v = if part == ReferencePart::Value {
+        S::from_f64(columns[0].log_scale)
+    } else {
+        S::ZERO
+    };
+    for col in &columns[0].derivatives {
+        if col.temperature_order < derivative
+            || (col.parameters.is_empty()
+                && (part == ReferencePart::Parameters
+                    || (part == ReferencePart::Increment && col.temperature_order == 0)))
+        {
+            continue;
+        }
+        let mut w = power(delta(g.t), col.temperature_order - derivative)
+            * power(delta(g.p), col.pressure_order);
+        for (j, &i) in col.parameters.iter().enumerate() {
+            w *= delta(g.theta[i])
+                / S::from_f64((1 + col.parameters[..j].iter().filter(|&&a| a == i).count()) as f64);
+        }
+        if varies(w) || w.center() != 0. {
+            v += w * S::from_f64(
+                col.value
+                    .ok_or_else(|| unavailable(format!("reference action {:?}", col.status)))?,
+            );
+        }
+    }
+    Ok(v)
+}
+pub(super) fn solids<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    g: &Geometry<S>,
+    y: &[S],
+    standard: &[S],
+    control: &[S],
+    out: &mut Kernel<S>,
+) -> Result<()> {
+    let k = S::from_f64;
+    for (i, (s, spec)) in c.solids().iter().zip(&c.inputs().solids).enumerate() {
+        let law = &spec.dissolution;
+        let p0 = law
+            .reference
+            .and_then(|a| a.reference_pressure_pa)
+            .ok_or_else(|| invalid("missing solid reference pressure"))?;
+        let mut log_k = k(s.log_k)
+            + control
+                .get(series::source_end(c) - c.solids().len() + i)
+                .copied()
+                .unwrap_or(S::ZERO);
+        if varies(g.t) || g.theta.iter().any(|&v| varies(v)) {
+            log_k += reference_action(c, g, law, ReferencePart::Increment)?;
+            if varies(g.t) {
+                let ReactionLaw::Correlation(poly) = &law.law else {
+                    return Err(unavailable("solid ln K temperature slope unavailable"));
+                };
+                let v = correlation(poly, g.t, 0)?;
+                log_k += v - k(v.center());
+            }
+        }
+        let gs = log_k
+            + k(spec.molar_volume_m3_per_mol) * (g.p - k(p0)) / (k(R) * g.t)
+            + dot(&law.stoichiometry, standard);
+        out.solid_gibbs.push(gs);
+        out.affinity
+            .push(dot(&s.balance, &y[c.layout().primal_size()..]) - gs);
+        if let Some(j) = s.column {
+            out.objective += y[j] * gs;
+        }
+    }
+    Ok(())
+}
+pub fn solid_gibbs(c: &CompiledSystem, at: &PhasePoint, i: usize) -> Result<f64> {
+    let s = c.solids().get(i).ok_or_else(|| invalid("solid index"))?;
+    let spec = &c.inputs().solids[i];
+    let law = &spec.dissolution;
+    let p0 = law
+        .reference
+        .and_then(|a| a.reference_pressure_pa)
+        .ok_or_else(|| invalid("missing solid reference pressure"))?;
+    Ok(s.log_k
+        + spec.molar_volume_m3_per_mol * (at.pressure - p0) / (R * at.temperature)
+        + dot(&law.stoichiometry, &at.standard.derivative[0]))
+}
+pub fn solid_affinity(c: &CompiledSystem, at: &PhasePoint, i: usize) -> Result<f64> {
+    let gs = solid_gibbs(c, at, i)?;
+    Ok(dot(
+        &c.solids()[i].balance,
+        &at.point[c.layout().primal_size()..],
+    ) - gs)
+}
+
+fn correlation<S: Scalar>(poly: &ReactionLogPolynomial, t: S, order: usize) -> Result<S> {
+    let [a, b, cc, d, e, f] = poly.coefficients;
+    epcsaft_props::reaction_log_value(
+        &epcsaft_props::ReactionLogPolynomial {
+            a,
+            b,
+            c: cc,
+            d,
+            e,
+            f,
+            reference_temperature: poly.reference_temperature,
+            temperature_min: poly.temperature_min,
+            temperature_max: poly.temperature_max,
+            standard_state_id: poly.standard_state_id.clone(),
+        },
+        t,
+        order,
+    )
+    .map_err(invalid)
+}
+
+/// Convert the reaction standard in the density gauge to the ideal thermal
+/// pressure basis. Differentiating g = h - T s + RT ln(RT/P0) gives both
+/// constraints on species whose caloric records are missing.
+pub(super) fn thermal_targets<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    g: &Geometry<S>,
+    control: &[S],
+    p0: f64,
+) -> Result<Vec<[S; 2]>> {
+    let k = S::from_f64;
+    let t = g.t;
+    let rt = k(R) * t;
+    let mut out = vec![];
+    for (i, law) in c.inputs().reactions.iter().enumerate() {
+        let (mut l, mut slope, tr) = match &law.law {
+            ReactionLaw::Correlation(a) => (
+                correlation(a, t, 0)?,
+                correlation(a, t, 1)?,
+                a.reference_temperature,
+            ),
+            ReactionLaw::EquilibriumConstant(v) => (k(v.ln()), S::ZERO, 1.),
+            ReactionLaw::AffinityJPerMol(v) => (-k(*v) / rt, k(*v) / (rt * t), 1.),
+            ReactionLaw::SpeciesThermochemistry => {
+                return Err(unavailable("species-derived anchor unavailable"));
+            }
+        };
+        if law.reference.is_some() {
+            l += reference_action(c, g, law, ReferencePart::Value)?;
+            slope += reference_action(c, g, law, ReferencePart::Temperature)?;
+        }
+        let j = control_width(c) + 4 * i;
+        if let Some(q) = control.get(j..j + 4) {
+            l += q[0] + q[1] / t + q[2] * (t / k(tr)).log() + q[3] * t;
+            slope += -q[1] / (t * t) + q[2] / t + q[3];
+        }
+        let dn = k(sum(&law.stoichiometry));
+        out.push([
+            rt * (t * slope + dn),
+            k(R) * (l + t * slope + dn * (S::ONE + (rt / k(p0)).log())),
+        ]);
+    }
+    Ok(out)
+}

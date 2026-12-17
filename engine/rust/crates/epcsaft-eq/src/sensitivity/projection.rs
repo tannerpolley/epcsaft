@@ -1,0 +1,519 @@
+//! Projection of the solved path. Phase volumes and outlet enthalpies are
+//! extensive. Property reads use the normalized, electroneutral density chart.
+use super::{
+    actions::{Center, SolvedStateObservable},
+    admission::Admitted,
+    norm,
+};
+use crate::{
+    layout::Coordinate,
+    problem::{SolvedStateActionStatus as Status, SolvedStateObservableKind as Kind},
+    rows::{self, RowSeries},
+};
+use epcsaft_core::{Scalar, Taylor, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R};
+use epcsaft_props::actions::{
+    DensityActionDirection, ParameterActionDirection, PropertyActionStatus as P,
+    PropertyObservable as O,
+};
+type Poly = Taylor<f64, 4>;
+fn status(s: P) -> Status {
+    match s {
+        P::Available => Status::Available,
+        P::MissingThermochemistry => Status::MissingThermochemistry,
+        P::OutsideInterval => Status::OutsideInterval,
+        P::ThermalBoundary => Status::ThermalBoundary,
+        P::SupportChange => Status::SupportChange,
+        P::IonicInsertion => Status::IonicInsertion,
+        P::AssociationSingular => Status::AssociationSingular,
+        P::AssociationIllConditioned => Status::AssociationIllConditioned,
+        P::AssociationResidual => Status::AssociationResidual,
+        P::DensityUnavailable => Status::DensityUnavailable,
+        P::PressureSingular => Status::PressureSingular,
+        P::CentralPropertyUnavailable | P::MissingMolarMass => Status::CentralPropertyUnavailable,
+        P::Nonfinite => Status::Nonfinite,
+        P::EnergyOrderUnavailable | P::UnlikeEnergyRoot => Status::EnergyOrderUnavailable,
+    }
+}
+pub(super) struct Projection<'a, 's> {
+    pub center: &'a Center<'s>,
+    pub rows: &'a RowSeries,
+    pub state: &'a [Vec<f64>],
+    pub order: usize,
+}
+impl Projection<'_, '_> {
+    fn poly(&self, f: impl Fn(usize) -> f64) -> Poly {
+        Poly::from_coefficients(std::array::from_fn(
+            |k| if k <= self.order { f(k) } else { 0. },
+        ))
+    }
+    fn amount(&self, p: usize) -> Poly {
+        self.poly(|k| {
+            let a = &self.rows.phase[k][p];
+            a[a.len() - 2]
+        })
+    }
+    fn volume(&self, p: usize) -> Poly {
+        self.poly(|k| self.rows.phase[k][p][1])
+    }
+    fn composition(&self, p: usize) -> Vec<Poly> {
+        let mut x: Vec<_> = (0..self.center.state.system.inputs().species.len())
+            .map(|i| self.poly(|k| self.rows.phase[k][p][2 + i]))
+            .collect();
+        let total = x.iter().fold(Poly::ZERO, |s, &a| s + a);
+        for a in &mut x {
+            *a /= total;
+        }
+        x
+    }
+    fn density(&self, p: usize) -> Poly {
+        let total = if self
+            .center
+            .state
+            .system
+            .model()
+            .helmholtz()
+            .is_some_and(|m| m.parameters().fixed.ideal_gas)
+        {
+            let n = self.center.state.system.inputs().species.len();
+            self.poly(|k| self.rows.phase[k][p][2..2 + n].iter().sum())
+        } else {
+            Poly::ONE
+        };
+        total / self.volume(p)
+    }
+    fn mu(&self, p: usize, i: usize) -> Admitted<Poly> {
+        let c = self.center.state.system;
+        let m = c.model().helmholtz().ok_or(Status::DensityUnavailable)?;
+        let f = &self.center.at.phases[p];
+        let w = rows::control_width(c);
+        let mut unit = vec![0.; w];
+        unit[2 + i] = 1.;
+        let contraction = |indices: &[usize]| -> Admitted<f64> {
+            let mut ds = vec![unit.clone()];
+            ds.extend(indices.iter().map(|&k| self.rows.phase[k][p][..w].to_vec()));
+            let a = m
+                .residual_energy_action(self.center.at.temperature, f.volume, &f.composition, &ds)
+                .map_err(|_| Status::CentralPropertyUnavailable)?;
+            a.action.ok_or(status(a.status))
+        };
+        let mut a = [0.; 4];
+        a[0] = f.derivative.gradient[2 + i];
+        for (k, v) in a.iter_mut().enumerate().take(self.order + 1).skip(1) {
+            *v = contraction(&[k])?
+                + match k {
+                    2 => contraction(&[1, 1])? / 2.,
+                    3 => contraction(&[1, 2])? + contraction(&[1, 1, 1])? / 6.,
+                    _ => 0.,
+                };
+        }
+        Ok(Poly::from_coefficients(a))
+    }
+    fn property(&self, p: usize, o: O, i: usize) -> Admitted<Poly> {
+        let c = self.center.state.system;
+        let model = c.model().helmholtz().ok_or(Status::DensityUnavailable)?;
+        let x = self.composition(p);
+        let rho = self.density(p);
+        let x0 = x.iter().map(|a| a.center()).collect::<Vec<_>>();
+        let direction = |k: usize| {
+            let mut composition: Vec<_> = x.iter().map(|a| a.coefficients()[k]).collect();
+            let z = &model.parameters().fixed.charge_number;
+            let (mut count, mut z1, mut zz, mut total, mut charge) = (0., 0., 0., 0., 0.);
+            for (j, &a) in composition.iter().enumerate() {
+                let q = f64::from(z[j]);
+                total += a;
+                charge += a * q;
+                if x0[j] > 0. {
+                    count += 1.;
+                    z1 += q;
+                    zz += q * q;
+                }
+            }
+            let det = count * zz - z1 * z1;
+            let (a, b) = if det == 0. {
+                (total / count, 0.)
+            } else {
+                (
+                    (total * zz - charge * z1) / det,
+                    (count * charge - z1 * total) / det,
+                )
+            };
+            for (j, v) in composition.iter_mut().enumerate() {
+                if x0[j] > 0. {
+                    *v -= a + b * f64::from(z[j]);
+                }
+            }
+            DensityActionDirection {
+                temperature: self.rows.temperature[k],
+                molar_density: rho.coefficients()[k],
+                composition,
+                parameter: model
+                    .active_parameters()
+                    .iter()
+                    .enumerate()
+                    .map(|(j, coordinate)| ParameterActionDirection {
+                        coordinate: coordinate.clone(),
+                        value: self.rows.phase[k][p][2 + x.len() + j],
+                    })
+                    .collect(),
+            }
+        };
+        let read = |indices: &[usize]| -> Admitted<f64> {
+            let ds = indices.iter().copied().map(direction).collect::<Vec<_>>();
+            let batch = model
+                .density_actions(self.rows.temperature[0], rho.center(), &x0, &[o], &ds)
+                .map_err(|_| Status::CentralPropertyUnavailable)?;
+            let item = &batch.results[if o == O::LogFugacityCoefficient { i } else { 0 }];
+            if item.status != P::Available {
+                return Err(status(item.status));
+            }
+            if indices.is_empty() {
+                item.value
+            } else {
+                item.action
+            }
+            .ok_or(Status::Nonfinite)
+        };
+        let mut a = [0.; 4];
+        a[0] = read(&[])?;
+        for (k, v) in a.iter_mut().enumerate().take(self.order + 1).skip(1) {
+            *v = read(&[k])?
+                + match k {
+                    2 => read(&[1, 1])? / 2.,
+                    3 => read(&[1, 2])? + read(&[1, 1, 1])? / 6.,
+                    _ => 0.,
+                };
+        }
+        Ok(Poly::from_coefficients(a))
+    }
+    fn solid(&self, s: usize, k: Kind) -> Admitted<Poly> {
+        let n = self.poly(|j| self.rows.solid_amount[j][s]);
+        let spec = &self.center.state.system.inputs().solids[s];
+        let v = Poly::constant(spec.molar_volume_m3_per_mol);
+        if k == Kind::SystemVolume {
+            return Ok(n * v);
+        }
+        if norm(n.coefficients()) == 0. {
+            return Ok(Poly::ZERO);
+        }
+        let data = self.center.state.solid_calorics[s]
+            .ok_or(Status::MissingThermochemistry)?
+            .at_system_pressure(spec, self.rows.pressure[0])
+            .map_err(|_| Status::ReferenceUnavailable)?;
+        let dt = self.poly(|j| if j == 0 { 0. } else { self.rows.temperature[j] });
+        let [a, b, d] = if k == Kind::SystemEntropy {
+            data.entropy
+        } else {
+            data.enthalpy
+        };
+        let mut q = Poly::constant(a) + dt * (Poly::constant(b) + dt * Poly::constant(d / 2.));
+        if k != Kind::SystemEntropy {
+            q -= v * Poly::constant(self.rows.pressure[0]);
+            if k != Kind::SystemInternalEnergy {
+                q += v * self.poly(|j| self.rows.pressure[j]);
+            }
+        }
+        Ok(n * q)
+    }
+    fn fluid(&self, p: usize, k: Kind) -> Admitted<Poly> {
+        let n = self.amount(p);
+        if k == Kind::SystemVolume {
+            return Ok(n * self.volume(p));
+        }
+        if norm(n.coefficients()) == 0. {
+            return Ok(Poly::ZERO);
+        }
+        let o = match k {
+            Kind::SystemEntropy => O::TotalEntropy,
+            Kind::SystemInternalEnergy => O::TotalInternalEnergy,
+            _ => O::TotalEnthalpy,
+        };
+        Ok(n * self.property(p, o, 0)?)
+    }
+    fn gibbs_volume(&self, p: usize) -> Admitted<Poly> {
+        let at = &self.center.at;
+        let c = self.center.state.system;
+        if c.reference_diagnostics().is_empty() {
+            return Ok(self.volume(p));
+        }
+        let dt = self.poly(|k| self.rows.temperature[k]) - Poly::constant(at.temperature);
+        let dp = self.poly(|k| self.rows.pressure[k]) - Poly::constant(at.pressure);
+        let moving = norm(dt.coefficients()) > 0. || norm(dp.coefficients()) > 0.;
+        if moving && self.order >= 3 {
+            return Err(Status::ReferenceUnavailable);
+        }
+        if self.order > 0
+            && norm(&self.rows.phase[1][p][2 + c.inputs().species.len()..rows::control_width(c)])
+                > 0.
+        {
+            return Err(Status::ReferenceUnavailable);
+        }
+        let standard = if moving {
+            crate::activities::reaction_standard_series(
+                c.model(),
+                c.inputs(),
+                at.temperature,
+                at.pressure,
+                self.order + 1,
+            )
+            .map_err(super::admission::row_status)?
+            .standard
+        } else {
+            at.standard.clone()
+        };
+        let x = self.composition(p);
+        let column = |d: &[f64]| {
+            x.iter()
+                .zip(d)
+                .fold(Poly::ZERO, |s, (&x, &a)| s + x * Poly::constant(a))
+        };
+        let mut v = column(&standard.pressure_derivative)
+            + dp * column(&standard.pressure_second_derivative);
+        let power =
+            |a: Poly, k: usize| (1..=k).fold(Poly::ONE, |s, i| s * a / Poly::constant(i as f64));
+        for (a, b, d) in &standard.mixed {
+            if *b > 0 {
+                v += column(d) * power(dt, *a) * power(dp, b - 1);
+            }
+        }
+        Ok(self.volume(p) + Poly::constant(R) * self.poly(|k| self.rows.temperature[k]) * v)
+    }
+    // For a conserved trace, separate -R n_i log(n_i) before polarization.
+    // Its mixed derivative vanishes if only one direction moves the trace.
+    // The phase-molar quantity also contains the variable denominator N.
+    fn trace_entropy(&self, p: usize, o: O, ds: &[Vec<f64>], extensive: bool) -> Admitted<Poly> {
+        let c = self.center.state.system;
+        let traces: Vec<_> = c
+            .conserved_traces()
+            .iter()
+            .filter(|&&(i, j)| p == j && ds.iter().any(|d| d[2 + i] != 0.))
+            .collect();
+        if traces.is_empty() {
+            return self.property(p, o, 0);
+        }
+        for &&(i, _) in &traces {
+            if ds.iter().all(|d| d[2 + i] != 0.) {
+                return Err(Status::SupportChange);
+            }
+            if !extensive {
+                let other = &ds[usize::from(ds[0][2 + i] != 0.)];
+                let dn = if let Some(j) = c.layout().phases()[p].amount {
+                    self.center.first_amount(other, j)?
+                } else {
+                    other[2..2 + c.n_feed().len()].iter().sum()
+                };
+                if dn != 0. {
+                    return Err(Status::SupportChange);
+                }
+            }
+        }
+        let record = c
+            .model()
+            .helmholtz()
+            .and_then(|m| m.thermochemistry())
+            .ok_or(Status::MissingThermochemistry)?;
+        let t = self.poly(|k| self.rows.temperature[k]);
+        let ratio = self.density(p) * t * Poly::constant(R / record.standard_pressure);
+        let mut s = if o == O::TotalEntropy {
+            self.property(p, O::ResidualEntropy, 0)?
+        } else {
+            Poly::ZERO
+        };
+        for (i, x) in self.composition(p).into_iter().enumerate() {
+            if norm(x.coefficients()) == 0. {
+                continue;
+            }
+            let interval =
+                epcsaft_props::ideal::interval(&record.component_intervals[i], t.center())
+                    .ok_or(Status::MissingThermochemistry)?;
+            if norm(&t.coefficients()[1..]) > 0.
+                && (t.center() == interval.lower || t.center() == interval.upper)
+            {
+                return Err(Status::ThermalBoundary);
+            }
+            let th =
+                epcsaft_props::ideal::thermal(&interval.correlation, t, record.standard_pressure)
+                    .map_err(|_| Status::ReferenceUnavailable)?;
+            let mix = if x.center() > 0. {
+                x
+            } else {
+                self.amount(p).recip()
+            };
+            s += x * (th.s - Poly::constant(R) * (ratio * mix).log());
+        }
+        Ok(s)
+    }
+    pub fn action(&self, o: SolvedStateObservable, ds: &[Vec<f64>]) -> Admitted<Poly> {
+        use Kind::*;
+        let c = self.center.state.system;
+        if self.order == 2 && !c.conserved_traces().is_empty() {
+            if o.kind == SystemEntropy {
+                let mut s = Poly::ZERO;
+                for p in 0..c.phases().len() {
+                    s += self.amount(p) * self.trace_entropy(p, O::TotalEntropy, ds, true)?;
+                }
+                for i in 0..c.solids().len() {
+                    s += self.solid(i, SystemEntropy)?;
+                }
+                return Ok(s);
+            }
+            if let Some(k @ (O::IdealEntropy | O::TotalEntropy)) = o.property {
+                return self.trace_entropy(o.phase, k, ds, false);
+            }
+        }
+        let start = rows::control_width(c) + 4 * c.inputs().reactions.len();
+        if matches!(
+            o.kind,
+            SystemEnthalpy
+                | SystemEntropy
+                | SystemInternalEnergy
+                | PhaseEnthalpy
+                | SolidEnthalpy
+                | EquilibriumIsobaricHeatCapacity
+        ) && ds
+            .iter()
+            .any(|d| norm(&d[start..start + c.solids().len()]) > 0.)
+        {
+            return Err(Status::ReferenceUnavailable);
+        }
+        if o.kind == SpeciesStandardMinusPlane
+            && c.conserved_traces()
+                .iter()
+                .any(|&(i, _)| i == o.component && ds.iter().any(|d| d[2 + i] != 0.))
+        {
+            return Err(Status::SupportChange);
+        }
+        if self.order == 3
+            && !c.reference_diagnostics().is_empty()
+            && matches!(
+                o.property,
+                Some(
+                    O::TotalIsobaricHeatCapacity
+                        | O::IdealIsobaricHeatCapacity
+                        | O::TotalIsochoricHeatCapacity
+                        | O::IdealIsochoricHeatCapacity
+                )
+            )
+            && ds.iter().all(|d| {
+                norm(&d[..2]) > 0.
+                    || norm(&d[2 + c.inputs().species.len()..rows::control_width(c)]) > 0.
+            })
+        {
+            return Err(Status::EnergyOrderUnavailable);
+        }
+        self.get(o)
+    }
+    pub fn get(&self, o: SolvedStateObservable) -> Admitted<Poly> {
+        use Kind::*;
+        let p = o.phase;
+        let i = o.component;
+        let c = self.center.state.system;
+        let y = match o.kind {
+            Temperature => self.poly(|k| self.rows.temperature[k]),
+            Pressure => self.poly(|k| self.rows.pressure[k]),
+            Loading => {
+                let j = c
+                    .layout()
+                    .column(Coordinate::Loading)
+                    .ok_or(Status::CentralPropertyUnavailable)?;
+                self.poly(|k| self.state[k][j])
+            }
+            SpeciesStandardMinusPlane => self.poly(|k| self.rows.plane[k][i]),
+            PhaseAmount => self.amount(p),
+            PhaseComponentAmount => self.amount(p) * self.composition(p)[i],
+            PhaseMoleFraction => self.composition(p)[i],
+            PhaseVolume => self.amount(p) * self.volume(p),
+            PhaseMolarDensity => self.density(p),
+            PhasePackingFraction => self.poly(|k| *self.rows.phase[k][p].last().unwrap()),
+            PhasePressure => self.property(p, O::Pressure, 0)?,
+            PhaseResidualChemicalPotentialOverRt => self.mu(p, i)?,
+            PhaseLogActivity => {
+                let x = self.composition(p)[i];
+                if x.center() <= 0. {
+                    return Err(Status::SupportChange);
+                }
+                (x * self.density(p)).log() + self.mu(p, i)?
+            }
+            PhaseGibbsMolarVolume => self.gibbs_volume(p)?,
+            SystemEnthalpy | SystemEntropy | SystemInternalEnergy | SystemVolume => {
+                let mut total = Poly::ZERO;
+                for s in 0..c.solids().len() {
+                    total += self.solid(s, o.kind)?;
+                }
+                for j in 0..c.phases().len() {
+                    total += self.fluid(j, o.kind)?;
+                }
+                total
+            }
+            PhaseEnthalpy => self.fluid(p, o.kind)?,
+            SolidEnthalpy => self.solid(p, o.kind)?,
+            SolidAmount => self.poly(|k| self.rows.solid_amount[k][p]),
+            SolidSaturationIndex => {
+                self.poly(|k| self.rows.solid_affinity[k][p] / std::f64::consts::LN_10)
+            }
+            PhaseFraction => {
+                self.amount(p) / (0..c.phases().len()).fold(Poly::ZERO, |s, j| s + self.amount(j))
+            }
+            PhaseProperty => self.property(p, o.property.unwrap(), i)?,
+            PhaseCompressibilityFactor => self.property(p, O::CompressibilityFactor, 0)?,
+            PhaseIsothermalCompressibility => self.property(p, O::IsothermalCompressibility, 0)?,
+            PhaseIsobaricExpansivity => self.property(p, O::IsobaricExpansivity, 0)?,
+            PhaseSpeedOfSound => self.property(p, O::SpeedOfSound, 0)?,
+            PhaseJouleThomsonCoefficient => self.property(p, O::JouleThomsonCoefficient, 0)?,
+            PhaseLogFugacityCoefficient => self.property(p, O::LogFugacityCoefficient, i)?,
+            AssociationSiteFraction => {
+                if self.order > 1 {
+                    return Err(Status::EnergyOrderUnavailable);
+                }
+                let s = o.site.unwrap();
+                let a = &self.center.at.phases[p].derivative;
+                let w = a.gradient.len();
+                let value = *a
+                    .site_fractions
+                    .get(s)
+                    .ok_or(Status::CentralPropertyUnavailable)?;
+                let slope = if self.order == 0 {
+                    0.
+                } else {
+                    super::dot(
+                        a.site_sensitivity
+                            .get(s * w..(s + 1) * w)
+                            .ok_or(Status::AssociationSingular)?,
+                        &self.rows.phase[1][p][..w],
+                    )
+                    .map_err(super::admission::solve_status)?
+                };
+                Poly::seed(value, slope)
+            }
+            PhaseBulkRelativePermittivity => {
+                if self.order > 1 {
+                    return Err(Status::EnergyOrderUnavailable);
+                }
+                let model = c
+                    .model()
+                    .helmholtz()
+                    .ok_or(Status::CentralPropertyUnavailable)?;
+                let x: Vec<_> = self
+                    .composition(p)
+                    .iter()
+                    .map(|x| x.coefficients()[..=self.order].to_vec())
+                    .collect();
+                let d = if self.order == 0 {
+                    &[][..]
+                } else {
+                    &self.rows.phase[1][p][2 + x.len()..rows::control_width(c)]
+                };
+                let a = model
+                    .bulk_relative_permittivity_series(
+                        &self.rows.temperature[..=self.order],
+                        &self.density(p).coefficients()[..=self.order],
+                        &x,
+                        d,
+                    )
+                    .map_err(|_| Status::CentralPropertyUnavailable)?;
+                self.poly(|k| a[k])
+            }
+            EquilibriumIsobaricHeatCapacity => return Err(Status::EnergyOrderUnavailable),
+        };
+        y.is_finite().then_some(y).ok_or(Status::Nonfinite)
+    }
+}

@@ -1,0 +1,1509 @@
+//! Finite tangent-plane searches at the accepted parent T and P.
+use super::{Schedule, TangentPlane, grid, split};
+use crate::{
+    compile::{CompiledSystem, compile_declared, lu_controls},
+    declared::{DeclaredProblem, DeclaredTopology},
+    driver::{DriverLimits, EquilibriumResult, StartPoint, Work, try_solve_compiled},
+    layout::Coordinate,
+    math::{Matrix, PivotedQr},
+    nlp::NlpBackend,
+    problem::*,
+    rows::{self, PhasePoint},
+    sensitivity::{QualifiedState, equilibrium_numerical_estimates, project_numerical_estimate},
+};
+use epcsaft_core::{numerical_policy as policy, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R};
+use epcsaft_props::{
+    DerivativeOrder, HelmholtzModel,
+    density::{DensityBranch, DensityRequest, DensityRoot, DensitySide},
+};
+use std::collections::BTreeMap;
+
+pub(super) type Values = BTreeMap<String, f64>;
+pub(super) type Removed = (PhaseSpec, Vec<f64>);
+
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StabilitySearchMode {
+    #[default]
+    Full,
+    Optimize,
+    Refine,
+    Supplied,
+    Fitting,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridOptions {
+    pub denominator: u64,
+    pub ceiling: u64,
+    pub refine: bool,
+}
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct StabilityOptions {
+    pub mode: StabilitySearchMode,
+    pub trials: Option<Vec<PhaseSpec>>,
+    pub declaration_budget: Option<usize>,
+    pub trial_budget: Option<usize>,
+    pub standard_uncertainty_over_rt: Vec<f64>,
+    pub grid: Option<GridOptions>,
+}
+/// Only the full optimized schedule is representable on the observation seam.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct ObservationTrials {
+    pub trials: Option<Vec<PhaseSpec>>,
+    pub trial_budget: Option<usize>,
+    pub standard_uncertainty_over_rt: Vec<f64>,
+}
+pub fn same_stability_options(a: &ObservationTrials, b: &ObservationTrials) -> bool {
+    a == b
+}
+
+#[derive(Clone)]
+pub struct PreparedSuppliedTrials {
+    pub(super) model: HelmholtzModel,
+    pub(super) temperature: f64,
+    pub(super) trials: Vec<PhaseSpec>,
+    pub(super) points: Vec<Result<Vec<f64>>>,
+}
+impl PreparedSuppliedTrials {
+    pub fn len(&self) -> usize {
+        self.trials.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.trials.is_empty()
+    }
+}
+#[derive(Default, Debug)]
+pub struct StabilityReport {
+    pub completed: bool,
+    pub no_descent_in_trial_set: bool,
+    pub message: String,
+    pub trials: Vec<StabilityTrial>,
+    pub candidate_coordinates: Vec<f64>,
+    pub standard_over_rt: Vec<f64>,
+    pub plane_over_rt: Vec<f64>,
+    pub present_phases: Vec<Values>,
+    pub trial_invocations: usize,
+    /// Indices reference the shared raw schedule. An unvisited suffix is
+    /// absent from trials when a budget ends a grid search early.
+    pub grid_rows: Vec<grid::RowEvidence>,
+    pub refinements: Vec<(usize, usize)>,
+    pub projection_failure: Option<String>,
+    pub plane_uncertainty_over_rt: Vec<f64>,
+    /// Positive affinities of pinned-absent solids cannot authorize precipitation.
+    pub prevented_precipitation: Vec<usize>,
+}
+impl StabilityReport {
+    pub fn descent(&self) -> StabilityDescent {
+        if self.trials.iter().any(|t| t.resolved_descent) {
+            StabilityDescent::ResolvedDescent
+        } else if self.no_descent_in_trial_set {
+            StabilityDescent::NoWitness
+        } else {
+            StabilityDescent::Undecided
+        }
+    }
+    pub fn witnesses(&self) -> impl Iterator<Item = &StabilityTrial> {
+        self.trials.iter().filter(|t| t.resolved_descent)
+    }
+    pub fn undecided(&self) -> Vec<usize> {
+        self.trials
+            .iter()
+            .enumerate()
+            .filter_map(|(j, t)| {
+                (!t.resolved_descent
+                    && t.disposition != TrialDisposition::ReturnedToParent
+                    && t.evidence != "evaluated"
+                    && !(t.evidence == "no_resolved_descent"
+                        && (t.seed == "grid"
+                            || t.quantities.get("optimizer_success") == Some(&1.0))))
+                .then_some(j)
+            })
+            .collect()
+    }
+    /// True only when the complete caller bank has evaluated evidence.
+    pub fn supplied_available(&self, expected: usize) -> bool {
+        self.completed
+            && expected != 0
+            && self.trials.len() == expected
+            && self.trials.iter().all(|t| t.evidence == "evaluated")
+    }
+    pub fn supplied_minima(&self) -> Vec<&StabilityTrial> {
+        let mut best = BTreeMap::<i32, &StabilityTrial>::new();
+        for t in self.trials.iter().filter(|t| t.evidence == "evaluated") {
+            let side = t
+                .quantities
+                .get("density_side")
+                .copied()
+                .unwrap_or_default() as i32;
+            let b = best.entry(side).or_insert(t);
+            if t.quantities["tpd_over_rt"] < b.quantities["tpd_over_rt"] {
+                *b = t
+            }
+        }
+        best.into_values().collect()
+    }
+}
+#[derive(Default, Debug)]
+pub struct StabilityMeasure {
+    pub report: StabilityReport,
+    pub options: ObservationTrials,
+    pub raw_minimum: Option<f64>,
+    pub value: Option<f64>,
+    pub uncertainty: Option<f64>,
+    pub minimizing_trial: Option<usize>,
+    pub minima: Vec<usize>,
+    pub cause: String,
+    pub event: String,
+    pub available: bool,
+    pub coincident_supports: bool,
+}
+pub(super) fn invalid(e: impl std::fmt::Debug) -> DeclaredError {
+    DeclaredError::InvalidInput(format!("{e:?}"))
+}
+pub(super) fn model(c: &CompiledSystem) -> Result<&HelmholtzModel> {
+    c.model()
+        .helmholtz()
+        .filter(|m| !m.parameters().fixed.ideal_gas)
+        .ok_or_else(|| invalid("stability requires a nonideal Helmholtz model"))
+}
+pub(super) fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+pub(super) fn charge(x: &[f64], z: &[i32]) -> f64 {
+    x.iter().zip(z).map(|(a, b)| a * f64::from(*b)).sum()
+}
+pub(super) fn norm(x: &[f64]) -> f64 {
+    x.iter().map(|v| v.abs()).fold(0., f64::max)
+}
+pub(super) fn difference(x: &[f64], y: &[f64]) -> f64 {
+    x.iter()
+        .zip(y)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0., f64::max)
+}
+pub(super) fn coincident(a: &StabilityTrial, b: &StabilityTrial) -> bool {
+    let tol = policy::PHASE_COINCIDENCE_DISTANCE.value;
+    difference(&a.composition, &b.composition) <= tol
+        && (a.quantities["volume_m3_per_mol"] / b.quantities["volume_m3_per_mol"])
+            .ln()
+            .abs()
+            <= tol
+}
+pub(super) fn phase(kind: PhaseKind, support: Vec<usize>, name: &str) -> PhaseSpec {
+    PhaseSpec {
+        name: name.into(),
+        kind,
+        support,
+        amount: AmountKind::Free,
+        composition_guess: vec![],
+        packing_guess: None,
+    }
+}
+pub(super) fn supports(c: &CompiledSystem, o: &StabilityOptions) -> Result<Vec<PhaseSpec>> {
+    let z = &model(c)?.parameters().fixed.charge_number;
+    let all: Vec<_> = (0..z.len())
+        .filter(|i| {
+            !c.removed_species().contains(i)
+                && (c.n_feed().get(*i).is_some_and(|v| *v > 0.)
+                    || c.inputs()
+                        .reactions
+                        .iter()
+                        .any(|r| r.stoichiometry[*i] != 0.))
+        })
+        .collect();
+    let neutral: Vec<_> = all.iter().copied().filter(|&i| z[i] == 0).collect();
+    let mut list = vec![phase(PhaseKind::Liquid, all.clone(), "trial-liquid")];
+    if !neutral.is_empty() {
+        list.push(phase(PhaseKind::Liquid, neutral.clone(), "trial-liquid"));
+        list.push(phase(PhaseKind::Vapor, neutral, "trial-vapor"));
+    }
+    let mut out = Vec::<PhaseSpec>::new();
+    for mut p in o.trials.clone().unwrap_or(list) {
+        p.amount = AmountKind::Free;
+        if p.support.is_empty() && o.mode != StabilitySearchMode::Supplied {
+            p.support = all
+                .iter()
+                .copied()
+                .filter(|&i| p.kind == PhaseKind::Liquid || z[i] == 0)
+                .collect();
+        }
+        require(
+            !p.support.is_empty()
+                && p.support
+                    .iter()
+                    .enumerate()
+                    .all(|(j, i)| *i < z.len() && !p.support[..j].contains(i)),
+            "invalid trial support",
+        )?;
+        require(
+            o.mode == StabilitySearchMode::Supplied || p.support.iter().all(|i| all.contains(i)),
+            "trial outside feasible inventory",
+        )?;
+        let pos = p.support.iter().any(|&i| z[i] > 0);
+        require(
+            pos == p.support.iter().any(|&i| z[i] < 0)
+                && (!pos || p.kind == PhaseKind::Liquid || c.model().admits_charged_vapor()),
+            "inadmissible charged trial",
+        )?;
+        if o.mode == StabilitySearchMode::Supplied
+            || !out
+                .iter()
+                .any(|q| q.kind == p.kind && q.support == p.support)
+        {
+            out.push(p)
+        }
+    }
+    require(!out.is_empty(), "empty trial family")?;
+    Ok(out)
+}
+pub(super) fn reconstruct(
+    p: &PhaseSpec,
+    z: &[i32],
+    seed: &[f64],
+    keep_charge: bool,
+) -> Result<Vec<f64>> {
+    let s = &p.support;
+    require(
+        !s.is_empty()
+            && seed.len() == z.len()
+            && s.iter().all(|&i| i < z.len() && positive(seed[i])),
+        "invalid trial composition",
+    )?;
+    let mut x = vec![0.; z.len()];
+    let (mut pos, mut neg) = (0., 0.);
+    for &i in s {
+        x[i] = seed[i];
+        let q = x[i] * f64::from(z[i]);
+        pos += q.max(0.);
+        neg -= q.min(0.);
+    }
+    require((pos > 0.) == (neg > 0.), "one-sign trial support")?;
+    let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
+    let close = pos > 0.
+        && (!keep_charge || charge(&x, z).abs() > tol * x.iter().sum::<f64>())
+        && (p.kind == PhaseKind::Vapor
+            || !epcsaft_core::identity::exact_zero_dot(
+                &z.iter().map(|&v| f64::from(v)).collect::<Vec<_>>(),
+                &x,
+            )
+            .map_err(invalid)?);
+    if close {
+        let shift = 0.5 * (neg.ln() - pos.ln());
+        for &i in s {
+            if z[i] != 0 {
+                x[i] = if p.kind == PhaseKind::Vapor {
+                    (x[i].ln() + f64::from(z[i].signum()) * shift).exp()
+                } else if z[i] > 0 {
+                    x[i] * (neg / pos).sqrt()
+                } else {
+                    x[i] / (neg / pos).sqrt()
+                };
+            }
+        }
+    }
+    let normalize = |x: &mut [f64]| {
+        let n = x.iter().sum::<f64>();
+        for &i in s {
+            x[i] /= n;
+        }
+    };
+    normalize(&mut x);
+    let q = charge(&x, z);
+    if close && p.kind == PhaseKind::Liquid && q != 0. {
+        let i = *s
+            .iter()
+            .filter(|&&i| f64::from(z[i]) * q < 0.)
+            .max_by(|&&i, &&j| x[i].total_cmp(&x[j]))
+            .ok_or_else(|| invalid("charge pivot"))?;
+        x[i] -= q / f64::from(z[i]);
+        normalize(&mut x);
+    } else if pos == 0. {
+        let i = *s.iter().max_by(|&&i, &&j| x[i].total_cmp(&x[j])).unwrap();
+        x[i] += 1. - x.iter().sum::<f64>();
+    }
+    require(
+        s.iter().all(|&i| positive(x[i]))
+            && charge(&x, z).abs() <= tol
+            && (x.iter().sum::<f64>() - 1.).abs() <= tol,
+        "trial reconstruction residual",
+    )?;
+    Ok(x)
+}
+pub(super) fn root(
+    m: &HelmholtzModel,
+    t: f64,
+    p: f64,
+    x: &[f64],
+    kind: PhaseKind,
+) -> Result<DensityRoot> {
+    let branch = match kind {
+        PhaseKind::Liquid => DensityBranch::Liquid,
+        PhaseKind::Vapor => DensityBranch::Vapor,
+    };
+    let r = m
+        .density_root(
+            t,
+            p,
+            x,
+            DensityRequest {
+                branch,
+                ..Default::default()
+            },
+        )
+        .map_err(invalid)?;
+    require(r.regular(), "unresolved pressure root")?;
+    Ok(r)
+}
+pub(super) fn energy(
+    m: &HelmholtzModel,
+    t: f64,
+    p: f64,
+    x: &[f64],
+    v: f64,
+    std: &[f64],
+) -> Result<(Values, Vec<f64>)> {
+    let d = m
+        .evaluate(t, v, x, DerivativeOrder::IsothermalPhaseGradient)
+        .map_err(invalid)?;
+    let pv = p * v / (R * t);
+    let mut g = d.value + pv;
+    let mut magnitude = d.value.abs() + pv.abs();
+    let mut euler = v * d.gradient[1];
+    let mut mu = vec![0.; x.len()];
+    for (i, &w) in x.iter().enumerate().filter(|(_, w)| **w > 0.) {
+        let a = (w / v).ln() + std[i];
+        mu[i] = a + d.gradient[2 + i];
+        g += w * (a - 1.);
+        magnitude += (w * (a - 1.)).abs();
+        euler += w * d.gradient[i + 2];
+    }
+    require(g.is_finite(), "nonfinite phase Gibbs energy")?;
+    let eps = (2 * x.len() + 4) as f64 * f64::EPSILON;
+    let association = (1. + v.abs()) * d.gradient_floor;
+    let defect = (d.value - euler).abs();
+    let sum = eps / (1. - eps) * magnitude;
+    Ok((
+        Values::from([
+            ("g_over_rt".into(), g),
+            ("volume_m3_per_mol".into(), v),
+            ("pressure_row".into(), 1. - v * d.gradient[1] - pv),
+            ("association_energy_estimate_over_rt".into(), association),
+            ("euler_defect_over_rt".into(), defect),
+            ("summation_estimate_over_rt".into(), sum),
+            ("energy_error_over_rt".into(), association + defect + sum),
+        ]),
+        mu,
+    ))
+}
+
+pub(super) struct Parent<'a> {
+    pub c: &'a CompiledSystem,
+    pub model: &'a HelmholtzModel,
+    pub at: PhasePoint,
+    pub mu: Vec<Vec<f64>>,
+    pub errors: Vec<f64>,
+    pub repair_error: f64,
+    pub feasibility: f64,
+    pub shift: Vec<f64>,
+    pub reservoir: Option<(&'a CompiledSystem, Matrix)>,
+}
+fn projected_errors(c: &CompiledSystem, r: &EquilibriumResult) -> Result<Vec<f64>> {
+    let mut state = QualifiedState::new(c, r.coordinates());
+    state.active_solids = r.active_solids.clone();
+    state.ties = r.tie_groups().to_vec();
+    state.classified_residual_norm = r.residual_norm;
+    state.clamped_rows = r
+        .state
+        .as_ref()
+        .unwrap()
+        .clamped
+        .iter()
+        .enumerate()
+        .filter_map(|(j, v)| v.map(|_| j))
+        .collect();
+    let e = equilibrium_numerical_estimates(&state).map_err(invalid)?;
+    let start = c.layout().primal_size();
+    let standard = &r.state.as_ref().unwrap().standard;
+    require(
+        !c.inputs().specification.temperature.is_free()
+            || standard
+                .derivative
+                .get(1)
+                .is_some_and(|d| d.len() == c.b().cols()),
+        "temperature derivative of standard unavailable",
+    )?;
+    require(
+        !c.inputs().specification.pressure.is_free()
+            || standard.pressure_derivative.len() == c.b().cols(),
+        "pressure derivative of standard unavailable",
+    )?;
+    let g = Matrix::from_fn(c.b().cols(), r.coordinates().len(), |i, j| {
+        match c.layout().columns()[j] {
+            Coordinate::Temperature => standard.derivative[1][i],
+            Coordinate::Pressure => standard.pressure_derivative[i],
+            Coordinate::MoietyDual(_) if (start..start + c.rank()).contains(&j) => {
+                -c.b()[(j - start, i)]
+            }
+            _ => 0.,
+        }
+    });
+    Ok(project_numerical_estimate(&e, &g).map_err(invalid)?.radius)
+}
+impl<'a> Parent<'a> {
+    pub(super) fn new(
+        c: &'a CompiledSystem,
+        r: &EquilibriumResult,
+        report: &mut StabilityReport,
+    ) -> Result<Self> {
+        let m = model(c)?;
+        require(
+            r.success
+                && c.problem().is_some()
+                && c.problem() == r.compiled.problem()
+                && std::ptr::eq(m.parameters(), model(&r.compiled)?.parameters()),
+            "accepted parent declaration or model mismatch",
+        )?;
+        let mut at = r
+            .state
+            .clone()
+            .ok_or_else(|| invalid("missing solved state"))?;
+        require(
+            at.phases.len() == c.phases().len()
+                && at.point.len() == c.layout().unknown_count()
+                && !c.n_feed().is_empty(),
+            "missing parent inventory",
+        )?;
+        let replay = rows::prepare_point(
+            c,
+            &at.point,
+            rows::PrepareOptions {
+                clamped_rows: at
+                    .clamped
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(j, v)| v.map(|_| j))
+                    .collect(),
+                solid_present: Some(at.present.clone()),
+                ..Default::default()
+            },
+        )?;
+        require(
+            rows::evaluate_at(c, &replay)?.values == r.raw_residuals
+                && at.temperature == replay.temperature
+                && at.pressure == replay.pressure
+                && at.phases.iter().zip(&replay.phases).all(|(f, g)| {
+                    f.composition == g.composition && f.amount == g.amount && f.volume == g.volume
+                }),
+            "parent residual or phase identity mismatch",
+        )?;
+        at = replay;
+        if let Some(solids) = &r.solid_candidate {
+            for (j, row) in solids.rows.iter().enumerate() {
+                if c.solids()[j].column.is_none() && row.affinity > solids.margins[j] {
+                    report.prevented_precipitation.push(j);
+                }
+            }
+        }
+        let n = c.b().cols();
+        report.standard_over_rt = at.standard.derivative[0].clone();
+        let lambda = &at.point[c.layout().primal_size()..];
+        report.plane_over_rt = (0..n).map(|i| dot(&c.b().column(i), lambda)).collect();
+        let shift = report
+            .standard_over_rt
+            .iter()
+            .zip(&report.plane_over_rt)
+            .map(|(a, b)| a - b)
+            .collect();
+        let errors = projected_errors(c, r).unwrap_or_else(|e| {
+            report.projection_failure = Some(format!("{e:?}"));
+            vec![f64::INFINITY; n]
+        });
+        report.plane_uncertainty_over_rt = errors.clone();
+        // Solve for relative amount corrections on positive donor cells only.
+        let z = &m.parameters().fixed.charge_number;
+        let cells: Vec<_> = c
+            .phases()
+            .iter()
+            .enumerate()
+            .filter(|(j, _)| at.phases[*j].amount > 0.)
+            .flat_map(|(j, p)| p.support.iter().map(move |&i| (j, i)))
+            .collect();
+        let mut target = c.balance().to_vec();
+        for solid in c.solids() {
+            if let Some(j) = solid.column {
+                for (b, &v) in target.iter_mut().zip(&solid.balance) {
+                    *b -= at.point[j] * v;
+                }
+            }
+        }
+        target.resize(c.rank() + at.phases.len(), 0.);
+        let amounts: Vec<_> = cells
+            .iter()
+            .map(|&(j, i)| at.phases[j].amount * at.phases[j].composition[i])
+            .collect();
+        let a = Matrix::from_fn(target.len(), cells.len(), |k, l| {
+            let (j, i) = cells[l];
+            if k < c.rank() {
+                c.b()[(k, i)]
+            } else if k == c.rank() + j {
+                f64::from(z[i])
+            } else {
+                0.
+            }
+        });
+        let mut scaled = Matrix::from_fn(a.rows(), a.cols(), |i, j| a[(i, j)] * amounts[j]);
+        let mut rhs = target.clone();
+        for (k, b) in rhs.iter_mut().enumerate() {
+            *b -= dot(a.row(k), &amounts);
+            let scale = norm(scaled.row(k));
+            if scale > 0. {
+                *b /= scale;
+                for j in 0..a.cols() {
+                    scaled[(k, j)] /= scale;
+                }
+            }
+        }
+        let correction = PivotedQr::factor(&scaled, lu_controls(&scaled))
+            .and_then(|qr| qr.minimum_norm(&rhs))
+            .map_err(invalid)?;
+        let mut repaired = amounts.clone();
+        for (j, w) in repaired.iter_mut().enumerate() {
+            let (p, i) = cells[j];
+            *w += amounts[j] * correction[j];
+            if *w <= 0. {
+                *w = amounts[j] * correction[j].exp();
+            }
+            require(positive(*w), "inventory repair destroys support")?;
+            at.phases[p].composition[i] = *w;
+        }
+        let mut mu = vec![];
+        let mut repair_error = 0.;
+        let mut feasibility = 0.;
+        let mut l1 = 0.;
+        for (j, f) in at.phases.iter_mut().enumerate() {
+            if f.amount > 0. {
+                f.amount = f.composition.iter().sum();
+                for w in &mut f.composition {
+                    *w /= f.amount;
+                }
+            }
+            let (mut q, u) = energy(
+                m,
+                at.temperature,
+                at.pressure,
+                &f.composition,
+                f.volume,
+                &report.standard_over_rt,
+            )?;
+            let tpd = q["g_over_rt"] - dot(&f.composition, &report.plane_over_rt);
+            let contraction = f
+                .composition
+                .iter()
+                .enumerate()
+                .map(|(i, v)| v * (u[i] - report.plane_over_rt[i]))
+                .sum::<f64>();
+            q.insert(
+                "present_identity_defect_over_rt".into(),
+                tpd - contraction + q["pressure_row"],
+            );
+            q.insert("tpd_over_rt".into(), tpd);
+            q.insert("amount_mol".into(), f.amount);
+            q.insert("charge_residual".into(), charge(&f.composition, z));
+            q.insert(
+                "normalization_residual".into(),
+                f.composition.iter().sum::<f64>() - 1.,
+            );
+            f.eta = m
+                .packing_fraction_coefficient(at.temperature, &f.composition)
+                .map_err(invalid)?
+                / f.volume;
+            split::append(
+                &mut report.candidate_coordinates,
+                &c.phases()[j],
+                &f.composition,
+                f.amount,
+                f.eta,
+            );
+            mu.push(u);
+            report.present_phases.push(q);
+        }
+        for (j, &(p, i)) in cells.iter().enumerate() {
+            let f = &at.phases[p];
+            let logged = f.amount * f.composition[i].ln().exp();
+            let applied = repaired[j] - amounts[j];
+            let rounding = (logged - repaired[j]).abs();
+            l1 += applied.abs() + rounding;
+            feasibility +=
+                (applied.abs() + (amounts[j] * correction[j] - applied).abs() + rounding)
+                    * mu[p][i].abs();
+            repair_error += (applied * (mu[p][i] - report.plane_over_rt[i])).abs();
+            for (k, b) in target.iter_mut().enumerate() {
+                *b -= a[(k, j)] * logged;
+            }
+        }
+        require(
+            norm(&target) <= policy::ADDITION_MATERIAL_BALANCE.value * at.feed_total.max(1.),
+            "parent material correction failed",
+        )?;
+        for q in &mut report.present_phases {
+            q.insert("correction_l1_mol".into(), l1);
+            q.insert("feasibility_estimate_over_rt".into(), feasibility);
+        }
+        Ok(Self {
+            c,
+            model: m,
+            at,
+            mu,
+            errors,
+            repair_error,
+            feasibility,
+            shift,
+            reservoir: None,
+        })
+    }
+}
+
+fn seeds(
+    parent: &Parent<'_>,
+    p: &PhaseSpec,
+    removed: &[Removed],
+    full: bool,
+) -> Result<Vec<(String, Vec<f64>)>> {
+    let z = &parent.model.parameters().fixed.charge_number;
+    let s = &p.support;
+    let base = reconstruct(p, z, &vec![1.; z.len()], false)?;
+    let mut center = base.clone();
+    if let Some(f) = parent
+        .at
+        .phases
+        .iter()
+        .find(|f| s.iter().all(|&i| f.composition[i] > 0.))
+    {
+        center = reconstruct(p, z, &f.composition, false)?;
+    }
+    let mut seeds = vec![];
+    for (old, x) in removed {
+        if old.kind == p.kind && old.support == *s {
+            seeds.push(("removed-phase".into(), x.clone()));
+        }
+    }
+    if !p.composition_guess.is_empty() {
+        let x = explicit_seed(p, z)?;
+        seeds.push((
+            if parent.reservoir.is_some() {
+                "declared-liquid"
+            } else {
+                "declared-phase"
+            }
+            .into(),
+            x,
+        ));
+    }
+    seeds.push(("positive-neutral-base".into(), base.clone()));
+    if s.len() > 1 {
+        for &j in s.iter().filter(|&&i| z[i] == 0) {
+            let rest = s
+                .iter()
+                .filter(|&&i| i != j)
+                .map(|&i| center[i])
+                .sum::<f64>();
+            let mut x = center.clone();
+            for &i in s {
+                x[i] = if i == j { 0.99 } else { 0.01 * x[i] / rest };
+            }
+            seeds.push((format!("near-pure-{j}"), x));
+        }
+    }
+    if p.kind == PhaseKind::Vapor {
+        let pivot = s
+            .iter()
+            .map(|&i| parent.shift[i])
+            .fold(f64::INFINITY, f64::min);
+        let mut x = base;
+        for &i in s {
+            x[i] = (pivot - parent.shift[i]).exp();
+        }
+        seeds.push(("ideal-gas".into(), x));
+    } else if full && s.iter().any(|&i| z[i] == 0) && s.iter().any(|&i| z[i] > 0) {
+        let q = |i: usize| f64::from(z[i]) * center[i];
+        let a = *s.iter().max_by(|&&i, &&j| q(i).total_cmp(&q(j))).unwrap();
+        let b = *s.iter().min_by(|&&i, &&j| q(i).total_cmp(&q(j))).unwrap();
+        let diff = f64::from(z[a]) - f64::from(z[b]);
+        for w in &mut center {
+            *w *= 0.5;
+        }
+        center[a] -= 0.5 * f64::from(z[b]) / diff;
+        center[b] += 0.5 * f64::from(z[a]) / diff;
+        seeds.push(("dominant-charge-pair-midpoint".into(), center));
+    }
+    Ok(seeds)
+}
+pub(super) fn explicit_seed(p: &PhaseSpec, z: &[i32]) -> Result<Vec<f64>> {
+    let mut x = vec![0.; z.len()];
+    if p.composition_guess.len() == z.len() {
+        x.clone_from(&p.composition_guess);
+        require(
+            x.iter()
+                .enumerate()
+                .all(|(i, &v)| v == 0. || p.support.contains(&i)),
+            "supplied composition outside support",
+        )?;
+    } else {
+        require(
+            p.composition_guess.len() == p.support.len(),
+            "supplied trial composition size",
+        )?;
+        for (&i, &v) in p.support.iter().zip(&p.composition_guess) {
+            *x.get_mut(i).ok_or_else(|| invalid("trial index"))? = v;
+        }
+    }
+    reconstruct(p, z, &x, false)
+}
+
+// The compiler obtains conserved rows as the null space of the declared
+// directions. Span ker([1; z]) exactly with integer pivot differences, so
+// normalization and electroneutrality are the only trial constraints.
+fn trial_system(parent: &Parent<'_>, p: &PhaseSpec, x: &[f64], eta: f64) -> Result<CompiledSystem> {
+    let mut a = parent.c.inputs().clone();
+    let t = parent.at.temperature;
+    a.specification = Specification {
+        temperature: Intensive::Fixed(t),
+        pressure: Intensive::Fixed(parent.at.pressure),
+        targets: vec![],
+    };
+    a.feed = Feed {
+        kind: FeedKind::Amounts,
+        values: x.to_vec(),
+        solvent: vec![],
+        solvent_mass_kg: 1.,
+    };
+    a.loading = None;
+    a.source_reference = None;
+    a.prescribed_liquid_composition = None;
+    a.reactions.clear();
+    a.solids.clear();
+    a.standard_gibbs_j_per_mol = parent.shift.iter().map(|v| v * R * t).collect();
+    let z = &parent.model.parameters().fixed.charge_number;
+    let first = p.support[0];
+    let second = p.support.iter().copied().find(|&i| z[i] != z[first]);
+    for &i in p.support.iter().skip(1).filter(|&&i| Some(i) != second) {
+        let mut nu = vec![0.; x.len()];
+        if let Some(j) = second {
+            nu[i] = f64::from(z[j]) - f64::from(z[first]);
+            nu[first] = f64::from(z[i]) - f64::from(z[j]);
+            nu[j] = f64::from(z[first]) - f64::from(z[i]);
+        } else {
+            nu[i] = 1.;
+            nu[first] = -1.;
+        }
+        a.reactions.push(ReactionSpec {
+            name: format!("trial-{i}"),
+            law: ReactionLaw::AffinityJPerMol(dot(&nu, &a.standard_gibbs_j_per_mol)),
+            stoichiometry: nu,
+            reference: None,
+        });
+    }
+    let mut spec = p.clone();
+    spec.composition_guess = spec.support.iter().map(|&i| x[i]).collect();
+    spec.packing_guess = Some(eta);
+    let problem = DeclaredProblem::new(DeclaredTopology::new(spec, vec![])?, a)?;
+    compile_declared(parent.c.model(), &problem)
+}
+fn retain_basis(t: &mut StabilityTrial, system: &CompiledSystem) {
+    t.basis = (0..system.rank())
+        .map(|k| system.b().row(k).to_vec())
+        .collect();
+    t.row_transformation = t
+        .basis
+        .iter()
+        .map(|b| {
+            let i = t.phase.support[0];
+            let z = &system
+                .model()
+                .helmholtz()
+                .unwrap()
+                .parameters()
+                .fixed
+                .charge_number;
+            let slope = t
+                .phase
+                .support
+                .iter()
+                .find(|&&j| z[i] != z[j])
+                .map_or(0., |&j| (b[j] - b[i]) / (f64::from(z[j]) - f64::from(z[i])));
+            vec![b[i] - slope * f64::from(z[i]), slope]
+        })
+        .collect();
+}
+pub(super) fn blank(p: PhaseSpec, name: String) -> StabilityTrial {
+    StabilityTrial {
+        disposition: TrialDisposition::Distinct,
+        phase: p,
+        seed: name,
+        evidence: "unresolved".into(),
+        message: String::new(),
+        optimizer: None,
+        raw_coordinates: vec![],
+        raw_residuals: vec![],
+        composition: vec![],
+        split_coordinates: vec![],
+        reduced_split_coordinates: vec![],
+        basis: vec![],
+        row_transformation: vec![],
+        quantities: Values::new(),
+        split_checks: vec![],
+        present_phase_comparisons: vec![],
+        diagnostic_cause: String::new(),
+        donor: None,
+        resolved_descent: false,
+        pivot_only: false,
+    }
+}
+pub(super) struct Search<'a, 'b> {
+    pub parent: &'a Parent<'b>,
+    pub options: &'a StabilityOptions,
+    pub backend: &'a mut dyn NlpBackend,
+    pub work: &'a mut DriverLimits,
+}
+impl Search<'_, '_> {
+    fn optimize(
+        &mut self,
+        t: &mut StabilityTrial,
+        x: &[f64],
+        eta: f64,
+    ) -> Result<(Vec<f64>, f64, f64, f64)> {
+        let a = self.parent;
+        let at = &a.at;
+        if self.options.mode != StabilitySearchMode::Refine
+            && a.c.inputs().reactions.is_empty()
+            && !a
+                .c
+                .phases()
+                .iter()
+                .flat_map(|p| &p.support)
+                .any(|&i| a.c.inputs().species[i].charge != 0)
+            && a.reservoir.is_none()
+        {
+            let offset = (at.pressure / (R * at.temperature)).ln();
+            let plane = TangentPlane {
+                model: a.model,
+                temperature: at.temperature,
+                pressure: at.pressure,
+                kind: t.phase.kind,
+                d: a.shift.iter().map(|v| -v - offset).collect(),
+            };
+            let search = plane.minimize(x);
+            t.quantities
+                .insert("tangent_plane_iterations".into(), search.iterations as f64);
+            t.quantities.insert(
+                "tangent_plane_evaluations".into(),
+                search.evaluations as f64,
+            );
+            t.quantities.insert(
+                "tangent_plane_hessian_calls".into(),
+                search.hessian_calls as f64,
+            );
+            if let Some(failure) = &search.first_numerical_failure {
+                t.diagnostic_cause = format!("{failure:?}");
+            }
+            self.work.charge(Work {
+                evaluations: search.evaluations,
+                iterations: search.iterations,
+                hessian_calls: search.hessian_calls,
+                ..Default::default()
+            });
+            if self.work.exhausted() {
+                return Err(DeclaredError::Budget(None));
+            }
+            if search.converged() {
+                let point = search.point.unwrap();
+                let residual = point.residual();
+                let eta = a
+                    .model
+                    .packing_fraction_coefficient(at.temperature, &point.x)
+                    .map_err(invalid)?
+                    * point.density;
+                t.raw_residuals = point.gradient;
+                split::append(&mut t.raw_coordinates, &t.phase, &point.x, 1., eta);
+                let dual = -point.w.iter().sum::<f64>().ln();
+                return Ok((point.x, eta, dual, residual));
+            }
+            t.message = format!(
+                "Michelsen start unresolved after {} iterations: {:?}",
+                search.iterations, search.error
+            );
+        }
+        let system = trial_system(a, &t.phase, x, eta)?;
+        retain_basis(t, &system);
+        let r = try_solve_compiled(&system, &StartPoint::default(), self.backend, self.work)?;
+        t.raw_coordinates = r.coordinates().to_vec();
+        t.raw_residuals = r.raw_residuals.clone();
+        t.optimizer = r.optimizer_outcome;
+        if !r.success {
+            return Err(r
+                .failure
+                .unwrap_or_else(|| invalid(format!("trial solve residual {}", r.residual_norm))));
+        }
+        let end = r.state.ok_or_else(|| invalid("trial state unavailable"))?;
+        let dual = dot(
+            system.balance(),
+            &end.point[system.layout().primal_size()..],
+        );
+        for bound in r.clamped_species {
+            t.quantities
+                .insert(format!("clamped_{}", bound.species), bound.fraction);
+        }
+        let f = &end.phases[0];
+        Ok((f.composition.clone(), f.eta, dual, r.residual_norm))
+    }
+    fn evaluate(
+        &mut self,
+        r: &StabilityReport,
+        t: &mut StabilityTrial,
+        x: Vec<f64>,
+        grid: bool,
+    ) -> Result<()> {
+        let a = self.parent;
+        let z = &a.model.parameters().fixed.charge_number;
+        let (temp, p) = (a.at.temperature, a.at.pressure);
+        let supplied = self.options.mode == StabilitySearchMode::Supplied;
+        let mut eta = if supplied && let Some(value) = t.phase.packing_guess {
+            value
+        } else {
+            let density = root(a.model, temp, p, &x, t.phase.kind)?;
+            if t.phase.support.iter().any(|&i| z[i] != 0)
+                && epcsaft_core::parameters::condensed_only_permittivity(
+                    a.model.parameters().fixed.permittivity_form,
+                )
+            {
+                require(
+                    density.density_side() == DensitySide::Liquid,
+                    "trial start outside condensed domain",
+                )?;
+            }
+            density.molar_density
+                * a.model
+                    .packing_fraction_coefficient(temp, &x)
+                    .map_err(invalid)?
+        };
+        let mut dual = None;
+        let mut x = x;
+        if !supplied && !grid {
+            let (w, e, d, residual) = self.optimize(t, &x, eta)?;
+            eta = e;
+            dual = Some(d);
+            t.quantities.insert("optimizer_success".into(), 1.);
+            t.quantities
+                .insert("reconstructed_stationarity_residual".into(), residual);
+            let fitting = self.options.mode == StabilitySearchMode::Fitting;
+            x = match reconstruct(&t.phase, z, &w, fitting) {
+                Err(_)
+                    if !fitting
+                        && t.phase.kind == PhaseKind::Liquid
+                        && (w.iter().sum::<f64>() - 1.).abs()
+                            <= policy::COMPOSITION_SUM_TOLERANCE.value
+                        && charge(&w, z).abs() <= policy::COMPOSITION_SUM_TOLERANCE.value =>
+                {
+                    t.pivot_only = true;
+                    reconstruct(&t.phase, z, &w, true)?
+                }
+                other => other?,
+            };
+        }
+        let policy = &a.c.inputs().policy;
+        require(
+            positive(eta) && (policy.packing_floor..=policy.packing_ceiling).contains(&eta),
+            "trial outside packing domain",
+        )?;
+        if supplied {
+            split::append(&mut t.raw_coordinates, &t.phase, &x, 1., eta);
+            let l1 = if t.phase.composition_guess.len() == x.len() {
+                x.iter()
+                    .zip(&t.phase.composition_guess)
+                    .map(|(a, b)| (a - b).abs())
+                    .sum()
+            } else {
+                t.phase
+                    .support
+                    .iter()
+                    .zip(&t.phase.composition_guess)
+                    .map(|(&i, b)| (x[i] - b).abs())
+                    .sum()
+            };
+            t.quantities.insert("input_reconstruction_l1".into(), l1);
+            // A charged vapor cannot serve as the compiler's omitted charge
+            // balance. Its supplied point needs no optimizer coordinates.
+            if t.phase.kind != PhaseKind::Vapor || t.phase.support.iter().all(|&i| z[i] == 0) {
+                let system = trial_system(a, &t.phase, &x, eta)?;
+                retain_basis(t, &system);
+                t.raw_coordinates
+                    .resize(system.layout().unknown_count(), 0.);
+                t.raw_residuals = rows::evaluate(&system, &t.raw_coordinates)?.values;
+            }
+        }
+        let v = a
+            .model
+            .packing_fraction_coefficient(temp, &x)
+            .map_err(invalid)?
+            / eta;
+        let (mut q, _) = energy(a.model, temp, p, &x, v, &r.standard_over_rt)?;
+        let charged = t.phase.support.iter().any(|&i| z[i] != 0);
+        let condensed = charged
+            && epcsaft_core::parameters::condensed_only_permittivity(
+                a.model.parameters().fixed.permittivity_form,
+            );
+        if !supplied || t.phase.packing_guess.is_none() || charged {
+            let density = root(a.model, temp, p, &x, t.phase.kind)?;
+            let side = density.density_side();
+            require(
+                (density.molar_density * v).ln().abs() <= policy::DENSITY_ANCHOR_LOG_WINDOW.value,
+                "trial outside pressure-root window",
+            )?;
+            require(
+                !condensed || side == DensitySide::Liquid,
+                "charged trial outside condensed domain",
+            )?;
+            require(
+                !grid
+                    || matches!(
+                        (side, t.phase.kind),
+                        (DensitySide::Liquid, PhaseKind::Liquid)
+                            | (DensitySide::Vapor, PhaseKind::Vapor)
+                    ),
+                "grid density side unresolved",
+            )?;
+            let code = match side {
+                DensitySide::Liquid => 1.,
+                DensitySide::Vapor => -1.,
+                _ => 0.,
+            };
+            q.insert("density_side".into(), code);
+            q.insert("root_density_side".into(), code);
+        }
+        let tpd = q["g_over_rt"] - dot(&x, &r.plane_over_rt);
+        require(tpd.is_finite(), "nonfinite tangent plane")?;
+        let mag = x
+            .iter()
+            .zip(&r.plane_over_rt)
+            .map(|(w, v)| (w * v).abs())
+            .sum::<f64>()
+            + q["g_over_rt"].abs();
+        q.insert("tpd_over_rt".into(), tpd);
+        q.insert(
+            "tpd_error_estimate_over_rt".into(),
+            q["energy_error_over_rt"] + (2 * x.len() + 2) as f64 * f64::EPSILON * mag,
+        );
+        if let Some(d) = dual {
+            let d = if t.basis.is_empty() {
+                d - q["pressure_row"]
+            } else {
+                d
+            };
+            q.insert("trial_identity_defect_over_rt".into(), tpd - d);
+            if let Some(v) = t.quantities.get_mut("reconstructed_stationarity_residual") {
+                *v = v.max(q["pressure_row"].abs());
+            }
+        }
+        q.insert("packing_fraction".into(), eta);
+        q.insert("molar_density_mol_m3".into(), v.recip());
+        q.insert("normalization_residual".into(), x.iter().sum::<f64>() - 1.);
+        q.insert("charge_residual".into(), charge(&x, z));
+        for (j, f) in a.at.phases.iter().enumerate() {
+            let s = &a.c.phases()[j].support;
+            t.present_phase_comparisons.push(StabilityPhaseComparison {
+                phase: j,
+                added_species: t
+                    .phase
+                    .support
+                    .iter()
+                    .copied()
+                    .filter(|i| !s.contains(i))
+                    .collect(),
+                missing_species: s
+                    .iter()
+                    .copied()
+                    .filter(|i| !t.phase.support.contains(i))
+                    .collect(),
+                composition_max_distance: difference(&f.composition, &x),
+                volume_log_distance: (v / f.volume).ln().abs(),
+            });
+        }
+        t.composition = x;
+        t.quantities.append(&mut q);
+        t.evidence = if supplied {
+            "evaluated"
+        } else {
+            "no_resolved_descent"
+        }
+        .into();
+        if a.reservoir.is_some()
+            && t.present_phase_comparisons.iter().any(|d| {
+                d.composition_max_distance.max(d.volume_log_distance)
+                    <= policy::PHASE_COINCIDENCE_DISTANCE.value
+            })
+        {
+            t.disposition = TrialDisposition::ReturnedToParent;
+            return Ok(());
+        }
+        if supplied || tpd < 0. || a.reservoir.is_some() {
+            split::verify(self, r, t)?;
+        }
+        let q = &mut t.quantities;
+        let numerical = q["energy_error_over_rt"]
+            + t.composition
+                .iter()
+                .enumerate()
+                .filter(|(_, w)| **w > 0.)
+                .map(|(i, w)| w * (a.errors[i] + f64::EPSILON * r.plane_over_rt[i].abs()))
+                .sum::<f64>()
+            + q.get("donor_correction_over_rt")
+                .copied()
+                .unwrap_or_default()
+                .abs()
+            + a.feasibility;
+        q.insert("numerical_plane_value_error_over_rt".into(), numerical);
+        q.insert(
+            "plane_value_error_estimate_over_rt".into(),
+            numerical + dot(&t.composition, &self.options.standard_uncertainty_over_rt),
+        );
+        Ok(())
+    }
+    fn visit(
+        &mut self,
+        r: &StabilityReport,
+        p: PhaseSpec,
+        name: String,
+        seed: Result<Vec<f64>>,
+        grid: bool,
+    ) -> Result<StabilityTrial> {
+        let mut t = blank(p, name);
+        match seed.and_then(|x| self.evaluate(r, &mut t, x, grid)) {
+            Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+            Err(e @ DeclaredError::Budget(_)) => {
+                t.evidence = "budget_exhausted".into();
+                t.message += &format!(" {e:?}");
+            }
+            Err(e) => {
+                t.message += &format!(" {e:?}");
+                if t.evidence == "evaluated" || t.evidence == "no_resolved_descent" {
+                    t.evidence = "unresolved".into();
+                }
+            }
+            Ok(()) => {}
+        }
+        Ok(t)
+    }
+}
+/// Search a finite family on the frozen parent plane. NoWitness only
+/// describes this family and does not certify global stability.
+pub fn stability_test(
+    backend: &mut dyn NlpBackend,
+    c: &CompiledSystem,
+    result: &EquilibriumResult,
+    o: &StabilityOptions,
+    work: &mut DriverLimits,
+) -> Result<StabilityReport> {
+    run(backend, c, result, o, work, &[], None)
+}
+pub(super) fn run(
+    backend: &mut dyn NlpBackend,
+    c: &CompiledSystem,
+    result: &EquilibriumResult,
+    o: &StabilityOptions,
+    work: &mut DriverLimits,
+    removed: &[Removed],
+    prepared: Option<&PreparedSuppliedTrials>,
+) -> Result<StabilityReport> {
+    if let Some(d) = &work.first_defect {
+        return Err(DeclaredError::DriverDefect(d.clone()));
+    }
+    let supplied = o.mode == StabilitySearchMode::Supplied;
+    require(
+        !supplied || (o.trials.is_some() && o.grid.is_none()),
+        "supplied evaluation requires explicit bank",
+    )?;
+    let u = &o.standard_uncertainty_over_rt;
+    require(
+        u.is_empty() || (u.len() == c.b().cols() && u.iter().copied().all(nonnegative)),
+        "invalid standard uncertainty",
+    )?;
+    let phases = supports(c, o)?;
+    let z = &model(c)?.parameters().fixed.charge_number;
+    let mut r = StabilityReport {
+        completed: true,
+        ..Default::default()
+    };
+    let parent = Parent::new(c, result, &mut r)?;
+    let mut search = Search {
+        parent: &parent,
+        options: o,
+        backend,
+        work,
+    };
+    let budget = o.trial_budget.unwrap_or(usize::MAX);
+    if let Some(g) = &o.grid {
+        let supports: Vec<_> = phases
+            .iter()
+            .map(|p| (p.kind, p.support.as_slice()))
+            .collect();
+        let schedule = Schedule::new(z, &supports, g.denominator, g.ceiling).map_err(invalid)?;
+        let mut stop = None;
+        let evidence = schedule.search(
+            budget,
+            |kind, x| {
+                if stop.is_some() || search.work.exhausted() {
+                    return None;
+                }
+                let s = (0..x.len()).filter(|&i| x[i] > 0.).collect();
+                match search.visit(
+                    &r,
+                    phase(kind, s, "grid"),
+                    "grid".into(),
+                    Ok(x.to_vec()),
+                    true,
+                ) {
+                    Ok(t) => Some(t),
+                    Err(e) => {
+                        stop = Some(e);
+                        None
+                    }
+                }
+            },
+            |v| v.as_ref()?.quantities.get("tpd_over_rt").copied(),
+            None,
+        );
+        if let Some(e @ DeclaredError::DriverDefect(_)) = stop {
+            return Err(e);
+        }
+        r.grid_rows = evidence.rows;
+        r.completed = evidence.trials.iter().all(|t| matches!(t, Some(Some(_))));
+        r.trials = evidence.trials.into_iter().flatten().flatten().collect();
+        r.trial_invocations = r.trials.len();
+        r.completed &= !r.trials.iter().any(|t| t.evidence == "budget_exhausted");
+        if g.refine && r.completed {
+            let refine = StabilityOptions {
+                mode: StabilitySearchMode::Refine,
+                ..o.clone()
+            };
+            search.options = &refine;
+            for i in r.grid_rows.iter().filter_map(|row| row.best) {
+                if r.trial_invocations >= budget || search.work.exhausted() {
+                    r.completed = false;
+                    break;
+                }
+                let raw = &r.trials[i];
+                let t = match search.visit(
+                    &r,
+                    raw.phase.clone(),
+                    "grid-refine".into(),
+                    Ok(raw.composition.clone()),
+                    false,
+                ) {
+                    Err(DeclaredError::Budget(_)) => {
+                        r.completed = false;
+                        break;
+                    }
+                    v => v?,
+                };
+                r.refinements.push((i, r.trials.len()));
+                r.completed &= t.evidence != "budget_exhausted";
+                r.trials.push(t);
+                r.trial_invocations += 1;
+                if !r.completed {
+                    break;
+                }
+            }
+        }
+    } else {
+        let mut starts = vec![];
+        for (k, p) in phases.iter().enumerate() {
+            if supplied {
+                let x = prepared.map_or_else(|| explicit_seed(p, z), |bank| bank.points[k].clone());
+                starts.push((k, "supplied-composition".into(), x));
+            } else {
+                let mut seen = vec![];
+                for (name, x) in seeds(
+                    &parent,
+                    p,
+                    removed,
+                    matches!(
+                        o.mode,
+                        StabilitySearchMode::Full | StabilitySearchMode::Fitting
+                    ),
+                )? {
+                    let w = reconstruct(p, z, &x, false);
+                    if let Ok(v) = &w {
+                        if seen.contains(v) {
+                            continue;
+                        }
+                        seen.push(v.clone());
+                    }
+                    starts.push((k, name, w));
+                }
+            }
+        }
+        starts.sort_by_key(|(_, name, _)| name == "dominant-charge-pair-midpoint");
+        for (k, name, x) in starts {
+            if r.trial_invocations >= budget || search.work.exhausted() {
+                r.completed = false;
+                break;
+            }
+            let p = phases[k].clone();
+            if supplied && p.support.iter().any(|i| c.removed_species().contains(i)) {
+                let mut t = blank(p, name);
+                t.evidence = "not_applicable".into();
+                t.message = "trial outside feasible inventory".into();
+                r.trials.push(t);
+                continue;
+            }
+            r.trial_invocations += 1;
+            match search.visit(&r, p, name, x, false) {
+                Ok(t) => {
+                    r.completed &= t.evidence != "budget_exhausted";
+                    r.trials.push(t);
+                    if !r.completed {
+                        break;
+                    }
+                }
+                Err(DeclaredError::Budget(_)) => {
+                    r.completed = false;
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    r.no_descent_in_trial_set = !supplied
+        && r.completed
+        && !r.trials.is_empty()
+        && r.witnesses().next().is_none()
+        && r.undecided().is_empty();
+    r.message = if !r.completed {
+        "search incomplete: trial or work budget exhausted".into()
+    } else {
+        format!(
+            "finite trial set: {:?}, {} unresolved",
+            r.descent(),
+            r.undecided().len()
+        )
+    };
+    Ok(r)
+}
+
+/// A vanished ionic liquid can draw a signed, charge-neutral transfer from
+/// the surviving vapor only if its conserved columns span that direction.
+pub(super) fn reservoir_test(
+    backend: &mut dyn NlpBackend,
+    original: &CompiledSystem,
+    vapor: &EquilibriumResult,
+    liquid: &PhaseSpec,
+    removed: &[Removed],
+    o: &StabilityOptions,
+    work: &mut DriverLimits,
+) -> Result<StabilityReport> {
+    let mut r = StabilityReport {
+        completed: true,
+        ..Default::default()
+    };
+    let mut parent = Parent::new(&vapor.compiled, vapor, &mut r)?;
+    let s = &vapor.compiled.phases()[0].support;
+    let z = &parent.model.parameters().fixed.charge_number;
+    let n = z.len();
+    let b = original.b();
+    let scaled = Matrix::from_fn(b.rows(), n, |i, j| b[(i, j)] / norm(b.row(i)));
+    let columns = Matrix::from_fn(b.rows(), s.len(), |i, j| scaled[(i, s[j])]);
+    let qr = PivotedQr::factor(&columns, lu_controls(&columns)).map_err(invalid)?;
+    require(qr.rank == s.len(), "underdetermined vapor inventory")?;
+    let mut transfer = Matrix::from_fn(n, n, |_, _| 0.);
+    for j in 0..n {
+        let x = qr.minimum_norm(&scaled.column(j)).map_err(invalid)?;
+        for (&i, v) in s.iter().zip(x) {
+            transfer[(i, j)] = v;
+        }
+    }
+    let charge: Vec<_> = (0..n)
+        .map(|i| {
+            if liquid.support.contains(&i) {
+                f64::from(z[i])
+            } else {
+                0.
+            }
+        })
+        .collect();
+    let mut reach = 0_f64;
+    for k in 0..b.rows() {
+        let defect: Vec<_> = (0..n)
+            .map(|j| dot(scaled.row(k), &transfer.column(j)) - scaled[(k, j)])
+            .collect();
+        let gauge = dot(&charge, &defect) / dot(&charge, &charge);
+        for &i in &liquid.support {
+            reach = reach.max((defect[i] - charge[i] * gauge).abs());
+        }
+        let f = &parent.at.phases[0];
+        require(
+            (f.amount * dot(b.row(k), &f.composition) - original.balance()[k]).abs()
+                <= policy::ADDITION_MATERIAL_BALANCE.value * original.feed_total().max(1.),
+            "vapor fails original inventory",
+        )?;
+    }
+    r.present_phases[0].insert("reservoir_reachability_residual".into(), reach);
+    require(
+        reach <= policy::ADDITION_MATERIAL_BALANCE.value,
+        "liquid outside vapor inventory span",
+    )?;
+    r.plane_over_rt = (0..n)
+        .map(|i| dot(&transfer.column(i), &parent.mu[0]))
+        .collect();
+    require(
+        s.iter().all(|&i| {
+            (r.plane_over_rt[i] - parent.mu[0][i]).abs() <= original.inputs().policy.tolerances.row
+        }),
+        "vapor reservoir plane residual",
+    )?;
+    parent.shift = r
+        .standard_over_rt
+        .iter()
+        .zip(&r.plane_over_rt)
+        .map(|(a, b)| a - b)
+        .collect();
+    parent.reservoir = Some((original, transfer));
+    let mut search = Search {
+        parent: &parent,
+        backend,
+        work,
+        options: o,
+    };
+    let mut seen = vec![];
+    for (mut name, x) in seeds(&parent, liquid, removed, false)? {
+        let x = reconstruct(liquid, z, &x, false)?;
+        if seen.contains(&x) {
+            continue;
+        }
+        seen.push(x.clone());
+        if name == "removed-phase" && seen.len() > 1 {
+            name = "physical-mol-liquid".into();
+        }
+        if search.work.exhausted() || o.trial_budget.is_some_and(|b| r.trial_invocations >= b) {
+            r.completed = false;
+            break;
+        }
+        r.trial_invocations += 1;
+        let t = match search.visit(&r, liquid.clone(), name, Ok(x), false) {
+            Err(DeclaredError::Budget(_)) => {
+                r.completed = false;
+                break;
+            }
+            v => v?,
+        };
+        r.completed &= t.evidence != "budget_exhausted";
+        r.trials.push(t);
+        if !r.completed {
+            break;
+        }
+    }
+    r.no_descent_in_trial_set = r.completed
+        && !r.trials.is_empty()
+        && r.witnesses().next().is_none()
+        && r.undecided().is_empty();
+    r.message = format!("vapor reservoir liquid test: {:?}", r.descent());
+    Ok(r)
+}

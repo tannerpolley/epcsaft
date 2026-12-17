@@ -1,0 +1,529 @@
+use super::*;
+use solids::{DefiningRows, SolidDecision, SolidPoint, SolidRequest};
+
+#[derive(Clone)]
+pub(super) struct Point {
+    pub at: PhasePoint,
+    pub rows: rows::PointEvaluation,
+    pub numerical: Vec<f64>,
+    pub classified: Vec<f64>,
+}
+impl Point {
+    pub fn new(c: &CompiledSystem, x: Vec<f64>, options: PrepareOptions) -> Result<Self> {
+        let at = rows::prepare_point(c, &x, options)?;
+        let rows = rows::evaluate_at(c, &at)?;
+        let numerical = rows::numerical_rows(c, &at, &rows.values, 1);
+        let classified = rows::classified_residuals(c, &at, &rows.values);
+        Ok(Self {
+            at,
+            rows,
+            numerical,
+            classified,
+        })
+    }
+    pub fn options(&self) -> PrepareOptions {
+        PrepareOptions {
+            solid_present: Some(self.at.present.clone()),
+            clamped_rows: self
+                .at
+                .clamped
+                .iter()
+                .enumerate()
+                .filter_map(|(i, j)| j.map(|_| i))
+                .collect(),
+            ..Default::default()
+        }
+    }
+    pub fn scale(&self, c: &CompiledSystem) -> Vec<f64> {
+        c.layout()
+            .columns()
+            .iter()
+            .zip(&self.at.point)
+            .map(|(col, &v)| match col {
+                Coordinate::Amount(_) | Coordinate::Temperature | Coordinate::Pressure
+                    if v > 0. =>
+                {
+                    v
+                }
+                _ => 1.,
+            })
+            .collect()
+    }
+    pub fn linearization(
+        &self,
+        c: &CompiledSystem,
+    ) -> Result<(Matrix, Vec<f64>, Result<Vec<f64>>)> {
+        let n = self.at.point.len();
+        let raw = rows::jacobian_at(c, &self.at, false)?;
+        let scale = self.scale(c);
+        let floors = (|| {
+            let u = rows::row_uncertainty_at(c, &self.at)?;
+            let mut floor = vec![0.; n];
+            epcsaft_core::linear_error::canonical_row_floor(
+                &raw, &scale, &u.terms, &u.inner, &mut floor,
+            )
+            .map_err(refusal)?;
+            Ok(floor)
+        })();
+        let j = Matrix::new(n, n, raw).map_err(refusal)?;
+        Ok((j, scale, floors))
+    }
+}
+fn bounded(x: &mut [f64], bounds: &[(f64, f64)]) -> bool {
+    let allowance = 4. * f64::EPSILON;
+    for (v, &(lo, hi)) in x.iter_mut().zip(bounds) {
+        if hi == 0. && *v > hi && *v <= allowance {
+            *v = hi
+        }
+        if *v < lo || *v > hi {
+            return false;
+        }
+    }
+    x.iter().all(|v| v.is_finite())
+}
+fn polish(
+    c: &CompiledSystem,
+    p: &mut Point,
+    bounds: Option<&[(f64, f64)]>,
+    limits: &mut DriverLimits,
+) -> Result<()> {
+    let newton = bounds.is_some();
+    let tol = c.inputs().policy.tolerances.row;
+    let n = p.at.point.len();
+    let mut damping: f64 = 1.;
+    let mut contraction = 1.;
+    let mut best: Option<Point> = None;
+    if let Some(b) = bounds {
+        let mut seed = p.at.point.clone();
+        require(bounded(&mut seed, b), "Newton seed outside bounds")?;
+    }
+    for pass in 0..policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize {
+        let raw = norm(&p.numerical);
+        let extension = pass >= policy::EQUILIBRIUM_POLISH_STEPS.value as usize;
+        if !newton && extension && raw <= tol {
+            break;
+        }
+        let last = newton && raw <= tol;
+        let values = rows::jacobian_at(c, &p.at, false)?;
+        let j = Matrix::new(n, n, rows::numerical_rows(c, &p.at, &values, n)).map_err(refusal)?;
+        let lu = FullPivLU::factor(&j, lu_controls(&j)).map_err(refusal)?;
+        if lu.rank() != n && (newton || !c.log_charge_rows().is_empty()) {
+            return Err(refusal(("defining rank", lu.rank(), n)));
+        }
+        let rhs = p.numerical.iter().map(|v| -v).collect::<Vec<_>>();
+        let delta = match lu.solve(&rhs) {
+            Ok(d) => d,
+            Err(e) if last => return Err(refusal(e)),
+            Err(_) => break,
+        };
+        let relative = delta
+            .iter()
+            .zip(p.scale(c))
+            .map(|(v, s)| v.abs() / s)
+            .fold(0., f64::max);
+        if !newton
+            && raw <= tol
+            && norm(&p.classified) <= tol
+            && relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
+        {
+            break;
+        }
+        if newton {
+            if limits.remaining.iterations == 0
+                || pass >= c.inputs().limits.attempt_iterations.unwrap_or(usize::MAX)
+            {
+                return Err(DeclaredError::Budget(None));
+            }
+            limits.charge(Work {
+                iterations: 1,
+                ..Default::default()
+            })
+        }
+        let mut moved = false;
+        let mut alpha = if last { 1. } else { damping };
+        for _ in 0..if last { 1 } else { 4 } {
+            let mut trial =
+                p.at.point
+                    .iter()
+                    .zip(&delta)
+                    .map(|(x, d)| x + alpha * d)
+                    .collect::<Vec<_>>();
+            let used = alpha;
+            alpha *= 0.5;
+            if let Some(b) = bounds
+                && !bounded(&mut trial, b)
+            {
+                if last {
+                    return Err(refusal("final Newton correction outside bounds"));
+                }
+                continue;
+            }
+            if !last && trial == p.at.point {
+                continue;
+            }
+            limits.evaluate()?;
+            let next =
+                match Point::new(c, trial, p.options()) {
+                    Ok(t) => t,
+                    Err(
+                        DeclaredError::InvalidInput(_) | DeclaredError::RefusedOperation { .. },
+                    ) if !last => continue,
+                    Err(e) => return Err(e),
+                };
+            if last {
+                *p = next;
+                return Ok(());
+            }
+            let metric = norm(&rows::numerical_rows_with_sizes(
+                c,
+                &next.at,
+                &next.rows.values,
+                1,
+                &p.at,
+            ));
+            let target = if extension { raw * contraction } else { raw };
+            if metric < target || (metric < raw && metric <= tol) {
+                if norm(&next.classified) <= tol.max(norm(&best.as_ref().unwrap_or(p).classified)) {
+                    best = None
+                } else if best.is_none() {
+                    best = Some(p.clone())
+                }
+                *p = next;
+                contraction = metric / raw;
+                damping = (2. * used).min(1.);
+                moved = true;
+                break;
+            }
+        }
+        if !moved {
+            break;
+        }
+    }
+    if let Some(candidate) = best {
+        *p = candidate
+    }
+    if newton {
+        return Err(refusal("Newton did not reach final correction"));
+    }
+    Ok(())
+}
+pub(super) fn correct(
+    c: &CompiledSystem,
+    p: &mut Point,
+    kind: AttemptKind,
+    bounds: &[(f64, f64)],
+    r: &mut EquilibriumResult,
+    limits: &mut DriverLimits,
+) -> Result<()> {
+    if c.solids().is_empty() {
+        polish(
+            c,
+            p,
+            (kind == AttemptKind::Newton).then_some(bounds),
+            limits,
+        )?;
+    } else {
+        classify_solids(c, p, r, limits)?;
+    }
+    if !c.layout().feasibility()
+        && !c.reaction_relaxed_split()
+        && kind != AttemptKind::Warm
+        && r.optimizer_outcome
+            .as_ref()
+            .is_some_and(|o| o.status == Status::SolveSucceeded)
+        && check_topology(c, &p.at.point)? == TopologyEvent::None
+    {
+        classify_clamps(c, p, bounds, r, limits)?;
+    }
+    Ok(())
+}
+fn classify_clamps(
+    c: &CompiledSystem,
+    p: &mut Point,
+    bounds: &[(f64, f64)],
+    r: &mut EquilibriumResult,
+    limits: &mut DriverLimits,
+) -> Result<()> {
+    let tol = c.inputs().policy.tolerances.row;
+    let push = r.solver_settings.as_ref().unwrap().bound_push;
+    let mut x = p.at.point.clone();
+    let mut options = p.options();
+    for (i, row) in c.layout().rows().iter().enumerate() {
+        if row.kind != RowKind::Chemical || p.classified[i] <= tol {
+            continue;
+        }
+        let j = c
+            .layout()
+            .column(Coordinate::LogMoleFraction {
+                phase: row.phase,
+                species: row.index,
+            })
+            .ok_or_else(|| refusal("missing chemical column"))?;
+        let bound = bounds[j].0;
+        if r.raw_point[j] - bound <= push * bound.abs().max(1.) {
+            x[j] = policy::EQUILIBRIUM_TRACE_FRACTION.value.ln();
+            options.clamped_rows.push(i);
+        }
+    }
+    if options.clamped_rows.is_empty() {
+        return Ok(());
+    }
+    limits.evaluate()?;
+    let mut trial = Point::new(c, x, options.clone())?;
+    polish(c, &mut trial, None, limits)?;
+    require(norm(&trial.rows.values) <= tol, "clamped defining rows")?;
+    let affinity = |at: &PhasePoint, i: usize| {
+        let row = c.layout().rows()[i];
+        rows::chemical_row(
+            c,
+            at,
+            row.phase,
+            row.index,
+            at.phases[row.phase].composition[row.index],
+        )
+    };
+    let original = std::mem::take(&mut options.clamped_rows);
+    for &i in &original {
+        if affinity(&trial.at, i)? > 0. {
+            options.clamped_rows.push(i)
+        }
+    }
+    if options.clamped_rows.len() != original.len() {
+        limits.evaluate()?;
+        trial = Point::new(c, trial.at.point, options)?;
+        polish(c, &mut trial, None, limits)?;
+    }
+    for i in original {
+        let row = c.layout().rows()[i];
+        let a = affinity(&trial.at, i)?;
+        if trial.at.clamped[i].is_none() {
+            require(a.abs() <= tol, "released species affinity")?;
+            continue;
+        }
+        let f = &trial.at.phases[row.phase];
+        let fraction = f.composition[row.index];
+        let violation = f.amount * fraction * a / trial.at.feed_total;
+        require(a > 0. && violation <= tol, "clamped complementarity")?;
+        r.clamped_species.push(ClampedSpecies {
+            phase: row.phase,
+            species: row.index,
+            fraction,
+            affinity: a,
+            violation,
+        })
+    }
+    *p = trial;
+    Ok(())
+}
+fn classify_solids(
+    c: &CompiledSystem,
+    p: &mut Point,
+    r: &mut EquilibriumResult,
+    limits: &mut DriverLimits,
+) -> Result<()> {
+    let system = solids::admit_solids(c, SolidRequest::PureEquilibrium).map_err(refusal)?;
+    let amounts = |x: &[f64]| {
+        c.solids()
+            .iter()
+            .map(|s| s.column.map_or(0., |j| x[j]))
+            .collect::<Vec<_>>()
+    };
+    // Solid columns are already physical in both optimizer charts.
+    // Persisted warm multipliers would introduce a second feed scaling.
+    let lower = r
+        .optimizer_outcome
+        .as_ref()
+        .and_then(|o| o.evidence.endpoint.as_ref())
+        .map(|e| amounts(&e.dual.z_l))
+        .unwrap_or_default();
+    let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
+    let controls = SimplexControls {
+        lu: lu_controls(c.b()),
+        feasibility_tolerance: tol,
+        optimality_tolerance: tol,
+        ray_tolerance: tol,
+        row_scale_cap: tol.recip(),
+        max_iterations: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
+    };
+    let errors = system
+        .gibbs_over_rt()
+        .iter()
+        .map(|g| f64::EPSILON * g.abs())
+        .collect::<Vec<_>>();
+    let mut set = system
+        .initialize(&amounts(&p.at.point), &lower, &errors, controls)
+        .map_err(refusal)?;
+    let mut baseline: Option<(usize, PhasePoint)> = None;
+    loop {
+        let mut x = p.at.point.clone();
+        for (s, &value) in c.solids().iter().zip(set.seed_mol()) {
+            if let Some(j) = s.column {
+                x[j] = value
+            }
+        }
+        let options = PrepareOptions {
+            solid_present: Some(set.present().to_vec()),
+            ..Default::default()
+        };
+        limits.evaluate()?;
+        *p = Point::new(c, x, options)?;
+        polish(c, p, None, limits)?;
+        let (j, scale, floor) = p.linearization(c)?;
+        let floor = floor?;
+        let at = &p.at;
+        let offset = c.layout().primal_size();
+        let available = Matrix::from_fn(at.phases.len(), c.inputs().species.len(), |i, k| {
+            at.phases[i].amount * at.phases[i].composition[k]
+        });
+        let fluid_change = if let Some((_, base)) = baseline.as_ref() {
+            Some(fluid_motion(c, base, at, limits)?)
+        } else {
+            None
+        };
+        let decision = set.classify(SolidPoint {
+            classified_residual_norm: norm(&p.classified),
+            amounts_mol: &amounts(&at.point),
+            lambda: &at.point[offset..offset + c.rank()],
+            affinity_errors: &errors,
+            defining: DefiningRows {
+                jacobian: &j,
+                physical_scale: &scale,
+                residual: &p.rows.values,
+                row_floor: &floor,
+                policy: sensitivity_policy(&j),
+            },
+            available_mol: Some(&available),
+            fluid_change,
+        });
+        r.active_solids = at.present.clone();
+        r.solid_candidate = set.candidate().cloned();
+        if decision.map_err(refusal)? == SolidDecision::Classified {
+            for s in c
+                .solids()
+                .iter()
+                .enumerate()
+                .filter_map(|(i, s)| s.column.filter(|_| !set.present()[i]))
+            {
+                p.at.point[s] = 0.
+            }
+            return Ok(());
+        }
+        match set.baseline_round() {
+            Some(round) if baseline.as_ref().is_none_or(|(r, _)| *r != round) => {
+                baseline = Some((round, p.at.clone()));
+            }
+            None => baseline = None,
+            _ => {}
+        }
+    }
+}
+// Integrate the fluid change relative to the original supporting plane.
+// SolidActiveSetState adds the crystal terms and tests the signed decrease.
+fn fluid_motion(
+    c: &CompiledSystem,
+    a: &PhasePoint,
+    b: &PhasePoint,
+    limits: &mut DriverLimits,
+) -> Result<solids::GibbsChange> {
+    use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
+    let model = c
+        .model()
+        .helmholtz()
+        .ok_or_else(|| refusal("solid fluid model"))?;
+    let lambda = &a.point[c.layout().primal_size()..];
+    let mut result = solids::GibbsChange {
+        change: 0.,
+        error: 0.,
+    };
+    for (left, right) in a.phases.iter().zip(&b.phases) {
+        let v0 = left.amount * left.volume;
+        let dv = right.amount * right.volume - v0;
+        let n0 = left
+            .composition
+            .iter()
+            .map(|x| x * left.amount)
+            .collect::<Vec<_>>();
+        let dn = right
+            .composition
+            .iter()
+            .zip(&n0)
+            .map(|(x, n)| x * right.amount - n)
+            .collect::<Vec<_>>();
+        let mut samples = [None; 129];
+        let mut prev = f64::NAN;
+        let mut last_floor = f64::NAN;
+        let mut refined = false;
+        for panels in [4, 8, 16, 32, 64, 128] {
+            let mut sum = 0.;
+            let mut floor = 0.;
+            for i in 0..=panels {
+                let node = &mut samples[i * (128 / panels)];
+                if node.is_none() {
+                    limits.evaluate()?;
+                    let t = i as f64 / panels as f64;
+                    let mut x = n0
+                        .iter()
+                        .zip(&dn)
+                        .map(|(n, d)| n + t * d)
+                        .collect::<Vec<_>>();
+                    let total = x.iter().sum::<f64>();
+                    for xi in &mut x {
+                        *xi /= total
+                    }
+                    let v = (v0 + t * dv) / total;
+                    let d = model
+                        .evaluate(
+                            a.temperature,
+                            v,
+                            &x,
+                            epcsaft_props::DerivativeOrder::IsothermalPhaseHessian,
+                        )
+                        .map_err(refusal)?;
+                    let mechanical = a.pressure / (R * a.temperature) + d.gradient[1] - 1. / v;
+                    let mut value = dv * mechanical;
+                    let mut size = dv.abs() * (mechanical.abs() + 1. / v + d.gradient[1].abs());
+                    for (k, &xi) in x.iter().enumerate().filter(|(_, xi)| **xi > 0.) {
+                        let plane = (0..c.rank())
+                            .map(|j| lambda[j] * c.b()[(j, k)])
+                            .sum::<f64>();
+                        let mu = (xi / v).ln() + d.gradient[2 + k] + a.standard.derivative[0][k];
+                        value += dn[k] * (mu - plane);
+                        size += dn[k].abs() * (mu.abs() + plane.abs() + d.gradient[k + 2].abs())
+                    }
+                    let error = (8 * x.len() + 24) as f64 * f64::EPSILON * size
+                        + d.gradient_floor * (dv.abs() + dn.iter().map(|v| v.abs()).sum::<f64>());
+                    *node = Some((value, error));
+                }
+                let (y, e) = node.unwrap();
+                let weight = if i == 0 || i == panels {
+                    1.
+                } else if i % 2 == 1 {
+                    4.
+                } else {
+                    2.
+                } / (3 * panels) as f64;
+                sum += weight * y;
+                floor += weight * e;
+            }
+            let quadrature = (sum - prev).abs() / 15.;
+            let next = quadrature <= floor + last_floor;
+            if panels >= 32 && refined && next {
+                result.change += sum;
+                result.error += floor + quadrature;
+                break;
+            }
+            if panels == 128 {
+                return Err(refusal((
+                    "unresolved solid Gibbs integral",
+                    sum,
+                    quadrature,
+                    floor,
+                )));
+            }
+            refined = next;
+            prev = sum;
+            last_floor = floor;
+        }
+    }
+    Ok(result)
+}

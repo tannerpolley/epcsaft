@@ -1,0 +1,20 @@
+//! Finite stability searches and neutral tangent-plane minimization.
+pub mod grid;
+pub mod tpd;
+
+pub use grid::{Coverage, Grid, GridError, Node, Schedule, Vertex};
+pub use tpd::{TangentPlane, TpdPoint, TpdSearch};
+
+mod addition;
+mod discovery;
+mod measure;
+mod split;
+mod trials;
+
+pub use crate::problem::{StabilityDescent, StabilityTrial};
+pub use discovery::{DiscoveryResult, DiscoveryTermination, discover_from, discover_phases};
+pub use measure::{prepare_supplied_trials, stability_measure, supplied_trial_measure};
+pub use trials::{
+    GridOptions, ObservationTrials, PreparedSuppliedTrials, StabilityMeasure, StabilityOptions,
+    StabilityReport, StabilitySearchMode, same_stability_options, stability_test,
+};
