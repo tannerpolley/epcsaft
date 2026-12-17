@@ -227,6 +227,7 @@ dependencies = [
  "epcsaft-core",
  "epcsaft-eos",
  "epcsaft-eq",
+ "epcsaft-fit",
  "epcsaft-props",
  "proc-macro2",
  "serde",
