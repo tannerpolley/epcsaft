@@ -282,7 +282,10 @@ pub fn constraint_hessian_at(
     if gibbs_blocks(c) {
         return constraint_blocks(c, at, lambda);
     }
+    // Keep the original summation order on nonreactive boundaries. Near
+    // phase coalescence, regrouping these terms can move the solved pressure.
     let contract = c.layout().feasibility()
+        && !c.inputs().reactions.is_empty()
         && c.inputs().specification.pressure.is_free()
         && !c.inputs().specification.temperature.is_free()
         && c.condition().is_none()
@@ -900,6 +903,7 @@ mod tests {
     fn bubble_curvature_matches_labelled_jets() {
         let m = model(&[0, 0]);
         let mut a = inputs(&m, vec![2., 3.]);
+        a.reactions.push(reaction(&[1., -1.], 2.));
         a.specification.pressure = Intensive::Free(Some(5e6));
         let c = compile(&m, vle(2, AmountKind::Pinned(0.)), a);
         assert!(c.layout().feasibility());
