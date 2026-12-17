@@ -16,7 +16,7 @@ use pyo3::exceptions::{PyIndexError, PyTypeError};
 use std::collections::BTreeMap;
 type Any<'py> = Bound<'py, PyAny>;
 type Native<T> = Result<T, q::DeclaredError>;
-fn error(e: q::DeclaredError) -> PyErr {
+pub(crate) fn error(e: q::DeclaredError) -> PyErr {
     match e {
         q::DeclaredError::InvalidInput(s) => ParameterError::new_err(s),
         q::DeclaredError::RefusedOperation { detail, .. } => EosError::new_err(detail),
@@ -48,14 +48,14 @@ macro_rules! output {($py:expr,$name:ident,$($key:ident=$value:expr),* $(,)?)=>{
  $(kw.set_item(stringify!($key),$value)?;)*
  class($py,stringify!($name))?.call((),Some(&kw)).map(Bound::unbind)
 }}}
-mod types;
+pub(crate) mod types;
 use types::*;
-mod solve;
+pub(crate) mod solve;
 use solve::{CompiledSystem, EquilibriumResult};
 mod actions;
 mod paths;
 mod records;
-mod stability;
+pub(crate) mod stability;
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("EOS_STANDARD_STATE_ID", act::EOS_STANDARD_STATE_ID)?;

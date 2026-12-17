@@ -356,7 +356,11 @@ pub(super) fn solve(
             } else if topology || absent {
                 out.fail(
                     Status::TopologyEvent,
-                    "absent or coalesced phase at equilibrium",
+                    if r.kind == EnthalpyOfVaporization {
+                        "no coexisting density roots at the declared saturation state"
+                    } else {
+                        "absent or coalesced phase at equilibrium"
+                    },
                 )
             } else {
                 out.fail(
@@ -818,6 +822,14 @@ pub(super) fn project(
             }
         }
     };
+    if r.kind == SolidSaturationIndex {
+        p.solid_affinity_decades = vec![None; c.problem().inputs().solids.len()];
+        for item in &values {
+            if item.observable.kind == Kind::SolidSaturationIndex {
+                p.solid_affinity_decades[item.observable.phase] = item.value;
+            }
+        }
+    }
     let at = ProjectionAt {
         model: m,
         c,
@@ -910,6 +922,17 @@ pub(super) fn gradients(
             for (k, dir) in dirs.iter().enumerate() {
                 if !axes.valid_input(k) {
                     actions::append(&mut g, Err(Status::ActionUnavailable));
+                    continue;
+                }
+                if dir.temperature_k != 0.
+                    && r.kind == SolidSaturationIndex
+                    && matches!(
+                        c.problem().inputs().solids[r.phase].dissolution.law,
+                        eq::ReactionLaw::EquilibriumConstant(_)
+                    )
+                {
+                    actions::append(&mut g, Err(Status::ActionUnavailable));
+                    g.message.push_str(": no admitted ln K temperature slope");
                     continue;
                 }
                 let values = match &batch {

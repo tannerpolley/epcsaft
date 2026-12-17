@@ -1,6 +1,6 @@
 use super::*;
 #[pyclass(module = "epcsaft._core")]
-struct PreparedSuppliedTrials(st::PreparedSuppliedTrials, f64);
+pub(crate) struct PreparedSuppliedTrials(pub(crate) st::PreparedSuppliedTrials, f64);
 #[pymethods]
 impl PreparedSuppliedTrials {
     fn __deepcopy__(&self, _memo: &Any<'_>) -> Self {
@@ -74,7 +74,29 @@ record!(StabilityTrial,q::StabilityTrial,[phase,present_phase_comparisons,diagno
  #[getter]fn optimizer(&self)->Option<String>{self.0.optimizer.as_ref().map(|o|format!("{:?}",o.status))}
 );
 #[pyclass(module = "epcsaft._core")]
-struct StabilityReport(st::StabilityReport);
+pub(crate) struct StabilityReport(ReportOwner);
+enum ReportOwner {
+    Report(Arc<st::StabilityReport>),
+    Measure(Arc<st::StabilityMeasure>),
+}
+impl std::ops::Deref for ReportOwner {
+    type Target = st::StabilityReport;
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Report(r) => r,
+            Self::Measure(m) => &m.report,
+        }
+    }
+}
+impl From<st::StabilityReport> for StabilityReport {
+    fn from(r: st::StabilityReport) -> Self {
+        Self(ReportOwner::Report(Arc::new(r)))
+    }
+}
+pub(crate) fn report_view(py: Python<'_>, v: Arc<st::StabilityReport>) -> Output {
+    StabilityReport(ReportOwner::Report(v)).into_py_any(py)
+}
+
 #[pymethods]
 impl StabilityReport {
     #[getter]
@@ -160,7 +182,7 @@ impl StabilityReport {
         Ok(counts)
     }
 }
-fn read(o: Option<&Any<'_>>, n: usize) -> PyResult<st::StabilityOptions> {
+pub(crate) fn read(o: Option<&Any<'_>>, n: usize) -> PyResult<st::StabilityOptions> {
     let Some(o) = o else {
         return Ok(Default::default());
     };
@@ -213,7 +235,7 @@ fn stability_test(
             )
         }
     })
-    .map(StabilityReport)
+    .map(StabilityReport::from)
 }
 #[pyfunction(signature=(compiled,result,options=None))]
 fn stability_measure(
@@ -239,17 +261,20 @@ fn stability_measure(
             &mut DriverLimits::default(),
         )
     })?;
+    measure_view(py, Arc::new(v))
+}
+pub(crate) fn measure_view(py: Python<'_>, v: Arc<st::StabilityMeasure>) -> Output {
     output!(
         py,
         StabilityMeasure,
-        report = StabilityReport(v.report),
+        report = StabilityReport(ReportOwner::Measure(v.clone())),
         raw_minimum = v.raw_minimum,
         value = v.value,
         uncertainty = v.uncertainty,
         minimizing_trial = v.minimizing_trial,
-        minima = v.minima,
-        cause = v.cause,
-        event = v.event,
+        minima = &v.minima,
+        cause = &v.cause,
+        event = &v.event,
         available = v.available
     )
 }
@@ -263,7 +288,7 @@ fn cooling_onset(
     })?;
     Ok((
         solve::wrap(py, r, None)?,
-        reports.into_iter().map(StabilityReport).collect(),
+        reports.into_iter().map(StabilityReport::from).collect(),
     ))
 }
 #[pyfunction(signature=(compiled,parent,phases,denominator,ceiling=2048,refine=false,trial_budget=None))]
@@ -338,8 +363,8 @@ fn stability_grid(
         raw_attempts = r.trials.len(),
         ceiling = ceiling,
         coverage = coverage,
-        raw = StabilityReport(r),
-        refined = StabilityReport(refined),
+        raw = StabilityReport::from(r),
+        refined = StabilityReport::from(refined),
         elapsed_seconds = start.elapsed().as_secs_f64()
     )
 }
@@ -379,7 +404,7 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
         rounds = v
             .rounds
             .into_iter()
-            .map(StabilityReport)
+            .map(StabilityReport::from)
             .collect::<Vec<_>>(),
         declarations = v.declarations.view(py)?,
         declaration_roles = v.declaration_roles,

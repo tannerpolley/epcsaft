@@ -2,7 +2,7 @@ mod support_a;
 use epcsaft_fit::{
     api::GaussianPrior,
     design::{DesignStatus, TargetColumnRole},
-    fit::{DesignCandidate, observations_at, score_design},
+    fit::{DesignCandidate, observations_at, score_design, score_design_with_interrupt},
     point::NativeLogTargetEvaluator,
 };
 use support_a::*;
@@ -87,7 +87,7 @@ fn check_design() {
             measurement_row: None,
         })
         .collect::<Vec<_>>();
-    let a = score_design(&p, &r, &[0.; 2], &candidates, &[], 4).unwrap();
+    let a = score_design(&p, &r, &[0.; 2], &candidates, None, 4).unwrap();
     assert_eq!((a.outcome, a.rank), (DesignStatus::Available, 2));
     agree(2. * a.g.unwrap(), 2., 1e-14, 0.);
     agree(a.lambda_min, 2., 1e-14, 0.);
@@ -95,6 +95,20 @@ fn check_design() {
         a.greedy.iter().map(|s| s.candidate).collect::<Vec<_>>(),
         [0, 2, 0, 2]
     );
+    // After identical candidate evaluations, interrupt at the first replicate.
+    let count = std::cell::Cell::new(0);
+    let score = |steps, limit| {
+        count.set(0);
+        score_design_with_interrupt(&p, &r, &[0.; 2], &candidates, None, steps, &|| {
+            count.set(count.get() + 1);
+            count.get() > limit
+        })
+    };
+    assert!(score(0, usize::MAX).unwrap().greedy.is_empty());
+    assert!(matches!(
+        score(4, count.get()),
+        Err(epcsaft_fit::workers::FitError::Interrupted)
+    ));
     for s in a.candidates {
         let (x, y) = (s.row[0], s.row[1]);
         let l = (2. + x * x).sqrt();
@@ -108,10 +122,10 @@ fn check_design() {
     }
     let q = 2_f64.sqrt();
     let mut r = design(&[300. / q, 300. * q], &[0.; 2]);
-    let b = score_design(&p, &r, &[0.; 2], &candidates, &[], 0).unwrap();
+    let b = score_design(&p, &r, &[0.; 2], &candidates, None, 0).unwrap();
     agree(2. * b.g.unwrap(), 5., 1e-13, 0.);
     r.observations.clear();
-    let z = score_design(&p, &r, &[0.; 2], &candidates[1..2], &[], 3).unwrap();
+    let z = score_design(&p, &r, &[0.; 2], &candidates[1..2], None, 3).unwrap();
     assert_eq!(
         (z.outcome, z.rank, z.lambda_min),
         (DesignStatus::SingularBaseInformation, 0, 0.)

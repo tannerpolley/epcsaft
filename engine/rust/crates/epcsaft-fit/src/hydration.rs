@@ -36,6 +36,7 @@ pub struct HoldResult {
     pub parameter_derivative: Vec<f64>,
     pub iterations: usize,
     pub rank_cutoff: f64,
+    pub rank: epcsaft_core::convergence::NumericalRank,
 }
 
 #[derive(Debug, Clone)]
@@ -141,6 +142,13 @@ impl HydrationHold {
                     parameter_derivative: gradient,
                     iterations: iteration,
                     rank_cutoff: cutoff,
+                    rank: epcsaft_core::convergence::NumericalRank {
+                        basis: "hydration energy derivative with respect to Born diameter".into(),
+                        dimension: 1,
+                        rank: 1,
+                        threshold: cutoff,
+                        ..Default::default()
+                    },
                 };
                 return if converged {
                     Ok(result)

@@ -20,4 +20,5 @@ extension-module = ["dep:pyo3", "pyo3/extension-module"]
 epcsaft-core = { path = "../epcsaft-core" }
 epcsaft-props = { path = "../epcsaft-props" }
 epcsaft-eq = { path = "../epcsaft-eq" }
+epcsaft-fit = { path = "../epcsaft-fit" }
 pyo3 = { version = "0.30", optional = true }

@@ -221,6 +221,7 @@ pub(super) fn predict(
                     use epcsaft_core::convergence::{Convergence, Stop};
                     p.refusal_convergence = Some(Convergence {
                         stop: Stop::BudgetExhausted,
+                        residual: f64::NAN,
                         limit: work.work_limit(),
                         cause: p.message.clone(),
                         iterations: work.consumed.iterations,
@@ -279,6 +280,7 @@ pub(super) fn predict(
     if share && cached.is_none() {
         cache.initial_heat.push((seed, first.clone()));
     }
+    p.requested_tolerance_met = first.requested_tolerance_met;
     p.solved = first.solved.clone();
     p.compiled = first.compiled.clone();
     p.convergence = first.convergence.clone();

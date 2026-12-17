@@ -295,7 +295,19 @@ pub(super) fn direct_group(
                 return g;
             }
             if let Some(v) = &virial {
-                g.virial_columns.clone_from(&v.parameter_columns)
+                g.virial_columns.clone_from(&v.parameter_columns);
+                // An absent component and all its unlike pairs have zero
+                // weight on this fixed-composition face.
+                for (col, a) in g.virial_columns.iter_mut().zip(m.active_parameters()) {
+                    if col.status == epcsaft_props::VirialParameterStatus::UnlikeEnergyRoot
+                        && a.family == epcsaft_props::ParameterFamily::DispersionEnergyOverK
+                        && a.indices.iter().all(|&i| r.composition[i] == 0.)
+                    {
+                        col.second = Some(0.);
+                        col.third = Some(0.);
+                        col.status = epcsaft_props::VirialParameterStatus::Available;
+                    }
+                }
             }
             for k in 0..axes.active {
                 let v = if spec(r.kind).virial {

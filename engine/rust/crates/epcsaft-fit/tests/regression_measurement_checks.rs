@@ -183,6 +183,25 @@ fn whiten(x: &[f64], rho: f64) -> Vec<f64> {
 fn cost(x: &[f64], rho: f64) -> f64 {
     0.5 * whiten(x, rho).iter().map(|v| v * v).sum::<f64>()
 }
+#[test]
+fn reconciled_intercept_keeps_input_penalties_separate() {
+    let mut r = intercept(&T, &[1.47, 1.51, 1.64], &[0.02; 3], D, 1e-12);
+    r.uncertainty.as_mut().unwrap().groups = (0..3).map(|i| temp(&[i])).collect();
+    let o = epcsaft_fit::fit::fit(&neutral(3), &r, &[]).unwrap();
+    let rec = o.reconciliation.as_ref().unwrap();
+    assert!(o.settled() && rec.input_cost > 0.);
+    scaled(o.data_cost, rec.output_cost);
+    scaled(o.final_cost, rec.output_cost + rec.input_cost);
+    // Identical independent input and output sigmas give equal weights
+    // for the three intercepts y_i - d T_i.
+    let mean = [1.47, 1.51, 1.64]
+        .iter()
+        .zip(T)
+        .map(|(y, t)| y - D * t)
+        .sum::<f64>()
+        / 3.;
+    agree(o.physical[0], mean, 1e-13, 0.);
+}
 fn joint(rho: f64, cov: bool) -> Request {
     let y = [0, 1, 2].map(|i| 0.1 + D * T[i] + [0.02, -0.03, 0.01][i]);
     let mut r = intercept(&T, &y, &[0.02; 3], D, 1e-12);

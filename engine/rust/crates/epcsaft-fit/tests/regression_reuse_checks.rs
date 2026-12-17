@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 mod support_b;
-use epcsaft_eq::declared::{LoadingCandidate, LoadingReport};
+use epcsaft_eq::declared::{AffineLoading, LoadingCandidate, LoadingReport, SaturationSearch};
 use epcsaft_fit::{
     bootstrap::Resample,
     fit::{BootstrapOptions, bootstrap_fit},
@@ -193,8 +193,27 @@ fn external_capped_seed() {
     )
     .unwrap();
     p.saturation = Some(Arc::new(LoadingReport {
+        search: SaturationSearch {
+            affine: AffineLoading {
+                initial: r.problem.as_ref().unwrap().inputs().feed.values.clone(),
+                direction: r.composition.clone(),
+                lower: 0.,
+                upper: r.feed_amount,
+                seed: 0.,
+                pressure_pa: r.pressure,
+            },
+            grid: vec![0., r.feed_amount],
+            loading_cap: None,
+        },
+        work_at_entry: Default::default(),
+        work: Default::default(),
+        first_numerical_failure: None,
+        refusal_convergence: None,
+        refused_operation: None,
+        rejected_loadings: vec![],
         nodes: vec![],
         candidates: vec![LoadingCandidate {
+            loading_column: 0,
             state,
             loading: 0.,
             radius: vec![],

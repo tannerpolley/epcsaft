@@ -150,7 +150,10 @@ fn validate_reaction_targets(r: &NativeFitRequest) -> Result<()> {
                 for t in targets {
                     match &reaction.law {
                         ReactionLaw::EquilibriumConstant(_)
-                            if t.coefficient != ReactionCoefficient::A =>
+                            if !matches!(
+                                t.coefficient,
+                                ReactionCoefficient::A | ReactionCoefficient::LogShift
+                            ) =>
                         {
                             return Err(reject("scalar K admits only A"));
                         }
@@ -284,7 +287,7 @@ pub(crate) fn apply_laws(
         }
     }
     for (_, term) in &mut r.log_terms {
-        apply_laws(term, laws, None)?;
+        apply_laws(term, laws, meta)?;
     }
     Ok(())
 }
@@ -832,9 +835,12 @@ impl ObservationEvaluator {
         {
             return Ok(self.accepted.as_ref().unwrap());
         }
-        if columns {
+        // Cache hits require no new work. Reject an expired trial before
+        // reserving a trial number or charging an evaluation.
+        let expired = self.deadline.is_some_and(|end| Instant::now() >= end);
+        if !expired && columns {
             self.jacobian_evaluations += 1;
-        } else {
+        } else if !expired {
             self.residual_evaluations += 1;
         }
         let trial = self.jacobian_evaluations + self.residual_evaluations;
@@ -848,7 +854,14 @@ impl ObservationEvaluator {
         };
         let mut work = Work::default();
         let mut defect = None;
-        let evaluated = self.trial(x, columns, poll, &mut failure, &mut work, &mut defect);
+        let evaluated = if expired {
+            self.trial_statuses.fill(Status::NotEvaluated);
+            failure.status = Status::NotEvaluated;
+            failure.message = "fit evaluation time limit reached".into();
+            Err(invalid("fit evaluation time limit reached"))
+        } else {
+            self.trial(x, columns, poll, &mut failure, &mut work, &mut defect)
+        };
         if self.first_defect.is_none() {
             self.first_defect = defect;
         }
@@ -862,6 +875,14 @@ impl ObservationEvaluator {
             Err(e) => {
                 if failure.message.is_empty() {
                     failure.message = format!("{e:?}");
+                }
+                if failure.first_numerical_failure.is_none()
+                    && matches!(failure.status, Status::Nonfinite | Status::NotEvaluated)
+                {
+                    failure.first_numerical_failure = Some(epcsaft_core::convergence::refusal(
+                        format!("fit evaluation: {}", failure.message),
+                        Default::default(),
+                    ));
                 }
                 self.failures.push(failure);
                 return Err(e);
@@ -1070,6 +1091,7 @@ impl ObservationEvaluator {
             },
         )?;
         let mut centers = vec![Prediction::default(); n];
+        let mut unavailable = vec![];
         let mut gradient = Matrix::zeros(n, raw);
         let mut dy = Matrix::zeros(n, width);
         for (_, _, _, w, error) in &batch.values {
@@ -1093,31 +1115,38 @@ impl ObservationEvaluator {
             }
             for ((&i, mut p), g) in ids.iter().zip(values).zip(actions) {
                 if p.status != Status::Available || columns && g.status != Status::Available {
-                    // A Pareto anchor needs only its own group. Retain unavailable
-                    // cross-group residuals as NaN for the payoff admission check.
+                    let action = p.status == Status::Available;
+                    let status = if action { g.status } else { p.status };
+                    let message = if action { g.message } else { p.message.clone() };
+                    let evidence = NativeTrialFailure {
+                        observation: i,
+                        central_value: p.value,
+                        status,
+                        message,
+                        first_numerical_failure: centers[..i]
+                            .iter()
+                            .find_map(|c| c.first_numerical_failure.clone())
+                            .or_else(|| p.first_numerical_failure.clone())
+                            .or(g.first_numerical_failure),
+                        convergence: g
+                            .refusal_convergence
+                            .or_else(|| p.refusal_convergence.clone()),
+                        parameter_actions: g.parameter_actions,
+                        virial_columns: g.virial_columns,
+                        ..failure.clone()
+                    };
+                    // A Pareto anchor needs only its own group. Preserve evidence
+                    // for unavailable cross-group rows without rejecting that anchor.
                     if self.separate_objectives {
-                        if p.status == Status::Available {
-                            p.status = g.status;
-                            p.message = g.message;
-                        }
+                        p.status = status;
+                        p.message.clone_from(&evidence.message);
+                        unavailable.push(evidence);
                         p.residual = None;
                         centers[i] = p;
                         continue;
                     }
-                    let action = p.status == Status::Available;
                     self.trial_statuses = centers.iter().map(|v| v.status).collect();
-                    failure.observation = i;
-                    failure.central_value = p.value;
-                    failure.status = if action { g.status } else { p.status };
-                    failure.message = if action { g.message } else { p.message };
-                    failure.first_numerical_failure = centers[..i]
-                        .iter()
-                        .find_map(|c| c.first_numerical_failure.clone())
-                        .or(p.first_numerical_failure)
-                        .or(g.first_numerical_failure);
-                    failure.convergence = g.refusal_convergence.or(p.refusal_convergence);
-                    failure.parameter_actions = g.parameter_actions;
-                    failure.virial_columns = g.virial_columns;
+                    *failure = evidence;
                     return Err(invalid(failure.status.as_str()));
                 }
                 if columns {
@@ -1188,6 +1217,7 @@ impl ObservationEvaluator {
             }
             reconciliation = Some(rec);
         }
+        self.failures.extend(unavailable);
         let mut nonfinite = |i: usize, message: &'static str| {
             failure.observation = i;
             failure.status = Status::Nonfinite;
@@ -1243,6 +1273,7 @@ impl ObservationEvaluator {
             rec.jacobian = columns.then(|| jac.clone());
         }
         let mut data_cost = 0.;
+        let mut input_cost = 0.;
         let mut stability_cost = 0.;
         let mut prior_cost = 0.;
         let mut robust_weights = vec![0.; n];
@@ -1263,12 +1294,14 @@ impl ObservationEvaluator {
             }
             let rho = l.loss.evaluate(squared)?;
             let cost = 0.5 * l.multiplicity * rho.value;
-            if i < n && rows[i].kind == K::Stability {
+            if i >= n {
+                input_cost += cost;
+            } else if rows[i].kind == K::Stability {
                 stability_cost += cost;
             } else {
                 data_cost += cost;
             }
-            if !((data_cost + stability_cost) * 2.).is_finite() {
+            if !((data_cost + stability_cost + input_cost) * 2.).is_finite() {
                 return Err(nonfinite(i, "accumulated weighted cost not finite"));
             }
             if i < n && self.weights[i] > 0. {
@@ -1295,7 +1328,7 @@ impl ObservationEvaluator {
         } else {
             vec![]
         };
-        let cost = data_cost + stability_cost + prior_cost;
+        let cost = data_cost + stability_cost + input_cost + prior_cost;
         crate::finite(&[cost])?;
         Ok(ObservationEvaluation {
             point: x.to_vec(),

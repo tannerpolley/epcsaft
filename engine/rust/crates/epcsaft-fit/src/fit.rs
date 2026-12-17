@@ -262,6 +262,15 @@ pub fn observations_at(
     x: &[f64],
     errors: &[f64],
 ) -> Result<Vec<Observation>> {
+    observations_at_with_interrupt(seed, r, x, errors, &|| false)
+}
+pub fn observations_at_with_interrupt(
+    seed: &Parameters,
+    r: &Request,
+    x: &[f64],
+    errors: &[f64],
+    poll: &dyn Fn() -> bool,
+) -> Result<Vec<Observation>> {
     if errors.len() != r.observations.len() {
         return Err(invalid("manufactured errors width"));
     }
@@ -271,7 +280,7 @@ pub fn observations_at(
     request.multiplicities.clear();
     request.uncertainty = None;
     let mut e = Evaluator::new(seed, &request)?;
-    let v = e.evaluate(x, false)?;
+    let v = e.evaluate_with(x, false, poll)?;
     let mut rows = v.rows.clone();
     for ((row, &p), &error) in rows.iter_mut().zip(&v.predictions).zip(errors) {
         row.observed = match row.form {
@@ -289,6 +298,7 @@ fn predictions_at(
     r: &Request,
     rows: &[Observation],
     selected: &[bool],
+    poll: &dyn Fn() -> bool,
 ) -> Result<Vec<Prediction>> {
     let m = HelmholtzModel::with_options(
         p.clone(),
@@ -301,6 +311,9 @@ fn predictions_at(
     rows.iter()
         .zip(selected)
         .map(|(row, &take)| {
+            if poll() {
+                return Err(FitError::Interrupted);
+            }
             if !take || r.expired() {
                 return Ok(Prediction::default());
             }
@@ -321,16 +334,23 @@ fn predictions_at(
         .collect()
 }
 pub fn evaluate_checks(r: &Request, stored: &Parameters) -> Result<Vec<CheckResult>> {
+    evaluate_checks_with_interrupt(r, stored, &|| false)
+}
+pub fn evaluate_checks_with_interrupt(
+    r: &Request,
+    stored: &Parameters,
+    poll: &dyn Fn() -> bool,
+) -> Result<Vec<CheckResult>> {
     validate_checks(r)?;
     let mut selected = vec![false; r.observations.len()];
     for &i in r.checks.iter().flat_map(|g| &g.rows) {
         selected[i] = true;
     }
-    let candidate = predictions_at(stored, r, &r.observations, &selected)?;
+    let candidate = predictions_at(stored, r, &r.observations, &selected, poll)?;
     let baseline = r
         .baseline
         .as_ref()
-        .map(|b| predictions_at(&overlay(stored, b)?, r, &r.observations, &selected))
+        .map(|b| predictions_at(&overlay(stored, b)?, r, &r.observations, &selected, poll))
         .transpose()?;
     let mut reports = vec![];
     for g in &r.checks {
@@ -417,9 +437,17 @@ pub fn finish_checks(
     r: &Request,
     reconciled: Option<&[Observation]>,
 ) -> Result<FitAcceptance> {
+    finish_checks_with_interrupt(out, r, reconciled, &|| false)
+}
+fn finish_checks_with_interrupt(
+    out: &mut Output,
+    r: &Request,
+    reconciled: Option<&[Observation]>,
+    poll: &dyn Fn() -> bool,
+) -> Result<FitAcceptance> {
     let mut r = r.clone();
     r.calibration_laws.clone_from(&out.chart.reaction_laws);
-    out.checks = evaluate_checks(&r, &out.chart.parameters)?;
+    out.checks = evaluate_checks_with_interrupt(&r, &out.chart.parameters, poll)?;
     let selected: Vec<_> = out
         .statuses
         .iter()
@@ -431,6 +459,7 @@ pub fn finish_checks(
             &r,
             reconciled.unwrap_or(&r.observations),
             &selected,
+            poll,
         )?;
         for (i, p) in refreshed
             .into_iter()
@@ -911,11 +940,20 @@ pub fn conditional_information_for_result(
         SPECTRAL,
     )?)
 }
-fn predict_fit(seed: &Parameters, r: &Request, out: &mut Output, rows: &[Observation]) {
+fn predict_fit(
+    seed: &Parameters,
+    r: &Request,
+    out: &mut Output,
+    rows: &[Observation],
+    poll: &dyn Fn() -> bool,
+) -> Result<()> {
     let c = &out.covariance;
     let factor = variance_scale(r, c);
     let k = out.optimizer.len();
     for row in rows {
+        if poll() {
+            return Err(FitError::Interrupted);
+        }
         let mut u = crate::api::PredictionUncertainty {
             outcome: if c.outcome == Cov::Available && factor.is_none() {
                 Cov::MissingVarianceFactor
@@ -968,7 +1006,7 @@ fn predict_fit(seed: &Parameters, r: &Request, out: &mut Output, rows: &[Observa
                 }
                 let mut evaluator = Evaluator::new(seed, &point)?;
                 let columns = u.outcome == Cov::Available || !c.sandwich_optimizer.is_empty();
-                match evaluator.evaluate(&out.optimizer, columns) {
+                match evaluator.evaluate_with(&out.optimizer, columns, poll) {
                     Ok(v) => {
                         u.value = Some(v.predictions[0]);
                         u.observation_status = Status::Available;
@@ -1003,6 +1041,9 @@ fn predict_fit(seed: &Parameters, r: &Request, out: &mut Output, rows: &[Observa
                 Ok(())
             };
             if let Err(e) = evaluate() {
+                if matches!(e, FitError::Interrupted) {
+                    return Err(e);
+                }
                 if u.message.is_empty() {
                     u.message = format!("{e:?}");
                 }
@@ -1013,6 +1054,7 @@ fn predict_fit(seed: &Parameters, r: &Request, out: &mut Output, rows: &[Observa
         }
         out.prediction_uncertainty.push(u);
     }
+    Ok(())
 }
 
 fn controls(r: &Request) -> Result<LmControls> {
@@ -1131,7 +1173,7 @@ fn run_fit(
         return Ok(out);
     }
     if r.minimax.is_some() {
-        return minimax_at(seed, r, start, false);
+        return minimax_at(seed, r, start, false, Rc::new(|| false));
     }
     let began = Instant::now();
     let e = Evaluator::new(seed, r)?;
@@ -1222,10 +1264,13 @@ fn run_fit(
         outcome.candidate = FitCandidate::Values;
         if termination != Term::Failure {
             outcome.candidate = FitCandidate::Usable;
-            out.covariance.projected_gradient_norm = s.projected_gradient;
+            // Project the published score directly. The LM factorization
+            // applies sqrt(rho') twice, which can round differently at a root.
+            out.covariance.projected_gradient_norm =
+                bounds.projected_norm(&v.point, &v.objective_gradient);
             out.covariance.outcome =
                 covariance_for(&mut out, r, &e, v, termination).unwrap_or(Cov::Unavailable);
-            outcome.acceptance = finish_checks(&mut out, r, Some(&v.rows))?;
+            outcome.acceptance = finish_checks_with_interrupt(&mut out, r, Some(&v.rows), poll)?;
         }
         let stability = v
             .rows
@@ -1235,7 +1280,7 @@ fn run_fit(
         if stability.contains(&true) {
             let mut fitted = r.clone();
             fitted.calibration_laws.clone_from(&v.chart.reaction_laws);
-            for (i, p) in predictions_at(&v.chart.parameters, &fitted, &v.rows, &stability)?
+            for (i, p) in predictions_at(&v.chart.parameters, &fitted, &v.rows, &stability, poll)?
                 .into_iter()
                 .enumerate()
                 .filter(|(i, _)| stability[*i])
@@ -1252,11 +1297,24 @@ fn run_fit(
         out.message.clone_from(&f.message);
     }
     out.label(outcome)?;
-    predict_fit(seed, r, &mut out, prediction_rows);
+    predict_fit(seed, r, &mut out, prediction_rows, poll)?;
     Ok(out)
 }
 pub fn fit(seed: &Parameters, r: &Request, prediction_rows: &[Observation]) -> Result<Output> {
     run_fit(seed, r, None, prediction_rows, &|| false)
+}
+pub fn fit_start_with_interrupt(
+    seed: &Parameters,
+    r: &Request,
+    start: Option<&[f64]>,
+    rows: &[Observation],
+    poll: Rc<dyn Fn() -> bool>,
+) -> Result<Output> {
+    if r.minimax.is_some() {
+        minimax_at(seed, r, start, false, poll)
+    } else {
+        run_fit(seed, r, start, rows, poll.as_ref())
+    }
 }
 pub fn fit_with_interrupt(
     seed: &Parameters,
@@ -1273,9 +1331,28 @@ pub fn fit_sequence(
     seed: &Parameters,
     r: &Request,
     starts: &[Vec<f64>],
+    iterations: usize,
+    seconds: f64,
+    prediction_rows: &[Observation],
+) -> Result<Vec<Output>> {
+    fit_sequence_with_interrupt(
+        seed,
+        r,
+        starts,
+        iterations,
+        seconds,
+        prediction_rows,
+        Rc::new(|| false),
+    )
+}
+pub fn fit_sequence_with_interrupt(
+    seed: &Parameters,
+    r: &Request,
+    starts: &[Vec<f64>],
     mut iterations: usize,
     seconds: f64,
     prediction_rows: &[Observation],
+    poll: Rc<dyn Fn() -> bool>,
 ) -> Result<Vec<Output>> {
     if iterations == 0 {
         return Err(invalid("shared iterations"));
@@ -1306,24 +1383,25 @@ pub fn fit_sequence(
                 law.set_source_coefficients(values);
             }
         }
-        let out = fit_from_start(seed, &trial, s)?;
+        let out = fit_start_with_interrupt(seed, &trial, Some(s), &[], poll.clone())?;
         iterations = iterations.saturating_sub(out.iterations);
         results.push(out);
     }
     for out in &mut results {
-        predict_fit(seed, r, out, prediction_rows);
+        predict_fit(seed, r, out, prediction_rows, poll.as_ref())?;
     }
     Ok(results)
 }
 
 struct Constrained {
+    poll: Rc<dyn Fn() -> bool>,
     e: Rc<RefCell<Evaluator>>,
     residuals: bool,
 }
 impl mm::Model for Constrained {
     fn evaluate(&mut self, x: &[f64], columns: bool) -> nlp::Trial<mm::Rows> {
         let mut e = self.e.borrow_mut();
-        match e.evaluate(x, columns) {
+        match e.evaluate_with(x, columns, self.poll.as_ref()) {
             Ok(v) => Ok(TrialOutcome::Accept(mm::Rows {
                 values: if self.residuals {
                     v.residuals.clone()
@@ -1351,6 +1429,9 @@ impl mm::Model for Constrained {
         }
     }
     fn check_work(&mut self) -> std::result::Result<Option<nlp::Stop>, nlp::DriverDefect> {
+        if (self.poll)() {
+            return Ok(Some(nlp::Stop::Cancelled));
+        }
         Ok(self
             .e
             .borrow()
@@ -1385,13 +1466,22 @@ fn constrained_controls(
 }
 /// With a supplied point report the epigraph and its exact actions without solving.
 pub fn fit_minimax(seed: &Parameters, r: &Request, point: Option<&[f64]>) -> Result<Output> {
-    minimax_at(seed, r, point, point.is_some())
+    fit_minimax_with_interrupt(seed, r, point, Rc::new(|| false))
+}
+pub fn fit_minimax_with_interrupt(
+    seed: &Parameters,
+    r: &Request,
+    point: Option<&[f64]>,
+    poll: Rc<dyn Fn() -> bool>,
+) -> Result<Output> {
+    minimax_at(seed, r, point, point.is_some(), poll)
 }
 fn minimax_at(
     seed: &Parameters,
     r: &Request,
     start: Option<&[f64]>,
     point_only: bool,
+    poll: Rc<dyn Fn() -> bool>,
 ) -> Result<Output> {
     let mut output = Output::default();
     let setup = || -> Result<_> {
@@ -1417,7 +1507,7 @@ fn minimax_at(
         let point = start.map_or_else(|| declared_start(seed, r, &e), |s| Ok(s.to_vec()))?;
         box_chart(&e)?.validate(&point)?;
         let baseline = overlay(seed, r.baseline.as_ref().unwrap_or(&r.parameters))?;
-        let frozen = evaluate_checks(r, &baseline)?;
+        let frozen = evaluate_checks_with_interrupt(r, &baseline, poll.as_ref())?;
         for (g, &scale) in frozen.iter().zip(&spec.group_scales) {
             if !g.report_only && (g.status == "unavailable" || !scale.is_finite() || scale <= 0.) {
                 return Err(invalid("minimax guard unavailable or scale"));
@@ -1426,8 +1516,9 @@ fn minimax_at(
         Ok((point, frozen))
     };
     match setup() {
-        Ok((point, frozen)) if point_only => minimax_point(seed, r, &point, frozen),
-        Ok((point, frozen)) => solve_minimax(seed, r, &point, &frozen),
+        Ok((point, frozen)) if point_only => minimax_point(seed, r, &point, frozen, poll.as_ref()),
+        Ok((point, frozen)) => solve_minimax_with_interrupt(seed, r, &point, &frozen, poll),
+        Err(FitError::Interrupted) => Err(FitError::Interrupted),
         Err(e) => {
             output.message = format!("{e:?}");
             Ok(output)
@@ -1439,6 +1530,15 @@ pub fn solve_minimax(
     r: &Request,
     start: &[f64],
     frozen: &[CheckResult],
+) -> Result<Output> {
+    solve_minimax_with_interrupt(seed, r, start, frozen, Rc::new(|| false))
+}
+pub fn solve_minimax_with_interrupt(
+    seed: &Parameters,
+    r: &Request,
+    start: &[f64],
+    frozen: &[CheckResult],
+    poll: Rc<dyn Fn() -> bool>,
 ) -> Result<Output> {
     let spec = r
         .minimax
@@ -1494,10 +1594,14 @@ pub fn solve_minimax(
             margin: spec.margin,
         },
         Constrained {
+            poll: poll.clone(),
             e: e.clone(),
             residuals: false,
         },
     );
+    if poll() {
+        return Err(FitError::Interrupted);
+    }
     let mut out = Output {
         solver_options: r.controls.solver_options.clone(),
         initial_cost: f64::NAN,
@@ -1613,7 +1717,11 @@ pub fn solve_minimax(
         m.z_lower.clone_from(&end.dual.z_l);
         m.z_upper.clone_from(&end.dual.z_u);
         if let Some(x) = end.x.get(..start.len())
-            && let Ok(v) = e.evaluate(x, true)
+            && let Some(v) = match e.evaluate_with(x, true, poll.as_ref()) {
+                Ok(v) => Some(v),
+                Err(FitError::Interrupted) => return Err(FitError::Interrupted),
+                Err(_) => None,
+            }
         {
             if solution.diagnostics.is_some() {
                 physical_stationarity(&mut m, v, r, spec.q)?;
@@ -1630,7 +1738,7 @@ pub fn solve_minimax(
             } else {
                 FitCandidate::Values
             };
-            outcome.acceptance = finish_checks(&mut out, r, None)?;
+            outcome.acceptance = finish_checks_with_interrupt(&mut out, r, None, poll.as_ref())?;
         }
     }
     diagnostics(&mut out, &e);
@@ -1642,7 +1750,15 @@ pub fn solve_minimax(
 pub fn pareto_fit(
     seed: &Parameters,
     r: &Request,
+    sweep: pareto::Request,
+) -> Result<pareto::Frontier> {
+    pareto_fit_with_interrupt(seed, r, sweep, Rc::new(|| false))
+}
+pub fn pareto_fit_with_interrupt(
+    seed: &Parameters,
+    r: &Request,
     mut sweep: pareto::Request,
+    poll: Rc<dyn Fn() -> bool>,
 ) -> Result<pareto::Frontier> {
     validate_fit_request(seed, r, true)?;
     if r.minimax.is_some()
@@ -1678,14 +1794,33 @@ pub fn pareto_fit(
     } else {
         r.weights.clone()
     };
-    pareto::solve(
+    let shared = Rc::new(RefCell::new(e));
+    let frontier = pareto::solve_with_evidence(
         sweep,
         Constrained {
-            e: Rc::new(RefCell::new(e)),
+            poll: poll.clone(),
+            e: shared.clone(),
             residuals: true,
         },
+        |point| {
+            let mut e = shared.borrow_mut();
+            point.failures = std::mem::take(&mut e.failures);
+            point.first_numerical_failure = point
+                .failures
+                .iter()
+                .find_map(|f| f.first_numerical_failure.clone());
+            if !point.optimizer.is_empty()
+                && let Ok(chart) = e.chart(&point.optimizer)
+            {
+                point.physical = chart.physical;
+            }
+        },
     )
-    .map_err(detail)
+    .map_err(detail);
+    if poll() {
+        return Err(FitError::Interrupted);
+    }
+    frontier
 }
 
 fn joint_point(out: &Output) -> Vec<f64> {
@@ -1757,12 +1892,18 @@ impl global::GlobalEvaluator for FitPointEvaluator {
     }
 }
 impl global::GlobalOptimizer for FitPointEvaluator {
-    fn polish(&mut self, x: &[f64], iterations: usize, task: &Task<'_>) -> Result<RefitStart> {
+    type Evidence = Box<Output>;
+    fn polish(
+        &mut self,
+        x: &[f64],
+        iterations: usize,
+        task: &Task<'_>,
+    ) -> Result<(RefitStart, Box<Output>)> {
         let mut r = self.request.clone();
         r.controls.maximum_iterations = iterations.try_into().map_err(detail)?;
         r.evaluation_deadline = task.run.deadline;
         let out = run_fit(&self.seed, &r, Some(x), &[], task.run.interrupt)?;
-        Ok(refit(&out, &self.evaluator))
+        Ok((refit(&out, &self.evaluator), Box::new(out)))
     }
 }
 pub fn global_screen(
@@ -1781,7 +1922,7 @@ pub fn global_fit(
     r: &Request,
     c: &GlobalFitControls,
     run: Execution<'_>,
-) -> Result<GlobalFitResult> {
+) -> Result<GlobalFitResult<Box<Output>>> {
     let mut e = FitPointEvaluator::prepare(seed, r, false, true)?;
     let run = run.with_limit(c.maximum_elapsed_time_seconds)?;
     e.evaluator.deadline = run.deadline;
@@ -1804,7 +1945,9 @@ pub fn profile_likelihood(
 ) -> Result<profile::ProfileResult> {
     validate_fit_request(seed, r, true)?;
     if r.minimax.is_some() {
-        return Err(invalid("profile requires least squares"));
+        return Err(invalid(
+            "profile requires least squares, minimax is unsupported",
+        ));
     }
     let mut e = Evaluator::new(seed, r)?;
     if let Some(end) = run.deadline {
@@ -1960,13 +2103,25 @@ pub fn score_design(
     r: &Request,
     x: &[f64],
     candidates: &[DesignCandidate],
-    predictions: &[DesignCandidate],
+    predictions: Option<&[DesignCandidate]>,
     greedy_count: usize,
 ) -> Result<design::DesignResult> {
+    score_design_with_interrupt(seed, r, x, candidates, predictions, greedy_count, &|| false)
+}
+pub fn score_design_with_interrupt(
+    seed: &Parameters,
+    r: &Request,
+    x: &[f64],
+    candidates: &[DesignCandidate],
+    predictions: Option<&[DesignCandidate]>,
+    greedy_count: usize,
+    poll: &dyn Fn() -> bool,
+) -> Result<design::DesignResult> {
     let mut e = FitPointEvaluator::prepare(seed, r, true, false)?;
-    let point = e.evaluate(x, false)?;
+    let point = e.evaluate_with(x, false, poll)?;
     if point.outside_bounds || point.failure.is_some() {
         return Ok(design::DesignResult {
+            failure: point.failure,
             outcome: if point.outside_bounds {
                 design::DesignStatus::OutsideBounds
             } else {
@@ -1989,6 +2144,9 @@ pub fn score_design(
         items
             .iter()
             .map(|c| {
+                if poll() {
+                    return Err(FitError::Interrupted);
+                }
                 let row = if let Some(i) = c.measurement_row
                     && !e.independent_measurement(i)?
                 {
@@ -2019,16 +2177,18 @@ pub fn score_design(
             })
             .collect::<Result<Vec<_>>>()
     };
-    let prediction_rows = actions(predictions)?;
-    Ok(design::score_design(
+    let prediction_rows = predictions.map(actions).transpose()?;
+    design::score_with_interrupt(
         &j,
         &columns,
         SPECTRAL,
         None,
         &actions(candidates)?,
-        (!prediction_rows.is_empty()).then_some(prediction_rows.as_slice()),
+        prediction_rows.as_deref(),
         greedy_count,
-    )?)
+        poll,
+    )?
+    .ok_or(FitError::Interrupted)
 }
 
 // Reconstruct stationarity in the full equality-constrained physical chart.
@@ -2125,6 +2285,7 @@ fn minimax_point(
     r: &Request,
     x: &[f64],
     frozen: Vec<CheckResult>,
+    poll: &dyn Fn() -> bool,
 ) -> Result<Output> {
     let spec = r.minimax.as_ref().ok_or(invalid("minimax declaration"))?;
     let mut e = minimax_evaluator(seed, r, spec)?;
@@ -2136,7 +2297,7 @@ fn minimax_point(
         upper: e.bounds.1.clone(),
         ..Default::default()
     };
-    let v = e.evaluate(x, true)?;
+    let v = e.evaluate_with(x, true, poll)?;
     let error = |i: usize, metric| {
         let row = &v.rows[i];
         check_error(
@@ -2266,7 +2427,7 @@ fn minimax_point(
     out.data_cost = f64::NAN;
     out.covariance.outcome = Cov::MinimaxUnavailable;
     diagnostics(&mut out, &e);
-    let acceptance = finish_checks(&mut out, r, None)?;
+    let acceptance = finish_checks_with_interrupt(&mut out, r, None, poll)?;
     out.label(FitOutcome {
         termination: Term::PointOnly,
         candidate: FitCandidate::Usable,
