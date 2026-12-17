@@ -792,7 +792,7 @@ fn check_equilibrium_estimate_admission() {
     assert!(!fresh.residual.is_empty() && !fresh.wider_residual_available);
     assert_eq!(fresh.residual, expected);
     let mut limits = DriverLimits::default();
-    limits.deadline = Some(std::time::Instant::now());
+    limits.remaining.evaluations = 1;
     let bad = eq::try_solve_compiled(&mut PounceBackend, &v.compiled.unwrap(), None, &mut limits)
         .unwrap();
     assert!(bad.qualified().is_err());

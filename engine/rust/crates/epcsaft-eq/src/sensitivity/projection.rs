@@ -37,6 +37,7 @@ fn status(s: P) -> Status {
 pub(super) struct Projection<'a, 's> {
     pub center: &'a Center<'s>,
     pub rows: &'a RowSeries,
+    pub control: &'a [f64],
     pub state: &'a [Vec<f64>],
     pub order: usize,
 }
@@ -108,9 +109,43 @@ impl Projection<'_, '_> {
         }
         Ok(Poly::from_coefficients(a))
     }
+    fn ideal_enthalpy<const N: usize>(&self, p: usize) -> Admitted<Poly> {
+        let y = (0..self.state[0].len())
+            .map(|i| Taylor::<f64, N>::from_coefficients(std::array::from_fn(|j| self.state[j][i])))
+            .collect::<Vec<_>>();
+        let d = self
+            .control
+            .iter()
+            .map(|&v| Taylor::seed(0., v))
+            .collect::<Vec<_>>();
+        let h = rows::targets::ideal_enthalpy(self.center.state.system, &y, &d, p)
+            .map_err(super::admission::row_status)?;
+        Ok(self.poly(|j| h.coefficients()[j]))
+    }
     fn property(&self, p: usize, o: O, i: usize) -> Admitted<Poly> {
         let c = self.center.state.system;
         let model = c.model().helmholtz().ok_or(Status::DensityUnavailable)?;
+        if matches!(o, O::IdealEnthalpy | O::TotalEnthalpy)
+            && !c.inputs().reactions.is_empty()
+            && model
+                .thermochemistry()
+                .is_some_and(|r| r.component_intervals.iter().any(Vec::is_empty))
+        {
+            let ideal = match self.order {
+                0 => Poly::constant(
+                    rows::targets::ideal_enthalpy(c, &self.state[0], &[], p)
+                        .map_err(super::admission::row_status)?,
+                ),
+                1 => self.ideal_enthalpy::<2>(p)?,
+                2 => self.ideal_enthalpy::<3>(p)?,
+                _ => self.ideal_enthalpy::<4>(p)?,
+            };
+            return if o == O::IdealEnthalpy {
+                Ok(ideal)
+            } else {
+                Ok(ideal + self.property(p, O::ResidualEnthalpy, i)?)
+            };
+        }
         let x = self.composition(p);
         let rho = self.density(p);
         let x0 = x.iter().map(|a| a.center()).collect::<Vec<_>>();

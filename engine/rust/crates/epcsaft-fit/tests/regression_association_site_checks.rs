@@ -1,7 +1,7 @@
 mod support_a;
 use epcsaft_core::{convergence::Stop, physical_constants::NUMBER_DENSITY_PER_ANGSTROM3};
 use epcsaft_eq::declared::{DeclaredResult, ReactionLogPolynomial as Law};
-use epcsaft_props::DerivativeOrder::{Gradient, Hessian, Value};
+use epcsaft_props::DerivativeOrder::{Hessian, Value};
 use support_a::*;
 fn site(p: &DeclaredProblem, phase: usize, k: usize) -> Observation {
     Observation {
@@ -83,7 +83,14 @@ fn kim_pure_water() {
         )
         .unwrap()
         .molar_density;
-    let b = m.evaluate(t, v, x, Hessian).unwrap();
+    // The witness asks for neutral MDEA insertion and its diameter
+    // derivative. Full amount Hessians also request singular ion insertion.
+    let b = m.evaluate(t, v, x, Value).unwrap();
+    let mut insertion = vec![0.; x.len() + 3];
+    insertion[8] = 1.;
+    let mut diameter = vec![0.; insertion.len()];
+    diameter[x.len() + 2] = 1.;
+    let mu = |model: &HelmholtzModel| model.residual_contraction(t, v, x, &[&insertion]).unwrap();
     let f = |h| {
         let mut a = x.clone();
         a[6] = h;
@@ -91,17 +98,18 @@ fn kim_pure_water() {
     };
     let h = 1e-5;
     agree(
-        b.gradient[8],
+        mu(&m),
         (4. * (f(h) - b.value) - (f(2. * h) - b.value)) / (2. * h),
         0.,
         5e-6,
     );
-    ladder(b.hessian[9 * b.gradient.len() - 1], 1e-3, true, |s| {
-        shifted(&m, 0, s)
-            .evaluate(t, v, x, Gradient)
-            .unwrap()
-            .gradient[8]
-    });
+    ladder(
+        m.residual_contraction(t, v, x, &[&insertion, &diameter])
+            .unwrap(),
+        1e-3,
+        true,
+        |s| mu(&shifted(&m, 0, s)),
+    );
 }
 #[test]
 fn bubble_temperature() {

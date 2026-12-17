@@ -26,6 +26,8 @@ pub enum DerivativeOrder {
     FixedParameterGradient,
     FixedParameterStateHessian,
     PhaseHessian,
+    /// Active parameter columns and the positive phase support.
+    PhaseParameterHessian,
     IsothermalPhaseHessian,
     PhaseGradient,
     IsothermalPhaseGradient,
@@ -135,6 +137,11 @@ impl<'a, B: SiteBase> Point<'a, B> {
             );
             &lifted
         };
+        scratch.association.criterion = Some(
+            self.model
+                .solver_options()
+                .criterion(epcsaft_core::numerical_policy::SolverOption::Association),
+        );
         let terms = energy_ref(&s, p, scratch)?;
         if !terms.residual.is_finite() {
             return Err(Failure::Arithmetic(
@@ -194,7 +201,11 @@ impl HelmholtzModel {
         let width = point.width();
         let physical = n.len() + 2;
         let columns = (usize::from(isothermal)..if fixed { physical } else { width })
-            .filter(|&i| !phase || i < 2 || n[i - 2] > 0.)
+            .filter(|&i| {
+                !(phase || order == PhaseParameterHessian)
+                    || !(2..physical).contains(&i)
+                    || n[i - 2] > 0.
+            })
             .collect::<Vec<_>>();
         if order != Value {
             let touched = columns
@@ -209,6 +220,10 @@ impl HelmholtzModel {
                 Some(&touched),
             )?;
         }
+        ws.center.association.criterion = Some(
+            self.solver_options()
+                .criterion(epcsaft_core::numerical_policy::SolverOption::Association),
+        );
         let center = energy(&State::new(t, v, n.to_vec()), p, &mut ws.center)?;
         ws.counters.forward += 1;
         let diagnostics = &ws.center.association.diagnostics;

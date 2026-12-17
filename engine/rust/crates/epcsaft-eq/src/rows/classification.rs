@@ -346,21 +346,29 @@ pub fn row_uncertainty_at(c: &CompiledSystem, at: &PhasePoint) -> Result<RowUnce
         if let Some(m) = c.model().helmholtz().filter(|_| !at.thermal) {
             let k = WiderFloat::from_f64;
             let x = f.composition.iter().copied().map(k).collect::<Vec<_>>();
-            let wide = m
-                .isothermal(k(at.temperature), k(f.volume), &x)
-                .map_err(invalid)?;
+            // Only first derivatives enter the row floor. In particular, a
+            // mixed site Hessian need not converge to certify this gradient.
+            let mut direction = vec![k(0.); d.gradient.len()];
             for (j, e) in error
                 .iter_mut()
                 .enumerate()
                 .take(2 + f.composition.len())
                 .skip(1)
             {
-                let diff = (wide.gradient[j] - k(d.gradient[j]))
+                if j > 1 && f.composition[j - 2] == 0. {
+                    continue;
+                }
+                direction[j] = k(1.);
+                let wide = m
+                    .residual_contraction(k(at.temperature), k(f.volume), &x, &[&direction])
+                    .map_err(invalid)?;
+                direction[j] = k(0.);
+                let diff = (wide - k(d.gradient[j]))
                     .abs()
                     .checked_f64()
                     .map_err(invalid)?;
                 *e = e.max(diff);
-                if !d.site_fractions.is_empty() && (j == 1 || f.composition[j - 2] > 0.) {
+                if !d.site_fractions.is_empty() {
                     let path = [at.temperature, f.volume]
                         .into_iter()
                         .chain(f.composition.iter().copied())

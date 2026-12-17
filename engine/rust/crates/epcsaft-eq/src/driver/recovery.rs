@@ -106,6 +106,9 @@ fn source_eligible(c: &CompiledSystem) -> bool {
         && c.n_feed().iter().copied().all(positive)
 }
 fn combine(mut first: EquilibriumResult, mut selected: EquilibriumResult) -> EquilibriumResult {
+    selected.first_numerical_failure = first
+        .first_numerical_failure
+        .or(selected.first_numerical_failure);
     selected.first_failure = first
         .first_failure
         .or(first.failure)
@@ -288,6 +291,7 @@ pub fn continue_compiled(
             result.work_consumed = limits.consumed.since(before);
             return Ok(result);
         }
+        let mut seed_failure = None;
         let seed = if start.coordinates.is_empty() {
             attempt::seed_from(
                 c,
@@ -295,6 +299,7 @@ pub fn continue_compiled(
                     .as_ref()
                     .filter(|s| s.success)
                     .and_then(|s| s.state.as_ref()),
+                &mut seed_failure,
             )?
         } else {
             start.coordinates.clone()
@@ -313,7 +318,8 @@ pub fn continue_compiled(
             && start.origin == SolveOrigin::Declaration
             && newton_eligible(c)
         {
-            let result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
+            let mut result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
+            result.first_numerical_failure = seed_failure.take().or(result.first_numerical_failure);
             if result.success || limits.exhausted() {
                 return Ok(result);
             }
@@ -327,6 +333,7 @@ pub fn continue_compiled(
             AttemptKind::Cold
         };
         let mut result = attempt::run(c, &seed, start, kind, backend, limits)?;
+        result.first_numerical_failure = seed_failure.or(result.first_numerical_failure);
         if let Some(previous) = nested {
             let preferred = previous.success;
             result = combine(previous, result);

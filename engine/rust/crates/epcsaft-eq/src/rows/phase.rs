@@ -219,6 +219,7 @@ pub fn prepare_point(
         || options.fixed_parameter_hessian;
     use DerivativeOrder::*;
     let order = match (options.parameter_actions, thermal, options.gradient_only) {
+        (true, _, _) if !options.fixed_parameter_hessian => PhaseParameterHessian,
         (true, _, _) => Hessian,
         _ if options.fixed_parameter_hessian => FixedParameterHessian,
         (_, true, true) => PhaseGradient,

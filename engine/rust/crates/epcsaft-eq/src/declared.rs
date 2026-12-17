@@ -85,7 +85,28 @@ pub struct DeclaredProblem {
 }
 
 impl DeclaredProblem {
-    pub fn new(topology: DeclaredTopology, mut inputs: DeclaredInputs) -> Result<Self> {
+    pub fn new(mut topology: DeclaredTopology, mut inputs: DeclaredInputs) -> Result<Self> {
+        // Supplied trials may also be declared as parents. A model-width
+        // guess must vanish outside its declared support.
+        for phase in &mut topology.phases {
+            let n = inputs.species.len();
+            if phase.composition_guess.len() == n && phase.support.len() < n {
+                require(
+                    phase.support.iter().all(|&i| i < n)
+                        && phase
+                            .composition_guess
+                            .iter()
+                            .enumerate()
+                            .all(|(i, &x)| x == 0. || phase.support.contains(&i)),
+                    "composition guess outside support",
+                )?;
+                phase.composition_guess = phase
+                    .support
+                    .iter()
+                    .map(|&i| phase.composition_guess[i])
+                    .collect();
+            }
+        }
         inputs.specification.targets.sort_by_key(|(k, _)| *k);
         let (composition, total_mol) = validate_common(&topology, &inputs)?;
         crate::layout::validate_specification(&topology, &inputs, &composition, None)?;
@@ -209,7 +230,7 @@ pub(crate) fn validate_common(
             plus |= a.species[i].charge > 0;
             minus |= a.species[i].charge < 0;
         }
-        require(plus == minus, "phase support has only one charge sign")?;
+        require(plus == minus, "support z sign in phase")?;
         require(
             p.packing_guess
                 .is_none_or(|v| (policy.packing_floor..=policy.packing_ceiling).contains(&v)),
@@ -327,7 +348,7 @@ fn validate_law(a: &DeclaredInputs, r: &ReactionSpec, covered: &[bool], solid: b
             && nu
                 .iter()
                 .zip(covered)
-                .all(|(&v, &present)| v.is_finite() && (v == 0.0 || present))
+                .all(|(&v, &present)| v.is_finite() && (!solid || v == 0.0 || present))
             && nu.iter().any(|&v| v != 0.0),
         "invalid or unsupported stoichiometry",
     )?;
@@ -480,7 +501,12 @@ impl DeclaredResult {
     pub fn work_consumed(&self) -> Work {
         self.inner.work_consumed
     }
-    pub fn first_failure(&self) -> Option<&DeclaredError> {
+    /// The earliest numerical record, including a recovered inner solve.
+    pub fn first_failure(&self) -> Option<&epcsaft_core::convergence::Convergence> {
+        self.inner.first_numerical_failure.as_ref()
+    }
+    /// The first unsuccessful driver attempt, including fast-path refusals.
+    pub fn first_attempt_error(&self) -> Option<&DeclaredError> {
         self.inner.first_failure.as_ref()
     }
     pub fn failure(&self) -> Option<&DeclaredError> {

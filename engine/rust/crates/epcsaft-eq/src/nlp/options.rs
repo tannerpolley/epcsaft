@@ -66,6 +66,13 @@ bound_relax_factor {relax}
 ",
             self.objective_factor, self.max_iter
         );
+        // Keep the monotone barrier floor below the requested scaled KKT
+        // tolerance. Pounce's default mu_min can equal the stopping threshold.
+        if !limited {
+            // Ipopt's default is min(1e-11, tol / (barrier_tol_factor + 1)).
+            let mu_min = (t / 11.).min(1e-11);
+            settings.push_str(&format!("mu_min {mu_min}\n"));
+        }
         if let Some(seconds) = self.seconds {
             settings.push_str(&format!("max_wall_time {seconds}\n"));
         }

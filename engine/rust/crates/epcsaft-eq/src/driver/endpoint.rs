@@ -51,6 +51,12 @@ pub fn check_topology(c: &CompiledSystem, y: &[f64]) -> Result<TopologyEvent> {
     Ok(TopologyEvent::None)
 }
 pub(super) fn retain(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) {
+    if r.first_numerical_failure.is_none() {
+        r.first_numerical_failure =
+            p.at.phases
+                .iter()
+                .find_map(|f| f.derivative.first_numerical_failure.clone());
+    }
     r.state = Some(p.at.clone());
     r.objective = p.rows.objective;
     r.raw_residuals = p.rows.values.clone();
@@ -113,6 +119,16 @@ fn branches(
         if !positive(slope) {
             r.unstable = slope < 0.;
             return Err(refusal(("mechanical slope / RT", i, slope / sum)));
+        }
+        // A neutral TPD minimization may finish on the other stable
+        // root. Its volume is checked after reconstruction in trials.
+        if c.stability_trial
+            && c.phases()[i]
+                .support
+                .iter()
+                .all(|&j| c.inputs().species[j].charge == 0)
+        {
+            continue;
         }
         let anchor = start.anchors.get(i).copied();
         limits.evaluate()?;

@@ -1,4 +1,5 @@
 use super::*;
+use epcsaft_core::convergence::Convergence;
 use epcsaft_props::density::{DensityBranch, DensityRequest};
 use nlp::{NlpProblem, Trial};
 use std::{cell::RefCell, rc::Rc};
@@ -12,9 +13,73 @@ pub(super) fn branch(kind: PhaseKind) -> DensityBranch {
 /// Lift declared guesses to the physical chart. Unspecified densities come
 /// from the property owner's branch search at the seed T and P.
 pub fn cold_start(c: &CompiledSystem) -> Result<Vec<f64>> {
-    seed_from(c, None)
+    seed_from(c, None, &mut None)
 }
-pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Result<Vec<f64>> {
+// For a reactive liquid/vapor split the feed alone puts every product
+// on the logarithmic lower bound. As in phase_start, use fugacity ratios
+// for the feed components and an interior seed for other participants.
+fn reactive_split_seed(
+    c: &CompiledSystem,
+    first: &mut Option<Convergence>,
+) -> Result<Option<Vec<f64>>> {
+    let [a, b] = c.phases() else { return Ok(None) };
+    if a.kind == b.kind
+        || a.amount != AmountKind::Free
+        || b.amount != AmountKind::Free
+        || !a.composition_guess.is_empty()
+        || !b.composition_guess.is_empty()
+        || c.inputs().reactions.is_empty()
+        || c.inputs().specification.pressure.is_free()
+        || c.inputs().specification.temperature.is_free()
+    {
+        return Ok(None);
+    }
+    let Some(m) = c.model().helmholtz() else {
+        return Ok(None);
+    };
+    let state = |branch| {
+        m.state_at_pressure(
+            c.seed_temperature(),
+            c.seed_pressure(),
+            c.feed_composition(),
+            branch,
+            None,
+            false,
+            false,
+            Default::default(),
+        )
+        .map_err(refusal)
+    };
+    let l = state(DensityBranch::Liquid)?;
+    let v = state(DensityBranch::Vapor)?;
+    *first = l
+        .first_numerical_failure
+        .clone()
+        .or_else(|| v.first_numerical_failure.clone());
+    let phi = |s: &epcsaft_props::State, i: usize| {
+        s.log_fugacity_coefficient
+            .as_ref()
+            .and_then(|a| a[i])
+            .ok_or_else(|| refusal("missing feed fugacity"))
+    };
+    let mut k = vec![1.; c.n_feed().len()];
+    for (i, &z) in c.feed_composition().iter().enumerate() {
+        if z > 0. {
+            let gas = if v.stable_root_count.unwrap_or_default() > 1 {
+                phi(&v, i)?
+            } else {
+                0.
+            };
+            k[i] = (phi(&l, i)? - gas).exp();
+        }
+    }
+    Ok(Some(k))
+}
+pub(super) fn seed_from(
+    c: &CompiledSystem,
+    present: Option<&PhasePoint>,
+    first: &mut Option<Convergence>,
+) -> Result<Vec<f64>> {
     let mut y = c.generic_point()?;
     if c.inputs().model.is_ideal_solution() {
         return Ok(y);
@@ -28,6 +93,7 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
             AmountKind::Pinned(x) => x,
         })
         .sum::<f64>();
+    let ratios = reactive_split_seed(c, first)?;
     let mut source_index = 0;
     for (p, (spec, b)) in c.phases().iter().zip(c.layout().phases()).enumerate() {
         let incipient = spec.amount == AmountKind::Pinned(0.);
@@ -35,6 +101,25 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
             present.and_then(|state| state.phases.get(if incipient { 0 } else { source_index }));
         source_index += usize::from(!incipient);
         let mut x = vec![0.; c.inputs().species.len()];
+        let split = ratios.as_ref().map(|ratios| {
+            let mut w = c
+                .feed_composition()
+                .iter()
+                .zip(ratios)
+                .map(|(z, k)| {
+                    if spec.kind == PhaseKind::Liquid {
+                        z / k
+                    } else {
+                        z * k
+                    }
+                })
+                .collect::<Vec<_>>();
+            let total = w.iter().sum::<f64>();
+            for v in &mut w {
+                *v /= total;
+            }
+            w
+        });
         for (k, &i) in spec.support.iter().enumerate() {
             let guess = if p == 0 && c.inputs().prescribed_liquid_composition.is_some() {
                 c.inputs().prescribed_liquid_composition.as_ref().unwrap()[i]
@@ -42,6 +127,12 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
                 && (!incipient || spec.composition_guess.is_empty())
             {
                 f.composition[i]
+            } else if let Some(w) = &split {
+                if w[i] > 0. {
+                    w[i]
+                } else {
+                    1. / spec.support.len() as f64
+                }
             } else if !spec.composition_guess.is_empty() {
                 spec.composition_guess[k]
             } else {
@@ -59,7 +150,11 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
             y[j] = x[i].ln()
         }
         if let Some(j) = b.amount {
-            y[j] = c.feed_total() * (1. - pinned) / free as f64
+            y[j] = if split.is_some() {
+                c.feed_total()
+            } else {
+                c.feed_total() * (1. - pinned) / free as f64
+            }
         }
         if let Some(j) = b.volume
             && let Some(m) = c.model().helmholtz()
@@ -79,6 +174,9 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
                         },
                     )
                     .map_err(refusal)?;
+                if first.is_none() {
+                    *first = root.first_numerical_failure;
+                }
                 root.molar_density
                     * m.packing_fraction_coefficient(c.seed_temperature(), &x)
                         .map_err(refusal)?
@@ -166,6 +264,7 @@ pub(super) fn multipliers(c: &CompiledSystem, point: &mut Vec<f64>) -> Result<()
 // backend checks work before every evaluation, even between observations.
 struct BoundedView {
     view: EquilibriumNlpView,
+    first: Option<Convergence>,
     cap: Work,
     deadline: Option<Instant>,
 }
@@ -189,6 +288,14 @@ impl NlpProblem for BoundedView {
         self.view.h(x, factor, lambda, out)
     }
     fn check_work(&mut self) -> std::result::Result<Option<Stop>, nlp::DriverDefect> {
+        if self.first.is_none()
+            && let Some(at) = self.view.last_prepared()
+        {
+            self.first = at
+                .phases
+                .iter()
+                .find_map(|p| p.derivative.first_numerical_failure.clone());
+        }
         let w = &self.view.work;
         if w.evaluations[0] >= self.cap.evaluations
             || w.evaluations[4] >= self.cap.hessian_calls
@@ -255,6 +362,14 @@ pub(super) fn run(
             let warm = start.warm.as_ref().filter(|_| kind == AttemptKind::Warm);
             let initial = view.start(seed, warm)?;
             let mut options = view.options();
+            if let Some(cap) = limits.attempt_iterations {
+                let requested = c
+                    .inputs()
+                    .limits
+                    .attempt_iterations
+                    .map_or(cap, |n| n.min(cap));
+                options.max_iter = i32::try_from(requested).unwrap_or(i32::MAX);
+            }
             options.max_iter = options
                 .max_iter
                 .min(i32::try_from(limits.remaining.iterations).unwrap_or(i32::MAX));
@@ -280,6 +395,7 @@ pub(super) fn run(
             });
             let cell = Rc::new(RefCell::new(BoundedView {
                 view,
+                first: None,
                 cap: limits.remaining,
                 deadline: limits.deadline,
             }));
@@ -289,6 +405,7 @@ pub(super) fn run(
                 Err(e) => &e.evidence,
             };
             let current = cell.borrow();
+            result.first_numerical_failure = current.first.clone();
             let v = &current.view;
             limits.charge(Work {
                 iterations: v
@@ -302,7 +419,14 @@ pub(super) fn run(
             let out = solved.map_err(|e| {
                 DeclaredError::DriverDefect(limits.first_defect.get_or_insert(e).clone())
             })?;
-            can_correct = correct(out.status) && out.stop.is_none();
+            // An iteration cap can stop the callback before the solver
+            // reports MaximumIterationsExceeded. The endpoint may still
+            // pass the same physical corrector and admission checks.
+            let iteration_cap = out.stop == Some(Stop::WorkLimit)
+                && out.status == Status::UserRequestedStop
+                && v.work.iterations
+                    == result.solver_settings.as_ref().unwrap().options.max_iter as usize;
+            can_correct = (correct(out.status) && out.stop.is_none()) || iteration_cap;
             if let (Some(at), Some(rows)) = (v.last_prepared(), v.last_rows()) {
                 result.raw_residuals = rows.values.clone();
                 result.numerical_residuals = rows::numerical_rows(c, at, &rows.values, 1);

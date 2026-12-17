@@ -1,7 +1,7 @@
 //! Finite tangent-plane searches at the accepted parent T and P.
 use super::{Schedule, TangentPlane, grid, split};
 use crate::{
-    compile::{CompiledSystem, compile_declared, lu_controls},
+    compile::{CompiledSystem, lu_controls},
     declared::{DeclaredProblem, DeclaredTopology},
     driver::{DriverLimits, EquilibriumResult, StartPoint, Work, try_solve_compiled},
     layout::Coordinate,
@@ -806,7 +806,7 @@ fn trial_system(parent: &Parent<'_>, p: &PhaseSpec, x: &[f64], eta: f64) -> Resu
     spec.composition_guess = spec.support.iter().map(|&i| x[i]).collect();
     spec.packing_guess = Some(eta);
     let problem = DeclaredProblem::new(DeclaredTopology::new(spec, vec![])?, a)?;
-    compile_declared(parent.c.model(), &problem)
+    crate::compile::compile_stability_trial(parent.c.model(), &problem)
 }
 fn retain_basis(t: &mut StabilityTrial, system: &CompiledSystem) {
     t.basis = (0..system.rank())
@@ -1051,8 +1051,24 @@ impl Search<'_, '_> {
             && epcsaft_core::parameters::condensed_only_permittivity(
                 a.model.parameters().fixed.permittivity_form,
             );
-        if !supplied || t.phase.packing_guess.is_none() || charged {
-            let density = root(a.model, temp, p, &x, t.phase.kind)?;
+        let restricted = grid
+            || a.reservoir.is_some()
+            || condensed
+            || charged && t.phase.kind == PhaseKind::Vapor
+            || supplied && (charged || t.phase.packing_guess.is_none());
+        if restricted || self.options.mode == StabilitySearchMode::Fitting {
+            let mut density = root(a.model, temp, p, &x, t.phase.kind)?;
+            // An unrestricted minimum can migrate from its seed. Identify
+            // the stable root by the optimized volume, including its sibling.
+            if !restricted
+                && (density.molar_density * v).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value
+            {
+                let sibling = match t.phase.kind {
+                    PhaseKind::Liquid => PhaseKind::Vapor,
+                    PhaseKind::Vapor => PhaseKind::Liquid,
+                };
+                density = root(a.model, temp, p, &x, sibling)?;
+            }
             let side = density.density_side();
             require(
                 (density.molar_density * v).ln().abs() <= policy::DENSITY_ANCHOR_LOG_WINDOW.value,

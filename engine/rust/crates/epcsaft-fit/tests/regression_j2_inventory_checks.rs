@@ -1430,6 +1430,7 @@ fn check_inventory_face() {
     d.site_multiplicity = vec![1; 4];
     edge(&mut d, 0, 1, 2500., 0.05);
     edge(&mut d, 2, 3, 2500., 0.05);
+    add(&mut d, "no_cross_association", &[0, 1], 0., "dimensionless");
     let padded = model(&build_parameters(&d).unwrap());
     let mut inputs = inputs(&padded, vec![0.05, 0.475, 0.475, 0., 0.]);
     inputs.specification.temperature = Intensive::Fixed(298.15);

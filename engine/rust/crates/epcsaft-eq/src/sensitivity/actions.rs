@@ -666,6 +666,7 @@ impl<'a> Center<'a> {
                     let p = Projection {
                         center: self,
                         rows: &origin,
+                        control: &[],
                         state: std::slice::from_ref(&self.at.point),
                         order: 0,
                     };
@@ -718,6 +719,7 @@ impl<'a> Center<'a> {
                 let p = Projection {
                     center: self,
                     rows: &path.rows,
+                    control: &d,
                     state: &path.state,
                     order,
                 };
@@ -740,6 +742,15 @@ impl<'a> Center<'a> {
                 continue;
             }
             if item.status != Status::Available {
+                continue;
+            }
+            if order != 1
+                && matches!(
+                    item.observable.kind,
+                    Kind::PhaseBulkRelativePermittivity | Kind::AssociationSiteFraction
+                )
+            {
+                item.status = Status::EnergyOrderUnavailable;
                 continue;
             }
             if item.observable.kind == Kind::EquilibriumIsobaricHeatCapacity {

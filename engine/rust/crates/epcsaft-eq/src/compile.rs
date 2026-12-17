@@ -79,6 +79,7 @@ pub struct CompiledSystem {
     topology: DeclaredTopology,
     condition: Option<Condition>,
     reaction_relaxed_split: bool,
+    pub(crate) stability_trial: bool,
     n_feed: Vec<f64>,
     feed_composition: Vec<f64>,
     feed_total: f64,
@@ -201,7 +202,12 @@ fn inventory_limits(
     if a.reactions.is_empty() {
         return Ok((x.to_vec(), (0..n.len()).filter(|&j| n[j] == 0.).collect()));
     }
-    let indices: Vec<_> = (0..n.len()).filter(|&i| supported[i]).collect();
+    // An omitted reaction participant must be proved absent on the full
+    // inventory face. Omitting it from the LP would assume that conclusion.
+    let participants: Vec<_> = (0..n.len())
+        .map(|i| supported[i] || a.reactions.iter().any(|r| r.stoichiometry[i] != 0.))
+        .collect();
+    let indices: Vec<_> = (0..n.len()).filter(|&i| participants[i]).collect();
     let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
     let controls = SimplexControls {
         lu: lu_controls(b),
@@ -217,7 +223,7 @@ fn inventory_limits(
             balances: b,
             totals_mol: &totals,
             feed_total_mol: total,
-            supported,
+            supported: &participants,
         },
         &indices,
         Quantity::Amount,
@@ -256,7 +262,13 @@ fn inventory_limits(
             removed.push(i);
         }
     }
-    removed.extend((0..n.len()).filter(|&i| !supported[i]));
+    for &i in &indices {
+        require(
+            supported[i] || removed.contains(&i),
+            &format!("species {i} has no support"),
+        )?;
+    }
+    removed.extend((0..n.len()).filter(|&i| !participants[i]));
     removed.sort_unstable();
     Ok((upper, removed))
 }
@@ -319,11 +331,8 @@ fn effective_topology(
     removed: &[usize],
 ) -> Result<DeclaredTopology> {
     let mut phases = topology.phases().to_vec();
-    let saturation = phases.len() == 2
-        && phases[0].kind != phases[1].kind
-        && phases.iter().any(|p| p.amount == AmountKind::Free)
-        && !a.specification.temperature.is_free()
-        && a.specification.pressure.is_free();
+    let opposite = phases.len() == 2 && phases[0].kind != phases[1].kind;
+    let free_amount = phases.iter().any(|p| p.amount == AmountKind::Free);
     for (j, p) in phases.iter_mut().enumerate() {
         if let Some(x) = &a.prescribed_liquid_composition {
             if j == 0 {
@@ -352,10 +361,28 @@ fn effective_topology(
         p.support.retain(|i| !removed.contains(i));
         if original.len() != p.support.len() {
             if p.amount == AmountKind::Pinned(0.) {
-                require(
-                    saturation && p.support.iter().all(|&i| a.species[i].charge == 0),
-                    "invalid zero-inventory incipient support",
-                )?;
+                let reason = if p.support.is_empty() {
+                    Some("empty effective support")
+                } else if p.support.iter().any(|&i| a.species[i].charge != 0) {
+                    Some("effective incipient support must contain only uncharged species")
+                } else if !opposite {
+                    Some("requires exactly two phases of opposite liquid/vapor kinds")
+                } else if a.specification.temperature.is_free()
+                    || !a.specification.pressure.is_free()
+                {
+                    Some("requires fixed positive T and free P")
+                } else if !free_amount {
+                    Some("requires one zero pin and one free amount")
+                } else {
+                    None
+                };
+                if let Some(reason) = reason {
+                    let i = original.iter().find(|i| removed.contains(i)).unwrap();
+                    return Err(DeclaredError::InvalidInput(format!(
+                        "zero_inventory_incipient_support: component {i} in phase {}: {reason}",
+                        p.name
+                    )));
+                }
             }
             if !p.composition_guess.is_empty() {
                 let mut guess: Vec<_> = original
@@ -386,6 +413,21 @@ pub fn compile_declared(
         Some(problem),
         None,
         false,
+        false,
+    )
+}
+pub(crate) fn compile_stability_trial(
+    model: &CompiledModel,
+    problem: &DeclaredProblem,
+) -> Result<CompiledSystem> {
+    compile(
+        model,
+        problem.topology(),
+        problem.inputs(),
+        Some(problem),
+        None,
+        false,
+        true,
     )
 }
 /// Internal split declaration used by the stability driver.
@@ -404,6 +446,7 @@ pub fn compile_reaction_relaxed_split(
         Some(problem),
         None,
         true,
+        false,
     )
 }
 
@@ -413,7 +456,7 @@ pub fn compile_special(
     inputs: &DeclaredInputs,
     condition: &Condition,
 ) -> Result<CompiledSystem> {
-    compile(model, topology, inputs, None, Some(condition), false)
+    compile(model, topology, inputs, None, Some(condition), false, false)
 }
 pub fn refresh_compiled(c: &CompiledSystem, next: &DeclaredProblem) -> Result<CompiledSystem> {
     require(
@@ -427,6 +470,7 @@ pub fn refresh_compiled(c: &CompiledSystem, next: &DeclaredProblem) -> Result<Co
         Some(next),
         None,
         c.reaction_relaxed_split,
+        c.stability_trial,
     )?;
     require(
         c.layout.columns() == fresh.layout.columns() && c.layout.rows() == fresh.layout.rows(),
@@ -442,6 +486,7 @@ fn compile(
     problem: Option<&DeclaredProblem>,
     condition: Option<&Condition>,
     reaction_relaxed_split: bool,
+    stability_trial: bool,
 ) -> Result<CompiledSystem> {
     let (x, total) = if let Some(p) = problem {
         (
@@ -647,7 +692,17 @@ fn compile(
             log_charge_rows.push((row, r.phase));
         }
     }
-    let series = activities::reaction_standard_series(model, &a, t, p, 0)?;
+    // Trial directions only span the simplex. The parent plane supplies
+    // their entire standard term and is not a species reaction law.
+    let mut plane;
+    let standard_inputs = if stability_trial {
+        plane = a.clone();
+        plane.reactions.clear();
+        &plane
+    } else {
+        &a
+    };
+    let series = activities::reaction_standard_series(model, standard_inputs, t, p, 0)?;
     let ideal_log_k = if a.model.is_ideal_solution() {
         series.targets[0].iter().map(|g| -g / (R * t)).collect()
     } else {
@@ -683,6 +738,7 @@ fn compile(
         topology,
         condition: condition.cloned(),
         reaction_relaxed_split,
+        stability_trial,
         n_feed,
         feed_composition: x,
         feed_total: total,

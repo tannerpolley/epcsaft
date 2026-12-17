@@ -330,6 +330,7 @@ pub fn solid_boundary_actions(
         let p = Projection {
             center: &center,
             rows: &series,
+            control: &ds[0],
             state: &lanes,
             order: 1,
         };

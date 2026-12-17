@@ -44,6 +44,7 @@ impl Work {
 #[derive(Debug)]
 pub struct DriverLimits {
     pub remaining: Work,
+    pub attempt_iterations: Option<usize>,
     pub consumed: Work,
     pub deadline: Option<Instant>,
     pub first_defect: Option<nlp::DriverDefect>,
@@ -57,6 +58,7 @@ impl Default for DriverLimits {
 impl DriverLimits {
     pub fn new(l: &EquilibriumWorkLimits) -> Self {
         Self {
+            attempt_iterations: l.attempt_iterations,
             remaining: Work {
                 attempts: l.attempts.unwrap_or(usize::MAX),
                 iterations: l.iterations.unwrap_or(usize::MAX),
@@ -227,6 +229,7 @@ pub struct EquilibriumResult {
     pub work_consumed: Work,
     pub optimizer_outcome: Option<SolveOutcome>,
     pub dual: Option<Dual>,
+    pub first_numerical_failure: Option<epcsaft_core::convergence::Convergence>,
     pub first_failure: Option<DeclaredError>,
     pub failure: Option<DeclaredError>,
 }
@@ -265,6 +268,7 @@ impl EquilibriumResult {
             work_consumed: Work::default(),
             optimizer_outcome: None,
             dual: None,
+            first_numerical_failure: None,
             first_failure: None,
             failure: None,
         }

@@ -77,6 +77,8 @@ pub struct Defect {
 }
 
 pub struct AssociationWorkspace<S> {
+    /// Resolved site tolerance for energy and implicit derivative evaluations.
+    pub criterion: Option<Tolerance>,
     pub edges: Vec<Edge<S>>,
     energy: Vec<S>,
     volume: Vec<S>,
@@ -97,6 +99,7 @@ pub type Work<S> = AssociationWorkspace<S>;
 impl<S> Default for Work<S> {
     fn default() -> Self {
         Self {
+            criterion: None,
             edges: vec![],
             energy: vec![],
             volume: vec![],
@@ -799,14 +802,24 @@ pub fn solve_sites<S: Scalar>(
     pair_start: bool,
     w: &mut Work<S>,
 ) -> Result<Vec<f64>, Failure> {
+    let tol = options
+        .resolved(&SolverOptions::default())?
+        .criterion(SolverOption::Association);
+    solve_to(center, plan, tol, start, pair_start, w)
+}
+fn solve_to<S: Scalar>(
+    center: &Center<'_>,
+    plan: &Plan,
+    tol: Tolerance,
+    start: Option<&[f64]>,
+    pair_start: bool,
+    w: &mut Work<S>,
+) -> Result<Vec<f64>, Failure> {
     w.diagnostics = Diagnostics::default();
     w.jacobian = None;
     w.sites.clear();
     center.validate()?;
     let n = center.p.site_component.len();
-    let tol = options
-        .resolved(&SolverOptions::default())?
-        .criterion(SolverOption::Association);
     let budget = ASSOCIATION_MAX_ITERATIONS.value as usize;
     w.diagnostics.record.criterion = Some(tol);
     if n == 0 || (center.mode == Mode::Vacuum && center.rho == 0.) {
@@ -1247,10 +1260,11 @@ where
         delta: &strength,
     };
     let plan = plan.checked(p);
-    let accepted = solve_sites(
+    let accepted = solve_to(
         &center,
         &plan,
-        &SolverOptions::default(),
+        work.criterion
+            .unwrap_or_else(|| SolverOptions::default().criterion(SolverOption::Association)),
         None,
         plan.one_partner_per_site,
         work,
