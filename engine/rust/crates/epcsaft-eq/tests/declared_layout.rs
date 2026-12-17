@@ -499,7 +499,7 @@ fn free_solids_append_stationarity_but_zero_pins_have_no_column() {
 }
 
 #[test]
-fn mode_coordinates_and_conditions_are_isolated_from_declared_requests() {
+fn only_explicit_critical_states_admit_two_free_intensives_without_targets() {
     let critical = Condition::Critical {
         density_guess: 800.0,
         mode_guess: vec![],
@@ -512,6 +512,10 @@ fn mode_coordinates_and_conditions_are_isolated_from_declared_requests() {
     let a = flash(true, true, &[]);
     assert!(DeclaredProblem::new(one(), a.clone()).is_err());
     let l = Layout::special(&one(), &a, &critical).unwrap();
+    let declared = layout(one().with_critical_state(800., vec![]), a.clone());
+    assert_eq!(declared.columns(), l.columns());
+    assert_eq!(declared.rows(), l.rows());
+    assert!(DeclaredProblem::new(one().with_critical_state(0., vec![]), a.clone()).is_err());
     assert_eq!(
         &l.columns()[4..8],
         [C::Mode(0), C::Mode(1), C::Temperature, C::Pressure]

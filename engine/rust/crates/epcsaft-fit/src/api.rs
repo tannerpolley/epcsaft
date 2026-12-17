@@ -37,6 +37,9 @@ impl FitTypes for () {
     type Chart = ();
 }
 
+pub(crate) const CONSTRAINED_MESSAGE: &str =
+    "local constrained estimate; global feasibility and optimality unresolved";
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LossKind {
     #[default]
@@ -651,11 +654,7 @@ impl<T: FitTypes> FitResult<T> {
             AllPinned => self.message = "every coordinate is pinned at an active bound".into(),
             IterationLimit => self.message = "iteration limit reached".into(),
             TimeLimit => self.message = "time limit reached".into(),
-            IpoptSuccess | IpoptStop => {
-                self.message =
-                    "local constrained estimate; global feasibility and optimality unresolved"
-                        .into()
-            }
+            IpoptSuccess | IpoptStop => self.message = CONSTRAINED_MESSAGE.into(),
             _ => {}
         }
         if ceres && absent {
