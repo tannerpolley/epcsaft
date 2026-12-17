@@ -166,6 +166,7 @@ pub struct SolvedStateActionValue {
     pub value: Option<f64>,
     pub action: Option<f64>,
     pub status: Status,
+    pub diagnostic_message: Option<&'static str>,
 }
 #[derive(Clone, Debug)]
 pub struct SolvedStateActionBatch {
@@ -186,6 +187,7 @@ impl SolvedStateActionBatch {
                 .iter()
                 .map(|&observable| SolvedStateActionValue {
                     observable,
+                    diagnostic_message: None,
                     value: None,
                     action: None,
                     status,
@@ -596,12 +598,7 @@ impl<'a> Center<'a> {
             {
                 return Err(Status::ThermalBoundary);
             }
-            for law in c
-                .inputs()
-                .reactions
-                .iter()
-                .chain(c.inputs().solids.iter().map(|s| &s.dissolution))
-            {
+            for law in &c.inputs().reactions {
                 if let ReactionLaw::Correlation(p) = &law.law
                     && (self.at.temperature == p.temperature_min
                         || self.at.temperature == p.temperature_max)
@@ -700,6 +697,7 @@ impl<'a> Center<'a> {
                 }
                 let mut item = SolvedStateActionValue {
                     observable,
+                    diagnostic_message: None,
                     value: None,
                     action: None,
                     status: Status::Available,
@@ -714,7 +712,10 @@ impl<'a> Center<'a> {
                     );
                     match p.get(observable) {
                         Ok(x) => item.value = Some(x.coefficients()[0]),
-                        Err(e) => item.status = e,
+                        Err(e) => {
+                            item.status = e;
+                            item.diagnostic_message = p.detail.get();
+                        }
                     }
                 }
                 self.central.push(item);
@@ -730,6 +731,17 @@ impl<'a> Center<'a> {
             }
         }
         let gate = admit(c, &self.at, ds);
+        if gate.is_ok() && order == 3 {
+            for item in &mut batch.results {
+                if item.status == Status::Available
+                    && self.state.needs_fifth_order(item.observable, ds)
+                {
+                    item.status = Status::EnergyOrderUnavailable;
+                    item.diagnostic_message =
+                        Some("frozen heat capacity needs a fifth-order Gibbs reference");
+                }
+            }
+        }
         let sizes: Vec<_> = ds.iter().map(|d| self.magnitude(d)).collect();
         let magnitude = sizes.iter().product::<f64>();
         let paths = 1usize << (order - 1);
@@ -818,15 +830,26 @@ impl<'a> Center<'a> {
             }
         }
         for (item, s) in batch.results.iter_mut().zip(sum) {
+            if item.status != Status::Available {
+                continue;
+            }
+            // Driven intensives have known actions even when the implicit path is unavailable.
+            let spec = &c.inputs().specification;
+            let driven = match item.observable.kind {
+                Kind::Temperature if !spec.temperature.is_free() => Some(0),
+                Kind::Pressure if !spec.pressure.is_free() => Some(1),
+                _ => None,
+            };
+            if let Some(j) = driven {
+                item.action = Some(if order == 1 { ds[0][j] } else { 0. });
+                continue;
+            }
             if let Some(e) = failure {
                 if item.observable.kind == Kind::EquilibriumIsobaricHeatCapacity && order == 1 {
                     // The thermal tangent is independent of the refused source direction.
                     item.value = self.cp(&vec![0.; ds[0].len()]).0.value;
                 }
                 item.status = e;
-                continue;
-            }
-            if item.status != Status::Available {
                 continue;
             }
             if order != 1
@@ -940,6 +963,7 @@ pub fn solved_state_observable_value(
     let refused = |status| {
         Ok(SolvedStateActionValue {
             observable,
+            diagnostic_message: None,
             value: None,
             action: None,
             status,
@@ -994,6 +1018,7 @@ pub fn solved_state_observable_value(
         Err(status) => return refused(status),
     };
     let p = Projection {
+        detail: Default::default(),
         qualified: s,
         at: &at,
         center: None,
@@ -1005,11 +1030,16 @@ pub fn solved_state_observable_value(
     match p.get(observable) {
         Ok(x) => Ok(SolvedStateActionValue {
             observable,
+            diagnostic_message: None,
             value: Some(x.coefficients()[0]),
             action: None,
             status: Status::Available,
         }),
-        Err(status) => refused(status),
+        Err(status) => {
+            let mut item = refused(status)?;
+            item.diagnostic_message = p.detail.get();
+            Ok(item)
+        }
     }
 }
 /// Use the driver's explicit weak set for classified solids. A strictly

@@ -172,6 +172,44 @@ pub(super) fn compile(m: &HelmholtzModel, p: &DeclaredProblem) -> Outcome<Arc<De
         .map(Arc::new)
         .map_err(|_| Status::InadmissibleTrial)
 }
+// The native coexistence corrector takes the previous phase guesses even
+// when the model changes. A raw coordinate start selects the general NLP,
+// which can stop before the final undamped Newton correction.
+fn pressure_start(p: &DeclaredProblem, previous: &Prediction) -> Option<DeclaredProblem> {
+    let v = previous.solved.as_ref()?;
+    let at = v.state()?;
+    let source = previous.source.as_ref()?.problem.as_ref()?;
+    let [a, b] = p.topology().phases() else {
+        return None;
+    };
+    let inputs = p.inputs();
+    if source != p
+        || !inputs.specification.pressure.is_free()
+        || inputs.specification.temperature.is_free()
+        || !inputs.specification.targets.is_empty()
+        || !inputs.reactions.is_empty()
+        || !inputs.solids.is_empty()
+        || inputs.species.len() < 2
+        || inputs.species.iter().any(|s| s.charge != 0)
+        || a.kind == b.kind
+        || !matches!(
+            (a.amount, b.amount),
+            (AmountKind::Free, AmountKind::Pinned(0.)) | (AmountKind::Pinned(0.), AmountKind::Free)
+        )
+    {
+        return None;
+    }
+    let mut phases = [a.clone(), b.clone()];
+    for (ph, old) in phases.iter_mut().zip(&at.phases) {
+        ph.packing_guess = Some(old.eta);
+        ph.composition_guess = ph.support.iter().map(|&i| old.composition[i]).collect();
+    }
+    let mut inputs = p.inputs().clone();
+    inputs.specification.pressure = eq::Intensive::Free(Some(at.pressure));
+    let [first, second] = phases;
+    let topology = eq::DeclaredTopology::new(first, vec![second]).ok()?;
+    eq::DeclaredProblem::new(topology, inputs).ok()
+}
 pub(super) fn solve(
     m: &HelmholtzModel,
     r: &Observation,
@@ -186,6 +224,11 @@ pub(super) fn solve(
     if earlier.is_some_and(|v| !v.intact()) {
         return refusal(r, Status::InadmissibleTrial);
     }
+    let seeded = o
+        .previous
+        .filter(|_| o.recover_bubble && o.earlier.is_none())
+        .and_then(|v| pressure_start(p, v));
+    let p = seeded.as_ref().unwrap_or(p);
     let prior = earlier.and_then(|v| v.compiled.as_ref());
     let matching = earlier
         .and_then(|v| v.model.as_ref())
@@ -271,7 +314,7 @@ pub(super) fn solve(
         return refusal(r, Status::InadmissibleTrial);
     }
     let start = if let Some(v) = earlier
-        .filter(|_| compatible)
+        .filter(|_| compatible && seeded.is_none())
         .and_then(|v| v.solved.as_ref())
     {
         if prior.is_some_and(|a| Arc::ptr_eq(a, &c)) {
@@ -847,7 +890,14 @@ pub(super) fn project(
         reaction: None,
         laws,
     };
-    let value = at.eval(r, cache).map(|v| v.0);
+    // Caloric observations group missing and inconsistent reference records
+    // under thermochemistry, while the underlying action keeps its own status.
+    let value = match at.eval(r, cache) {
+        Err(Status::ReferenceUnavailable) if spec(r.kind).caloric => {
+            Err(Status::ThermochemistryUnavailable)
+        }
+        other => other.map(|v| v.0),
+    };
     p.analytical_osmotic_coefficient = None;
     p.analytical_osmotic_cause.clear();
     if r.kind == PhaseSolventActivity
