@@ -500,3 +500,25 @@ fn function_tolerance_keeps_the_accepted_point() {
     let tolerance = 1e-12;
     assert!((r.x[0] - 0.5).abs() <= tolerance);
 }
+
+#[test]
+fn parameter_stop_does_not_publish_a_trial_below_cost_resolution() {
+    let mut problem = Problem(|x: &[f64]| {
+        Ok(Evaluation {
+            residuals: vec![x[0] - 1., 1.],
+            jacobian: matrix(2, 1, &[1., 0.]),
+        })
+    });
+    let initial = 1. + 1e-11;
+    let r = solve(
+        &mut problem,
+        &[initial],
+        &quadratic(&unbounded(1)),
+        LmControls::ceres(10),
+    )
+    .unwrap();
+    assert_eq!(r.termination, Termination::Settled);
+    assert_eq!(r.x, [initial]);
+    assert_eq!(r.gradient, [initial - 1.]);
+    assert!(r.iterations.is_empty());
+}

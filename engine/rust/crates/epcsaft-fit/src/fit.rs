@@ -708,12 +708,33 @@ fn covariance_for(
     let robust = r.controls.loss.kind != LossKind::None;
     let prior = !r.priors.is_empty();
     let stability = v.rows.iter().any(|row| row.kind == K::Stability);
-    c.assumption=if stability{"Requirement rows preclude statistical covariance"}
-        else if target_kind(r).contains("score")||target_kind(r)=="generalized_posterior"{"Linearized inverse score curvature has no likelihood interpretation"}
-        else if prior{"Local Laplace posterior covariance with absolute weighting"}
-        else if robust{"Linearized inverse robust likelihood information with absolute weighting"}
-        else if r.uncertainty.is_some(){"Known joint absolute Gaussian errors with reconciled inputs eliminated"}
-        else{"Unit variance weighted residuals with independent errors at an interior point. Multiply by the variance factor for unknown common variance"}.into();
+    c.assumption = if robust || prior {
+        let interpretation = match target_kind(r) {
+            "robust_score" | "generalized_posterior" => {
+                "linearized inverse objective curvature has no likelihood meaning"
+            }
+            _ if prior => "linearized inverse information is a local Laplace posterior covariance",
+            _ => "linearized inverse information for the declared proper residual likelihood",
+        };
+        let mut text = format!(
+            "{interpretation}; assumes absolute inverse-variance weighting or declared absolute measurement uncertainties; residual second derivatives are omitted"
+        );
+        if robust || !r.groups.is_empty() {
+            text.push_str("; linearized sandwich uses independent sampling groups and excludes the prior from the score");
+        }
+        text
+    } else if let Some(u) = &r.uncertainty {
+        let errors = if u.covariance.is_some() || u.correlation.is_some() {
+            "joint Gaussian covariance"
+        } else {
+            "independent Gaussian sigmas"
+        };
+        format!(
+            "known absolute {errors}; local Gaussian linearization, with reconciled inputs eliminated; no common variance estimate"
+        )
+    } else {
+        "unit-variance weighted residuals, independent errors and a regular local linearization at an interior point; multiply by variance_factor for an unknown common variance; no claim under bounds, rank deficiency or model discrepancy".into()
+    };
     let m = e.row_loss.len();
     c.column_scales.clone_from(&e.scales);
     c.prior_jacobian = v.jacobian.values()[m * width..].to_vec();
@@ -781,6 +802,12 @@ fn covariance_for(
         return Ok(Cov::RankDeficient);
     }
     if stability {
+        c.assumption = if robust || prior {
+            "requirement rows withhold statistical covariance"
+        } else {
+            "numerical rank includes requirement rows; no statistical covariance claim"
+        }
+        .into();
         c.variance_factor = None;
         return Ok(Cov::StabilityPenalty);
     }
@@ -1246,6 +1273,7 @@ fn run_fit(
         lm::Termination::Settled => Term::Settled,
         lm::Termination::AllPinned => Term::AllPinned,
         lm::Termination::Stalled => Term::CeresLimit,
+        lm::Termination::IterationLimit if s.inner_iteration_limit => Term::CeresLimit,
         lm::Termination::IterationLimit => Term::IterationLimit,
         lm::Termination::TimeLimit => Term::TimeLimit,
         lm::Termination::Failure => Term::Failure,
@@ -1264,10 +1292,21 @@ fn run_fit(
         outcome.candidate = FitCandidate::Values;
         if termination != Term::Failure {
             outcome.candidate = FitCandidate::Usable;
-            // Project the published score directly. The LM factorization
-            // applies sqrt(rho') twice, which can round differently at a root.
+            // The reference reports the projected displacement, except
+            // after refinement where the small score is clamped directly.
             out.covariance.projected_gradient_norm =
-                bounds.projected_norm(&v.point, &v.objective_gradient);
+                if s.iterations.last().is_some_and(|i| i.radius == 0.) {
+                    bounds.projected_norm(&v.point, &v.objective_gradient)
+                } else {
+                    v.point
+                        .iter()
+                        .zip(&v.objective_gradient)
+                        .enumerate()
+                        .map(|(i, (&x, &g))| {
+                            (x - (x - g).clamp(e.bounds.0[i], e.bounds.1[i])).abs()
+                        })
+                        .fold(0., f64::max)
+                };
             out.covariance.outcome =
                 covariance_for(&mut out, r, &e, v, termination).unwrap_or(Cov::Unavailable);
             outcome.acceptance = finish_checks_with_interrupt(&mut out, r, Some(&v.rows), poll)?;
@@ -1652,7 +1691,8 @@ pub fn solve_minimax_with_interrupt(
         ipopt_diagnostics: Some(evidence.clone()),
         ..Default::default()
     };
-    out.iteration_costs = evidence.iterations.iter().map(|i| i.obj_value).collect();
+    // The constrained objective is the epigraph variable. Its history stays
+    // in ipopt_diagnostics, separate from least-squares iteration costs.
     out.iterations = evidence
         .iterations
         .last()
@@ -1732,7 +1772,6 @@ pub fn solve_minimax_with_interrupt(
             out.objective_gradient.clear();
             out.robust_weights.clear();
             out.final_cost = f64::NAN;
-            out.data_cost = f64::NAN;
             outcome.candidate = if solution.diagnostics.is_some() {
                 FitCandidate::Usable
             } else {
@@ -2424,7 +2463,6 @@ fn minimax_point(
     out.robust_weights.clear();
     out.objective_gradient.clear();
     out.final_cost = f64::NAN;
-    out.data_cost = f64::NAN;
     out.covariance.outcome = Cov::MinimaxUnavailable;
     diagnostics(&mut out, &e);
     let acceptance = finish_checks_with_interrupt(&mut out, r, None, poll)?;

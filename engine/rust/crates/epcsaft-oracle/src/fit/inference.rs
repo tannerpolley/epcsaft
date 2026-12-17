@@ -105,13 +105,7 @@ pub(super) fn search(a: &mut Rows<'_>, p: &Parameters, q: &Request, screen: bool
         let k = format!("polish.{i}.");
         a.number(&format!("{k}sample"), s.sample.map(|v| v as f64), "1");
         a.tag(&format!("{k}declared"), s.declared_start as usize);
-        // GlobalPolish retains a compact RefitStart. Recover the full diagnostics
-        // by replaying the same native start, and verify the retained endpoint.
-        let replay = fit_from_start(p, q, &r.samples[s.sample.unwrap()].point).unwrap();
-        assert_eq!(replay.optimizer, s.fit.optimizer);
-        assert_eq!(replay.final_cost.to_bits(), s.fit.cost.to_bits());
-        assert_eq!(replay.termination, s.fit.termination);
-        endpoint(a, &k, p, q, &replay);
+        endpoint(a, &k, p, q, &s.result);
     }
     a.tag("minima", r.minima.len());
     for (i, m) in r.minima.iter().enumerate() {
@@ -387,26 +381,22 @@ pub(super) fn frontier(a: &mut Rows<'_>, p: &Parameters, q: &Request) {
                 pareto::PointStatus::Unavailable => 3,
             },
         );
-        a.chunks(&format!("{k}message"), t.rejection.as_deref().unwrap_or(""));
+        a.chunks(&format!("{k}message"), t.message());
         a.chunks(
             &format!("{k}solver"),
             s.and_then(|v| v.outcome.evidence.solver_return.as_deref())
                 .unwrap_or(""),
         );
         a.tag(&format!("{k}iterations"), t.iterations as usize);
-        a.tag(
-            &format!("{k}failures"),
-            s.map_or(0, |s| s.outcome.evidence.rejected.len()),
+        a.tag(&format!("{k}failures"), t.failures.len());
+        a.convergence(
+            &format!("{k}first_failure"),
+            t.first_numerical_failure.as_ref(),
+            "1",
         );
-        a.convergence(&format!("{k}first_failure"), None, "1");
         a.floats(&format!("{k}start"), &t.start);
         a.floats(&format!("{k}optimizer"), &t.optimizer);
-        let phys = if t.optimizer.is_empty() {
-            vec![]
-        } else {
-            q.coordinates.physical(&t.optimizer).unwrap()
-        };
-        a.floats(&format!("{k}physical"), &phys);
+        a.floats(&format!("{k}physical"), &t.physical);
         a.floats(&format!("{k}f"), t.costs().map_or(&[], |c| &c.f));
         a.floats(
             &format!("{k}normalized"),

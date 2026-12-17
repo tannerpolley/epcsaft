@@ -629,6 +629,20 @@ fn refusal(r: &Observation, status: Status) -> Prediction {
         ..Default::default()
     }
 }
+/// Compatibility label for the actual retained equilibrium attempt.
+pub fn solver_status(state: &DeclaredResult) -> &'static str {
+    if !state.success() {
+        "FAILED"
+    } else if state
+        .attempts()
+        .last()
+        .is_some_and(|attempt| matches!(attempt.kind, epcsaft_eq::driver::AttemptKind::Newton))
+    {
+        "NEWTON_CONVERGED"
+    } else {
+        "SUCCESS"
+    }
+}
 impl Prediction {
     fn fail(&mut self, status: Status, message: impl Into<String>) {
         self.status = status;
@@ -645,6 +659,16 @@ impl Prediction {
                 self.residual = result.residual;
                 self.status = result.status;
                 self.message.clear();
+                if self.status == Status::Available
+                    && let (Some(state), Some(record)) = (&self.solved, &self.convergence)
+                    && state.success()
+                {
+                    self.message = format!(
+                        "{}: {}",
+                        solver_status(state),
+                        epcsaft_core::convergence::describe(record)
+                    );
+                }
                 if self.status != Status::Available {
                     self.message = match (self.status, self.value) {
                         (Status::Nonfinite, Some(_)) => "the residual is not finite",

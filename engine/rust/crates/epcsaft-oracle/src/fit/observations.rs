@@ -104,7 +104,7 @@ fn chart(a: &mut Rows<'_>, op: &str, f: &str, x: f64) {
             "J_per_mol_A",
         );
         a.tag("iterations", h.iterations);
-        a.tag("rank", usize::from(h.derivative.abs() > h.rank_cutoff));
+        a.tag("rank", h.rank.rank);
     }
 }
 fn residuals(a: &mut Rows<'_>, op: &str, x: f64) {
@@ -182,13 +182,7 @@ fn checks(a: &mut Rows<'_>, t: f64) {
         a.tag("argmax", c.argmax);
     }
 }
-fn state(
-    a: &mut Rows<'_>,
-    k: &str,
-    r: &DeclaredResult,
-    m: &HelmholtzModel,
-    system: Option<&epcsaft_eq::declared::DeclaredSystem>,
-) {
+fn state(a: &mut Rows<'_>, k: &str, r: &DeclaredResult) {
     let s = r.state();
     a.tag(&format!("{k}success"), r.success() as usize);
     a.tag(
@@ -199,18 +193,7 @@ fn state(
             usize::from(s.is_some())
         },
     );
-    let status = if !r.success() {
-        "FAILED"
-    } else if r
-        .attempts()
-        .last()
-        .is_some_and(|t| matches!(t.kind, epcsaft_eq::driver::AttemptKind::Newton))
-    {
-        "NEWTON_CONVERGED"
-    } else {
-        "SUCCESS"
-    };
-    a.chunks(&format!("{k}status"), status);
+    a.chunks(&format!("{k}status"), solver_status(r));
     if !r.success() {
         a.chunks(&format!("{k}cause"), &format!("{:?}", r.failure()))
     }
@@ -247,22 +230,16 @@ fn state(
         &phases.iter().map(|p| p.volume.recip()).collect::<Vec<_>>(),
         "mol_per_m3",
     );
-    // Re-evaluate the same public native row kernels at the retained state.
-    if let (Some(s), Some(system)) = (s, system) {
-        let c = epcsaft_eq::compile::compile_declared(
-            &epcsaft_eq::declared::CompiledModel::Helmholtz(m.clone()),
-            system.problem(),
-        )
-        .unwrap();
-        let raw = epcsaft_eq::rows::evaluate_at(&c, s).unwrap().values;
-        let classified = epcsaft_eq::rows::classified_residuals(&c, s, &raw);
-        for (key, values) in [("residual", raw), ("classified", classified)] {
-            a.tag(&format!("{k}{key}.size"), values.len());
-            for (i, x) in values.into_iter().enumerate() {
-                a.number(&format!("{k}{key}.{i}"), x, "1");
-                // Both reduced equilibrium residual sets target zero, as in Stage 3.
-                a.1.last_mut().unwrap().natural_scale = Some(1.);
-            }
+    let diagnostics = r.diagnostics();
+    for (key, values) in [
+        ("residual", &diagnostics.raw_residuals),
+        ("classified", &diagnostics.classified_residuals),
+    ] {
+        a.tag(&format!("{k}{key}.size"), values.len());
+        for (i, &x) in values.iter().enumerate() {
+            a.number(&format!("{k}{key}.{i}"), x, "1");
+            // Both reduced equilibrium residual sets target zero, as in Stage 3.
+            a.1.last_mut().unwrap().natural_scale = Some(1.);
         }
     }
     // All these explicitly declared systems contain only fluid phases.
@@ -270,7 +247,7 @@ fn state(
         a.tag(&format!("{k}{name}.size"), 0)
     }
 }
-fn prediction(m: &HelmholtzModel, a: &mut Rows<'_>, k: &str, p: &Prediction, u: &str) {
+fn prediction(a: &mut Rows<'_>, k: &str, p: &Prediction, u: &str) {
     a.tag(&format!("{k}status"), p.status as usize);
     a.chunks(&format!("{k}message"), &p.message);
     a.chunks(&format!("{k}unit"), p.unit);
@@ -303,7 +280,7 @@ fn prediction(m: &HelmholtzModel, a: &mut Rows<'_>, k: &str, p: &Prediction, u: 
     );
     a.convergence(&format!("{k}refusal"), p.refusal_convergence.as_ref(), "1");
     if let Some(s) = &p.solved {
-        state(a, &format!("{k}initial."), s, m, p.compiled.as_deref())
+        state(a, &format!("{k}initial."), s)
     }
     // The saturation search retains its accepted result in the report.
     let endpoint = p.final_solved.as_deref().or_else(|| {
@@ -311,7 +288,7 @@ fn prediction(m: &HelmholtzModel, a: &mut Rows<'_>, k: &str, p: &Prediction, u: 
         Some(&report.candidates.get(report.accepted?)?.state)
     });
     if let Some(s) = endpoint {
-        state(a, &format!("{k}final."), s, m, p.final_compiled.as_deref())
+        state(a, &format!("{k}final."), s)
     }
     if p.enthalpy_difference.is_some() || p.saturation.is_some() {
         a.chunks(&format!("{k}cap_branch"), &p.cap_branch);
@@ -477,9 +454,9 @@ fn paired(a: &mut Rows<'_>, op: &str, f: &str, t: f64) {
     a.tag("same_state", same_state(&r, &s) as usize);
     a.tag("first_kind", r.kind as usize);
     a.tag("second_kind", s.kind as usize);
-    prediction(&m, a, "cold.", &center, u);
+    prediction(a, "cold.", &center, u);
     let single = predict(&m, &s);
-    prediction(&m, a, "single.", &single, v);
+    prediction(a, "single.", &single, v);
     match op {
         "predict" => {
             let reused = predict_with(
@@ -496,12 +473,12 @@ fn paired(a: &mut Rows<'_>, op: &str, f: &str, t: f64) {
                 Some(&mut cache),
                 None,
             );
-            prediction(&m, a, "reused.", &reused, u)
+            prediction(a, "reused.", &reused, u)
         }
         "project" => {
             let mut projected = center;
             project_prediction_with(&m, &s, &mut projected, &Default::default());
-            prediction(&m, a, "projected.", &projected, v)
+            prediction(a, "projected.", &projected, v)
         }
         _ => {
             let dirs = if inputs {
@@ -607,9 +584,16 @@ fn liquids(a: &mut Rows<'_>, op: &str, t: f64) {
     };
     let center = predict(&m, &row);
     let emit = |a: &mut Rows<'_>, k: &str, p: &Prediction| {
-        prediction(&m, a, k, p, if linked { "mol_per_m3" } else { "1" });
+        prediction(a, k, p, if linked { "mol_per_m3" } else { "1" });
         if linked {
-            a.convergence(&format!("{k}closure"), p.convergence.as_ref(), "mol")
+            a.convergence(&format!("{k}closure"), p.convergence.as_ref(), "mol");
+            for (i, stage) in p.stages.iter().enumerate() {
+                let key = format!("{k}stage.{i}.");
+                a.tag(&format!("{key}present"), stage.solved.is_some() as usize);
+                if let Some(s) = &stage.solved {
+                    state(a, &key, s);
+                }
+            }
         }
     };
     emit(a, "cold.", &center);
@@ -807,22 +791,9 @@ fn addition(a: &mut Rows<'_>, op: &str, f: &str, x: f64) {
     .unwrap();
     let mut limits = DriverLimits::new(&row.problem.as_ref().unwrap().inputs().limits);
     let center = predict_with(&m, &row, Default::default(), None, Some(&mut limits));
-    prediction(&m, a, "cold.", &center, "J_per_mol");
+    prediction(a, "cold.", &center, "J_per_mol");
     if let Some(s) = &center.saturation {
-        let mut work = epcsaft_eq::declared::Work::default();
-        for node in s
-            .nodes
-            .iter()
-            .map(|n| &n.state)
-            .chain(s.candidates.iter().map(|c| &c.state))
-            .chain(&s.rejected)
-        {
-            let w = node.work_consumed();
-            work.attempts += w.attempts;
-            work.iterations += w.iterations;
-            work.evaluations += w.evaluations;
-            work.hessian_calls += w.hessian_calls;
-        }
+        let work = s.work;
         a.tag("cold.attempts", work.attempts);
         a.tag("cold.iterations", work.iterations);
         a.tag("cold.evaluations", work.evaluations);
