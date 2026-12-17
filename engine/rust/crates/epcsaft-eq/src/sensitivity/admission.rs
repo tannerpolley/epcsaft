@@ -6,7 +6,7 @@ use crate::{
     math::{LuControls, MathError, Matrix},
     problem::{self, ReactionLaw, SolvedStateActionStatus as Status},
     rows::{self, PhasePoint, PrepareOptions},
-    solids::{SolidCalorics, TieGroup},
+    solids::{SolidCalorics, SolidRequest, TieGroup, admit_solids},
 };
 use epcsaft_core::{
     identity::exact_zero_dot,
@@ -37,6 +37,30 @@ pub struct QualifiedState<'a> {
 }
 impl<'a> QualifiedState<'a> {
     pub fn new(system: &'a CompiledSystem, point: &'a [f64]) -> Self {
+        let temperature = system
+            .layout()
+            .column(Coordinate::Temperature)
+            .and_then(|j| point.get(j).copied())
+            .unwrap_or(system.seed_temperature());
+        // Raw coordinate callers have no classified face. Seed a conservative
+        // weak list here so the driver's per-solid classification can replace
+        // it, including a resolved negative slack below the row tolerance.
+        let mut weak_solids = vec![];
+        let start = system.layout().primal_size();
+        if !system.solids().is_empty()
+            && let Some(lambda) = point.get(start..start + system.rank())
+            && let Ok(solids) = admit_solids(system, SolidRequest::PureEquilibrium)
+        {
+            for (i, solid) in system.solids().iter().enumerate() {
+                if solid.column.is_some_and(|j| point[j] == 0.)
+                    && solids
+                        .solid_affinity(i, lambda)
+                        .is_ok_and(|a| a.abs() <= system.inputs().policy.tolerances.row)
+                {
+                    weak_solids.push(i);
+                }
+            }
+        }
         Self {
             system,
             point,
@@ -44,10 +68,19 @@ impl<'a> QualifiedState<'a> {
             raw_residual_norm: 0.,
             requested_row: system.inputs().policy.tolerances.row,
             active_solids: system.solids().iter().map(|s| s.present).collect(),
-            weak_solids: vec![],
+            weak_solids,
             ties: vec![],
             clamped_rows: vec![],
-            solid_calorics: vec![None; system.solids().len()],
+            solid_calorics: (0..system.solids().len())
+                .map(|i| {
+                    let t = epcsaft_core::Taylor::<f64, 3>::seed(temperature, 1.);
+                    let th = rows::targets::solid_reference(system, i, t).ok()?;
+                    Some(SolidCalorics {
+                        enthalpy: std::array::from_fn(|k| th.h.derivative(k)),
+                        entropy: std::array::from_fn(|k| th.s.derivative(k)),
+                    })
+                })
+                .collect(),
         }
     }
     pub(super) fn validate(&self) -> problem::Result<()> {
@@ -130,7 +163,12 @@ impl<'a> QualifiedState<'a> {
                 }
             }
         }
-        if !allow_weak && !self.weak_solids.is_empty() {
+        if !allow_weak
+            && self
+                .weak_solids
+                .iter()
+                .any(|&i| !self.ties.iter().any(|t| t.solid == i))
+        {
             return Err(Status::PhaseBoundaryNotDifferentiable);
         }
         for (i, s) in c.solids().iter().enumerate() {
@@ -141,11 +179,8 @@ impl<'a> QualifiedState<'a> {
             }
             if !allow_weak
                 && !self.ties.iter().any(|t| t.solid == i)
-                && (if at.present[i] {
-                    at.point[j] <= 0.
-                } else {
-                    affinity.abs() <= self.requested_row
-                })
+                && at.present[i]
+                && at.point[j] <= 0.
             {
                 return Err(Status::PhaseBoundaryNotDifferentiable);
             }
@@ -290,7 +325,9 @@ pub(super) fn row_status(e: problem::DeclaredError) -> Status {
         Status::EnergyOrderUnavailable
     } else if msg.contains("thermal interval boundary") {
         Status::ThermalBoundary
-    } else if msg.contains("thermochem") || msg.contains("undetermined neutral caloric reference") {
+    } else if msg.contains("missing thermal interval") {
+        Status::OutsideInterval
+    } else if msg.contains("thermochem") {
         Status::MissingThermochemistry
     } else if msg.contains("energy order") || msg.contains("energyorderunavailable") {
         Status::EnergyOrderUnavailable

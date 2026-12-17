@@ -991,3 +991,82 @@ fn charged_feed_insertion_is_refused_before_the_solve() {
     close(b[1].results[0].action.unwrap(), 2., 1e-12);
     assert!(b[1].results[1].action.unwrap().is_finite());
 }
+
+#[test]
+fn crystal_heat_capacity_and_pressure_work_use_distinct_source_and_dissolution_pressures() {
+    let (system, point) = solid_system(1);
+    let record = Interval {
+        lower: 150.,
+        upper: 200.,
+        lower_inclusive: true,
+        upper_inclusive: true,
+        correlation: Correlation {
+            source_pressure: 1e5,
+            form: Form::Polynomial(
+                vec![50., 0.2],
+                Anchor {
+                    t: 155.,
+                    h: -1000.,
+                    s: 60.,
+                },
+            ),
+        },
+    };
+    let system = system.with_solid_calorics(vec![vec![record]]).unwrap();
+    let state = QualifiedState::new(&system, &point);
+    let reference = state.solid_calorics[0].unwrap();
+    let volume = 2.7e-5;
+    close(reference.enthalpy[0], -1000. + volume * (5e6 - 1e5), 1e-12);
+    let at = reference
+        .at_system_pressure(&system.inputs().solids[0], 2e6)
+        .unwrap();
+    close(at.enthalpy[0], -1000. + volume * (2e6 - 1e5), 1e-12);
+    close(at.enthalpy[1], 50., 1e-12);
+    close(at.enthalpy[2], 0.2, 1e-12);
+    close(at.entropy[0], 60., 1e-12);
+    close(at.entropy[1], 50. / 155., 1e-12);
+    close(at.entropy[2], (0.2 - 50. / 155.) / 155., 1e-12);
+}
+
+#[test]
+fn unit_isomerization_constant_transfers_the_thermal_record_to_missing_species() {
+    use epcsaft_props::actions::PropertyObservable as Property;
+    let complete = fluid(false);
+    let mut record = complete.thermochemistry().unwrap().clone();
+    record.component_intervals[1].clear();
+    let m = HelmholtzModel::with_options(
+        complete.parameters().clone(),
+        vec![],
+        Some(record),
+        Default::default(),
+    )
+    .unwrap();
+    let mut a = inputs(&m, vec![1., 3.]);
+    a.reactions.push(ReactionSpec {
+        name: "isomerization".into(),
+        stoichiometry: vec![-1., 1.],
+        law: ReactionLaw::EquilibriumConstant(1.),
+        reference: None,
+    });
+    let reads = [
+        Property::IdealIsobaricHeatCapacity,
+        Property::TotalEntropy,
+        Property::TotalEnthalpy,
+    ]
+    .map(|property| O {
+        property: Some(property),
+        ..O::new(K::PhaseProperty)
+    });
+    let evaluate = |m: &HelmholtzModel| {
+        let c = compile(m, one(2), a.clone());
+        let point = solve(&c);
+        solved_state_actions(&QualifiedState::new(&c, &point), &reads, &[temp()])
+            .unwrap()
+            .results
+    };
+    for (derived, recorded) in evaluate(&m).iter().zip(evaluate(&complete)) {
+        assert_eq!(derived.status, S::Available);
+        close(derived.value.unwrap(), recorded.value.unwrap(), 1e-12);
+        close(derived.action.unwrap(), recorded.action.unwrap(), 1e-12);
+    }
+}
