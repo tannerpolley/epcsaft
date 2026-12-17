@@ -366,6 +366,7 @@ fn refusal_retains_valid_center() {
     let model = model(&[0]);
     let m = HelmholtzModel::new(model.parameters().clone(), vec![]).unwrap();
     let mut r = row(Density, &[1.]);
+    assert_eq!(predict(&model, &r).requested_tolerance_met, None);
     let g = differentiate(
         &model,
         &r,

@@ -724,8 +724,16 @@ fn check_f9_f10() {
         assert_eq!(a.acceptance, "not_evaluated");
         a
     };
+    let overflow = refused(&r, 1);
+    let failure = &overflow.failures[0];
+    let cause = format!("fit evaluation: {}", failure.message);
     assert_eq!(
-        refused(&r, 1).statuses,
+        failure.first_numerical_failure.as_ref().unwrap().cause,
+        cause
+    );
+    assert_eq!(overflow.first_numerical_failure.unwrap().cause, cause);
+    assert_eq!(
+        overflow.statuses,
         [
             Status::NotEvaluated,
             Status::Nonfinite,

@@ -399,7 +399,11 @@ pub struct ObservationInputDirection {
 pub struct Prediction {
     pub(crate) model: Option<HelmholtzModel>,
     source: Option<Arc<Observation>>,
-    stages: Vec<Prediction>,
+    pub stages: Vec<Prediction>,
+    /// Projected solid affinities by declaration index, when requested.
+    pub solid_affinity_decades: Vec<Option<f64>>,
+    pub mixing: Option<Arc<epcsaft_props::reference::MixingProperties>>,
+    pub insertion: Option<Arc<epcsaft_props::reference::HenryConstant>>,
     loading_column: Option<usize>,
     // Retain the original handles independently of the public result fields.
     endpoint: Option<(Arc<DeclaredSystem>, Arc<DeclaredResult>)>,
@@ -442,6 +446,9 @@ impl Default for Prediction {
             model: None,
             source: None,
             stages: vec![],
+            solid_affinity_decades: vec![],
+            mixing: None,
+            insertion: None,
             loading_column: None,
             endpoint: None,
             value: None,

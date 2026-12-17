@@ -22,7 +22,7 @@ pub(super) fn design(a: &mut Rows<'_>, p: &Parameters, q: &Request, x: f64) {
         weight: (i + 1) as f64,
         measurement_row: None,
     });
-    let r = score_design(p, q, &[x], &candidates, &candidates, 2).unwrap();
+    let r = score_design(p, q, &[x], &candidates, Some(&candidates), 2).unwrap();
     a.tag("outcome", r.outcome as usize);
     a.tag("rank", r.rank);
     a.number("log_determinant", r.log_determinant, "1");

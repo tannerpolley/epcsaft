@@ -21,30 +21,11 @@ def replace_once(text: str, old: str, new: str = "") -> str:
     return text.replace(old, new)
 
 
-def project_stub(stub: Path) -> None:
-    """Keep all pre-fit definitions and the equilibrium declarations after fitting."""
-    text = stub.read_text()
-    nodes = ast.parse(text).body
-    names = [getattr(n, "name", "") for n in nodes]
-    fit, starts = names.index("ObservationKind"), names.index("EquilibriumStart")
-    lines = text.splitlines(keepends=True)
-    selected = []
-    for i, node in enumerate(nodes):
-        if fit <= i < starts or names[i] in {
-            "reaction_log10_reciprocal", "AffineLoading", "SaturationOperand", "SaturationCandidate",
-            "SaturationComparison", "SaturationNode", "SaturationSearch", "StabilityTransition",
-        }:
-            continue
-        first = min([node.lineno, *(d.lineno for d in getattr(node, "decorator_list", ()))])
-        selected.append("".join(lines[first - 1:node.end_lineno]))
-    stub.write_text("\n".join(selected))
-
-
 def stage_package(root: Path) -> Path:
     source = ENGINE / "src/epcsaft"
     package = root / "src/epcsaft"
     shutil.copytree(source, package, ignore=shutil.ignore_patterns(
-        "__pycache__", "*.pyc", "*.so", "*.pyd", "regression.py", "capeopen.py",
+        "__pycache__", "*.pyc", "*.so", "*.pyd",
     ))
     subprocess.run([sys.executable, "-B", ENGINE / "tools/stage_bundled_packets.py", "stage", package / "data"], check=True)
     init = (package / "__init__.py").read_text()
@@ -71,23 +52,10 @@ def stage_package(root: Path) -> Path:
 
     results = package / "_results.py"
     text = results.read_text()
-    # Remove only fit-specific result branches, leaving continuation and state conversion intact.
-    lines = text.splitlines(keepends=True)
-    for node in ast.walk(ast.parse(text)):
-        if isinstance(node, ast.If) and "_core.FitResult" in ast.unparse(node.test):
-            for i in range(node.lineno - 1, node.body[-1].end_lineno):
-                lines[i] = ""
-    text = replace_once("".join(lines), " | _core.FitResult")
-    text = replace_once(text, ", _core.FitResult)", ")")
     text = replace_once(text, "import math", "import math\nfrom types import GetSetDescriptorType, MemberDescriptorType")
     results.write_text(replace_once(text, "isinstance(prop, property)",
                                     "isinstance(prop, (property, GetSetDescriptorType, MemberDescriptorType))"))
 
-    saturation = package / "idaes/_saturation.py"
-    text = replace_once(saturation.read_text(), "from .. import _core, regression", "from .. import _core")
-    saturation.write_text(replace_once(text, "    families = {v: k for k, v in regression._FAMILIES.items()}",
-                                       "    from .. import regression\n    families = {v: k for k, v in regression._FAMILIES.items()}"))
-    project_stub(package / "_core.pyi")
     return package
 
 

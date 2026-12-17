@@ -128,7 +128,14 @@ impl RefitStart {
         };
         Self {
             status: status.into(),
-            termination: format!("{:?}", s.termination),
+            termination: match s.termination {
+                Termination::Settled | Termination::AllPinned => "convergence",
+                Termination::IterationLimit | Termination::TimeLimit | Termination::Stalled => {
+                    "no_convergence"
+                }
+                Termination::Failure => "failure",
+            }
+            .into(),
             usable: status != "failed" && s.cost.is_finite(),
             optimizer: s.x,
             physical,

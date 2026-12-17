@@ -470,7 +470,21 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                 };
                 if let Some(point) = trial {
                     let previous_cost = self.current.cost;
-                    let change = previous_cost - point.cost;
+                    // Two rounded costs can tie despite a resolved reduction.
+                    // For quadratic rows, difference the squares before summing.
+                    // Robust residuals contain derivative weights, not rho itself.
+                    let change = if previous_cost == point.cost
+                        && self.objective.rows.iter().all(|r| r.loss == Loss::None)
+                    {
+                        self.current
+                            .residuals
+                            .iter()
+                            .zip(&point.residuals)
+                            .map(|(a, b)| 0.5 * (a - b) * (a + b))
+                            .sum()
+                    } else {
+                        previous_cost - point.cost
+                    };
                     let roundoff =
                         c.roundoff_per_row * self.current.residuals.len() as f64 * previous_cost;
                     let ratio = change / predicted;

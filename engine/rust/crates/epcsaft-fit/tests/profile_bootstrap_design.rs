@@ -284,7 +284,13 @@ impl GlobalEvaluator for Himmelblau {
     }
 }
 impl GlobalOptimizer for Himmelblau {
-    fn polish(&mut self, x: &[f64], iterations: usize, task: &Task<'_>) -> FitResult<RefitStart> {
+    type Evidence = ();
+    fn polish(
+        &mut self,
+        x: &[f64],
+        iterations: usize,
+        task: &Task<'_>,
+    ) -> FitResult<(RefitStart, ())> {
         let bounds = BoxChart::new(vec![-5.; 2], vec![5.; 2], ACTIVE)?;
         let s = task
             .solve(
@@ -299,7 +305,7 @@ impl GlobalOptimizer for Himmelblau {
             )?
             .unwrap();
         let physical = s.x.clone();
-        Ok(RefitStart::from_solution(s, 2, physical))
+        Ok((RefitStart::from_solution(s, 2, physical), ()))
     }
 }
 #[test]

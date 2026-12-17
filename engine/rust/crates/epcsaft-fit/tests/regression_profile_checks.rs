@@ -190,6 +190,7 @@ fn check_flat_and_labels() {
     let o = solve(&r);
     let s = scan(&p, &r, &o, 0, &[0., 0.5]);
     assert!(s.kind == P::Likelihood && !s.chi_square_calibrated);
+    assert!(s.points.iter().all(|v| v.fit.termination == "convergence"));
     assert_eq!(o.covariance.active_bounds, [0]);
     assert_eq!(o.covariance.data_rank, 1);
     r.coordinates.coordinates[0].lower = -20.;

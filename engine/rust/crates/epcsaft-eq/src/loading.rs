@@ -11,12 +11,19 @@ use crate::{
     sensitivity::*,
 };
 
+#[derive(Clone)]
 pub struct SaturationSearch {
     pub affine: AffineLoading,
     pub grid: Vec<f64>,
     pub loading_cap: Option<f64>,
 }
 pub struct LoadingNode {
+    pub action: SolvedStateActionBatch,
+    pub action_seconds: f64,
+    pub estimate_seconds: f64,
+    pub prior_start: &'static str,
+    pub driver_attempts: usize,
+    pub local_estimates: EquilibriumNumericalEstimates,
     pub loading: f64,
     pub state: EquilibriumResult,
     pub mismatch: f64,
@@ -30,6 +37,7 @@ impl LoadingNode {
     }
 }
 pub struct LoadingCandidate {
+    pub loading_column: usize,
     pub state: EquilibriumResult,
     pub loading: f64,
     pub radius: Vec<f64>,
@@ -37,6 +45,8 @@ pub struct LoadingCandidate {
 }
 #[derive(Default)]
 pub struct LoadingReport {
+    pub refused_operation: Option<RefusedOperation>,
+    pub rejected_loadings: Vec<f64>,
     pub nodes: Vec<LoadingNode>,
     pub candidates: Vec<LoadingCandidate>,
     pub groups: Vec<Vec<usize>>,
@@ -62,15 +72,20 @@ fn cell(c: &CompiledSystem, a: &AffineLoading, q: f64, bounded: bool) -> Result<
     });
     rebuild(c, c.model(), inputs)
 }
-fn estimate(c: &CompiledSystem, y: &[f64]) -> Result<Vec<f64>> {
+fn estimate(c: &CompiledSystem, y: &[f64]) -> Result<EquilibriumNumericalEstimates> {
     let e = equilibrium_numerical_estimates(&QualifiedState::new(c, y)).map_err(refused)?;
     require(
         e.coordinates.radius.iter().copied().all(nonnegative),
         "unresolved loading estimate",
     )?;
-    Ok(e.coordinates.radius)
+    Ok(e)
 }
-fn sample(r: &EquilibriumResult, a: &AffineLoading, loading: f64) -> Result<LoadingNode> {
+fn sample(
+    r: &EquilibriumResult,
+    a: &AffineLoading,
+    loading: f64,
+    operation: &mut RefusedOperation,
+) -> Result<LoadingNode> {
     let c = &r.compiled;
     let s = QualifiedState::new(c, r.coordinates());
     let pressure = r.state.as_ref().unwrap().pressure;
@@ -78,6 +93,8 @@ fn sample(r: &EquilibriumResult, a: &AffineLoading, loading: f64) -> Result<Load
         feed_amounts_mol: a.direction.clone(),
         ..Default::default()
     };
+    *operation = RefusedOperation::SearchNodeAction;
+    let began = std::time::Instant::now();
     let action = solved_state_actions(
         &s,
         &[SolvedStateObservable::new(
@@ -89,9 +106,13 @@ fn sample(r: &EquilibriumResult, a: &AffineLoading, loading: f64) -> Result<Load
         .action
         .filter(|v| v.is_finite())
         .ok_or_else(|| refused(("node pressure action", action.results[0].status)))?;
+    *operation = RefusedOperation::SearchNodeEstimate;
+    let action_seconds = began.elapsed().as_secs_f64();
+    let began = std::time::Instant::now();
     let pressure_error = estimate(c, r.coordinates())
         .map_err(|e| refused(("pressure estimate", e)))?
-        [c.layout().column(Coordinate::Pressure).unwrap()];
+        .coordinates
+        .radius[c.layout().column(Coordinate::Pressure).unwrap()];
     let local = cell(
         c,
         &AffineLoading {
@@ -104,8 +125,15 @@ fn sample(r: &EquilibriumResult, a: &AffineLoading, loading: f64) -> Result<Load
     let j = local.layout().column(Coordinate::Loading).unwrap();
     let mut y = r.coordinates().to_vec();
     y.insert(j, loading);
-    let loading_error = estimate(&local, &y).map_err(|e| refused(("loading estimate", e)))?[j];
+    let local_estimates = estimate(&local, &y).map_err(|e| refused(("loading estimate", e)))?;
+    let loading_error = local_estimates.coordinates.radius[j];
     Ok(LoadingNode {
+        action,
+        action_seconds,
+        estimate_seconds: began.elapsed().as_secs_f64(),
+        prior_start: "not_supplied",
+        driver_attempts: r.work_consumed.attempts,
+        local_estimates,
         loading,
         state: r.clone(),
         mismatch: pressure - a.pressure_pa,
@@ -150,6 +178,7 @@ impl LoadingReport {
                 .failure
                 .clone()
                 .unwrap_or_else(|| refused("loading candidate solve"));
+            self.rejected_loadings.push(seed);
             self.rejected.push(result);
             return Err(e);
         }
@@ -157,18 +186,27 @@ impl LoadingReport {
         let residual = result
             .residual_norm
             .max((result.state.as_ref().unwrap().pressure / a.pressure_pa - 1.).abs());
-        let estimate = estimate(&next, result.coordinates());
+        let estimate = estimate(&next, result.coordinates()).map(|e| e.coordinates.radius);
         let admitted = estimate.is_ok()
             && (bounds.lower..=bounds.upper).contains(&loading)
             && residual <= next.inputs().policy.tolerances.row;
         let idx = self.candidates.len();
         self.candidates.push(LoadingCandidate {
+            loading_column: k,
             state: result,
             loading,
             radius: estimate.clone().unwrap_or_default(),
             admitted,
         });
+        if estimate.is_err() {
+            self.refused_operation
+                .get_or_insert(RefusedOperation::SearchCandidateEstimate);
+        }
         estimate?;
+        if !admitted {
+            self.refused_operation
+                .get_or_insert(RefusedOperation::SearchCandidateAdmission);
+        }
         require(admitted, "candidate outside bracket or pressure tolerance")?;
         let current = &self.candidates[idx];
         let mut group = None;
@@ -228,6 +266,7 @@ pub fn search_loading(
     cell(c, a, a.seed, true)?;
     let mut out = LoadingReport::default();
     for (i, &q) in grid.iter().enumerate() {
+        let mut operation = RefusedOperation::SearchNodeSolve;
         let result = (|| {
             let next = cell(c, a, q, false)?;
             // Continue with primal coordinates only. Multipliers from a
@@ -239,17 +278,30 @@ pub fn search_loading(
             } else {
                 boundary_start(&next)?
             };
+            let attempts = w.consumed.attempts;
+            let mut prior_start = if i == 0 {
+                "not_supplied"
+            } else {
+                "continuation"
+            };
             let mut r = correct(b, &next, &start, w)?;
             if !r.success && search.loading_cap.is_some() && i > 0 && !w.expired() {
+                prior_start = "cold_after_refused_continuation";
+                out.rejected_loadings.push(q);
                 out.rejected.push(r);
                 r = crate::driver::try_solve_compiled(&next, &StartPoint::default(), b, w)?;
             }
             let node = if r.success {
-                sample(&r, a, q)
+                sample(&r, a, q, &mut operation).map(|mut n| {
+                    n.prior_start = prior_start;
+                    n.driver_attempts = w.consumed.attempts - attempts;
+                    n
+                })
             } else {
                 Err(r.failure.clone().unwrap_or_else(|| refused("node solve")))
             };
             if node.is_err() {
+                out.rejected_loadings.push(q);
                 out.rejected.push(r)
             }
             node
@@ -257,6 +309,7 @@ pub fn search_loading(
         let node = match result {
             Ok(n) => n,
             Err(e) => {
+                out.refused_operation.get_or_insert(operation);
                 out.refuse(e)?;
                 return Ok(out);
             }
@@ -301,6 +354,8 @@ pub fn search_loading(
     out.complete = true;
     for event in out.brackets.clone() {
         if let Err(e) = out.crossing(b, c, a, grid, event, w) {
+            out.refused_operation
+                .get_or_insert(RefusedOperation::SearchCandidateSolve);
             out.refuse(e)?;
             out.complete = false
         }

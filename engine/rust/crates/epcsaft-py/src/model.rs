@@ -220,11 +220,36 @@ impl HelmholtzModel {
         solver_options: Option<&Bound<'_, PyAny>>,
         domains: Option<&domains::DomainBounds>,
     ) -> PyResult<Self> {
-        let active = active_parameters.into_iter().map(|v| v.0).collect();
+        let active: Vec<_> = active_parameters.into_iter().map(|v| v.0).collect();
         let thermal = thermochemistry.as_ref().map(|v| v.borrow(py).native());
         let options = diagnostics::options(solver_options)?;
         let inner = scope("HelmholtzModel", || {
+            // Retain the target family in native declaration errors. A missing
+            // slot can otherwise be indistinguishable from an invalid index.
+            let family = active
+                .first()
+                .filter(|_| active.len() == 1)
+                .map(|a| a.family);
             props::HelmholtzModel::with_options(parameters.0.clone(), active, thermal, options)
+                .map_err(|e| {
+                    use epcsaft_core::Failure::Declaration;
+                    use props::ParameterFamily::*;
+                    if let Declaration(msg, None) = &e
+                        && msg == "parameter index"
+                    {
+                        let name = match family {
+                            Some(KijQQ | KijMuQ) => "undeclared polar pair",
+                            Some(DipoleMoment | QuadrupoleMoment) => "undeclared polar moment",
+                            Some(SigmaTermAmplitude) => "expected declared diameter term",
+                            Some(PermittivityTermCoefficient) => {
+                                "expected declared permittivity term"
+                            }
+                            _ => return e,
+                        };
+                        return Declaration(name.into(), None);
+                    }
+                    e
+                })
         })?;
         Ok(Self {
             inner: Arc::new(inner),
@@ -502,6 +527,11 @@ impl HelmholtzModel {
     ) -> Output {
         let x = &mole_fractions;
         let dirs: Vec<_> = directions.into_iter().map(|d| d.0).collect();
+        if observables.is_empty() {
+            return Err(errors::ParameterError::new_err(
+                "density_actions requires an observable",
+            ));
+        }
         let result = scope("density_actions", || {
             self.inner.validate_electroneutrality(x)?;
             self.inner

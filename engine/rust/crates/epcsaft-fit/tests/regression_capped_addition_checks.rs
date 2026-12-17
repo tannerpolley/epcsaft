@@ -615,6 +615,18 @@ fn check_saturation_capped_addition() {
     };
     let ref_cap = predict(&m, &fixed);
     assert_eq!(ref_cap.value, source.value);
+    for prediction in [&ref_cap, &source] {
+        assert_eq!(
+            prediction.requested_tolerance_met,
+            Some(
+                prediction
+                    .solved
+                    .as_ref()
+                    .unwrap()
+                    .requested_tolerance_met()
+            )
+        );
+    }
     let g = differentiate_with(&m, &short, &source, &Default::default());
     assert_eq!(g.status, Status::Available);
     assert_eq!(
