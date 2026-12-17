@@ -1089,7 +1089,19 @@ impl<'a> Isotherm<'a> {
             && let Some(w) = &closure.witness
             && (w.upper_density < refined.lo.rho || w.lower_density > refined.hi.rho)
         {
-            retain_first(&mut self.first, Some(record), false);
+            if !matches!(stop, Stop::Converged | Stop::ConvergedToFloor) {
+                retain_first(&mut self.first, Some(record), false);
+            } else {
+                retain_first(
+                    &mut self.first,
+                    Some(epcsaft_core::convergence::refusal(
+                        "density enumeration: density root bracket unresolved within the search budget"
+                            .into(),
+                        epcsaft_core::convergence::WorkLimit::None,
+                    )),
+                    false,
+                );
+            }
             return Err(self.enumeration_error(
                 c.interval,
                 self.structure("density root bracket unresolved within the search budget"),
