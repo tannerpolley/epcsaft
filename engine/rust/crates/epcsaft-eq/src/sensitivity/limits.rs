@@ -327,7 +327,7 @@ pub fn solid_boundary_actions(
         // only in the LCP. No inverse of a singular incident face is required.
         let lanes = [at.point.clone(), tangent.clone()];
         let series = center.series(&lanes, &ds[0]).map_err(invalid)?;
-        let p = Projection::from_center(&center, &series, &lanes, 1);
+        let p = Projection::from_center(&center, &series, &ds[0], &lanes, 1);
         let mut actions = SolvedStateActionBatch::refused(os, 1, Status::Available);
         actions.maximum_backward_error = branch.backward_error;
         for item in &mut actions.results {

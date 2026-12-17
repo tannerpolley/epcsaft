@@ -570,7 +570,7 @@ pub fn row_uncertainty_at(c: &CompiledSystem, at: &PhasePoint) -> Result<RowUnce
                     .checked_f64()
                     .map_err(invalid)?;
                 *e = e.max(diff);
-                if !d.site_fractions.is_empty() && (j == 1 || f.composition[j - 2] > 0.) {
+                if !d.site_fractions.is_empty() {
                     let path = [at.temperature, f.volume]
                         .into_iter()
                         .chain(f.composition.iter().copied())

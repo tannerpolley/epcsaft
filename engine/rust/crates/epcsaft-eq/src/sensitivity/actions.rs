@@ -685,6 +685,7 @@ impl<'a> Center<'a> {
                     let p = Projection::from_center(
                         self,
                         &origin,
+                        &[],
                         std::slice::from_ref(&self.at.point),
                         0,
                     );
@@ -777,7 +778,7 @@ impl<'a> Center<'a> {
                     }
                 };
                 batch.maximum_backward_error = batch.maximum_backward_error.max(path.error);
-                let p = Projection::from_center(self, &path.rows, &path.state, order);
+                let p = Projection::from_center(self, &path.rows, &d, &path.state, order);
                 for (item, s) in batch.results.iter_mut().zip(&mut sum) {
                     if item.status != Status::Available
                         || item.observable.kind == Kind::EquilibriumIsobaricHeatCapacity
@@ -797,6 +798,15 @@ impl<'a> Center<'a> {
                 continue;
             }
             if item.status != Status::Available {
+                continue;
+            }
+            if order != 1
+                && matches!(
+                    item.observable.kind,
+                    Kind::PhaseBulkRelativePermittivity | Kind::AssociationSiteFraction
+                )
+            {
+                item.status = Status::EnergyOrderUnavailable;
                 continue;
             }
             if item.observable.kind == Kind::EquilibriumIsobaricHeatCapacity {
@@ -954,6 +964,7 @@ pub fn solved_state_observable_value(
         at: &at,
         center: None,
         rows: &origin,
+        control: &[],
         state: std::slice::from_ref(&at.point),
         order: 0,
     };

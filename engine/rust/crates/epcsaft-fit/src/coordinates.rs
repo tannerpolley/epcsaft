@@ -189,12 +189,19 @@ impl ParameterValues {
         }
         if target.family.pair() {
             let n = values.len().isqrt();
-            if n * n != values.len()
-                || target
-                    .indices
-                    .iter()
-                    .any(|&i| !target.indices.contains(&(i % n * n + i / n)))
-            {
+            let first = target.indices[0];
+            let (row, column) = (first / n, first % n);
+            let valid = if row == column {
+                target.indices.len() == 1
+                    && matches!(
+                        target.family,
+                        ParameterFamily::AssociationEnergyOverK
+                            | ParameterFamily::AssociationVolume
+                    )
+            } else {
+                row < column && target.indices.as_slice() == [first, column * n + row]
+            };
+            if n * n != values.len() || !valid {
                 return Err(Error::Shape);
             }
         }

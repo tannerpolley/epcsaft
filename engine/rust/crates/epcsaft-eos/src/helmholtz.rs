@@ -497,6 +497,13 @@ where
             },
         }
     }
+    pub fn with_association_criterion(
+        mut self,
+        tol: epcsaft_core::numerical_policy::Tolerance,
+    ) -> Self {
+        self.work.association.criterion = Some(tol);
+        self
+    }
     pub fn amounts(&self) -> &[S] {
         &self.state.amounts
     }

@@ -77,6 +77,8 @@ pub struct Defect {
 }
 
 pub struct AssociationWorkspace<S> {
+    /// Resolved site tolerance for energy and implicit derivative evaluations.
+    pub criterion: Option<Tolerance>,
     pub edges: Vec<Edge<S>>,
     energy: Vec<S>,
     volume: Vec<S>,
@@ -91,6 +93,7 @@ pub struct AssociationWorkspace<S> {
     residual: Vec<S>,
     permutation: Vec<f64>,
     first_forcing: Vec<f64>,
+    forcing_scales: Vec<f64>,
     k: Vec<f64>,
     matrix: Vec<f64>,
     current: Products<f64>,
@@ -105,6 +108,7 @@ pub type Work<S> = AssociationWorkspace<S>;
 impl<S> Default for Work<S> {
     fn default() -> Self {
         Self {
+            criterion: None,
             edges: vec![],
             energy: vec![],
             volume: vec![],
@@ -119,6 +123,7 @@ impl<S> Default for Work<S> {
             residual: vec![],
             permutation: vec![],
             first_forcing: vec![],
+            forcing_scales: vec![],
             k: vec![],
             matrix: vec![],
             current: Products::default(),
@@ -877,7 +882,7 @@ fn solve_into<S: Scalar>(
         Some(options) => options
             .resolved(&SolverOptions::default())?
             .criterion(SolverOption::Association),
-        None => ASSOCIATION_RESIDUAL,
+        None => w.criterion.unwrap_or(ASSOCIATION_RESIDUAL),
     };
     let budget = ASSOCIATION_MAX_ITERATIONS.value as usize;
     w.diagnostics.record.criterion = Some(tol);
@@ -1082,7 +1087,10 @@ where
         large = vec![S::Real::ZERO; accepted.len()];
         &mut large
     };
-    let scales = [const { std::cell::Cell::new(1.) }; 32];
+    // Each implicit lane keeps its own scale until all rows of that
+    // degree have been solved. Full charts can exceed 32 lanes.
+    w.forcing_scales.resize(S::COUNT, 1.);
+    let scales = std::cell::Cell::from_mut(w.forcing_scales.as_mut_slice()).as_slice_of_cells();
     let rows = &mut w.products;
     let mut b = std::mem::take(&mut w.rhs);
     let mut solution = std::mem::take(&mut w.step);

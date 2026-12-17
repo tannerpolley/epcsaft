@@ -113,6 +113,9 @@ pub(super) fn combine(
     mut first: EquilibriumResult,
     mut selected: EquilibriumResult,
 ) -> EquilibriumResult {
+    selected.first_numerical_failure = first
+        .first_numerical_failure
+        .or(selected.first_numerical_failure);
     selected.first_failure = first
         .first_failure
         .or(first.failure)
@@ -263,7 +266,17 @@ pub fn continue_compiled(
     if let Some(end) = declared.deadline {
         limits.deadline = Some(limits.deadline.map_or(end, |d| d.min(end)))
     }
-    if limits.exhausted() {
+    // An explicitly requested zero-iteration fixed-TP endpoint may still
+    // qualify at the initial iterate. Exhaustion alone never starts a solve.
+    let initial_only = limits.attempt_iterations == Some(0)
+        && limits.remaining.iterations == 0
+        && limits.remaining.attempts > 0
+        && limits.remaining.evaluations > 0
+        && limits.remaining.hessian_calls > 0
+        && !limits.expired()
+        && !c.inputs().specification.temperature.is_free()
+        && !c.inputs().specification.pressure.is_free();
+    if limits.exhausted() && !initial_only {
         return Err(DeclaredError::Budget(None));
     }
     let before = limits.consumed;
@@ -292,7 +305,7 @@ pub fn continue_compiled(
         } else {
             None
         };
-        if limits.exhausted() {
+        if limits.exhausted() && !initial_only {
             let mut result = EquilibriumResult::empty(c);
             result.failure = Some(DeclaredError::Budget(None));
             if let Some(nested) = nested {
@@ -301,8 +314,10 @@ pub fn continue_compiled(
             result.work_consumed = limits.consumed.since(before);
             return Ok(result);
         }
+        let mut seed_failure = None;
         let seed = if start.coordinates.is_empty()
-            && (c.inputs().specification.temperature.is_free() && newton_eligible(c)
+            && (initial_only
+                || c.inputs().specification.temperature.is_free() && newton_eligible(c)
                 || c.phases().len() == 1
                     && !c.inputs().reactions.is_empty()
                     && c.phases()[0].amount == AmountKind::Free
@@ -312,13 +327,27 @@ pub fn continue_compiled(
         {
             crate::boundary::boundary_start(c)?.coordinates
         } else if start.coordinates.is_empty() {
-            attempt::seed_from(
+            match attempt::seed_from(
                 c,
                 nested
                     .as_ref()
                     .filter(|s| s.success)
                     .and_then(|s| s.state.as_ref()),
-            )?
+                &mut seed_failure,
+            ) {
+                Ok(y) => y,
+                Err(e) if seed_failure.is_some() => {
+                    let mut result = EquilibriumResult::empty(c);
+                    result.failure = Some(e);
+                    result.first_numerical_failure = seed_failure;
+                    if let Some(previous) = nested {
+                        result = combine(previous, result);
+                    }
+                    result.work_consumed = limits.consumed.since(before);
+                    return Ok(result);
+                }
+                Err(e) => return Err(e),
+            }
         } else {
             start.coordinates.clone()
         };
@@ -353,11 +382,12 @@ pub fn continue_compiled(
                 || c.inputs().loading.is_some())
             && attempt::eligible(c, start.origin == SolveOrigin::Discovery)
         {
-            let result = if two_density::eligible(c) {
+            let mut result = if two_density::eligible(c) {
                 two_density::run(c, &StartPoint::coordinates(seed.clone()), false, limits)?
             } else {
                 attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?
             };
+            result.first_numerical_failure = seed_failure.take().or(result.first_numerical_failure);
             if result.success || limits.exhausted() {
                 return Ok(result);
             }
@@ -371,6 +401,7 @@ pub fn continue_compiled(
             AttemptKind::Cold
         };
         let mut result = attempt::run(c, &seed, start, kind, backend, limits)?;
+        result.first_numerical_failure = seed_failure.or(result.first_numerical_failure);
         if let Some(previous) = nested {
             let preferred = previous.success;
             result = combine(previous, result);

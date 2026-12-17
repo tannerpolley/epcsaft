@@ -230,12 +230,20 @@ pub fn search_loading(
     for (i, &q) in grid.iter().enumerate() {
         let result = (|| {
             let next = cell(c, a, q, false)?;
+            // Continue with primal coordinates only. Multipliers from a
+            // different loading do not belong to this node.
             let start = if let Some(last) = out.nodes.last() {
-                StartPoint::coordinates(last.state.coordinates().to_vec())
+                let mut y = last.state.coordinates().to_vec();
+                y[next.layout().primal_size()..].fill(0.);
+                StartPoint::coordinates(y)
             } else {
                 boundary_start(&next)?
             };
-            let r = correct(b, &next, &start, w)?;
+            let mut r = correct(b, &next, &start, w)?;
+            if !r.success && search.loading_cap.is_some() && i > 0 && !w.expired() {
+                out.rejected.push(r);
+                r = crate::driver::try_solve_compiled(&next, &StartPoint::default(), b, w)?;
+            }
             let node = if r.success {
                 sample(&r, a, q)
             } else {
@@ -280,7 +288,7 @@ pub fn search_loading(
                         && delta.signum() != node.slope.signum())
         });
         if reversal || node.slope == 0. {
-            out.unresolved.push(refused("unresolved slope reversal"))
+            out.unresolved.push(refused("unresolved_slope_reversal"))
         }
         out.nodes.push(node);
         if search

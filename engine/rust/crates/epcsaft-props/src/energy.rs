@@ -27,6 +27,9 @@ pub enum DerivativeOrder {
     FixedParameterGradient,
     FixedParameterStateHessian,
     PhaseHessian,
+    /// Active parameter columns and the positive phase support.
+    PhaseParameterGradient,
+    PhaseParameterHessian,
     IsothermalPhaseHessian,
     PhaseGradient,
     IsothermalPhaseGradient,
@@ -136,6 +139,11 @@ impl<'a, B: SiteBase> Point<'a, B> {
             );
             &lifted
         };
+        scratch.association.criterion = Some(
+            self.model
+                .solver_options()
+                .criterion(epcsaft_core::numerical_policy::SolverOption::Association),
+        );
         let terms = energy_ref(&s, p, scratch)?;
         if !terms.residual.is_finite() {
             return Err(Failure::Arithmetic(
@@ -160,14 +168,52 @@ impl<'a, B: SiteBase> Point<'a, B> {
 }
 // The state workspace may also be supplied explicitly, including for a
 // different model. Never reuse lifted constants across model identities.
-pub(crate) struct StateChart {
-    owner: Weak<()>,
-    data: StateData,
-}
 enum StateData {
     Pure(Box<Packed<9>>),
     Binary(Box<Packed<12>>),
     Mixture(Box<Packed<15>>),
+}
+// A single model can alternate between different liquid and vapor supports.
+// Keep each used layout warm, including its lifted immutable parameters.
+#[derive(Default)]
+pub(crate) struct StateChart {
+    data: Option<StateData>,
+    first: Option<Box<dyn std::any::Any + Send + Sync>>,
+    owner: Weak<()>,
+    three: Option<Box<Packed<10>>>,
+    five: Option<Box<Packed<21>>>,
+    six: Option<Box<Packed<28>>>,
+    seven: Option<Box<Packed<36>>>,
+    ten: Option<Box<Packed<66>>>,
+}
+impl StateChart {
+    fn for_model<'a>(ws: &'a mut Workspace, model: &HelmholtzModel) -> &'a mut Self {
+        let owner = model.identity();
+        let chart = &mut ws.density.state_chart;
+        if chart.as_ref().is_none_or(|c| !c.owner.ptr_eq(&owner)) {
+            *chart = Some(Self {
+                owner,
+                ..Self::default()
+            });
+        }
+        chart.as_mut().unwrap()
+    }
+
+    // Row uncertainty replays many independent first-order directions.
+    // Only immutable constants and scratch survive a change of point.
+    fn first<B: SiteBase>(&mut self, p: &Parameters) -> &mut First<B> {
+        if self.first.as_ref().is_none_or(|v| !v.is::<First<B>>()) {
+            self.first = Some(Box::new(First::<B> {
+                parameters: lift(p, &[], &[]),
+                work: Scratch::default(),
+            }));
+        }
+        self.first.as_mut().unwrap().downcast_mut().unwrap()
+    }
+}
+struct First<B: SiteBase> {
+    parameters: Parameters<Jet<B, 2>>,
+    work: Scratch<Jet<B, 2>>,
 }
 struct Packed<const N: usize> {
     parameters: Parameters<StateJet<f64, N>>,
@@ -185,6 +231,72 @@ impl<const N: usize> Packed<N> {
             ),
             work: Scratch::default(),
         }
+    }
+
+    fn full(
+        &mut self,
+        point: &Point<'_, f64>,
+        columns: &[usize],
+        result: &mut [f64],
+        mut gradients: Option<&mut HelmholtzDerivatives>,
+    ) -> Result<usize, Failure> {
+        let width = point.width();
+        let capacity = StateJet::<f64, N>::WIDTH;
+        let mut sweep = |axes: &[usize]| -> Result<(), Failure> {
+            self.state.temperature = StateJet::constant(point.t);
+            self.state.volume = StateJet::constant(point.v);
+            self.state.touched.clear();
+            for (v, &n) in self.state.amounts.iter_mut().zip(point.n) {
+                *v = StateJet::constant(n);
+            }
+            for (i, &axis) in axes.iter().enumerate() {
+                match axis {
+                    0 => self.state.temperature = StateJet::seed(point.t, i),
+                    1 => self.state.volume = StateJet::seed(point.v, i),
+                    _ => {
+                        self.state.amounts[axis - 2] = StateJet::seed(point.n[axis - 2], i);
+                        self.state.touched.push(axis - 2);
+                    }
+                }
+            }
+            let terms = energy_ref(&self.state, &self.parameters, &mut self.work)?;
+            let f = terms.residual.lanes();
+            if let Some(out) = &mut gradients {
+                for (i, &axis) in axes.iter().enumerate() {
+                    out.gradient[axis] = f[i + 1];
+                    for (site, fraction) in terms.site_fraction.iter().enumerate() {
+                        out.site_sensitivity[site * width + axis] = fraction.lanes()[i + 1];
+                    }
+                }
+            }
+            StateJet::<f64, N>::pairs(|lane, i, j| {
+                if i < axes.len() {
+                    let (a, b) = (axes[i], axes[j]);
+                    result[a * width + b] = f[lane];
+                    result[b * width + a] = f[lane];
+                }
+            });
+            Ok(())
+        };
+        if columns.len() <= capacity {
+            sweep(columns)?;
+            return Ok(1);
+        }
+
+        // Each pair of half-width blocks covers its off-diagonal rectangle
+        // and both diagonal triangles. Preserve the label order within pairs.
+        let block = capacity / 2;
+        let mut sweeps = 0;
+        let mut axes = [0; N];
+        for (k, right) in columns.chunks(block).enumerate().skip(1) {
+            axes[block..block + right.len()].copy_from_slice(right);
+            for left in columns.chunks(block).take(k) {
+                axes[..block].copy_from_slice(left);
+                sweep(&axes[..block + right.len()])?;
+                sweeps += 1;
+            }
+        }
+        Ok(sweeps)
     }
 
     fn evaluate(
@@ -279,12 +391,20 @@ impl HelmholtzModel {
                 FixedParameterGradient | FixedParameterHessian | FixedParameterStateHessian
             );
         let state = occupied_state || matches!(order, StateHessian | FixedParameterStateHessian);
-        let gradient = deferred || matches!(order, Gradient | FixedParameterGradient);
+        let gradient = deferred
+            || matches!(
+                order,
+                Gradient | FixedParameterGradient | PhaseParameterGradient
+            );
         let point = Point::new(self, t, v, n);
         let width = point.width();
         let physical = n.len() + 2;
         let columns = (usize::from(isothermal)..if fixed { physical } else { width })
-            .filter(|&i| !phase || i < 2 || n[i - 2] > 0.)
+            .filter(|&i| {
+                !(phase || matches!(order, PhaseParameterGradient | PhaseParameterHessian))
+                    || !(2..physical).contains(&i)
+                    || n[i - 2] > 0.
+            })
             .collect::<Vec<_>>();
         if order != Value {
             let touched = columns
@@ -299,6 +419,10 @@ impl HelmholtzModel {
                 Some(&touched),
             )?;
         }
+        ws.center.association.criterion = Some(
+            self.solver_options()
+                .criterion(epcsaft_core::numerical_policy::SolverOption::Association),
+        );
         let center = energy(&State::new(t, v, n.to_vec()), p, &mut ws.center)?;
         ws.counters.forward += 1;
         let diagnostics = &ws.center.association.diagnostics;
@@ -346,19 +470,12 @@ impl HelmholtzModel {
             // Zero amounts have directional support checks. Balanced binary
             // association uses a reduced first-order tangent on the labelled chart.
             if state && !reduced && width == physical && (occupied_state || !n.contains(&0.)) {
-                let owner = self.identity();
-                let chart = &mut ws.density.state_chart;
-                if chart.as_ref().is_none_or(|c| !c.owner.ptr_eq(&owner)) {
-                    *chart = Some(StateChart {
-                        owner,
-                        data: match n.len() {
-                            1 => StateData::Pure(Box::new(Packed::new(p))),
-                            2 => StateData::Binary(Box::new(Packed::new(p))),
-                            _ => StateData::Mixture(Box::new(Packed::new(p))),
-                        },
-                    });
-                }
-                match &mut chart.as_mut().unwrap().data {
+                let chart = StateChart::for_model(ws, self);
+                match chart.data.get_or_insert_with(|| match n.len() {
+                    1 => StateData::Pure(Box::new(Packed::new(p))),
+                    2 => StateData::Binary(Box::new(Packed::new(p))),
+                    _ => StateData::Mixture(Box::new(Packed::new(p))),
+                }) {
                     StateData::Pure(c) => c.evaluate(&point, &columns[2..], &mut out)?,
                     StateData::Binary(c) => c.evaluate(&point, &columns[2..], &mut out)?,
                     StateData::Mixture(c) => c.evaluate(&point, &columns[2..], &mut out)?,
@@ -576,6 +693,13 @@ impl HelmholtzModel {
                 };
             }
             let value = match directions.len() {
+                1 if directions[0][n.len() + 2..].iter().all(|&v| v == B::ZERO) => {
+                    let fixed = StateChart::for_model(ws, self).first::<B>(self.parameters());
+                    point
+                        .sweep(seed, &mut fixed.work, Some(&fixed.parameters))?
+                        .residual
+                        .mixed()
+                }
                 1 => sweep!(2),
                 2 => sweep!(4),
                 3 => sweep!(8),
@@ -600,6 +724,44 @@ impl HelmholtzDerivatives {
     }
 }
 fn hessian(
+    point: &Point<'_, f64>,
+    columns: &[usize],
+    state: bool,
+    ws: &mut Workspace,
+    gradients: Option<&mut HelmholtzDerivatives>,
+) -> Result<Vec<f64>, Failure> {
+    // Keep labelled directions for active parameters and zero-amount
+    // insertions. Their support can depend on the individual label pair.
+    if !state
+        && !columns.is_empty()
+        && columns
+            .iter()
+            .all(|&i| i < 2 || point.n.get(i - 2).is_some_and(|&n| n > 0.))
+    {
+        let chart = StateChart::for_model(ws, point.model);
+        let mut result = vec![0.; point.width() * point.width()];
+        macro_rules! packed {
+            ($slot:ident) => {
+                chart
+                    .$slot
+                    .get_or_insert_with(|| Box::new(Packed::new(point.model.parameters())))
+                    .full(point, columns, &mut result, gradients)?
+            };
+        }
+        ws.counters.forward += match columns.len() {
+            ..=3 => packed!(three),
+            4..=5 => packed!(five),
+            6 => packed!(six),
+            7 => packed!(seven),
+            _ => packed!(ten),
+        };
+        ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(2);
+        ws.counters.hessian_calls += 1;
+        return Ok(result);
+    }
+    labelled_hessian(point, columns, state, ws, gradients)
+}
+fn labelled_hessian(
     point: &Point<'_, f64>,
     columns: &[usize],
     state: bool,
@@ -638,10 +800,10 @@ fn hessian(
 mod tests {
     use super::*;
     #[test]
-    fn state_blocks_match_full_hessian_across_model_changes() {
+    fn packed_hessians_match_labelled_pairs_across_model_changes() {
         use crate::surface::{ParameterDocument, ParameterEntry, build_parameters};
         let mut ws = Box::<Workspace>::default();
-        for count in [4, 2, 1, 3, 5] {
+        for count in [4, 2, 1, 3, 5, 6, 9, 15] {
             let mut document = ParameterDocument {
                 component_ids: (0..count).map(|i| format!("c{i}")).collect(),
                 base_choice: "pc-saft".into(),
@@ -651,6 +813,10 @@ mod tests {
                 polar_choice: "none".into(),
                 ..Default::default()
             };
+            if count == 2 {
+                document.polar_choice = "dipole-quadrupole".into();
+                document.dipole_chain_policy = Some("cap-mixed-at-two".into());
+            }
             for i in 0..count {
                 for (field, magnitude, unit) in [
                     ("charge_number", 0., "elementary-charge"),
@@ -658,7 +824,18 @@ mod tests {
                     ("segment_count", 1.5, "dimensionless"),
                     ("sigma_constant", 3. + i as f64 / 10., "angstrom"),
                     ("dispersion_energy_over_k", 180., "kelvin"),
-                ] {
+                ]
+                .into_iter()
+                .chain(
+                    [
+                        ("dipole_moment", 1.1, "debye"),
+                        ("dipole_count", 1., "dimensionless"),
+                        ("quadrupole_moment", 2.2, "debye * angstrom"),
+                        ("quadrupole_count", 1., "dimensionless"),
+                    ]
+                    .into_iter()
+                    .filter(|_| count == 2),
+                ) {
                     document.entries.push(ParameterEntry {
                         field: field.into(),
                         identity: format!("{field}/{i}"),
@@ -677,9 +854,71 @@ mod tests {
                     });
                 }
             }
+            if count == 2 {
+                document.association_choice = "general-site".into();
+                document.site_component = vec![0, 0, 1, 1];
+                document.site_multiplicity = vec![1; 4];
+                for (i, j) in [(0, 1), (0, 3), (1, 2), (2, 3)] {
+                    for (field, magnitude, unit) in [
+                        ("association_energy_over_k", 2000., "kelvin"),
+                        ("association_volume", 0.04, "dimensionless"),
+                    ] {
+                        document.entries.push(ParameterEntry {
+                            field: field.into(),
+                            identity: format!("{field}/{i}/{j}"),
+                            magnitude,
+                            unit: unit.into(),
+                            index: vec![i, j],
+                        });
+                    }
+                }
+            }
             let model = HelmholtzModel::new(build_parameters(&document).unwrap(), vec![]).unwrap();
+            if count == 2 {
+                assert!(matches!(model.evaluate(315., 0.001, &[1., 0.], Hessian),
+                    Err(Failure::Unavailable { ref cause, .. }) if cause == "SupportChange"));
+            }
             let n = vec![1. / count as f64; count];
-            let full = model.evaluate(315., 0.001, &n, Hessian).unwrap();
+            let full = model
+                .evaluate_point(&mut ws, 315., 0.001, &n, Hessian)
+                .unwrap();
+            if count == 2 {
+                assert_eq!(
+                    ws.center.association.diagnostics.accepted.unwrap().strategy,
+                    epcsaft_eos::association_plan::Strategy::BalancedBinary
+                );
+                let first = model.evaluate(315., 0.001, &n, Gradient).unwrap();
+                assert_eq!(first.site_sensitivity, full.site_sensitivity);
+            }
+            let check = |ws: &mut Workspace, amounts: &[f64], axes: &[usize], actual: &[f64]| {
+                let point = Point::new(&model, 315., 0.001, amounts);
+                let expected = labelled_hessian(&point, axes, false, ws, None).unwrap();
+                assert_eq!(actual, expected);
+            };
+            check(
+                &mut ws,
+                &n,
+                &(0..count + 2).collect::<Vec<_>>(),
+                &full.hessian,
+            );
+            if count > 2 {
+                let mut x = n.clone();
+                x[1] = 0.;
+                let mut phase = model
+                    .evaluate(315., 0.001, &x, IsothermalPhaseGradient)
+                    .unwrap();
+                let before = model.counters().forward;
+                model.complete_phase_hessian(&mut phase).unwrap();
+                if count <= 10 {
+                    assert_eq!(model.counters().forward - before, 1);
+                }
+                check(
+                    &mut ws,
+                    &x,
+                    &(1..count + 2).filter(|&i| i != 3).collect::<Vec<_>>(),
+                    &phase.hessian,
+                );
+            }
             let state = model
                 .evaluate_point(&mut ws, 315., 0.001, &n, StateHessian)
                 .unwrap();
