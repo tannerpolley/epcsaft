@@ -987,3 +987,49 @@ fn api_secondary_loop() {
     }
     assert!(report.multiple_critical_points && !report.partial);
 }
+
+#[test]
+fn near_critical_bubble_recovers_from_low_pressure() {
+    let m = fluid(2);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(265.95);
+    a.specification.pressure = Intensive::Free(Some(1e5));
+    let c = compile(&m, vle(2, Pinned(0.)), a);
+    let start = epcsaft_eq::boundary::boundary_start(&c).unwrap();
+    let r =
+        try_solve_compiled(&c, &start, &mut PounceBackend, &mut DriverLimits::default()).unwrap();
+    assert!((r.state.as_ref().unwrap().pressure / 6_842_279.877_428_355 - 1.).abs() <= 1e-12);
+    assert!(r.success && r.requested_tolerance_met);
+    assert!(r.estimate_failure.is_none());
+    use epcsaft_eq::sensitivity::{QualifiedState, equilibrium_numerical_estimates};
+    let e = equilibrium_numerical_estimates(&QualifiedState::new(&c, r.coordinates())).unwrap();
+    assert!(e.coordinates.radius.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn wider_bubble_near_coalescence() {
+    let m = fluid(2);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(265.88);
+    a.specification.pressure = Intensive::Free(Some(6.5e6));
+    let c = compile(&m, vle(2, Pinned(0.)), a);
+    // At this start an inverse column fails its residual check even
+    // though the projected Newton correction alone is below 1e-7.
+    let ordinary = continue_compiled(
+        &c,
+        &StartPoint::default(),
+        &mut PounceBackend,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    let r = solve_compiled(&c).unwrap();
+    assert!(ordinary.success && r.success && r.requested_tolerance_met);
+    assert!(r.estimate_failure.is_none(), "{:?}", r.estimate_failure);
+    assert!(r.work_consumed.evaluations > ordinary.work_consumed.evaluations);
+    let s = r.state.as_ref().unwrap();
+    // C++ wider endpoint, in Pa, mol/m³ and vapor methane mole fraction.
+    // The near-critical density and composition use the corpus state limit.
+    assert!((s.pressure / 6_843_318.676_331_419_5 - 1.).abs() <= 1e-12);
+    assert!((1. / s.phases[1].volume / 8_645.221_936_948_51 - 1.).abs() <= 1e-10);
+    assert!((s.phases[1].composition[0] / 0.501_529_158_096_705_6 - 1.).abs() <= 1e-10);
+}

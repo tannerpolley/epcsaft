@@ -132,12 +132,18 @@ struct Adapter {
     defect: Option<Cause>,
     stop: Option<Stop>,
     base: Option<Point>,
+    // Pounce reports the final projected point through the callbacks again.
+    objective: Option<(Vec<f64>, f64)>,
+    constraints: Option<(Vec<f64>, Vec<f64>)>,
     pending: Option<i32>,
     // Use Pounce's actual elimination map. It can retain fixed variables
     // when removing them would leave too few degrees of freedom.
     in_algorithm: Vec<bool>,
 }
 
+fn identical(a: &[f64], b: &[f64]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+}
 impl Adapter {
     fn new(problem: Rc<RefCell<dyn NlpProblem>>, layout: Layout, start: Start) -> Self {
         Self {
@@ -148,6 +154,8 @@ impl Adapter {
             defect: None,
             stop: None,
             base: None,
+            objective: None,
+            constraints: None,
             pending: None,
             in_algorithm: Vec::new(),
         }
@@ -318,7 +326,16 @@ impl TNLP for Adapter {
     }
 
     fn eval_f(&mut self, x: &[f64], _: bool) -> Option<f64> {
-        self.evaluate(Operation::F, x, |p| p.f(x))
+        if let Some((point, value)) = &self.objective
+            && identical(point, x)
+            && self.running()
+            && self.pending.is_none()
+        {
+            return Some(*value);
+        }
+        let value = self.evaluate(Operation::F, x, |p| p.f(x))?;
+        self.objective = Some((x.to_vec(), value));
+        Some(value)
     }
 
     fn eval_grad_f(&mut self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
@@ -327,7 +344,19 @@ impl TNLP for Adapter {
     }
 
     fn eval_g(&mut self, x: &[f64], _: bool, out: &mut [f64]) -> bool {
-        self.evaluate(Operation::G, x, |p| p.g(x, out)).is_some()
+        if let Some((point, value)) = &self.constraints
+            && identical(point, x)
+            && self.running()
+            && self.pending.is_none()
+        {
+            out.copy_from_slice(value);
+            return true;
+        }
+        if self.evaluate(Operation::G, x, |p| p.g(x, out)).is_none() {
+            return false;
+        }
+        self.constraints = Some((x.to_vec(), out.to_vec()));
+        true
     }
 
     fn eval_jac_g(&mut self, x: Option<&[f64]>, _: bool, request: SparsityRequest<'_>) -> bool {
@@ -584,6 +613,17 @@ mod tests {
         )
     }
 
+    #[test]
+    fn final_reporting_reuses_only_bit_identical_values() {
+        let mut a = adapter();
+        let mut g = [0.];
+        for x in [[0., 0.5], [0., 0.5], [-0., 0.5], [1., 0.5]] {
+            assert_eq!(a.eval_f(&x, true), Some((x[0] - 2.).powi(2)));
+            assert!(a.eval_g(&x, false, &mut g));
+            assert_eq!(g[0], x[0] * x[0] - x[1]);
+        }
+        assert_eq!(a.evidence.evals, [3, 0, 3, 0, 0]);
+    }
     #[test]
     fn hessian_reassembles_at_fixed_x() {
         let mut tnlp = adapter();

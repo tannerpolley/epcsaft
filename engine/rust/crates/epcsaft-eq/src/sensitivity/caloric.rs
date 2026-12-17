@@ -100,6 +100,7 @@ impl Center<'_> {
             let mut adjoint_error = 0.;
             let reverse = rows::enthalpy_adjoint(c, &self.at, &thermal, |gradient| {
                 let rhs: Vec<_> = gradient[..n].iter().map(|x| -x).collect();
+                self.linear_solves += 1;
                 let lambda = self
                     .factor
                     .adjoint(&rhs)
@@ -125,6 +126,7 @@ impl Center<'_> {
             .step_by(2)
             .copied()
             .collect::<Vec<_>>();
+        self.maximum_energy_order = self.maximum_energy_order.max(3);
         super::dot(&gradient, &ordinary).ok()
     }
     pub(super) fn cp(&mut self, d: &[f64]) -> (SolvedStateActionValue, bool) {
@@ -166,7 +168,7 @@ impl Center<'_> {
         })];
         if self.thermal.is_none() {
             self.thermal = Some(
-                self.evaluate(&row, std::slice::from_ref(&t))
+                self.evaluate_nested(&row, std::slice::from_ref(&t))
                     .results
                     .remove(0),
             );
@@ -194,7 +196,10 @@ impl Center<'_> {
         let mixed = if let Some(v) = reverse {
             v
         } else {
-            let m = self.evaluate(&row, &[t, d.to_vec()]).results.remove(0);
+            let m = self
+                .evaluate_nested(&row, &[t, d.to_vec()])
+                .results
+                .remove(0);
             let Some(v) = m.action else {
                 out.status = m.status;
                 return (out, false);

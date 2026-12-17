@@ -339,7 +339,7 @@ impl NlpProblem for EquilibriumNlpView {
                 out.fill(0.);
                 return Ok(());
             }
-            v.prepare(true)?;
+            v.prepare(!crate::rows::gibbs_blocks(&v.system))?;
             let grad = objective_gradient_at(&v.system, v.cache.point.as_ref().unwrap())?;
             for ((a, g), s) in out.iter_mut().zip(grad).zip(&v.chart) {
                 *a = g * s;
