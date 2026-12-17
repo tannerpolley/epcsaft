@@ -31,7 +31,8 @@ impl SolvedStateObservable {
                 | PhaseEnthalpy
                 | SolidEnthalpy
         );
-        if strict && property.is_some()
+        if strict
+            && (property.is_some() || kind != PhaseLogFugacityCoefficient && component.is_some())
             || phase == Some(usize::MAX)
             || component == Some(usize::MAX)
         {
@@ -114,7 +115,8 @@ fn unit(o: Observable) -> &'static str {
         PhaseGibbsMolarVolume => "m^3/mol",
         SystemEnthalpy | SystemInternalEnergy | SolidEnthalpy | PhaseEnthalpy => "J",
         SystemEntropy => "J/K",
-        EquilibriumIsobaricHeatCapacity => "J/(mol*K)",
+        EquilibriumIsobaricHeatCapacity => "J/(mol-feed K)",
+        Loading => "mol/mol",
         PhaseIsothermalCompressibility => "1/Pa",
         PhaseIsobaricExpansivity => "1/K",
         PhaseSpeedOfSound => "m/s",
@@ -130,7 +132,7 @@ fn unit(o: Observable) -> &'static str {
                 | Property::TotalGibbs,
             ) => "J/mol",
             Some(Property::LogFugacityCoefficient) => "1",
-            _ => "J/(mol*K)",
+            _ => "J/(mol K)",
         },
         _ => "1",
     }
@@ -141,6 +143,7 @@ fn item(
     order: usize,
     o: SolvedStateObservable,
     unit: &str,
+    detail: Option<String>,
 ) -> Output {
     output!(
         py,
@@ -152,7 +155,7 @@ fn item(
         action = v.action,
         status = v.status.view(py)?,
         diagnostic_message = (v.status != q::SolvedStateActionStatus::Available)
-            .then(|| q::solved_state_status_name(v.status))
+            .then(|| detail.unwrap_or_else(|| q::solved_state_status_name(v.status).to_owned()))
     )
 }
 pub fn system(
@@ -170,26 +173,67 @@ pub fn system(
     if molar {
         v.value = v.value.zip(total).map(|(x, n)| x / n);
         u = if kind == Kind::SystemEntropy {
-            "J/(mol*K)".into()
+            "J/(mol K)".into()
         } else {
             format!("{u}/mol")
         }
     }
-    item(py, &v, 0, SolvedStateObservable(o, Some(0), Some(0)), &u)
+    item(
+        py,
+        &v,
+        0,
+        SolvedStateObservable(o, Some(0), Some(0)),
+        &u,
+        None,
+    )
 }
 fn batch(
     py: Python<'_>,
     r: &EquilibriumResult,
     b: sens::SolvedStateActionBatch,
     os: &[SolvedStateObservable],
+    ds: &[Direction],
 ) -> Output {
-    let results = b
-        .results
-        .iter()
-        .zip(os)
-        .map(|(v, o)| item(py, v, b.order, o.clone(), unit(v.observable)))
-        .collect::<PyResult<Vec<_>>>()?;
     let c = &r.0.compiled;
+    let results =
+        b.results
+            .iter()
+            .zip(os)
+            .map(|(v, o)| {
+                use q::SolvedStateActionStatus as Status;
+                let detail = match v.status {
+                    Status::ReferenceUnavailable
+                        if ds.iter().any(|d| {
+                            d.reaction_coefficients
+                                .as_flattened()
+                                .iter()
+                                .any(|&x| x != 0.)
+                        }) && c
+                            .inputs()
+                            .specification
+                            .targets
+                            .iter()
+                            .any(|&(k, _)| k == q::TargetKind::Enthalpy) =>
+                    {
+                        Some("source direction inconsistent with fixed record anchors".into())
+                    }
+                    Status::ReferenceUnavailable => ds.iter().find_map(|d| missing_slope(c, d)),
+                    Status::CentralPropertyUnavailable
+                        if o.0.kind == Kind::PhaseSpeedOfSound
+                            && c.model().helmholtz().is_some_and(|m| {
+                                let mass = &m.parameters().fixed.molar_mass_kg_per_mol;
+                                c.phases()[o.0.phase].support.iter().any(|&i| {
+                                    mass.get(i).is_none_or(|x| !x.is_finite() || *x <= 0.)
+                                })
+                            }) =>
+                    {
+                        Some("phase_property dependency: MissingMolarMass".into())
+                    }
+                    _ => None,
+                };
+                item(py, v, b.order, o.clone(), unit(v.observable), detail)
+            })
+            .collect::<PyResult<Vec<_>>>()?;
     let diagnostics = output!(
         py,
         SolvedStateActionDiagnostics,
@@ -211,40 +255,113 @@ fn batch(
         diagnostics = diagnostics
     )
 }
+// A rejected equilibrium can retain its last point for diagnostics. It
+// cannot supply a derivative, even when all of those coordinates are finite.
+fn available_center(central: &EquilibriumResult) -> bool {
+    central.0.success
+        && central
+            .0
+            .state
+            .as_ref()
+            .is_some_and(|state| state.point.iter().all(|x| x.is_finite()))
+}
 #[pyfunction]
 fn solved_state_actions(
     py: Python<'_>,
     compiled: &CompiledSystem,
-    central: &EquilibriumResult,
+    central: &Bound<'_, EquilibriumResult>,
     request: &Any<'_>,
 ) -> Output {
-    solve::check(compiled, central)?;
+    let state = central.as_any();
+    let central: &EquilibriumResult = &central.borrow();
     let os = get!(request, observables, Vec<SolvedStateObservable>);
     let reads = reads(&os)?;
     let ds = get!(request, directions, Vec<Any>)
         .iter()
         .map(direction)
         .collect::<PyResult<Vec<_>>>()?;
+    if ds.len() != 1
+        && reads
+            .iter()
+            .any(|o| o.kind == Kind::EquilibriumIsobaricHeatCapacity)
+    {
+        return Err(ParameterError::new_err(
+            "apparent Cp requires driven T/P or free T with a fixed-P enthalpy target, and first actions only",
+        ));
+    }
+    if reads.is_empty() || ds.is_empty() || ds.len() > 3 {
+        return Err(ParameterError::new_err(
+            "invalid solved-state observables or action order",
+        ));
+    }
+    if !available_center(central) {
+        return batch(
+            py,
+            central,
+            sens::SolvedStateActionBatch::refused(
+                &reads,
+                ds.len(),
+                q::SolvedStateActionStatus::CentralSolveUnavailable,
+            ),
+            &os,
+            &ds,
+        );
+    }
+    solve::check(compiled, central)?;
     let b = run(py, "solved_state_actions", || {
+        if central.0.solid_candidate.is_some() {
+            return Ok(sens::classified_solid_actions(&central.0, &reads, &ds, false)?.remove(0));
+        }
         sens::solved_state_actions(&central.0.action_state(), &reads, &ds)
     })?;
-    batch(py, central, b, &os)
+    with_domains(
+        py,
+        batch(py, central, b, &os, &ds)?,
+        &report_domains(py, state)?,
+    )
+}
+fn with_domains(py: Python<'_>, batch: Object, domains: &Object) -> Output {
+    if domains.is_none(py) {
+        return Ok(batch);
+    }
+    let kw = PyDict::new(py);
+    kw.set_item("domain_violations", domains)?;
+    replace(py, batch.bind(py), &kw)
 }
 #[pyfunction]
 fn solved_state_first_actions(
     py: Python<'_>,
     compiled: &CompiledSystem,
-    central: &EquilibriumResult,
+    central: &Bound<'_, EquilibriumResult>,
     observables: Vec<SolvedStateObservable>,
     directions: Vec<Any<'_>>,
 ) -> PyResult<Vec<Object>> {
-    solve::check(compiled, central)?;
+    let state = central.as_any();
+    let central: &EquilibriumResult = &central.borrow();
     let os = reads(&observables)?;
+    if !available_center(central) {
+        if os.is_empty() || directions.is_empty() {
+            return Err(ParameterError::new_err("empty solved-state request"));
+        }
+        let refused = sens::SolvedStateActionBatch::refused(
+            &os,
+            1,
+            q::SolvedStateActionStatus::CentralSolveUnavailable,
+        );
+        return directions
+            .iter()
+            .map(|_| batch(py, central, refused.clone(), &observables, &[]))
+            .collect();
+    }
+    solve::check(compiled, central)?;
     let ds = directions
         .iter()
         .map(direction)
         .collect::<PyResult<Vec<_>>>()?;
     let batches = run(py, "solved_state_first_actions", || {
+        if central.0.solid_candidate.is_some() {
+            return sens::classified_solid_actions(&central.0, &os, &ds, true);
+        }
         sens::solved_state_first_actions(
             &central.0.action_state(),
             &os,
@@ -252,9 +369,14 @@ fn solved_state_first_actions(
             &mut Default::default(),
         )
     })?;
+    let domains = report_domains(py, state)?;
     batches
         .into_iter()
-        .map(|v| batch(py, central, v, &observables))
+        .zip(&ds)
+        .map(|(v, d)| {
+            let b = batch(py, central, v, &observables, std::slice::from_ref(d))?;
+            with_domains(py, b, &domains)
+        })
         .collect()
 }
 #[pyfunction]
@@ -331,12 +453,13 @@ fn side(
     py: Python<'_>,
     s: lcp::SolidBoundarySide,
     names: &[String],
-    actions: Option<Object>,
+    actions: Vec<(Option<Object>, Option<f64>, Vec<f64>)>,
 ) -> Output {
     let branches = s
         .branches
         .into_iter()
-        .map(|b| {
+        .enumerate()
+        .map(|(index, b)| {
             let entering_names = b
                 .entering
                 .iter()
@@ -345,16 +468,21 @@ fn side(
             output!(
                 py,
                 SolidBoundaryBranch,
-                entering = b.entering,
+                entering = &b.entering,
                 entering_names = entering_names,
                 amount_slopes = b.amount_slopes,
                 dual_slopes = b.dual_slopes,
                 backward_error = b.backward_error,
                 degenerate = b.grazing,
-                actions = &actions
+                path_rate = actions.get(index).and_then(|a| a.1),
+                slope_errors = actions.get(index).map(|a| &a.2),
+                rank = b.entering.len(),
+                cause = "",
+                actions = actions.get(index).and_then(|a| a.0.as_ref())
             )
         })
         .collect::<PyResult<Vec<_>>>()?;
+    let degenerate = !s.families.is_empty() || branches.is_empty();
     let families = s
         .families
         .into_iter()
@@ -376,9 +504,12 @@ fn side(
         branches = branches,
         families = families,
         complete = !matches!(s.status, BudgetTruncated | Unresolved(_)),
-        degenerate = matches!(s.status, Grazing | Singular),
+        degenerate = degenerate || matches!(s.status, Grazing | Singular),
         nonunique = s.status == Multiple,
-        cause = format!("{:?}", s.status)
+        cause = match s.status {
+            Unique | Multiple | Grazing => String::new(),
+            _ => format!("{:?}", s.status),
+        }
     )
 }
 #[pyfunction]
@@ -391,7 +522,7 @@ fn solid_lcp(py: Python<'_>, forcing_h: Vec<f64>, reduced_matrix_m: Vec<Vec<f64>
     let v = py
         .detach(|| lcp::solid_lcp(&forcing_h, &m, controls(n)))
         .map_err(|e| ParameterError::new_err(format!("{e:?}")))?;
-    side(py, v, &[], None)
+    side(py, v, &[], vec![])
 }
 fn status(py: Python<'_>, v: eq::boundary_event::BoundaryStatus) -> Output {
     use eq::boundary_event::BoundaryStatus::*;
@@ -407,6 +538,94 @@ fn status(py: Python<'_>, v: eq::boundary_event::BoundaryStatus) -> Output {
         },
     )
 }
+fn boundary_controls(q: &Any<'_>) -> PyResult<Direction> {
+    Ok(Direction {
+        temperature_k: get!(q, temperature_k),
+        pressure_pa: get!(q, pressure_pa),
+        feed_amounts_mol: get!(q, feed_amounts_mol),
+        ..Default::default()
+    })
+}
+fn radii_record(py: Python<'_>, radii: &sens::BoundaryRadii) -> Output {
+    let v = &radii.controls;
+    output!(
+        py,
+        BoundaryControls,
+        temperature_k = v[0],
+        pressure_pa = v[1],
+        feed_amounts_mol = v[2..].to_vec()
+    )
+}
+fn missing_slope(c: &compile::CompiledSystem, d: &Direction) -> Option<String> {
+    if d.temperature_k == 0. {
+        return None;
+    }
+    let i = c.solids().iter().position(|s| s.log_k_slope.is_none())?;
+    Some(format!(
+        "solid {} has no admitted ln K temperature slope",
+        c.inputs().solids[i].dissolution.name
+    ))
+}
+fn replace(py: Python<'_>, obj: &Any<'_>, kw: &Bound<'_, PyDict>) -> Output {
+    py.import("dataclasses")?
+        .getattr("replace")?
+        .call((obj,), Some(kw))
+        .map(Bound::unbind)
+}
+fn report_domains(py: Python<'_>, state: &Any<'_>) -> Output {
+    let rows = state.getattr("domain_violations")?;
+    if rows.is_none() {
+        return Ok(py.None());
+    }
+    let mut result = vec![];
+    let mut seen = BTreeMap::new();
+    for row in rows.try_iter()? {
+        let row = row?;
+        let quantity = match get!(row, variable, String).as_str() {
+            "temperature" => "temperature",
+            "pressure" => "pressure",
+            _ => {
+                result.push(row.unbind());
+                continue;
+            }
+        };
+        // T and P are common to all phases, so each offending bound occurs
+        // exactly once per phase in the solve's phase-major advisory list.
+        let mut violation = props::surface::OutsideDomain {
+            packet: get!(row, packet),
+            domain_id: get!(row, domain_id),
+            quantity,
+            sense: if get!(row, side, String) == "above" {
+                "above"
+            } else {
+                "below"
+            },
+            unit: get!(row, unit),
+            solute: get!(row, solute),
+            bound: get!(row, bound),
+            value: get!(row, value),
+            row: get!(row, row),
+            phase: 0,
+        };
+        let count = seen
+            .entry((
+                violation.packet.clone(),
+                violation.domain_id.clone(),
+                quantity,
+                violation.sense,
+                violation.bound.to_bits(),
+            ))
+            .or_insert(0);
+        violation.phase = *count;
+        *count += 1;
+        result.push(violation.view(py)?);
+    }
+    let rows = result.into_py_any(py)?;
+    py.import("epcsaft.parameters")?
+        .call_method1("_warn_domains", (&rows,))?;
+    Ok(rows)
+}
+
 #[pyfunction(signature=(compiled,event,observables,location=None))]
 fn boundary_actions(
     py: Python<'_>,
@@ -415,41 +634,347 @@ fn boundary_actions(
     observables: Vec<SolvedStateObservable>,
     location: Option<&Any<'_>>,
 ) -> Output {
-    let r = get!(event, boundary, PyRef<EquilibriumResult>);
-    solve::check(compiled, &r)?;
+    use q::SolvedStateActionStatus as Status;
+    let boundary = event.getattr("boundary")?;
+    let r = boundary.extract::<PyRef<EquilibriumResult>>()?;
+    let c = &compiled.0;
     let os = reads(&observables)?;
-    let name = get!(event, name, String);
-    let path = event.getattr("path")?;
-    let d = direction(&path.getattr("direction")?)?;
-    let i = compiled
-        .0
-        .phases()
-        .iter()
-        .position(|p| p.name == name)
-        .ok_or_else(|| ParameterError::new_err("unknown boundary phase"))?;
     let state = r.0.action_state();
-    let v = run(py, "boundary_actions", || {
-        sens::boundary_actions(&state, i, &os, &d)
-    })?;
-    let branch = |key: &str, b: Option<sens::LimitAction>| -> Output {
-        let old = event.getattr(key)?;
-        let Some(b) = b else { return Ok(old.unbind()) };
+    let origin = solve::check(compiled, &r).is_ok();
+    let kw = PyDict::new(py);
+    let finish = |status: &str,
+                  cause: &str,
+                  radii: Option<&sens::BoundaryRadii>,
+                  location: Option<Object>|
+     -> Output {
+        kw.set_item("status", member(py, "BoundaryStatus", status)?)?;
+        kw.set_item("cause", cause)?;
+        let updated = replace(py, event, &kw)?;
+        if let Some(radii) = radii {
+            py.import("builtins")?.getattr("object")?.call_method1(
+                "__setattr__",
+                (&updated, "center_radii", radii_record(py, radii)?),
+            )?;
+        }
         output!(
             py,
-            BoundaryBranch,
-            declaration = old.getattr("declaration")?,
-            actions = batch(py, &r, b.actions, &observables)?
+            BoundaryActions,
+            event = updated,
+            location = location,
+            domain_violations = if origin {
+                report_domains(py, &boundary)?
+            } else {
+                py.None()
+            }
         )
     };
-    let kwargs = PyDict::new(py);
-    kwargs.set_item("before", branch("before", v.before)?)?;
-    kwargs.set_item("after", branch("after", v.after)?)?;
-    kwargs.set_item("status", status(py, v.status)?)?;
-    let updated = py
-        .import("dataclasses")?
-        .getattr("replace")?
-        .call((event,), Some(&kwargs))?;
-    output!(py, BoundaryActions, event = updated, location = location)
+    let refuse = |status: &str, cause: &str| {
+        finish(status, cause, None, location.map(|l| l.clone().unbind()))
+    };
+    for key in ["before", "after"] {
+        kw.set_item(
+            key,
+            output!(
+                py,
+                BoundaryBranch,
+                declaration = event.getattr(key)?.getattr("declaration")?
+            )?,
+        )?;
+    }
+    let prior = event
+        .getattr("status")?
+        .getattr("name")?
+        .extract::<String>()?;
+    if !matches!(prior.as_str(), "Supplied" | "Located" | "Transverse") {
+        return refuse(&prior, &get!(event, cause, String));
+    }
+    if matches!(r.0.topology_event, driver::TopologyEvent::Coalescence(..)) {
+        return refuse("CoalescedPhases", "phases_coalesced");
+    }
+    let Some(at) = r.0.state.as_ref().filter(|_| origin) else {
+        return refuse("Unavailable", "central_solve_unavailable");
+    };
+    let name = get!(event, name, String);
+    let kind = event
+        .getattr("kind")?
+        .getattr("name")?
+        .extract::<String>()?;
+    let solid = matches!(kind.as_str(), "SolidOnset" | "SolidExhausted");
+    let entering = matches!(kind.as_str(), "PhaseAppears" | "SolidOnset");
+    let phase = c
+        .phases()
+        .iter()
+        .position(|p| p.name == name && p.amount == q::AmountKind::Pinned(0.));
+    let index = if solid {
+        let Some(i) = c
+            .inputs()
+            .solids
+            .iter()
+            .position(|s| s.dissolution.name == name)
+        else {
+            return refuse("InconsistentEventSide", "boundary_identity");
+        };
+        if c.solids()[i].column.is_some() || !state.weak_solids.contains(&i) {
+            return refuse("InconsistentEventSide", "solid_not_at_exhaustion");
+        }
+        i
+    } else {
+        let Some(i) = phase else {
+            return refuse("InconsistentEventSide", "boundary_identity");
+        };
+        if c.phases().len() > c.rank() {
+            return refuse("SingularJacobian", "singular_jacobian");
+        }
+        i
+    };
+    if state.weak_solids.len() != usize::from(solid) {
+        return refuse("SimultaneousEvents", "simultaneous_events");
+    }
+    let phase = (!solid).then_some(index);
+    let mut declarations = vec![];
+    for (key, present) in [("before", !entering), ("after", entering)] {
+        let expected = boundary.getattr("declaration")?;
+        for (field, value) in [("temperature", at.temperature), ("pressure", at.pressure)] {
+            expected.setattr(
+                field,
+                class(py, "FreeValue")?.call_method1("fixed", (value,))?,
+            )?;
+        }
+        // The Python vector properties return snapshots. Assign the changed
+        // list back so the declaration describes the chart used below.
+        let field = if solid { "solids" } else { "phases" };
+        let phases = expected.getattr(field)?;
+        if present {
+            phases
+                .get_item(index)?
+                .setattr("amount", class(py, "AmountSpec")?.call_method0("free")?)?;
+        } else if !solid {
+            phases.del_item(index)?;
+        }
+        expected.setattr(field, phases)?;
+        let supplied = event.getattr(key)?.getattr("declaration")?;
+        if !supplied.is_none() {
+            let model = Model {
+                kind: c.model().clone(),
+                species: c.inputs().species.clone(),
+                policy: c.inputs().policy,
+            };
+            let matches = super::compiled(&model, &expected)
+                .and_then(|a| {
+                    super::compiled(&model, &supplied)
+                        .map(|b| a.inputs() == b.inputs() && a.topology() == b.topology())
+                })
+                .unwrap_or(false);
+            if !matches {
+                return refuse("InconsistentEventSide", "inconsistent_event_side");
+            }
+        }
+        declarations.push(if supplied.is_none() {
+            expected
+        } else {
+            supplied
+        });
+    }
+    let path = event.getattr("path")?;
+    let d = direction(&path.getattr("direction")?)?;
+    let locator = get!(event, locator, Option<Any>)
+        .as_ref()
+        .map(boundary_controls)
+        .transpose()?;
+    let supplied = get!(event, locator_radii, Option<Any>)
+        .as_ref()
+        .map(boundary_controls)
+        .transpose()?;
+    if solid && locator.is_none() && supplied.is_none() {
+        return refuse("Unavailable", "missing_solid_locator");
+    }
+    let radii = match py.detach(|| {
+        sens::boundary_radii(
+            &state,
+            locator.as_slice(),
+            d.temperature_k != 0.,
+            supplied.as_ref(),
+        )
+    }) {
+        Ok(r) => r,
+        Err("singular_locator" | "singular_jacobian") => {
+            return refuse("SingularJacobian", "singular_jacobian");
+        }
+        Err(cause) => return refuse("Unavailable", cause),
+    };
+    let evaluate = |present: bool, path: &Any<'_>, normalize: bool| -> PyResult<_> {
+        let d = direction(&path.getattr("direction")?)?;
+        let uncertainty = get!(path, uncertainty, Option<Any>)
+            .as_ref()
+            .map(direction)
+            .transpose()?;
+        let quantity = match (solid, present) {
+            (true, true) => "SolidAmountFraction",
+            (true, false) => "NegativeSaturationIndex",
+            (false, true) => "FluidAmountFraction",
+            (false, false) => "StationaryTPD",
+        };
+        let quantity = member(py, "BoundaryQuantity", quantity)?;
+
+        let result = py.detach(|| {
+            sens::boundary_indicator(
+                &state,
+                phase,
+                present,
+                normalize.then_some(os.as_slice()),
+                &d,
+                &radii,
+                uncertainty.as_ref(),
+            )
+        });
+        match result {
+            Ok(v) => {
+                let error = v.error();
+                let resolved = v.slope.abs() > error;
+                let indicator = output!(
+                    py,
+                    BoundaryIndicator,
+                    quantity = quantity,
+                    value = v.value,
+                    slope = v.slope,
+                    error = error,
+                    correction = v.correction,
+                    floor = v.floor,
+                    defect = v.defect,
+                    center = v.center,
+                    arithmetic = v.arithmetic,
+                    inner = 0.,
+                    status = Status::Available.view(py)?,
+                    cause = "",
+                    resolved = resolved
+                )?;
+                Ok((indicator, Some(v), String::new()))
+            }
+            Err(q::DeclaredError::InvalidInput(message)) => Err(ParameterError::new_err(message)),
+            Err(e) => {
+                let (status, cause) = if let Some(msg) = missing_slope(c, &d) {
+                    (Status::ReferenceUnavailable, msg)
+                } else if matches!(&e,q::DeclaredError::RefusedOperation{detail,..} if detail.contains("RankDeficient"))
+                {
+                    (Status::RankDeficient, "singular_jacobian".into())
+                } else {
+                    (Status::CentralSolveUnavailable, format!("{e:?}"))
+                };
+                Ok((
+                    output!(
+                        py,
+                        BoundaryIndicator,
+                        quantity = quantity,
+                        status = status.view(py)?,
+                        cause = &cause,
+                        resolved = false
+                    )?,
+                    None,
+                    cause,
+                ))
+            }
+        }
+    };
+    let side = event
+        .getattr("side")?
+        .getattr("name")?
+        .extract::<String>()?;
+    let precedence = |s: &str| match s {
+        "SingularJacobian" => 4u8,
+        "Unavailable" => 3,
+        "GrazingEvent" => 2,
+        "InconsistentEventSide" => 1,
+        _ => 0,
+    };
+    let mut status = "Transverse";
+    let mut cause = String::new();
+    let mut record_status = |next_status: &'static str, next_cause: String| {
+        if precedence(next_status) > precedence(status) {
+            status = next_status;
+            cause = next_cause;
+        }
+    };
+    for ((key, present, sign, excluded), decl) in [
+        ("before", !entering, -1., "After"),
+        ("after", entering, 1., "Before"),
+    ]
+    .into_iter()
+    .zip(declarations)
+    {
+        let (indicator, v, failure) = evaluate(present, &path, true)?;
+        let mut actions = None;
+        let mut rate = None;
+        if let Some(v) = v {
+            rate = v.limit.path_rate;
+            if v.slope.abs() <= v.error() {
+                record_status("GrazingEvent", "grazing_event".into());
+            } else if sign * v.slope < 0. {
+                record_status("InconsistentEventSide", "inconsistent_event_side".into());
+            } else if side != excluded && !os.is_empty() {
+                actions = Some(batch(
+                    py,
+                    &r,
+                    v.limit.actions,
+                    &observables,
+                    std::slice::from_ref(&d),
+                )?);
+            }
+        } else {
+            let next = if failure == "singular_jacobian" {
+                "SingularJacobian"
+            } else {
+                "Unavailable"
+            };
+            record_status(next, failure);
+        }
+        kw.set_item(
+            key,
+            output!(
+                py,
+                BoundaryBranch,
+                declaration = decl,
+                indicator = indicator,
+                path_rate = rate,
+                actions = actions
+            )?,
+        )?;
+    }
+    let location = if let Some(l) = location {
+        let a = l.getattr("lambda_")?;
+        let b = l.getattr("theta")?;
+        let (den, v, mut reason) = evaluate(false, &a, false)?;
+        let (num, w, other) = evaluate(false, &b, false)?;
+        if reason.is_empty() {
+            reason = other;
+        }
+        let mut action = None;
+        if let (Some(v), Some(w)) = (v, w) {
+            if v.slope.abs() <= v.error() {
+                reason = "grazing_location".into();
+            } else if status == "Transverse" {
+                let ratio = -w.slope / v.slope;
+                if ratio.is_finite() {
+                    action = Some(ratio)
+                } else {
+                    reason = "nonfinite_location".into();
+                }
+            }
+        }
+        Some(output!(
+            py,
+            BoundaryLocation,
+            coordinate = l.getattr("coordinate")?,
+            lambda_ = a,
+            theta = b,
+            denominator = den,
+            numerator = num,
+            action = action,
+            cause = reason
+        )?)
+    } else {
+        None
+    };
+    finish(status, &cause, Some(&radii), location)
 }
 #[pyfunction(signature=(compiled,boundary,weak_solid_names,path,observables,locators,locator_radii=None))]
 fn solid_boundary_actions(
@@ -472,11 +997,40 @@ fn solid_boundary_actions(
         .weak_solids
         .iter()
         .map(|&i| &c.inputs().solids[i].dissolution.name);
-    if !names.eq(&weak_solid_names) || locators.len() != weak_solid_names.len() {
-        return Err(ParameterError::new_err(
-            "inconsistent weak solid list or locators",
-        ));
+    let refuse = |cause: &str| {
+        let status = match cause {
+            "singular_locator" | "singular_jacobian" => "SingularJacobian",
+            "unlisted_weak_solid" => "SimultaneousEvents",
+            _ => "Unavailable",
+        };
+        output!(
+            py,
+            SolidBoundaryActions,
+            boundary = boundary,
+            weak_solid_names = &weak_solid_names,
+            feed_scale = c.feed_total(),
+            cause = cause,
+            status = member(py, "BoundaryStatus", status)?,
+            domain_violations = report_domains(py, boundary.as_any())?
+        )
+    };
+    if !names.eq(&weak_solid_names) {
+        return refuse("unlisted_weak_solid");
     }
+    if weak_solid_names.is_empty() {
+        return refuse("invalid_solid_locator");
+    }
+    let locators = locators
+        .iter()
+        .map(boundary_controls)
+        .collect::<PyResult<Vec<_>>>()?;
+    let supplied = locator_radii.map(boundary_controls).transpose()?;
+    let radii = match py
+        .detach(|| sens::boundary_radii(&s, &locators, d.temperature_k != 0., supplied.as_ref()))
+    {
+        Ok(v) => v,
+        Err(cause) => return refuse(cause),
+    };
     let amounts = r.solid_amounts();
     let v = run(py, "solid_boundary_actions", || {
         let invalid = |e: solids::SolidError| q::DeclaredError::InvalidInput(format!("{e:?}"));
@@ -514,21 +1068,36 @@ fn solid_boundary_actions(
             .map_err(invalid)?;
         sens::solid_boundary_actions(&s, &active, &os, &d, controls(s.weak_solids.len()))
     })?;
-    let project = |b: Option<sens::LimitAction>| {
-        b.map(|b| batch(py, &r, b.actions, &observables))
-            .transpose()
+    let project = |vertices: Vec<sens::LimitAction>| {
+        vertices
+            .into_iter()
+            .map(|b| {
+                let items = if os.is_empty() {
+                    None
+                } else {
+                    Some(batch(
+                        py,
+                        &r,
+                        b.actions,
+                        &observables,
+                        std::slice::from_ref(&d),
+                    )?)
+                };
+                Ok((items, b.path_rate, b.slope_errors))
+            })
+            .collect::<PyResult<Vec<_>>>()
     };
     let before = side(
         py,
         v.event.before.incident,
         &weak_solid_names,
-        project(v.before)?,
+        project(v.before_vertices)?,
     )?;
     let after = side(
         py,
         v.event.after.incident,
         &weak_solid_names,
-        project(v.after)?,
+        project(v.after_vertices)?,
     )?;
     let m = v.event.reduced_matrix_m;
     output!(
@@ -539,13 +1108,38 @@ fn solid_boundary_actions(
         forcing_h = v.event.forcing_h,
         reduced_matrix_m = (0..m.rows()).map(|i| m.row(i).to_vec()).collect::<Vec<_>>(),
         feed_scale = c.feed_total(),
-        center_radii = locator_radii,
+        slope_basis = "dn_s = N_feed * du_s; d_s = -ln(10) * SI_s; forward external coordinate",
+        center_radii = radii_record(py, &radii)?,
+        domain_violations = report_domains(py, boundary.as_any())?,
+        cause = match v.event.status {
+            eq::boundary_event::BoundaryStatus::Transverse => "",
+            eq::boundary_event::BoundaryStatus::SimultaneousEvents =>
+                "nonunique_incident_derivatives",
+            eq::boundary_event::BoundaryStatus::GrazingEvent => "grazing_event",
+            _ => "inconsistent_event_side",
+        },
         before = before,
         after = after,
         status = status(py, v.event.status)?
     )
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    // The Python subset has gaps. Keep the ABI ordinals of the full native enum.
+    let name = Kind::CLASS;
+    let ordinals = PyDict::new(m.py());
+    for entry in m.getattr(name)?.try_iter()? {
+        let key = entry?.getattr("name")?.extract::<String>()?;
+        let kind = Kind::parse(&key)
+            .ok_or_else(|| PyTypeError::new_err("unknown solved-state observable"))?;
+        ordinals.set_item(key, kind as usize)?;
+    }
+    let kinds = m
+        .py()
+        .import("enum")?
+        .getattr("Enum")?
+        .call1((name, ordinals))?;
+    kinds.setattr("__module__", "epcsaft._core")?;
+    m.setattr(name, kinds)?;
     classes!(m, SolvedStateObservable);
     functions!(
         m,

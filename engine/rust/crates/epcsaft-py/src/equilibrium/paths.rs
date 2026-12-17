@@ -106,11 +106,12 @@ fn pure_saturation_temperature(
 }
 #[pyclass(module = "epcsaft._core", dict)]
 struct Superancillary {
-    inner: sa::Superancillary,
+    inner: Option<sa::Superancillary>,
     min: f64,
     max: f64,
     seconds: f64,
-    limited: bool,
+    stop: &'static str,
+    reason: String,
 }
 fn query_cause(py: Python<'_>, ok: bool) -> Output {
     member(
@@ -131,6 +132,9 @@ impl Superancillary {
     }
     #[getter]
     fn domain(&self, py: Python<'_>) -> Output {
+        let Some(inner) = &self.inner else {
+            return Ok(py.None());
+        };
         output!(
             py,
             SuperancillaryDomain,
@@ -138,7 +142,7 @@ impl Superancillary {
             T_max = self.max,
             P_min = self.P_sat(self.min),
             P_max = self.P_sat(self.max),
-            T_critical = self.inner.critical_temperature
+            T_critical = inner.critical_temperature
         )
     }
     #[getter]
@@ -146,9 +150,12 @@ impl Superancillary {
         output!(
             py,
             SuperancillaryErrors,
-            combined = self.inner.combined.to_vec(),
-            discrepancy = self.inner.discrepancy.to_vec(),
-            reference_uncertainty = self.inner.reference_uncertainty.to_vec()
+            combined = self.inner.as_ref().map(|v| v.combined.to_vec()),
+            discrepancy = self.inner.as_ref().map(|v| v.discrepancy.to_vec()),
+            reference_uncertainty = self
+                .inner
+                .as_ref()
+                .map(|v| v.reference_uncertainty.to_vec())
         )
     }
     #[getter]
@@ -156,27 +163,26 @@ impl Superancillary {
         output!(
             py,
             SuperancillaryStats,
-            driver_solves = self.inner.reference_count,
-            intervals = self.inner.interval_count(),
+            driver_solves = self.inner.as_ref().map(|v| v.reference_count),
+            intervals = self.inner.as_ref().map_or(0, |v| v.interval_count()),
+            // One validation node between each pair of degree-16 Lobatto nodes.
+            validation_points = self.inner.as_ref().map_or(0, |v| 16 * v.interval_count()),
             build_seconds = self.seconds
         )
     }
     #[getter]
     fn stop(&self, py: Python<'_>) -> Output {
-        member(py, "SuperancillaryStop", self.stop_reason())
+        member(py, "SuperancillaryStop", self.stop)
     }
     #[getter]
-    fn stop_reason(&self) -> &'static str {
-        if self.limited {
-            "CriticalLimit"
-        } else {
-            "RequestedLimit"
-        }
+    fn stop_reason(&self) -> &str {
+        &self.reason
     }
     fn at_temperature(&self, py: Python<'_>, T: f64) -> Output {
         let v = self
             .inner
-            .at_temperature(T)
+            .as_ref()
+            .and_then(|v| v.at_temperature(T))
             .map(|x| {
                 output!(
                     py,
@@ -204,16 +210,22 @@ impl Superancillary {
         )
     }
     fn rho_L(&self, T: f64) -> Option<f64> {
-        self.inner.at_temperature(T).map(|v| v.liquid_density)
+        self.inner
+            .as_ref()?
+            .at_temperature(T)
+            .map(|v| v.liquid_density)
     }
     fn rho_V(&self, T: f64) -> Option<f64> {
-        self.inner.at_temperature(T).map(|v| v.vapor_density)
+        self.inner
+            .as_ref()?
+            .at_temperature(T)
+            .map(|v| v.vapor_density)
     }
     fn P_sat(&self, T: f64) -> Option<f64> {
-        self.inner.at_temperature(T).map(|v| v.pressure)
+        self.inner.as_ref()?.at_temperature(T).map(|v| v.pressure)
     }
     fn T_sat(&self, P: f64) -> Option<f64> {
-        self.inner.temperature_at_pressure(P)
+        self.inner.as_ref()?.temperature_at_pressure(P)
     }
 }
 #[pyfunction(signature=(model,T_min,T_max=None,tolerance=None))]
@@ -225,25 +237,70 @@ fn build_superancillary(
     tolerance: Option<f64>,
 ) -> Output {
     let start = Instant::now();
-    let inner = run(py, "build_superancillary", || {
-        sa::build_superancillary(
+    if !T_min.is_finite()
+        || T_min <= 0.
+        || T_max.is_some_and(|t| !t.is_finite() || t <= T_min)
+        || tolerance.is_some_and(|t| !t.is_finite() || t <= 0. || t >= 1.)
+    {
+        return Err(ParameterError::new_err(
+            "require finite 0 < T_min < T_max and 0 < tolerance < 1",
+        ));
+    }
+    let inner = run(
+        py,
+        "build_superancillary",
+        || match sa::build_superancillary(
             &mut PounceBackend,
             &model.inner,
             T_min,
             T_max,
             tolerance,
             &mut DriverLimits::default(),
-        )
-    })?;
+        ) {
+            Ok(v) => Ok(Ok(v)),
+            Err(q::DeclaredError::RefusedOperation { detail, .. }) => Ok(Err(detail)),
+            Err(e) => Err(e),
+        },
+    )?;
+    let inner = match inner {
+        Ok(v) => v,
+        Err(detail) => {
+            let (stop, reason) = if detail.contains("reference exceeds uncertainty budget") {
+                (
+                    "UnresolvedReference",
+                    format!("reference uncertainty: {detail}"),
+                )
+            } else if detail.contains("unresolved Chebyshev interval") {
+                ("UnresolvedInterval", detail)
+            } else {
+                ("DriverRefusal", detail)
+            };
+            return Superancillary {
+                inner: None,
+                min: T_min,
+                max: T_min,
+                seconds: start.elapsed().as_secs_f64(),
+                stop,
+                reason,
+            }
+            .into_py_any(py);
+        }
+    };
     let max = T_max
         .unwrap_or(f64::MAX)
         .min(inner.critical_temperature * policy::SUPERANCILLARY_CRITICAL_RATIO.value);
+    let stop = if T_max != Some(max) {
+        "CriticalLimit"
+    } else {
+        "RequestedLimit"
+    };
     let v = Superancillary {
-        inner,
+        inner: Some(inner),
         min: T_min,
         max,
         seconds: start.elapsed().as_secs_f64(),
-        limited: T_max != Some(max),
+        stop,
+        reason: stop.into(),
     };
     let points = [
         (0, &[1.][..], T_min, v.P_sat(T_min)),
@@ -423,7 +480,7 @@ fn trace_characteristic(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
     )
 }
 #[pyclass(module = "epcsaft._core", dict)]
-struct ContinuationResult(eq::continuation::ContinuationResult);
+struct ContinuationResult(eq::continuation::ContinuationResult, Option<Object>);
 #[pymethods]
 impl ContinuationResult {
     #[getter]
@@ -476,7 +533,21 @@ impl ContinuationResult {
     }
     #[getter]
     fn states(&self, py: Python<'_>) -> Output {
-        self.0.states.view(py)
+        let Some(start) = &self.1 else {
+            return self.0.states.view(py);
+        };
+        let list = PyList::empty(py);
+        for (r, condition) in self.0.states.iter().zip(self.conditions(py)?) {
+            let declaration = class(py, "_snapshot")?.call1((start,))?;
+            declaration.setattr("envelope", condition)?;
+            let phases = declaration.getattr("phases")?;
+            for (i, phase) in r.compiled.phases().iter().enumerate() {
+                phases.get_item(i)?.setattr("kind", phase.kind.view(py)?)?;
+            }
+            declaration.setattr("phases", phases)?;
+            list.append(solve::wrap(py, r.clone(), Some(declaration.unbind()))?)?;
+        }
+        Ok(list.into_any().unbind())
     }
     #[getter]
     fn last_result(&self, py: Python<'_>) -> Output {
@@ -528,39 +599,26 @@ impl ContinuationResult {
         })
     }
     #[getter]
-    fn conditions(&self) -> Vec<f64> {
-        self.0
-            .states
-            .iter()
-            .filter_map(|r| {
-                if let Some(layout::Condition::Envelope { target, .. }) = r.compiled.condition() {
-                    Some(*target)
-                } else {
-                    None
-                }
-            })
-            .collect()
+    fn conditions(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
+        use layout::EnvelopeCoordinate::*;
+        let mut conditions = vec![];
+        for r in &self.0.states {
+            if let Some(layout::Condition::Envelope { coordinate, target }) = r.compiled.condition()
+            {
+                let (kind, component) = match coordinate {
+                    LogTemperature => ("LogTemperature", 0),
+                    LogPressure => ("LogPressure", 0),
+                    LogK(i) => ("LogK", *i),
+                };
+                let v = class(py, "EnvelopeCondition")?.call0()?;
+                v.setattr("kind", member(py, "EnvelopeCoordinate", kind)?)?;
+                v.setattr("component", component)?;
+                v.setattr("target", *target)?;
+                conditions.push(v.unbind());
+            }
+        }
+        Ok(conditions)
     }
-}
-fn report_states<'a>(
-    py: Python<'_>,
-    model: &HelmholtzModel,
-    answer: Object,
-    states: impl Iterator<Item = (usize, &'a driver::EquilibriumResult)>,
-) -> Output {
-    let points = states
-        .filter_map(|(i, r)| r.state.as_ref().map(|a| (i, a)))
-        .flat_map(|(i, a)| {
-            a.phases.iter().map(move |phase| {
-                (
-                    i,
-                    phase.composition.as_slice(),
-                    a.temperature,
-                    Some(a.pressure),
-                )
-            })
-        });
-    domains::report(py, model, answer, points)
 }
 #[pyfunction]
 fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_>) -> Output {
@@ -568,7 +626,8 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
     let params = get!(request, parameter_targets, Vec<f64>);
     let o = options(&request.getattr("options")?)?;
     let target = class(py, "_snapshot")?.call1((request.getattr("target_problem")?,))?;
-    let a = compiled(&m, &request.getattr("start_problem")?)?;
+    let start = class(py, "_snapshot")?.call1((request.getattr("start_problem")?,))?;
+    let a = compiled(&m, &start)?;
     let b = if matches!(a.condition(), Some(layout::Condition::Envelope { .. })) {
         a.clone()
     } else {
@@ -595,7 +654,9 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
             value => value,
         },
     )?;
-    let value = Bound::new(py, ContinuationResult(result))?;
+    let envelope =
+        matches!(a.condition(), Some(layout::Condition::Envelope { .. })).then(|| start.unbind());
+    let value = Bound::new(py, ContinuationResult(result, envelope))?;
     let r = value.borrow();
     let states =
         r.0.states
@@ -603,7 +664,9 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
             .chain(&r.0.critical_points)
             .chain(r.0.rejected.last())
             .enumerate();
-    report_states(py, model, value.clone().into_any().unbind(), states)
+    let answer = value.clone().into_any().unbind();
+    solve::report_states(py, model, &answer, states)?;
+    Ok(answer)
 }
 domain_record!(
     EquilibriumStartsResult,
@@ -654,7 +717,9 @@ fn solve_equilibrium_starts(
             .iter()
             .enumerate()
             .filter_map(|(i, v)| v.as_ref().map(|state| (i, state)));
-    report_states(py, model, value.clone().into_any().unbind(), states)
+    let answer = value.clone().into_any().unbind();
+    solve::report_states(py, model, &answer, states)?;
+    Ok(answer)
 }
 #[pyfunction]
 fn density_pathology_report(
