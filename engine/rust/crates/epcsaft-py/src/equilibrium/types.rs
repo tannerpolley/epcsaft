@@ -611,10 +611,19 @@ fn condition(p: &Any<'_>) -> PyResult<Option<layout::Condition>> {
 pub fn compiled(m: &Model, p: &Any<'_>) -> PyResult<compile::CompiledSystem> {
     let top = topology(m, p)?;
     let inputs = inputs(m, p)?;
+    let solid_calorics: Vec<Vec<props::ideal::Interval>> = get!(p, solids, Vec<SolidSpec>)
+        .iter()
+        .map(|s| s.calorics.iter().map(props::ideal::Interval::from).collect())
+        .collect();
     let special = condition(p)?;
     run(p.py(), "compile_problem", || match special {
-        Some(s) => compile::compile_special(&m.kind, &top, &inputs, &s),
-        None => compile::compile_declared(&m.kind, &DeclaredProblem::new(top, inputs)?),
+        Some(s) => {
+            compile::compile_special(&m.kind, &top, &inputs, &s)?.with_solid_calorics(solid_calorics)
+        }
+        None => compile::compile_declared(
+            &m.kind,
+            &DeclaredProblem::new(top, inputs)?.with_solid_calorics(solid_calorics)?,
+        ),
     })
 }
 pub fn options(o: &Any<'_>) -> PyResult<ch::ContinuationOptions> {

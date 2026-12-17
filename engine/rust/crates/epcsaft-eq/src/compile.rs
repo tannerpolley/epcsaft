@@ -96,6 +96,7 @@ pub struct CompiledSystem {
     log_charge_rows: Vec<(usize, usize)>,
     charge_row: Vec<Option<usize>>,
     solids: Vec<CompiledSolid>,
+    solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
     standard_gibbs: Vec<f64>,
     fixed_standard: Option<StandardTerm>,
     reference_diagnostics: Vec<NeutralReferenceReactionDiagnostic>,
@@ -755,6 +756,9 @@ fn compile(
         log_charge_rows,
         charge_row,
         solids,
+        solid_calorics: problem
+            .map(|p| p.solid_calorics().to_vec())
+            .unwrap_or_else(|| vec![vec![]; solids.len()]),
         standard_gibbs: series.gibbs[0].clone(),
         reference_diagnostics: series.standard.reference_diagnostics.clone(),
         fixed_standard: fixed.then_some(series.standard),
@@ -771,6 +775,20 @@ impl CompiledSystem {
     }
     pub fn problem(&self) -> Option<&DeclaredProblem> {
         self.problem.as_ref()
+    }
+    pub fn solid_calorics(&self) -> &[Vec<epcsaft_props::ideal::Interval>] {
+        &self.solid_calorics
+    }
+    pub fn with_solid_calorics(
+        mut self,
+        solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
+    ) -> Result<Self> {
+        require(
+            solid_calorics.len() == self.solids.len(),
+            "solid caloric list length must match solids",
+        )?;
+        self.solid_calorics = solid_calorics;
+        Ok(self)
     }
     /// Effective declaration with targets converted to extensive SI units.
     pub fn inputs(&self) -> &DeclaredInputs {

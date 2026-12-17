@@ -95,6 +95,7 @@ pub struct DeclaredProblem {
     inputs: DeclaredInputs,
     total_mol: f64,
     composition: Vec<f64>,
+    solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
 }
 
 impl DeclaredProblem {
@@ -128,12 +129,28 @@ impl DeclaredProblem {
             &composition,
             topology.critical.as_ref(),
         )?;
+        let solid_calorics = vec![vec![]; inputs.solids.len()];
         Ok(Self {
             topology,
             inputs,
             total_mol,
             composition,
+            solid_calorics,
         })
+    }
+    pub fn with_solid_calorics(
+        mut self,
+        solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
+    ) -> Result<Self> {
+        require(
+            solid_calorics.len() == self.inputs.solids.len(),
+            "solid caloric list length must match solids",
+        )?;
+        self.solid_calorics = solid_calorics;
+        Ok(self)
+    }
+    pub fn solid_calorics(&self) -> &[Vec<epcsaft_props::ideal::Interval>] {
+        &self.solid_calorics
     }
     pub fn topology(&self) -> &DeclaredTopology {
         &self.topology
