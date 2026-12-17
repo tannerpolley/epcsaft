@@ -3,7 +3,7 @@ use super::*;
 use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
 use epcsaft_eq::{
     declared::{
-        self as eq, Intensive, PhaseKind, SolvedStateObservable as Observable,
+        self as eq, Intensive, SolvedStateObservable as Observable,
         SolvedStateObservableKind as Kind,
     },
     nlp::PounceBackend,
@@ -16,11 +16,7 @@ pub(super) fn validate(r: &Observation, m: &HelmholtzModel, laws: &CalibrationLa
         r.form == ResidualForm::Difference
             && r.observed == 0.
             && positive(r.pressure_ratio)
-            && !p.inputs().specification.pressure.is_free()
-            && p.topology()
-                .phases()
-                .iter()
-                .all(|v| v.kind == PhaseKind::Liquid),
+            && !p.inputs().specification.pressure.is_free(),
     )?;
     if r.pressure_reference.is_some() {
         validate_declaration_with(&pressure_reference_row(r), m, laws)?
@@ -232,7 +228,7 @@ pub(super) fn gradient(
                 .iter()
                 .any(|v| !v.is_finite() || v.abs() > resolution + error)
             {
-                g.message = "stationary tangent-plane actions disagree".into();
+                g.message = "stationary tangent-plane reduced-value gap exceeds resolution".into();
                 return g;
             }
         }

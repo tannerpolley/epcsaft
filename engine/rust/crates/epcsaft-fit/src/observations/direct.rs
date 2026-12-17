@@ -289,6 +289,7 @@ pub(super) fn predict(
     m: &HelmholtzModel,
     r: &Observation,
     cache: &mut ReferenceCache<'_>,
+    anchor: Option<f64>,
 ) -> Prediction {
     let mut p = Prediction::default();
     if !is_pressure_closed(r.kind) {
@@ -302,13 +303,40 @@ pub(super) fn predict(
         branch: r.branch,
     };
     let property = spec(r.kind).response;
-    match cache.pressure_value(point, property.as_slice()) {
+    let continued = anchor
+        .and_then(|rho| {
+            m.density_root(
+                r.temperature,
+                r.pressure,
+                &r.composition,
+                epcsaft_props::density::DensityRequest {
+                    branch: r.branch,
+                    start: epcsaft_props::density::DensityStart::Anchor(rho),
+                    ..Default::default()
+                },
+            )
+            .ok()
+        })
+        .filter(|v| v.regular() && v.branch == r.branch);
+    let result = match continued {
+        Some(root) => m.pressure_actions_at_root(
+            r.temperature,
+            r.pressure,
+            &r.composition,
+            property.as_slice(),
+            &[],
+            &root,
+        ),
+        None => cache.pressure_value(point, property.as_slice()),
+    };
+    match result {
         Ok(batch) => {
             if let Some(root) = &batch.root {
                 p.convergence = Some(root.convergence.clone());
                 p.first_numerical_failure = root.first_numerical_failure.clone();
                 p.branch = Some(root.branch);
                 p.stable_root_count = root.stable_root_count;
+                p.anchor_density = root.regular().then_some(root.molar_density);
                 p.requested_tolerance_met =
                     Some(root.convergence.stop == epcsaft_core::convergence::Stop::Converged);
             }
@@ -421,7 +449,7 @@ fn insertion(m: &HelmholtzModel, r: &Observation, d: Option<&Direction>) -> Outc
     }
     .ok_or(NoReference)?;
     let Some(d) = d else { return Ok(y) };
-    let dl = phi(m, r, x, i, d)?;
+    let dl = phi(m, r, x, i, d).map_err(|_| NoAction)?;
     Ok(if henry {
         y * dl
     } else {
@@ -665,7 +693,7 @@ pub(super) fn evaluate(
             }
             let v = m
                 .virial_coefficients(r.temperature, x, false, false)
-                .map_err(|_| NoReference)?;
+                .map_err(|_| Status::CentralSolveUnavailable)?;
             Ok(if second { v.second } else { v.third })
         }
         _ => Err(Status::NotEvaluated),
