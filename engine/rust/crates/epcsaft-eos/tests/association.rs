@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 use epcsaft_core::{
-    Failure, Jet, Parameters, Scalar, Taylor, WiderFloat,
+    Base, Failure, Jet, Parameters, Scalar, Taylor, WiderFloat,
     convergence::{Stop, WorkLimit},
     implicit::Lanes,
     numerical_policy::*,
@@ -878,4 +878,37 @@ fn structural_signatures_and_isolated_sites() {
         ..second
     };
     assert_eq!(classify(&p, &[]).strategy, Strategy::General);
+}
+
+#[test]
+fn wider_symmetric_volume_tangent() {
+    type T = Taylor<WiderFloat, 2>;
+    // At this density re-expanding the mass-action products used to stall
+    // above the two-site floor after 50 corrections.
+    let p = pair::<T>();
+    let r = WiderFloat::from_f64(21270.);
+    let rho = T::seed(r, -r);
+    let result = run(
+        &p,
+        T::from_f64(300.),
+        rho,
+        &[T::ONE, T::ZERO],
+        &mut Work::default(),
+    );
+    // For identical complementary sites X + K X² = 1, K = r Δ.
+    let k = rho * T::from_f64(UNIT) * result.delta[1];
+    let x = T::from_f64(2.) / (T::ONE + (T::ONE + T::from_f64(4.) * k).sqrt());
+    for site in &result.sites {
+        close(
+            site.derivative(1).binary().unwrap(),
+            x.derivative(1).binary().unwrap(),
+        );
+    }
+    let record = result.diagnostics.refinement.unwrap();
+    let floor = 2. * WiderFloat::EPSILON.binary().unwrap();
+    assert_eq!(record.floor, Some(floor));
+    assert!(record.residual <= floor);
+    for row in result.products.residuals {
+        assert!(row.get(1).binary().unwrap().abs() <= floor);
+    }
 }
