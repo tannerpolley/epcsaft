@@ -528,6 +528,12 @@ impl<'a> SolvedDeclared<'a> {
         q
     }
 }
+/// Solve a compiled declared equilibrium problem through the injected backend.
+/// Continuation and phase-discovery entry points are never exported here.
+/// ```compile_fail
+/// use epcsaft_eq::declared::recover_from_source;
+/// let _ = recover_from_source;
+/// ```
 pub fn try_solve_compiled(
     b: &mut dyn NlpBackend,
     c: &DeclaredSystem,
@@ -544,24 +550,15 @@ pub fn try_solve_compiled(
     } else {
         &cold
     };
+    let mut source_recovery = crate::source::source_recovery;
     Ok(DeclaredResult {
-        inner: driver::try_solve_compiled(&c.inner, start, b, work)?,
-        lineage: c.lineage.clone(),
-    })
-}
-pub fn recover_from_source(
-    b: &mut dyn NlpBackend,
-    c: &DeclaredSystem,
-    work: &mut DriverLimits,
-) -> Result<DeclaredResult> {
-    let inner = crate::source::recover_from_source(b, &c.inner, work)?.ok_or_else(|| {
-        DeclaredError::RefusedOperation {
-            operation: RefusedOperation::SourceRecovery,
-            detail: "no admissible source".into(),
-        }
-    })?;
-    Ok(DeclaredResult {
-        inner,
+        inner: driver::solve_compiled_with_recovery(
+            &c.inner,
+            start,
+            b,
+            work,
+            Some(&mut source_recovery),
+        )?,
         lineage: c.lineage.clone(),
     })
 }

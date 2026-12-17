@@ -574,6 +574,90 @@ fn uncertain_positive_affinity_cannot_enter_and_infeasible_parents_supply_no_bas
         } else {
             assert_eq!(action.unwrap(), SolidDecision::Repolish);
             assert!(st.addition_baseline().is_none());
+            assert!(st.baseline_round().is_none());
         }
     }
+}
+
+#[test]
+fn consecutive_feasible_additions_advance_baseline_round() {
+    let c = system(vec![salt("halite", A), salt("sylvite", B)]);
+    let k = c.layout().unknown_count();
+    let mut st = start(&c, &[0., 0.]);
+    let g0 = st.system().gibbs_over_rt()[0];
+    let g1 = st.system().gibbs_over_rt()[1];
+    let j = Matrix::identity(k);
+    let scale = vec![1.; k];
+    let zero = vec![0.; k];
+    let avail = Matrix::new(1, 4, FEED.to_vec()).unwrap();
+    // Round 1: halite (A=[0,1,1,0]) enters from feasible fluid-only state; sylvite (B=[0,0,1,1]) is undersaturated.
+    assert_eq!(
+        st.classify(SolidPoint {
+            classified_residual_norm: 0.,
+            amounts_mol: &[0., 0.],
+            lambda: &[0., g0 + 0.2, 0., g1 - 0.5],
+            affinity_errors: &[0., 0.],
+            defining: DefiningRows {
+                jacobian: &j,
+                physical_scale: &scale,
+                residual: &zero,
+                row_floor: &zero,
+                policy: POLICY,
+            },
+            available_mol: Some(&avail),
+            fluid_change: None,
+        })
+        .unwrap(),
+        SolidDecision::Repolish
+    );
+    let first_round = st.baseline_round().unwrap();
+    // Round 2: halite verified feasible (SI_0 = 0) and sylvite immediately enters (SI_1 = +0.3); baseline_round advances.
+    assert_eq!(
+        st.classify(SolidPoint {
+            classified_residual_norm: 0.,
+            amounts_mol: &[0.2, 0.],
+            lambda: &[0., g0, 0., g1 + 0.3],
+            affinity_errors: &[0., 0.],
+            defining: DefiningRows {
+                jacobian: &j,
+                physical_scale: &scale,
+                residual: &zero,
+                row_floor: &zero,
+                policy: POLICY,
+            },
+            available_mol: Some(&avail),
+            fluid_change: Some(GibbsChange {
+                change: 0.0,
+                error: 0.0,
+            }),
+        })
+        .unwrap(),
+        SolidDecision::Repolish
+    );
+    let second_round = st.baseline_round().unwrap();
+    assert!(second_round > first_round);
+    // Round 3: both present (SI_0 = SI_1 = 0) and classified; baseline clears.
+    assert_eq!(
+        st.classify(SolidPoint {
+            classified_residual_norm: 0.,
+            amounts_mol: &[0.2, 0.2],
+            lambda: &[0., g0, 0., g1],
+            affinity_errors: &[0., 0.],
+            defining: DefiningRows {
+                jacobian: &j,
+                physical_scale: &scale,
+                residual: &zero,
+                row_floor: &zero,
+                policy: POLICY,
+            },
+            available_mol: Some(&avail),
+            fluid_change: Some(GibbsChange {
+                change: 0.0,
+                error: 0.0,
+            }),
+        })
+        .unwrap(),
+        SolidDecision::Classified
+    );
+    assert!(st.baseline_round().is_none());
 }

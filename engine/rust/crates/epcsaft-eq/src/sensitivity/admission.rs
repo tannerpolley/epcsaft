@@ -222,7 +222,7 @@ pub(super) fn factor(
         .map_err(solve_status)?;
     Ok(f)
 }
-pub(super) fn admit(c: &CompiledSystem, directions: &[Vec<f64>]) -> Admitted<()> {
+pub(super) fn admit(c: &CompiledSystem, at: &PhasePoint, directions: &[Vec<f64>]) -> Admitted<()> {
     let z: Vec<_> = c.inputs().species.iter().map(|s| s.charge as f64).collect();
     let mut support = false;
     for d in directions {
@@ -244,11 +244,10 @@ pub(super) fn admit(c: &CompiledSystem, directions: &[Vec<f64>]) -> Admitted<()>
         && directions.iter().all(|d| norm(d) > 0.)
         && (a.specification.temperature.is_free() || directions.iter().any(|d| d[0] != 0.))
     {
-        let t = c.seed_temperature();
-        let targets =
-            crate::activities::reaction_standard_series(c.model(), a, t, c.seed_pressure(), 3)
-                .map_err(row_status)?
-                .targets;
+        let t = at.temperature;
+        let targets = crate::activities::reaction_standard_series(c.model(), a, t, at.pressure, 3)
+            .map_err(row_status)?
+            .targets;
         for (i, g) in targets[0].iter().enumerate() {
             let allowable = f64::EPSILON.sqrt() * g.abs().max(1.);
             if (1..=3).any(|k| targets[k][i].abs() * t.powi(k as i32) > allowable) {

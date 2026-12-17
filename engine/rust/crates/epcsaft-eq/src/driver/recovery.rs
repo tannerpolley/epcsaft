@@ -254,125 +254,136 @@ pub fn continue_compiled(
         return Err(DeclaredError::Budget(None));
     }
     let before = limits.consumed;
-    if start.warm.is_some()
-        && limits.remaining.iterations == usize::MAX
+    let default_cap = policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize;
+    let prior_iterations = (start.warm.is_some()
         && c.inputs().limits.iterations.is_none()
-    {
+        && limits.remaining.iterations > default_cap)
+        .then_some(limits.remaining.iterations);
+    if prior_iterations.is_some() {
         // The native warm/cold pair shares one default iteration allowance.
-        limits.remaining.iterations = policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize;
+        limits.remaining.iterations = default_cap;
     }
-    let nested = if start.coordinates.is_empty() && start.warm.is_none() {
-        match speciate(c, backend, limits) {
-            Ok(candidate) => candidate,
-            Err(e @ (DeclaredError::DriverDefect(_) | DeclaredError::Budget(_))) => return Err(e),
-            Err(e) => {
-                let mut refused = EquilibriumResult::empty(c);
-                refused.failure = Some(e);
-                Some(refused)
+    let outcome = (|| -> Result<EquilibriumResult> {
+        let nested = if start.coordinates.is_empty() && start.warm.is_none() {
+            match speciate(c, backend, limits) {
+                Ok(candidate) => candidate,
+                Err(e @ (DeclaredError::DriverDefect(_) | DeclaredError::Budget(_))) => {
+                    return Err(e);
+                }
+                Err(e) => {
+                    let mut refused = EquilibriumResult::empty(c);
+                    refused.failure = Some(e);
+                    Some(refused)
+                }
             }
-        }
-    } else {
-        None
-    };
-    if limits.exhausted() {
-        let mut result = EquilibriumResult::empty(c);
-        result.failure = Some(DeclaredError::Budget(None));
-        if let Some(nested) = nested {
-            result.attempts = nested.attempts
-        }
-        result.work_consumed = limits.consumed.since(before);
-        return Ok(result);
-    }
-    let seed = if start.coordinates.is_empty() {
-        attempt::seed_from(
-            c,
-            nested
-                .as_ref()
-                .filter(|s| s.success)
-                .and_then(|s| s.state.as_ref()),
-        )?
-    } else {
-        start.coordinates.clone()
-    };
-    require(
-        (seed.len() == c.layout().unknown_count() || seed.len() == c.layout().optimizer_size())
-            && seed.iter().all(|v| v.is_finite()),
-        "start layout",
-    )?;
-    if limits.expired() {
-        return Err(DeclaredError::Budget(None));
-    }
-    let warm = start.warm.is_some();
-    let fast = if !warm
-        && start.coordinates.is_empty()
-        && start.origin == SolveOrigin::Declaration
-        && newton_eligible(c)
-    {
-        let result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
-        if result.success || limits.exhausted() {
+        } else {
+            None
+        };
+        if limits.exhausted() {
+            let mut result = EquilibriumResult::empty(c);
+            result.failure = Some(DeclaredError::Budget(None));
+            if let Some(nested) = nested {
+                result.attempts = nested.attempts
+            }
+            result.work_consumed = limits.consumed.since(before);
             return Ok(result);
         }
-        Some(result)
-    } else {
-        None
-    };
-    let kind = if warm {
-        AttemptKind::Warm
-    } else {
-        AttemptKind::Cold
-    };
-    let mut result = attempt::run(c, &seed, start, kind, backend, limits)?;
-    if let Some(previous) = nested {
-        let preferred = previous.success;
-        result = combine(previous, result);
-        if preferred && !result.success && !limits.exhausted() {
+        let seed = if start.coordinates.is_empty() {
+            attempt::seed_from(
+                c,
+                nested
+                    .as_ref()
+                    .filter(|s| s.success)
+                    .and_then(|s| s.state.as_ref()),
+            )?
+        } else {
+            start.coordinates.clone()
+        };
+        require(
+            (seed.len() == c.layout().unknown_count() || seed.len() == c.layout().optimizer_size())
+                && seed.iter().all(|v| v.is_finite()),
+            "start layout",
+        )?;
+        if limits.expired() {
+            return Err(DeclaredError::Budget(None));
+        }
+        let warm = start.warm.is_some();
+        let fast = if !warm
+            && start.coordinates.is_empty()
+            && start.origin == SolveOrigin::Declaration
+            && newton_eligible(c)
+        {
+            let result = attempt::run(c, &seed, start, AttemptKind::Newton, backend, limits)?;
+            if result.success || limits.exhausted() {
+                return Ok(result);
+            }
+            Some(result)
+        } else {
+            None
+        };
+        let kind = if warm {
+            AttemptKind::Warm
+        } else {
+            AttemptKind::Cold
+        };
+        let mut result = attempt::run(c, &seed, start, kind, backend, limits)?;
+        if let Some(previous) = nested {
+            let preferred = previous.success;
+            result = combine(previous, result);
+            if preferred && !result.success && !limits.exhausted() {
+                result = combine(
+                    result,
+                    attempt::run(
+                        c,
+                        &cold_start(c)?,
+                        start,
+                        AttemptKind::Cold,
+                        backend,
+                        limits,
+                    )?,
+                )
+            }
+        }
+        if let Some(fast) = fast {
+            result = combine(fast, result)
+        }
+        if warm
+            && !result.success
+            && !limits.exhausted()
+            && result
+                .optimizer_outcome
+                .as_ref()
+                .is_none_or(|o| o.stop != Some(Stop::Cancelled))
+        {
+            let cold = StartPoint {
+                origin: SolveOrigin::WarmFallback,
+                warm: None,
+                ..start.clone()
+            };
+            result = combine(
+                result,
+                attempt::run(c, &seed, &cold, AttemptKind::Cold, backend, limits)?,
+            )
+        }
+        if !limits.exhausted() && retry(c, &result) == Retry::Physical {
             result = combine(
                 result,
                 attempt::run(
                     c,
-                    &cold_start(c)?,
+                    &seed,
                     start,
-                    AttemptKind::Cold,
+                    AttemptKind::PhysicalAmounts,
                     backend,
                     limits,
                 )?,
             )
         }
+        result.work_consumed = limits.consumed.since(before);
+        Ok(result)
+    })();
+    if let Some(prior) = prior_iterations {
+        let used = limits.consumed.iterations.saturating_sub(before.iterations);
+        limits.remaining.iterations = prior.saturating_sub(used);
     }
-    if let Some(fast) = fast {
-        result = combine(fast, result)
-    }
-    if warm
-        && !result.success
-        && !limits.exhausted()
-        && result
-            .optimizer_outcome
-            .as_ref()
-            .is_none_or(|o| o.stop != Some(Stop::Cancelled))
-    {
-        let cold = StartPoint {
-            origin: SolveOrigin::WarmFallback,
-            warm: None,
-            ..start.clone()
-        };
-        result = combine(
-            result,
-            attempt::run(c, &seed, &cold, AttemptKind::Cold, backend, limits)?,
-        )
-    }
-    if !limits.exhausted() && retry(c, &result) == Retry::Physical {
-        result = combine(
-            result,
-            attempt::run(
-                c,
-                &seed,
-                start,
-                AttemptKind::PhysicalAmounts,
-                backend,
-                limits,
-            )?,
-        )
-    }
-    result.work_consumed = limits.consumed.since(before);
-    Ok(result)
+    outcome
 }

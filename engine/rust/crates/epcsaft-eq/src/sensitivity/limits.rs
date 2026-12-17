@@ -128,7 +128,8 @@ pub fn boundary_actions(
     }
     check_chart(s)?;
     let controls = validate(s, os, std::slice::from_ref(direction))?;
-    admit(s.system, &controls).map_err(invalid)?;
+    let at = s.point_data()?;
+    admit(s.system, &at, &controls).map_err(invalid)?;
     let j = s
         .system
         .layout()
@@ -222,8 +223,8 @@ pub fn solid_boundary_actions(
     check_chart(s)?;
     let c = s.system;
     let ds = validate(s, os, std::slice::from_ref(direction))?;
-    admit(c, &ds).map_err(invalid)?;
     let at = s.point_data()?;
+    admit(c, &at, &ds).map_err(invalid)?;
     let residual = rows::evaluate_at(c, &at)?.values;
     s.gate(&at, &residual, None, true).map_err(invalid)?;
     let weak = &s.weak_solids;

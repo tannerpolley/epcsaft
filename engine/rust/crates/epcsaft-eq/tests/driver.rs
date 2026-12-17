@@ -780,3 +780,28 @@ fn mechanical_instability_refuses_a_stationary_point() {
     assert!(result.requested_tolerance_met && result.unstable && !result.success);
     assert!(result.reduced_hessian_equilibrated.unwrap() < -result.reduced_hessian_band.unwrap());
 }
+#[test]
+fn warm_continue_restores_unbounded_shared_iteration_limit() {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(200.);
+    a.specification.pressure = Intensive::Fixed(1e6);
+    let c = compile(&m, vle(2, Free), a);
+    let mut limits = DriverLimits::default();
+    let cold =
+        try_solve_compiled(&c, &StartPoint::default(), &mut PounceBackend, &mut limits).unwrap();
+    assert!(cold.success);
+    let warm = cold.warm_start();
+    assert!(warm.warm.is_some());
+    assert_eq!(
+        limits.remaining.iterations,
+        usize::MAX - limits.consumed.iterations
+    );
+    let next = continue_compiled(&c, &warm, &mut PounceBackend, &mut limits).unwrap();
+    assert!(next.success);
+    assert_eq!(
+        limits.remaining.iterations,
+        usize::MAX - limits.consumed.iterations
+    );
+    assert!(limits.consumed.iterations > 0);
+}

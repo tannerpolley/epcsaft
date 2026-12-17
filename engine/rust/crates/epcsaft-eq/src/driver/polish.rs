@@ -353,7 +353,7 @@ fn classify_solids(
     let mut set = system
         .initialize(&amounts(&p.at.point), &lower, &errors, controls)
         .map_err(refusal)?;
-    let mut baseline = None;
+    let mut baseline: Option<(usize, PhasePoint)> = None;
     loop {
         let mut x = p.at.point.clone();
         for (s, &value) in c.solids().iter().zip(set.seed_mol()) {
@@ -375,7 +375,7 @@ fn classify_solids(
         let available = Matrix::from_fn(at.phases.len(), c.inputs().species.len(), |i, k| {
             at.phases[i].amount * at.phases[i].composition[k]
         });
-        let fluid_change = if let Some(base) = baseline.as_ref() {
+        let fluid_change = if let Some((_, base)) = baseline.as_ref() {
             Some(fluid_motion(c, base, at, limits)?)
         } else {
             None
@@ -408,11 +408,12 @@ fn classify_solids(
             }
             return Ok(());
         }
-        if set.addition_baseline().is_some() && baseline.is_none() {
-            baseline = Some(p.at.clone())
-        }
-        if set.addition_baseline().is_none() {
-            baseline = None
+        match set.baseline_round() {
+            Some(round) if baseline.as_ref().is_none_or(|(r, _)| *r != round) => {
+                baseline = Some((round, p.at.clone()));
+            }
+            None => baseline = None,
+            _ => {}
         }
     }
 }

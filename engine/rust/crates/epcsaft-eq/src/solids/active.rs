@@ -90,6 +90,7 @@ pub struct SolidActiveSetState<'a> {
     visited: Vec<Vec<bool>>,
     last: Option<SolidCandidate>,
     baseline: Option<SolidCandidate>,
+    baseline_round: Option<usize>,
     classified: bool,
 }
 
@@ -133,6 +134,7 @@ impl<'a> SolidSystem<'a> {
             visited: vec![],
             last: None,
             baseline: None,
+            baseline_round: None,
             classified: false,
         })
     }
@@ -157,6 +159,9 @@ impl SolidActiveSetState<'_> {
     }
     pub fn addition_baseline(&self) -> Option<&SolidCandidate> {
         self.baseline.as_ref()
+    }
+    pub fn baseline_round(&self) -> Option<usize> {
+        self.baseline_round
     }
 
     pub fn classification_margins(&self, d: &DefiningRows<'_>, errors: &[f64]) -> Result<Vec<f64>> {
@@ -283,6 +288,7 @@ impl SolidActiveSetState<'_> {
         if feasible && let Some(base) = &self.baseline {
             verify_decrease(base, at, point.fluid_change)?;
             self.baseline = None;
+            self.baseline_round = None;
         }
         let mut entrants = vec![];
         let mut exchange = vec![];
@@ -390,6 +396,7 @@ impl SolidActiveSetState<'_> {
         }
         if feasible {
             self.baseline = Some(at.clone());
+            self.baseline_round = Some(self.rounds());
         }
         self.repolish(seed, support)
     }

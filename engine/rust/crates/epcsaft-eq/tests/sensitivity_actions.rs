@@ -988,3 +988,85 @@ fn charged_feed_insertion_is_refused_before_the_solve() {
     close(b[1].results[0].action.unwrap(), 2., 1e-12);
     assert!(b[1].results[1].action.unwrap().is_finite());
 }
+#[test]
+fn reactive_standard_gibbs_admission_uses_solved_temperature_not_default_seed() {
+    let m = fluid(false);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(340.);
+    a.specification.pressure = Intensive::Fixed(1e6);
+    a.standard_gibbs_j_per_mol = vec![0., 0.];
+    a.reactions.push(ReactionSpec {
+        name: "isomer".into(),
+        stoichiometry: vec![-1., 1.],
+        law: ReactionLaw::Correlation(ReactionLogPolynomial {
+            coefficients: [0., 0., 0., 0., 0., 0.],
+            reference_temperature: 300.,
+            temperature_min: 250.,
+            temperature_max: 360.,
+            standard_state_id: epcsaft_eq::activities::EOS_STANDARD_STATE_ID.into(),
+        }),
+        reference: None,
+    });
+    let fixed = compile(&m, one(2), a.clone());
+    let y0 = solve_from(&fixed, &fixed.generic_point().unwrap());
+    let h_target = solved_state_actions(
+        &QualifiedState::new(&fixed, &y0),
+        &[O::new(K::SystemEnthalpy)],
+        &[D {
+            pressure_pa: 1.,
+            ..Default::default()
+        }],
+    )
+    .unwrap()
+    .results[0]
+        .value
+        .unwrap();
+    // Free temperature with no seed defaults seed_temperature() to 300 K (inside [250, 330] K),
+    // while the solved state sits at 340 K (outside [250, 330] K).
+    a.specification.temperature = Intensive::Free(None);
+    a.specification
+        .targets
+        .push((TargetKind::Enthalpy, TargetValue::Extensive(h_target)));
+    let free_t = compile(&m, one(2), a.clone());
+    let mut y = vec![0.; free_t.layout().unknown_count()];
+    y[0] = y0[0];
+    y[1] = y0[1];
+    y[2] = y0[2];
+    y[3] = y0[3];
+    y[4] = 340.;
+    y[5] = y0[4];
+    let y = solve_from(&free_t, &y);
+    let os = [O::new(K::Temperature)];
+    let ds = [D {
+        pressure_pa: 1.,
+        ..Default::default()
+    }];
+    // Inside [250, 360] K at solved T = 340 K -> Available.
+    let ok_batch = solved_state_first_actions(
+        &QualifiedState::new(&free_t, &y),
+        &os,
+        &ds,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert_eq!(ok_batch[0].results[0].status, S::Available);
+    // Restrict correlation upper bound to 330 K: seed_temperature() = 300 K is inside [250, 330],
+    // but solved at.temperature = 340 K is outside -> must refuse with ReferenceUnavailable.
+    if let ReactionLaw::Correlation(poly) = &mut a.reactions[0].law {
+        poly.temperature_max = 330.;
+    }
+    let narrow = compile(&m, one(2), a);
+    let refused = solved_state_first_actions(
+        &QualifiedState::new(&narrow, &y),
+        &os,
+        &ds,
+        &mut Default::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        refused[0].results[0].status,
+        S::ReferenceUnavailable,
+        "{:?}",
+        refused[0].results
+    );
+}

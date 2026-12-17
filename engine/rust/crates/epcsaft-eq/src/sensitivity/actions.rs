@@ -686,7 +686,7 @@ impl<'a> Center<'a> {
                 item.clone_from(record);
             }
         }
-        let gate = admit(c, ds);
+        let gate = admit(c, &self.at, ds);
         let sizes: Vec<_> = ds.iter().map(|d| self.magnitude(d)).collect();
         let magnitude = sizes.iter().product::<f64>();
         let paths = 1usize << (order - 1);

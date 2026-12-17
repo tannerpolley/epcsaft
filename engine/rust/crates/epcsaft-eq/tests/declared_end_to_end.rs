@@ -223,11 +223,11 @@ fn search(pressure_pa: f64) -> SaturationSearch {
     }
 }
 #[test]
-fn source_and_loading() {
+fn declared_bubble_and_loading() {
     let c = bubble();
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
-    let r = recover_from_source(b, &c, w).unwrap();
+    let r = try_solve_compiled(b, &c, None, w).unwrap();
     let state = r.qualified().unwrap().state();
     assert!((state.temperature - 180.).abs() < 1e-10);
     let report = search_loading(b, &c, &search(state.pressure), w).unwrap();
@@ -287,7 +287,18 @@ fn solve_defect() {
 }
 #[test]
 fn source_defect() {
-    defect(|b, w| recover_from_source(b, &bubble(), w));
+    let m = fluid(2);
+    let mut a = inputs(&m, vec![0.37, 0.63]);
+    a.specification.temperature = Intensive::Fixed(180.);
+    a.specification.pressure = Intensive::Free(Some(1e6));
+    let topology = DeclaredTopology::new(
+        phase(Liquid, Free, &[0, 1]),
+        vec![phase(Vapor, Pinned(0.), &[0, 1])],
+    )
+    .unwrap();
+    let p = DeclaredProblem::new(topology, a).unwrap();
+    let compiled = epcsaft_eq::compile::compile_declared(&CompiledModel::Helmholtz(m), &p).unwrap();
+    defect(|b, w| epcsaft_eq::source::recover_from_source(b, &compiled, w));
 }
 #[test]
 fn loading_defect() {
