@@ -121,33 +121,15 @@ fn run(a: &mut Rows<'_>, op: &str, name: &str, x: f64, mut f: Fixture) -> Result
                 trials: Some(vec![phase("mixed", PhaseKind::Vapor, vec![0, 1])]),
                 ..Default::default()
             };
-            a.trials(&stability_test(b, &c, &r, &o, w).map_err(debug)?);
+            a.trials(&stability_test(b, &c, &r, &o, w).map_err(debug)?, None);
         }
         "binary" => {
-            let mut z = stability_measure(b, &c, &r, &Default::default(), w).map_err(debug)?;
-            // At the parent composition a whole parent phase can be
-            // withdrawn. The optional donor search otherwise runs only
-            // for a negative TPD, whose sign is unresolved here.
-            for t in &mut z.report.trials {
-                if !t.resolved_descent
-                    && t.composition == c.feed_composition()
-                    && t.present_phase_comparisons.iter().any(|d| {
-                        d.composition_max_distance.max(d.volume_log_distance)
-                            <= policy::PHASE_COINCIDENCE_DISTANCE.value
-                    })
-                    && t.quantities["tpd_over_rt"].abs()
-                        <= t.quantities["numerical_plane_value_error_over_rt"]
-                {
-                    t.quantities
-                        .entry("donor_capacity_mol".into())
-                        .or_insert(c.feed_total());
-                }
-            }
+            let z = stability_measure(b, &c, &r, &Default::default(), w).map_err(debug)?;
             a.tag("available", z.available as usize);
             a.chunks("cause", &z.cause);
             a.add("minimum", 0, "1", z.value, "no_minimum");
             a.add("uncertainty", 0, "1", z.uncertainty, "no_estimate");
-            a.trials(&z.report);
+            a.trials(&z.report, Some(&c));
             let d = discover_phases(
                 b,
                 &m,

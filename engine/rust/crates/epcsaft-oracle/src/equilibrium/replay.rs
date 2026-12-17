@@ -237,41 +237,48 @@ pub(super) fn solid_tp(r: &EquilibriumResult) -> Result<(W, W)> {
     let d = gibbs::<4>(m, &x, &[&basis[1], &basis[1]])?;
     let det = a * d - b * b;
     let solve = |u: W, v: W| [(d * u - b * v) / det, (a * v - b * u) / det];
-    let mut scale = W::ZERO;
-    let mut terms = [W::ZERO; 2];
-    for (term, sign) in terms.iter_mut().zip([-W::ONE, W::ONE]) {
-        // The declared infinite-dilution reference is shared input. Only
-        // its explicit T,P derivatives enter in this extensive chart.
-        let mut control = vec![0.; rows::control_width(c)];
-        control[0] = st.temperature;
-        // The P-dependent part is V_s(P-P_ref)/(RT). Keep it separate
-        // from the much larger thermal terms until wider contraction.
-        let dp = sign * p * w(c.inputs().solids[0].molar_volume_m3_per_mol) / (w(R) * t);
-        let zero = vec![0.; st.point.len()];
-        let s = rows::evaluate_row_series(c, st, &[st.point.clone(), zero.clone(), zero], &control)
-            .map_err(debug)?;
-        if let Some((_, e)) = s.unavailable {
-            return Err(debug(e));
-        }
-        let mut path = [[t, W::ZERO, W::ZERO, W::ZERO, W::ZERO, sign * p]];
+    // Independently solve T and P tangents for the mixed response.
+    let mut control = vec![0.; rows::control_width(c)];
+    control[0] = st.temperature;
+    let zero = vec![0.; st.point.len()];
+    let s = rows::evaluate_row_series(c, st, &[st.point.clone(), zero.clone(), zero], &control)
+        .map_err(debug)?;
+    if let Some((_, e)) = s.unavailable {
+        return Err(debug(e));
+    }
+    // V_s (P-P_ref)/(RT) contributes dp along P and -dp along T,P.
+    let dp = p * w(c.inputs().solids[0].molar_volume_m3_per_mol) / (w(R) * t);
+    let mut thermal = [[W::ZERO; 6]];
+    let mut pressure = thermal;
+    thermal[0][0] = t;
+    pressure[0][5] = p;
+    for (path, reference) in [(&mut thermal, w(s.solid_gibbs[1][0])), (&mut pressure, dp)] {
         let q = solve(
-            -gibbs::<4>(m, &x, &[&basis[0], &path])?,
-            w(s.solid_gibbs[1][0]) + dp - gibbs::<4>(m, &x, &[&basis[1], &path])?,
+            -gibbs::<4>(m, &x, &[&basis[0], path])?,
+            reference - gibbs::<4>(m, &x, &[&basis[1], path])?,
         );
         for (v, u) in q.into_iter().zip(basis) {
             for (y, k) in path[0].iter_mut().zip(u[0]) {
                 *y += v * k
             }
         }
-        let volume = -gibbs::<8>(m, &x, &[&basis[0], &path, &path])?;
-        let reference = w(2.) * (w(s.solid_gibbs[2][0]) - dp);
-        let dissolved = gibbs::<8>(m, &x, &[&basis[1], &path, &path])?;
-        let q2 = solve(volume, reference - dissolved);
-        // Absolute physical contributions to the dissolved-salt response,
-        // before subtracting either the reference or the polarized paths.
-        scale += ((b * volume).abs() + a.abs() * (reference.abs() + dissolved.abs()))
-            / (det.abs() * w(4.) * t * p);
-        *term = -q2[1] / (w(4.) * t * p);
     }
-    Ok((terms[1] - terms[0], scale))
+    let curvature = |u: &[Phase], v: &[Phase], reference: W| -> Result<W> {
+        let volume = -gibbs::<8>(m, &x, &[&basis[0], u, v])?;
+        let dissolved = gibbs::<8>(m, &x, &[&basis[1], u, v])?;
+        Ok(-solve(volume, reference - dissolved)[1])
+    };
+    let tp = curvature(&thermal, &pressure, -dp)?;
+    // Only C++ polarizes. Bound its two final quadratic forms in scaled
+    // (T,P) coordinates: |v' H v| <= 2 ||H||_inf for v=(1,±1), followed
+    // by subtraction and division by 4TP. Rust must meet the strict
+    // mixed limit independently (compare_inventory).
+    let tt = curvature(&thermal, &thermal, w(2.) * w(s.solid_gibbs[2][0]))?;
+    let pp = curvature(&pressure, &pressure, W::ZERO)?;
+    let norm = if tt.abs() > pp.abs() {
+        tt.abs()
+    } else {
+        pp.abs()
+    } + tp.abs();
+    Ok((tp / (t * p), norm / (t * p)))
 }

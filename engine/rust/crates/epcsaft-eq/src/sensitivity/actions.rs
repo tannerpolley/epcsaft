@@ -374,8 +374,8 @@ pub(super) struct Center<'a> {
     mode: Option<ModeBlock>,
     pub factor: EquilibratedFactor,
     first: Vec<(Vec<f64>, Tangent)>,
-    linear_solves: usize,
-    maximum_energy_order: usize,
+    pub(super) linear_solves: usize,
+    pub(super) maximum_energy_order: usize,
     pub reverse: Option<Vec<f64>>,
     pub thermal: Option<SolvedStateActionValue>,
     pub shadow: Option<(usize, usize)>,
@@ -652,6 +652,15 @@ impl<'a> Center<'a> {
     ) -> SolvedStateActionBatch {
         self.linear_solves = 0;
         self.maximum_energy_order = 0;
+        self.evaluate_nested(os, ds)
+    }
+
+    // Caloric actions share the outer batch's factor, tangents and work counters.
+    pub(super) fn evaluate_nested(
+        &mut self,
+        os: &[SolvedStateObservable],
+        ds: &[Vec<f64>],
+    ) -> SolvedStateActionBatch {
         let order = ds.len();
         let c = self.state.system;
         let mut batch = SolvedStateActionBatch::refused(os, order, Status::Available);
@@ -730,7 +739,9 @@ impl<'a> Center<'a> {
                 let b = self.follow(&ds[1], 1)?;
                 let partial = rows::mixed_forcing(c, &self.at, [&a.state[1], &b.state[1]], ds)
                     .map_err(row_status)?;
-                self.maximum_energy_order = 3;
+                if c.model().helmholtz().is_some() {
+                    self.maximum_energy_order = self.maximum_energy_order.max(3);
+                }
                 self.linear_solves += 1;
                 let mixed = self.factor.tangent(&partial).map_err(solve_status)?;
                 batch.maximum_backward_error =
@@ -1091,18 +1102,7 @@ pub fn equilibrium_numerical_estimates(
             // Near coalescence, a unit inverse column can lose the backward
             // test in ideal-pressure units. Change the row units to relative
             // pressure and retry with the identical rank and residual tests.
-            pressure_scale = c
-                .layout()
-                .rows()
-                .iter()
-                .map(|row| {
-                    if row.kind == RowKind::Pressure {
-                        R * at.temperature / (at.phases[row.phase].volume * at.pressure)
-                    } else {
-                        1.
-                    }
-                })
-                .collect();
+            pressure_scale = relative_pressure_scale(c, &at);
             projected_error(
                 &jacobian,
                 &physical_scale,
@@ -1124,7 +1124,20 @@ pub fn equilibrium_numerical_estimates(
         wider_residual_available,
     })
 }
-fn projected_error(
+pub(crate) fn relative_pressure_scale(c: &CompiledSystem, at: &PhasePoint) -> Vec<f64> {
+    c.layout()
+        .rows()
+        .iter()
+        .map(|row| {
+            if row.kind == RowKind::Pressure {
+                R * at.temperature / (at.phases[row.phase].volume * at.pressure)
+            } else {
+                1.
+            }
+        })
+        .collect()
+}
+pub(crate) fn projected_error(
     j: &Matrix,
     h: &[f64],
     r: &[f64],
