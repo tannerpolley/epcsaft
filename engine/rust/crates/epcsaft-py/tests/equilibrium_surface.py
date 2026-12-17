@@ -57,12 +57,16 @@ class Equilibrium(unittest.TestCase):
         self.assertEqual(declaration.phases[0].name, "V")
         compiled = core.compile_problem(model._model, declaration, ["methane"])
         declaration.temperature.value = 200.
+        different_temperature = core.compile_problem(model._model, declaration, [])
+        positional = core.compile_problem(model._model, vapor()._native(model), [])
         del model, declaration
         gc.collect()
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(lambda _: compiled.solve(), range(8)))
         central = results[0]
         self.assertTrue(all(r.success and r.coordinates == central.coordinates for r in results))
+        self.assertEqual(central.solver_status, "SUCCESS")
+        self.assertEqual(central.constraint_multipliers, [-central.multipliers[0], 0.])
         self.assertEqual(central.declaration.temperature.value, 300.)
         self.assertAlmostEqual(central.molar_densities[0], state.molar_density)
         estimate, = central.numerical_estimates.densities
@@ -75,6 +79,11 @@ class Equilibrium(unittest.TestCase):
         direction.solid_log_k = []
         batch, = eq.solved_state_first_actions(compiled, central, [observable], [direction])
         self.assertAlmostEqual(batch.results[0].action * state.pressure_density_derivative, 1.)
+        # Continuation labels species by index. A changed fixed temperature still invalidates reuse.
+        reused, = eq.solved_state_first_actions(positional, central, [observable], [direction])
+        self.assertEqual(reused.results[0].action, batch.results[0].action)
+        with self.assertRaises(ep.ParameterError):
+            eq.solved_state_first_actions(different_temperature, central, [observable], [direction])
         bound, = eq.inventory_bounds(compiled, [0], True, 0.)
         self.assertEqual(bound.maximum, 1.)
         with self.assertRaises(AttributeError):
