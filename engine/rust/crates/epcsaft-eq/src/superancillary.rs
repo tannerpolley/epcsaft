@@ -6,10 +6,14 @@ use crate::{
     layout::Coordinate,
     nlp::NlpBackend,
     problem::*,
-    pure_saturation::{critical, pure_saturation_pressure},
+    pure_saturation::{critical, saturation_reference},
+    sensitivity::{QualifiedState, equilibrium_numerical_estimates},
 };
-use epcsaft_core::{numerical_policy as p, physical_constants::PI};
-use epcsaft_props::{HelmholtzModel, density::wider_pressure};
+use epcsaft_core::{
+    Base, Scalar, WiderFloat as Wide, numerical_policy as p,
+    physical_constants::{GAS_CONSTANT_J_PER_MOL_K as R, PI},
+};
+use epcsaft_props::HelmholtzModel;
 use std::collections::BTreeMap;
 
 const N: usize = 16;
@@ -173,14 +177,14 @@ impl Builder<'_> {
         if let Some(s) = self.nodes.get(&t.to_bits()) {
             return Ok(*s);
         }
-        let s = pure_saturation_pressure(self.backend, self.model, t, self.work)?;
+        let s = saturation_reference(self.backend, self.model, t, self.work)?;
         let r = &s.central;
         let pressure = s.pressure;
+        let state = QualifiedState::new(&r.compiled, r.coordinates());
+        let estimate = equilibrium_numerical_estimates(&state).map_err(refused)?;
         require(
-            r.estimate_failure.is_none()
-                && r.correction.len() == r.coordinates().len()
-                && r.correction_floor.len() == r.coordinates().len(),
-            "unavailable linear estimate",
+            estimate.wider_residual_available,
+            "wider saturation residual unavailable",
         )?;
         let eps = f64::EPSILON;
         let mut density_error = 0_f64;
@@ -190,29 +194,40 @@ impl Builder<'_> {
                 .layout()
                 .column(Coordinate::LogPacking(i))
                 .unwrap();
-            density_error =
-                density_error.max((r.correction[j].abs() + r.correction_floor[j]).exp_m1() + eps)
+            density_error = density_error.max(estimate.coordinates.radius[j].exp_m1() + eps)
         }
         let mut pe = 0_f64;
         for (i, rho) in [s.liquid_density, s.vapor_density].into_iter().enumerate() {
-            let point = wider_pressure(
-                self.model.parameters(),
-                t,
-                rho,
-                &[1.],
-                &mut Default::default(),
-            )
-            .map_err(refused)?;
+            // The liquid is an independent closure check. Only the vapor
+            // propagates the solved density error into the reported pressure.
+            let k = Wide::from_f64;
+            let rho = k(rho);
+            let point = self
+                .model
+                .pure_isothermal(k(t), Wide::ONE / rho, Wide::ONE)
+                .map_err(refused)?;
+            let slope = point.pressure_density_derivative;
             require(
-                positive(point.slope) && positive(point.pressure) && nonnegative(point.uncertainty),
+                slope > Wide::ZERO && point.pressure > Wide::ZERO,
                 "unresolved pressure closure",
             )?;
-            let uncertainty = if i == 1 { density_error } else { eps };
-            pe = pe.max(
-                (point.pressure - pressure).abs()
-                    + point.uncertainty
-                    + rho * point.slope * uncertainty,
-            )
+            let unit = Wide::EPSILON;
+            let floor = k(R)
+                * k(t)
+                * (point.derivative.gradient_floor
+                    + unit * (rho + point.derivative.gradient[1].abs()))
+                + unit * point.pressure.abs();
+            let closure = ((point.pressure - k(pressure)).abs() + floor)
+                .checked_f64()
+                .map_err(refused)?;
+            let uncertainty = if i == 1 {
+                density_error
+            } else {
+                unit.checked_f64().map_err(refused)?
+            };
+            let error = closure + (rho * slope).checked_f64().map_err(refused)? * uncertainty;
+            require(nonnegative(error), "unresolved pressure uncertainty")?;
+            pe = pe.max(error);
         }
         pe += eps * pressure;
         let slope = s.dp_dt() * (1. - 2. * s.tangent_condition * s.backward_error.max(eps));

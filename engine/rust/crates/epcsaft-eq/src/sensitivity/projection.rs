@@ -2,13 +2,13 @@
 //! extensive. Property reads use the normalized, electroneutral density chart.
 use super::{
     actions::{Center, SolvedStateObservable},
-    admission::Admitted,
+    admission::{Admitted, QualifiedState},
     norm,
 };
 use crate::{
     layout::Coordinate,
     problem::{SolvedStateActionStatus as Status, SolvedStateObservableKind as Kind},
-    rows::{self, RowSeries},
+    rows::{self, PhasePoint, RowSeries},
 };
 use epcsaft_core::{Scalar, Taylor, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R};
 use epcsaft_props::actions::{
@@ -35,13 +35,32 @@ fn status(s: P) -> Status {
     }
 }
 pub(super) struct Projection<'a, 's> {
-    pub center: &'a Center<'s>,
+    pub qualified: &'a QualifiedState<'s>,
+    pub at: &'a PhasePoint,
+    pub center: Option<&'a Center<'s>>,
     pub rows: &'a RowSeries,
     pub control: &'a [f64],
     pub state: &'a [Vec<f64>],
     pub order: usize,
 }
-impl Projection<'_, '_> {
+impl<'a, 's> Projection<'a, 's> {
+    pub(super) fn from_center(
+        center: &'a Center<'s>,
+        rows: &'a RowSeries,
+        control: &'a [f64],
+        state: &'a [Vec<f64>],
+        order: usize,
+    ) -> Self {
+        Self {
+            qualified: &center.state,
+            at: &center.at,
+            center: Some(center),
+            rows,
+            control,
+            state,
+            order,
+        }
+    }
     fn poly(&self, f: impl Fn(usize) -> f64) -> Poly {
         Poly::from_coefficients(std::array::from_fn(
             |k| if k <= self.order { f(k) } else { 0. },
@@ -57,7 +76,7 @@ impl Projection<'_, '_> {
         self.poly(|k| self.rows.phase[k][p][1])
     }
     fn composition(&self, p: usize) -> Vec<Poly> {
-        let mut x: Vec<_> = (0..self.center.state.system.inputs().species.len())
+        let mut x: Vec<_> = (0..self.qualified.system.inputs().species.len())
             .map(|i| self.poly(|k| self.rows.phase[k][p][2 + i]))
             .collect();
         let total = x.iter().fold(Poly::ZERO, |s, &a| s + a);
@@ -68,14 +87,13 @@ impl Projection<'_, '_> {
     }
     fn density(&self, p: usize) -> Poly {
         let total = if self
-            .center
-            .state
+            .qualified
             .system
             .model()
             .helmholtz()
             .is_some_and(|m| m.parameters().fixed.ideal_gas)
         {
-            let n = self.center.state.system.inputs().species.len();
+            let n = self.qualified.system.inputs().species.len();
             self.poly(|k| self.rows.phase[k][p][2..2 + n].iter().sum())
         } else {
             Poly::ONE
@@ -83,9 +101,9 @@ impl Projection<'_, '_> {
         total / self.volume(p)
     }
     fn mu(&self, p: usize, i: usize) -> Admitted<Poly> {
-        let c = self.center.state.system;
+        let c = self.qualified.system;
         let m = c.model().helmholtz().ok_or(Status::DensityUnavailable)?;
-        let f = &self.center.at.phases[p];
+        let f = &self.at.phases[p];
         let w = rows::control_width(c);
         let mut unit = vec![0.; w];
         unit[2 + i] = 1.;
@@ -93,7 +111,7 @@ impl Projection<'_, '_> {
             let mut ds = vec![unit.clone()];
             ds.extend(indices.iter().map(|&k| self.rows.phase[k][p][..w].to_vec()));
             let a = m
-                .residual_energy_action(self.center.at.temperature, f.volume, &f.composition, &ds)
+                .residual_energy_action(self.at.temperature, f.volume, &f.composition, &ds)
                 .map_err(|_| Status::CentralPropertyUnavailable)?;
             a.action.ok_or(status(a.status))
         };
@@ -118,12 +136,12 @@ impl Projection<'_, '_> {
             .iter()
             .map(|&v| Taylor::seed(0., v))
             .collect::<Vec<_>>();
-        let h = rows::targets::ideal_enthalpy(self.center.state.system, &y, &d, p)
+        let h = rows::targets::ideal_enthalpy(self.qualified.system, &y, &d, p)
             .map_err(super::admission::row_status)?;
         Ok(self.poly(|j| h.coefficients()[j]))
     }
     fn property(&self, p: usize, o: O, i: usize) -> Admitted<Poly> {
-        let c = self.center.state.system;
+        let c = self.qualified.system;
         let model = c.model().helmholtz().ok_or(Status::DensityUnavailable)?;
         if matches!(o, O::IdealEnthalpy | O::TotalEnthalpy)
             && !c.inputs().reactions.is_empty()
@@ -222,7 +240,7 @@ impl Projection<'_, '_> {
     }
     fn solid(&self, s: usize, k: Kind) -> Admitted<Poly> {
         let n = self.poly(|j| self.rows.solid_amount[j][s]);
-        let spec = &self.center.state.system.inputs().solids[s];
+        let spec = &self.qualified.system.inputs().solids[s];
         let v = Poly::constant(spec.molar_volume_m3_per_mol);
         if k == Kind::SystemVolume {
             return Ok(n * v);
@@ -230,7 +248,7 @@ impl Projection<'_, '_> {
         if norm(n.coefficients()) == 0. {
             return Ok(Poly::ZERO);
         }
-        let data = self.center.state.solid_calorics[s]
+        let data = self.qualified.solid_calorics[s]
             .ok_or(Status::MissingThermochemistry)?
             .at_system_pressure(spec, self.rows.pressure[0])
             .map_err(|_| Status::ReferenceUnavailable)?;
@@ -265,8 +283,8 @@ impl Projection<'_, '_> {
         Ok(n * self.property(p, o, 0)?)
     }
     fn gibbs_volume(&self, p: usize) -> Admitted<Poly> {
-        let at = &self.center.at;
-        let c = self.center.state.system;
+        let at = self.at;
+        let c = self.qualified.system;
         if c.reference_diagnostics().is_empty() {
             return Ok(self.volume(p));
         }
@@ -316,7 +334,7 @@ impl Projection<'_, '_> {
     // Its mixed derivative vanishes if only one direction moves the trace.
     // The phase-molar quantity also contains the variable denominator N.
     fn trace_entropy(&self, p: usize, o: O, ds: &[Vec<f64>], extensive: bool) -> Admitted<Poly> {
-        let c = self.center.state.system;
+        let c = self.qualified.system;
         let traces: Vec<_> = c
             .conserved_traces()
             .iter()
@@ -332,7 +350,9 @@ impl Projection<'_, '_> {
             if !extensive {
                 let other = &ds[usize::from(ds[0][2 + i] != 0.)];
                 let dn = if let Some(j) = c.layout().phases()[p].amount {
-                    self.center.first_amount(other, j)?
+                    self.center
+                        .ok_or(Status::CentralPropertyUnavailable)?
+                        .first_amount(other, j)?
                 } else {
                     other[2..2 + c.n_feed().len()].iter().sum()
                 };
@@ -379,7 +399,7 @@ impl Projection<'_, '_> {
     }
     pub fn action(&self, o: SolvedStateObservable, ds: &[Vec<f64>]) -> Admitted<Poly> {
         use Kind::*;
-        let c = self.center.state.system;
+        let c = self.qualified.system;
         if self.order == 2 && !c.conserved_traces().is_empty() {
             if o.kind == SystemEntropy {
                 let mut s = Poly::ZERO;
@@ -441,7 +461,7 @@ impl Projection<'_, '_> {
         use Kind::*;
         let p = o.phase;
         let i = o.component;
-        let c = self.center.state.system;
+        let c = self.qualified.system;
         let y = match o.kind {
             Temperature => self.poly(|k| self.rows.temperature[k]),
             Pressure => self.poly(|k| self.rows.pressure[k]),
@@ -500,7 +520,7 @@ impl Projection<'_, '_> {
                     return Err(Status::EnergyOrderUnavailable);
                 }
                 let s = o.site.unwrap();
-                let a = &self.center.at.phases[p].derivative;
+                let a = &self.at.phases[p].derivative;
                 let w = a.gradient.len();
                 let value = *a
                     .site_fractions

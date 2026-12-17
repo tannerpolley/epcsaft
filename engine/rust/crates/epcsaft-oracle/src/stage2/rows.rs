@@ -17,9 +17,16 @@ use epcsaft_props::{
     },
 };
 
-struct Rows<'a>(&'a str, Vec<Expected>);
+pub(crate) struct Rows<'a>(pub(crate) &'a str, pub(crate) Vec<Expected>);
 impl Rows<'_> {
-    fn add(&mut self, name: &str, order: u8, unit: &str, value: Option<f64>, cause: &str) {
+    pub(crate) fn add(
+        &mut self,
+        name: &str,
+        order: u8,
+        unit: &str,
+        value: Option<f64>,
+        cause: &str,
+    ) {
         let key = Key {
             case: self.0.into(),
             observable: name.into(),
@@ -43,17 +50,17 @@ impl Rows<'_> {
             Mode::Relative1e12,
         ));
     }
-    fn val(&mut self, name: &str, x: f64, u: &str) {
+    pub(crate) fn val(&mut self, name: &str, x: f64, u: &str) {
         self.add(name, 0, u, Some(x), "-");
     }
-    fn exact(&mut self, name: &str, x: f64, u: &str) {
+    pub(crate) fn exact(&mut self, name: &str, x: f64, u: &str) {
         self.val(name, x, u);
         self.1.last_mut().unwrap().mode = Mode::ExactBits;
     }
-    fn tag(&mut self, name: &str, x: usize) {
+    pub(crate) fn tag(&mut self, name: &str, x: usize) {
         self.exact(name, x as f64, "1");
     }
-    fn vector(&mut self, name: &str, x: &[f64], u: &str) {
+    pub(crate) fn vector(&mut self, name: &str, x: &[f64], u: &str) {
         self.tag(&format!("{name}.size"), x.len());
         for (i, &v) in x.iter().enumerate() {
             self.val(&format!("{name}.{i}"), v, u);
@@ -85,12 +92,12 @@ impl Rows<'_> {
             );
         }
     }
-    fn wire(&mut self, s: &str) {
-        self.tag("wire_len", s.len());
-        for (i, b) in s.as_bytes().chunks(6).enumerate() {
-            let mut w = [0; 8];
-            w[2..2 + b.len()].copy_from_slice(b);
-            self.exact(&format!("wire.{i}"), u64::from_be_bytes(w) as f64, "1");
+    pub(crate) fn chunks(&mut self, key: &str, s: &str) {
+        self.tag(&format!("{key}_len"), s.len());
+        for (i, chunk) in s.as_bytes().chunks(6).enumerate() {
+            let mut bytes = [0; 8];
+            bytes[2..2 + chunk.len()].copy_from_slice(chunk);
+            self.exact(&format!("{key}.{i}"), u64::from_be_bytes(bytes) as f64, "1")
         }
     }
     fn action(&mut self, k: &str, r: &PropertyActionResult) {
@@ -603,9 +610,10 @@ pub(super) fn evaluate(id: &str, q: &Point, op: &str, order: u8) -> Vec<Expected
             let z = m.density_actions(t, r, x, &[Pressure], &[dx]).unwrap();
             a.action("insertion", &z.results[0]);
         }
-        "property_asl_record" => {
-            a.wire(&property_asl_record(q.record.clone(), &f.charge_number).unwrap())
-        }
+        "property_asl_record" => a.chunks(
+            "wire",
+            &property_asl_record(q.record.clone(), &f.charge_number).unwrap(),
+        ),
         "asl_pressure_chart" => {
             let s = m
                 .state_at_pressure(t, p, x, b, None, true, false, Omit)
@@ -646,7 +654,7 @@ fn references(a: &mut Rows<'_>, q: &Point, m: &HelmholtzModel, op: &str) {
                 &f.molar_mass_kg_per_mol,
             )
             .unwrap();
-            a.wire(&w);
+            a.chunks("wire", &w);
             a.vector("ionic", &reference().log_fugacity.unwrap(), "1");
         }
         "refusal" => {

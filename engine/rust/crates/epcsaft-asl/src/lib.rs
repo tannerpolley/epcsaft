@@ -1,10 +1,12 @@
 //! Standalone ASL bindings for the native Engine.
 #![deny(unsafe_code)]
 
+mod equilibrium;
 pub mod ffi;
 mod ionic;
 mod pressure;
 mod registry;
+mod saturation;
 
 struct Request<'a> {
     record: &'a str,
@@ -13,6 +15,7 @@ struct Request<'a> {
     selector: usize,
     phase: usize,
     order: usize,
+    gradient: bool,
 }
 
 fn packed(i: usize, j: usize) -> usize {
@@ -62,4 +65,43 @@ impl Row {
             failure: None,
         })
     }
+}
+
+/// Each prepared record owns its centers. Inverse saturation has a distinct chart.
+#[derive(Default)]
+struct Centers<T>(std::collections::VecDeque<(bool, Vec<f64>, T)>);
+impl<T> Centers<T> {
+    fn select(
+        &mut self,
+        inverse: bool,
+        q: &[f64],
+        solve: impl FnOnce(&Self) -> Result<T, String>,
+    ) -> Result<&mut T, String> {
+        if let Some(i) = self
+            .0
+            .iter()
+            .position(|(b, x, _)| *b == inverse && epcsaft_core::identity::bitwise_equal(x, q))
+        {
+            self.0.make_contiguous()[..=i].rotate_right(1);
+        } else {
+            let center = solve(self)?;
+            self.0.push_front((inverse, q.to_owned(), center));
+            self.0.truncate(8);
+        }
+        Ok(&mut self.0.front_mut().unwrap().2)
+    }
+}
+#[test]
+fn signed_zero_inverse_and_ninth_key() {
+    let mut states = Centers::default();
+    for i in 0..8 {
+        states.select(false, &[i as f64], |_| Ok(i)).unwrap();
+    }
+    states.select(false, &[0.], |_| panic!()).unwrap();
+    states.select(false, &[-0.], |_| Ok(8)).unwrap();
+    assert_eq!(
+        states.0.iter().map(|x| x.2).collect::<Vec<_>>(),
+        [8, 0, 7, 6, 5, 4, 3, 2]
+    );
+    assert_eq!(*states.select(true, &[0.], |_| Ok(9)).unwrap(), 9);
 }

@@ -2,6 +2,7 @@
 #![allow(unsafe_code, non_snake_case)]
 #![deny(unsafe_op_in_unsafe_fn)]
 
+use crate::registry::Family;
 use crate::{Request, Row, packed, registry};
 use std::cell::RefCell;
 use std::ffi::{CString, c_char, c_int, c_long, c_void};
@@ -171,32 +172,29 @@ unsafe fn write(args: &Arglist, live: &[bool], row: Option<&Row>) {
     }
 }
 
-/// # Safety
-/// A non-null argument list must be exclusive, with initialized input arrays of
-/// the declared lengths, bounded C strings and disjoint writable output arrays.
-pub(crate) unsafe extern "C" fn callback<
-    const IONIC: bool,
-    const CALORIC: bool,
-    const FIRST: bool,
->(
-    ptr: *mut Arglist,
-) -> f64 {
-    // SAFETY: The host grants exclusive access for this invocation.
-    let Some(args) = (unsafe { ptr.as_mut() }) else {
-        return f64::NAN;
-    };
-    // SAFETY: Forward the host's buffer contract unchanged.
-    unsafe {
-        evaluate(args, IONIC, FIRST, |request| {
-            registry::evaluate(request, IONIC, CALORIC)
-        })
-    }
+// Bind the family at registration without relying on the host to retain funcinfo.
+macro_rules! callbacks {
+    ($($family:ident),*) => {$(
+        /// # Safety
+        /// A non-null argument list must be exclusive, with initialized inputs of
+        /// the declared lengths, bounded C strings and disjoint writable outputs.
+        pub(crate) unsafe extern "C" fn $family<const MAXIMUM:usize>(ptr:*mut Arglist)->f64{
+            // SAFETY: The host grants exclusive access for this invocation.
+            let Some(args)=(unsafe {ptr.as_mut()}) else{return f64::NAN};
+            // SAFETY: Forward the host's buffer contract unchanged.
+            unsafe {evaluate(args,Family::$family,MAXIMUM,|request|
+                registry::evaluate(request,Family::$family,MAXIMUM==0))}
+        }
+    )*};
 }
+callbacks!(
+    Amount, SystemH, Solid, PhaseH, SolidH, Index, Property, Caloric, Saturation, Ionic
+);
 
 unsafe fn evaluate(
     args: &mut Arglist,
-    ionic: bool,
-    first: bool,
+    family: Family,
+    maximum: usize,
     run: impl FnOnce(&Request<'_>) -> Result<Row, String>,
 ) -> f64 {
     args.Errmsg = null_mut();
@@ -204,13 +202,9 @@ unsafe fn evaluate(
     let mut validated = 0;
     let result = contain(|| {
         let call = || -> Result<Row, String> {
-            let strings = if ionic { 2 } else { 3 };
-            if !(1..=MAX_REAL as c_int).contains(&args.nr)
-                || args.n != args.nr + strings
-                || args.at.is_null()
-                || args.ra.is_null()
-                || args.sa.is_null()
-            {
+            let strings = family.strings();
+            let ionic = family == Family::Ionic;
+            if !(1..=MAX_REAL as c_int).contains(&args.nr) {
                 return Err("invalid argument count or buffers".into());
             }
             let nr = args.nr as usize;
@@ -219,6 +213,17 @@ unsafe fn evaluate(
                 *used = args.dig.is_null() || unsafe { *args.dig.add(i) == 0 };
             }
             validated = nr;
+            if maximum != 0 {
+                // SAFETY: mask is initialized for all validated real slots.
+                unsafe { write(args, &mask[..nr], None) };
+            }
+            if args.n != args.nr + strings
+                || args.at.is_null()
+                || args.ra.is_null()
+                || args.sa.is_null()
+            {
+                return Err("invalid argument count or buffers".into());
+            }
             for i in 0..args.n {
                 // SAFETY: The host supplies n map entries and n was validated.
                 if unsafe { *args.at.add(i as usize) }
@@ -233,27 +238,41 @@ unsafe fn evaluate(
                 (
                     std::slice::from_raw_parts(args.ra, nr),
                     text(*args.sa)?,
-                    selector(text(*args.sa.add(1))?)?,
-                    if ionic {
+                    if strings >= 2 {
+                        selector(text(*args.sa.add(1))?)?
+                    } else {
+                        0
+                    },
+                    if strings < 3 {
                         0
                     } else {
                         selector(text(*args.sa.add(2))?)?
                     },
                 )
             };
-            if phase > 1 || ionic && row > 1 {
+            if (matches!(family, Family::Property | Family::Caloric) && phase > 1)
+                || ionic && row > 1
+                || family == Family::Saturation && row > 2
+            {
                 return Err("invalid observable selector".into());
             }
             if ionic && nr != 2 {
                 return Err("ionic reference requires exactly two real arguments".into());
             }
-            if q.iter().any(|x| !x.is_finite()) || q.iter().take(2).any(|&x| x <= 0.) {
+            if family.name() != "equilibrium"
+                && (q.iter().any(|x| !x.is_finite())
+                    || q.iter()
+                        .take(if family == Family::Saturation { 1 } else { 2 })
+                        .any(|&x| x <= 0.))
+            {
                 return Err("T and P must be finite and positive, other coordinates finite".into());
             }
-            let order = if !first && !args.hes.is_null() {
+            let order = if (maximum == 2 || family == Family::Saturation && row == 1)
+                && !args.hes.is_null()
+            {
                 2
             } else {
-                usize::from(!args.derivs.is_null())
+                usize::from(maximum != 0 && !args.derivs.is_null())
             };
             run(&Request {
                 record,
@@ -262,37 +281,41 @@ unsafe fn evaluate(
                 selector: row,
                 phase,
                 order,
+                gradient: !args.derivs.is_null(),
             })
         };
         match call() {
             Ok(row) => {
-                // SAFETY: Only validated slots with live endpoints are written.
-                unsafe { write(args, &mask[..validated], Some(&row)) };
+                if maximum != 0 {
+                    // SAFETY: Only validated slots with live endpoints are written.
+                    unsafe { write(args, &mask[..validated], Some(&row)) };
+                }
                 Some(row.value)
             }
             Err(reason) => {
-                let message = if ionic {
-                    format!("epcsaft_ionic_reference:{reason}")
-                } else if reason.starts_with("epcsaft_property:") {
+                let kind = family.name();
+                let message = if reason.starts_with("epcsaft_") {
                     reason
+                } else if family == Family::Ionic {
+                    format!("epcsaft_{kind}:{reason}")
                 } else {
-                    format!("epcsaft_property:invalid_input:{reason}")
+                    format!("epcsaft_{kind}:invalid_input:{reason}")
                 };
-                let prefix = if !args.hes.is_null() {
+                let prefix = if maximum != 0 && !args.hes.is_null() {
                     "\""
-                } else if !args.derivs.is_null() {
+                } else if maximum != 0 && !args.derivs.is_null() {
                     "'"
                 } else {
                     ""
                 };
                 // SAFETY: validated is zero until the real buffer is checked.
-                let controls = if validated == 0 {
+                let controls = if validated == 0 || args.ra.is_null() {
                     &[][..]
                 } else {
                     // SAFETY: The host guarantees nr real values for this call.
                     unsafe { std::slice::from_raw_parts(args.ra, validated) }
                 };
-                let kind = if ionic { "ionic_reference" } else { "property" };
+
                 eprintln!("epcsaft_{kind} failure: {message} controls={controls:?}");
                 let text = CString::new(format!("{prefix}{message}")).ok()?;
                 args.Errmsg = ERROR.with(|slot| {
@@ -309,9 +332,9 @@ unsafe fn evaluate(
     // SAFETY: validated is zero until all live slots have been determined.
     unsafe { write(args, &mask[..validated], None) };
     if args.Errmsg.is_null() {
-        let fallback = if !args.hes.is_null() {
+        let fallback = if maximum != 0 && !args.hes.is_null() {
             c"\"ASL callback failed"
-        } else if !args.derivs.is_null() {
+        } else if maximum != 0 && !args.derivs.is_null() {
             c"'ASL callback failed"
         } else {
             c"ASL callback failed"
@@ -374,7 +397,7 @@ fn panic_and_unformattable_errors_invalidate_only_live_entries() {
         // SAFETY: The arrays above have the declared widths and outlive the call.
         unsafe {
             assert!(
-                evaluate(&mut args, true, false, |_| {
+                evaluate(&mut args, Family::Ionic, 2, |_| {
                     if panic {
                         panic!("test panic")
                     }
@@ -390,5 +413,39 @@ fn panic_and_unformattable_errors_invalidate_only_live_entries() {
         assert!(gradient[0].is_nan() && hessian[0].is_nan());
         assert_eq!(gradient[1], 9.);
         assert_eq!(hessian[1..], [9., 9.]);
+    }
+}
+
+#[test]
+fn thread_local_error_survives_success_and_other_threads() {
+    let mut map = [0, 1, -1, -2];
+    let mut q = [300., 1e5];
+    let mut strings = [c"record".as_ptr(), c"0".as_ptr()];
+    let mut args = Arglist {
+        n: 4,
+        nr: 2,
+        at: map.as_mut_ptr(),
+        ra: q.as_mut_ptr(),
+        sa: strings.as_mut_ptr(),
+        ..Default::default()
+    };
+    // SAFETY: All inputs have their declared widths and remain alive. No derivative buffers.
+    unsafe {
+        assert!(evaluate(&mut args, Family::Ionic, 2, |_| Err("original".into())).is_nan());
+        let saved = args.Errmsg;
+        std::thread::spawn(|| {
+            ERROR.with(|slot| *slot.borrow_mut() = CString::new("other thread").unwrap());
+        })
+        .join()
+        .unwrap();
+        assert_eq!(
+            evaluate(&mut args, Family::Ionic, 2, |_| Ok(Row::default())),
+            0.
+        );
+        assert!(args.Errmsg.is_null());
+        assert_eq!(
+            std::ffi::CStr::from_ptr(saved),
+            c"epcsaft_ionic_reference:original"
+        );
     }
 }

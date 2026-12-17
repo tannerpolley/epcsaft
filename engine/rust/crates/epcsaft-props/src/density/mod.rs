@@ -204,6 +204,7 @@ impl DensityRoot {
 
 #[derive(Default)]
 pub struct DensityWorkspace {
+    pub(crate) state_chart: Option<crate::energy::StateChart>,
     geometry: epcsaft_eos::geometry::Geometry<f64>,
     wide: Workspace<Taylor<W, 4>>,
     site_linear: epcsaft_eos::association::Work<Taylor<W, 2>>,

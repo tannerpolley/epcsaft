@@ -1,9 +1,12 @@
+#![forbid(unsafe_code)]
 //! Separate process-lifetime registries serialize admission and evaluation per family.
 use crate::{
     Request, Row,
-    ffi::{Callback, callback},
+    equilibrium::Equilibrium,
+    ffi::{self, Callback},
     ionic::Ionic,
     pressure::Property,
+    saturation::Saturation,
 };
 use std::{
     collections::HashMap,
@@ -18,33 +21,165 @@ pub(crate) struct Registration {
     pub nargs: c_int,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Family {
+    Amount,
+    SystemH,
+    Solid,
+    PhaseH,
+    SolidH,
+    Index,
+    Property,
+    Caloric,
+    Saturation,
+    Ionic,
+}
+impl Family {
+    pub fn strings(self) -> c_int {
+        match self {
+            Self::Amount | Self::Property | Self::Caloric => 3,
+            Self::SystemH => 1,
+            _ => 2,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Property | Self::Caloric => "property",
+            Self::Ionic => "ionic_reference",
+            Self::Saturation => "pure_saturation",
+            _ => "equilibrium",
+        }
+    }
+}
 pub(crate) const FUNCTIONS: &[Registration] = &[
     Registration {
+        name: c"epcsaft_equilibrium_phase_component_amount",
+        callback: ffi::Amount::<2>,
+        nargs: -5,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_system_enthalpy",
+        callback: ffi::SystemH::<2>,
+        nargs: -3,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_amount",
+        callback: ffi::Solid::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_enthalpy",
+        callback: ffi::PhaseH::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_enthalpy",
+        callback: ffi::SolidH::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_saturation_index",
+        callback: ffi::Index::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_component_amount_first_order",
+        callback: ffi::Amount::<1>,
+        nargs: -5,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_system_enthalpy_first_order",
+        callback: ffi::SystemH::<1>,
+        nargs: -3,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_amount_first_order",
+        callback: ffi::Solid::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_enthalpy_first_order",
+        callback: ffi::PhaseH::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_enthalpy_first_order",
+        callback: ffi::SolidH::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_saturation_index_first_order",
+        callback: ffi::Index::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_component_amount_value",
+        callback: ffi::Amount::<0>,
+        nargs: -5,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_system_enthalpy_value",
+        callback: ffi::SystemH::<0>,
+        nargs: -3,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_amount_value",
+        callback: ffi::Solid::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_enthalpy_value",
+        callback: ffi::PhaseH::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_enthalpy_value",
+        callback: ffi::SolidH::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_solid_saturation_index_value",
+        callback: ffi::Index::<0>,
+        nargs: -4,
+    },
+    Registration {
         name: c"epcsaft_pressure_property",
-        callback: callback::<false, false, false>,
+        callback: ffi::Property::<2>,
         nargs: -7,
     },
     Registration {
         name: c"epcsaft_pressure_property_first_order",
-        callback: callback::<false, false, true>,
+        callback: ffi::Property::<1>,
         nargs: -7,
     },
     Registration {
         name: c"epcsaft_pressure_caloric",
-        callback: callback::<false, true, false>,
+        callback: ffi::Caloric::<2>,
         nargs: -7,
     },
     Registration {
         name: c"epcsaft_pressure_caloric_first_order",
-        callback: callback::<false, true, true>,
+        callback: ffi::Caloric::<1>,
         nargs: -7,
     },
     Registration {
+        name: c"epcsaft_pure_saturation",
+        callback: ffi::Saturation::<2>,
+        nargs: -3,
+    },
+    Registration {
+        name: c"epcsaft_pure_saturation_first_order",
+        callback: ffi::Saturation::<1>,
+        nargs: -3,
+    },
+    Registration {
         name: c"epcsaft_ionic_reference",
-        callback: callback::<true, false, false>,
+        callback: ffi::Ionic::<2>,
         nargs: 4,
     },
 ];
+static EQUILIBRIUM: Registry<Equilibrium> = OnceLock::new();
+static SATURATION: Registry<Saturation> = OnceLock::new();
 
 type Registry<T> = OnceLock<Mutex<HashMap<Vec<u8>, T>>>;
 static PROPERTY: Registry<Property> = OnceLock::new();
@@ -77,23 +212,40 @@ fn prepared<T>(
     }
 }
 
-pub(crate) fn evaluate(request: &Request<'_>, ionic: bool, caloric: bool) -> Result<Row, String> {
-    if ionic {
-        prepared(
+pub(crate) fn evaluate(
+    request: &Request<'_>,
+    family: Family,
+    value_only: bool,
+) -> Result<Row, String> {
+    match family {
+        Family::Saturation => prepared(
+            &SATURATION,
+            family.name(),
+            request.record,
+            Saturation::prepare,
+            |s| s.evaluate(request),
+        ),
+        Family::Ionic => prepared(
             &IONIC,
             "ionic_reference",
             request.record,
             Ionic::prepare,
             |context| context.evaluate(request),
-        )
-    } else {
-        prepared(
+        ),
+        Family::Property | Family::Caloric => prepared(
             &PROPERTY,
             "property",
             request.record,
             Property::prepare,
-            |context| context.evaluate(request, caloric),
-        )
+            |context| context.evaluate(request, family == Family::Caloric),
+        ),
+        _ => prepared(
+            &EQUILIBRIUM,
+            family.name(),
+            request.record,
+            Equilibrium::prepare,
+            |s| s.evaluate(request, family, value_only),
+        ),
     }
 }
 

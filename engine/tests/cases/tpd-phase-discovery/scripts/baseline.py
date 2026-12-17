@@ -16,7 +16,7 @@ import sys
 import time
 
 import epcsaft
-from epcsaft import Mixture, Parameters, _core, equilibrium as eq, regression as r
+from epcsaft import Mixture, Parameters, _core, equilibrium as eq
 
 ROOT = Path(__file__).resolve().parents[5]
 HERE = Path(__file__).resolve().parents[1]
@@ -207,6 +207,8 @@ def continuation():
 
 
 def fitting():
+    from epcsaft import regression as r
+
     p = Parameters.from_json(FIT_PACKET, components=('water', 'sodium-cation', 'chloride-anion'))
     cs = [r.coordinate(p, [('k_ij', pair, 1)], origin=0, scale=.2, bounds=(-1, 1)) for pair in (('sodium-cation', 'water'), ('sodium-cation', 'chloride-anion'))]
     cs += [r.coordinate(p, [('ion_suppression_coefficient', 'sodium-cation', 1), ('ion_suppression_coefficient', 'chloride-anion', 1)], origin=0, scale=2, bounds=(3, 9))]

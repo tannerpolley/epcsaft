@@ -174,7 +174,7 @@ where
     }
     w.association.sites.clear();
     w.association.diagnostics = Default::default();
-    w.association.jacobian = None;
+    w.association.clear_factor();
     w.association.delta.clear();
     w.association.products.q.clear();
     w.association.products.residuals.clear();
@@ -217,16 +217,18 @@ where
     Ok(total)
 }
 
+/// Dry solvent has no ordinary ionic insertion direction. Treat an
+/// absent ion separately from a neutral solute on this boundary.
+pub fn has_ions(charge: &[i32], x: &[f64]) -> bool {
+    charge.iter().zip(x).any(|(&z, &xi)| z != 0 && xi > 0.)
+}
+
 fn support<S: Lanes>(s: &State<S>, p: &Parameters<S>, x: &[f64]) -> Availability {
     let f = &p.fixed;
     let mut residual = 5;
     let mut cause = "EnergyOrderUnavailable";
     let mut ideal = s.ideal.as_ref().map(|_| 5);
-    let charged = f
-        .charge_number
-        .iter()
-        .zip(x)
-        .any(|(&z, &xi)| z != 0 && xi > 0.);
+    let charged = has_ions(&f.charge_number, x);
     for &i in &s.touched {
         if x[i] != 0. {
             continue;
@@ -673,12 +675,7 @@ where
     let x = &g.x;
     out.response = e;
     out.screening = e.screening;
-    if s.regular
-        || f.charge_number
-            .iter()
-            .zip(&w.reference)
-            .any(|(&z, &v)| z != 0 && v > 0.)
-    {
+    if s.regular || has_ions(&f.charge_number, &w.reference) {
         out.charging = born::charging_work(
             g,
             p,
@@ -766,7 +763,6 @@ where
         if let Some(path) = &mut fixed {
             path.edges_ready = true;
         }
-        out.site_fraction = w.association.sites.clone();
     }
     out.hard_chain = hard_chain::evaluate(x, p, g)?.chain + out.charged_bond;
     out.dispersion = if let Some(path) = &mut fixed {
@@ -797,6 +793,14 @@ where
     out.total = ideal.map(|v| v + out.residual);
     if !out.residual.is_finite() || out.total.is_some_and(|v| !v.is_finite()) {
         return Err(Failure::Arithmetic("nonfinite assembled energy"));
+    }
+    // Transfer backing storage only after the contraction succeeds. A failed
+    // evaluation must leave the last completed site fractions intact.
+    if !w.association.sites.is_empty() {
+        if let Some(last) = &mut w.last {
+            out.site_fraction = std::mem::take(&mut last.site_fraction);
+        }
+        out.site_fraction.clone_from(&w.association.sites);
     }
     Ok(out)
 }

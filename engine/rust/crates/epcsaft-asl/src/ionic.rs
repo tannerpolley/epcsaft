@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! Infinite dilution on a common ion-free liquid background.
 use crate::{Request, Row, packed};
 use epcsaft_props::{

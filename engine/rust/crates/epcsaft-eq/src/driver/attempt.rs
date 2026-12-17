@@ -184,10 +184,20 @@ pub(super) fn seed_from(
             y[j] = eta.ln();
         }
     }
+    if present.is_none() {
+        crate::boundary::reacting_split(c, &mut y)?;
+    }
     Ok(y)
 }
 pub fn newton_eligible(c: &CompiledSystem) -> bool {
-    let [a, b] = c.phases() else { return false };
+    eligible(c, false)
+}
+pub(super) fn eligible(c: &CompiledSystem, discovery: bool) -> bool {
+    let (a, b) = match c.phases() {
+        [a, b] => (a, b),
+        [a] if discovery && !c.layout().feasibility() => (a, a),
+        _ => return false,
+    };
     let s = &c.inputs().specification;
     if c.condition().is_some()
         || c.model().helmholtz().is_none()
@@ -214,8 +224,8 @@ pub fn newton_eligible(c: &CompiledSystem) -> bool {
         && a.amount == Free
         && b.amount == Free
         && a.support == b.support
-        && a.support.len() >= 2
-        && (a.kind != PhaseKind::Vapor || b.kind != PhaseKind::Vapor)
+        && (c.phases().len() == 1
+            || (a.support.len() >= 2 && (a.kind != PhaseKind::Vapor || b.kind != PhaseKind::Vapor)))
         && c.n_feed()
             .iter()
             .enumerate()

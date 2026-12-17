@@ -9,6 +9,7 @@ publish.workspace = true
 [dependencies]
 epcsaft-core = { path = "../epcsaft-core" }
 epcsaft-props = { path = "../epcsaft-props" }
+epcsaft-eq = { path = "../epcsaft-eq" }
 
 [lints]
 workspace = true

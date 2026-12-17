@@ -8,6 +8,7 @@ use crate::{
 use epcsaft_core::{
     Failure, Jet, Parameters, Scalar,
     convergence::{Convergence, NumericalRank},
+    jet::StateJet,
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 use epcsaft_eos::{
@@ -164,6 +165,83 @@ impl<'a, B: SiteBase> Point<'a, B> {
         )
     }
 }
+// The state workspace may also be supplied explicitly, including for a
+// different model. Never reuse lifted constants across model identities.
+pub(crate) struct StateChart {
+    owner: Weak<()>,
+    data: StateData,
+}
+enum StateData {
+    Pure(Box<Packed<9>>),
+    Binary(Box<Packed<12>>),
+    Mixture(Box<Packed<15>>),
+}
+struct Packed<const N: usize> {
+    parameters: Parameters<StateJet<f64, N>>,
+    state: State<StateJet<f64, N>>,
+    work: Scratch<StateJet<f64, N>>,
+}
+impl<const N: usize> Packed<N> {
+    fn new(p: &Parameters) -> Self {
+        Self {
+            parameters: lift(p, &[], &[]),
+            state: State::new(
+                StateJet::ZERO,
+                StateJet::ZERO,
+                vec![StateJet::ZERO; p.component_count()],
+            ),
+            work: Scratch::default(),
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        point: &Point<'_, f64>,
+        amounts: &[usize],
+        out: &mut HelmholtzDerivatives,
+    ) -> Result<(), Failure> {
+        let width = point.width();
+        let block = StateJet::<f64, N>::WIDTH - 2;
+        self.state.temperature = StateJet::seed(point.t, 0);
+        self.state.volume = StateJet::seed(point.v, 1);
+        out.hessian.resize(width * width, 0.);
+        for chunk in amounts.chunks(block) {
+            self.state.touched.clear();
+            self.state.touched.extend(chunk.iter().map(|i| i - 2));
+            for (v, &n) in self.state.amounts.iter_mut().zip(point.n) {
+                *v = StateJet::constant(n);
+            }
+            for (i, &axis) in chunk.iter().enumerate() {
+                self.state.amounts[axis - 2] = StateJet::seed(point.n[axis - 2], i + 2);
+            }
+            let terms = energy_ref(&self.state, &self.parameters, &mut self.work)?;
+            let f = terms.residual.lanes();
+            let record = |row: &mut [f64], values: &[f64]| {
+                row[..2].copy_from_slice(&values[1..3]);
+                for (&axis, &value) in chunk.iter().zip(&values[3..]) {
+                    row[axis] = value;
+                }
+            };
+            record(&mut out.gradient, f);
+            for (row, fraction) in out
+                .site_sensitivity
+                .chunks_mut(width)
+                .zip(&terms.site_fraction)
+            {
+                record(row, fraction.lanes());
+            }
+            StateJet::<f64, N>::pairs(|k, i, j| {
+                if i < chunk.len() + 2 {
+                    let axis = if i < 2 { i } else { chunk[i - 2] };
+                    out.hessian[axis * width + j] = f[k];
+                    out.hessian[j * width + axis] = f[k];
+                }
+            });
+        }
+        Ok(())
+    }
+}
+
 impl HelmholtzModel {
     pub fn evaluate(
         &self,
@@ -182,6 +260,18 @@ impl HelmholtzModel {
         n: &[f64],
         order: DerivativeOrder,
     ) -> Result<HelmholtzDerivatives, Failure> {
+        self.evaluate_columns(ws, t, v, n, order, false)
+    }
+
+    pub(crate) fn evaluate_columns(
+        &self,
+        ws: &mut Workspace,
+        t: f64,
+        v: f64,
+        n: &[f64],
+        order: DerivativeOrder,
+        occupied_state: bool,
+    ) -> Result<HelmholtzDerivatives, Failure> {
         self.validate_point(t, v, n)?;
         let p = self.parameters();
         let phase = matches!(
@@ -195,7 +285,7 @@ impl HelmholtzModel {
                 order,
                 FixedParameterGradient | FixedParameterHessian | FixedParameterStateHessian
             );
-        let state = matches!(order, StateHessian | FixedParameterStateHessian);
+        let state = occupied_state || matches!(order, StateHessian | FixedParameterStateHessian);
         let gradient = deferred || matches!(order, Gradient | FixedParameterGradient);
         let point = Point::new(self, t, v, n);
         let width = point.width();
@@ -268,7 +358,33 @@ impl HelmholtzModel {
             ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(1);
         }
         if second {
-            out.hessian = hessian(&point, &columns, state, ws, (!reduced).then_some(&mut out))?;
+            // Zero amounts have directional support checks. Balanced binary
+            // association uses a reduced first-order tangent on the labelled chart.
+            if state && !reduced && width == physical && (occupied_state || !n.contains(&0.)) {
+                let owner = self.identity();
+                let chart = &mut ws.density.state_chart;
+                if chart.as_ref().is_none_or(|c| !c.owner.ptr_eq(&owner)) {
+                    *chart = Some(StateChart {
+                        owner,
+                        data: match n.len() {
+                            1 => StateData::Pure(Box::new(Packed::new(p))),
+                            2 => StateData::Binary(Box::new(Packed::new(p))),
+                            _ => StateData::Mixture(Box::new(Packed::new(p))),
+                        },
+                    });
+                }
+                match &mut chart.as_mut().unwrap().data {
+                    StateData::Pure(c) => c.evaluate(&point, &columns[2..], &mut out)?,
+                    StateData::Binary(c) => c.evaluate(&point, &columns[2..], &mut out)?,
+                    StateData::Mixture(c) => c.evaluate(&point, &columns[2..], &mut out)?,
+                };
+                ws.counters.forward += (columns.len() - 2).div_ceil(3);
+                ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(2);
+                ws.counters.hessian_calls += 1;
+            } else {
+                out.hessian = hessian(&point, &columns, state, ws, (!reduced).then_some(&mut out))?;
+            }
+
             out.volume_second_derivative = out.hessian[width + 1];
         }
         if stationary {
@@ -338,7 +454,7 @@ impl HelmholtzModel {
             site_sensitivity: vec![B::ZERO; width * self.parameters().site_count()],
             ..Default::default()
         };
-        let mut scratch = Scratch::default();
+        let mut scratch: Scratch<Jet<B, 4>> = Scratch::default();
         let mut columns = vec![1];
         let f = &self.parameters().fixed;
         let charged = amounts
@@ -360,19 +476,34 @@ impl HelmholtzModel {
             columns.push(i + 2);
         }
         let fixed = lift(self.parameters(), &[], &[]);
+        // Seed a relative volume change so the implicit site equations
+        // see comparable volume and composition perturbations.
+        // Binary64 must still agree bit for bit with deferred completion.
+        let wide = B::EPSILON < B::from_f64(f64::EPSILON);
+        let scale = |axis| if wide && axis == 1 { v } else { B::ONE };
         for (k, &i) in columns.iter().enumerate() {
             for &j in &columns[..=k] {
-                let terms = point.second(i, j, &mut scratch, &fixed)?;
+                let terms = point.sweep(
+                    |axis, bit| {
+                        if axis == [i, j][bit] {
+                            scale(axis)
+                        } else {
+                            B::ZERO
+                        }
+                    },
+                    &mut scratch,
+                    Some(&fixed),
+                )?;
                 if i == j {
                     out.value = terms.residual.center();
-                    out.gradient[i] = terms.residual.lanes()[1];
+                    out.gradient[i] = terms.residual.lanes()[1] / scale(i);
                     out.site_fractions = terms.site_fraction.iter().map(|v| v.center()).collect();
                     for (site, fraction) in terms.site_fraction.iter().enumerate() {
-                        out.site_sensitivity[site * width + i] = fraction.lanes()[1];
+                        out.site_sensitivity[site * width + i] = fraction.lanes()[1] / scale(i);
                     }
                 }
-                out.hessian[i * width + j] = terms.residual.mixed();
-                out.hessian[j * width + i] = terms.residual.mixed();
+                out.hessian[i * width + j] = terms.residual.mixed() / (scale(i) * scale(j));
+                out.hessian[j * width + i] = out.hessian[i * width + j];
                 ws.counters.forward += 1;
             }
         }
@@ -516,4 +647,65 @@ fn hessian(
     ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(2);
     ws.counters.hessian_calls += 1;
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn state_blocks_match_full_hessian_across_model_changes() {
+        use crate::surface::{ParameterDocument, ParameterEntry, build_parameters};
+        let mut ws = Box::<Workspace>::default();
+        for count in [4, 2, 1, 3, 5] {
+            let mut document = ParameterDocument {
+                component_ids: (0..count).map(|i| format!("c{i}")).collect(),
+                base_choice: "pc-saft".into(),
+                association_choice: "none".into(),
+                electrolyte_choice: "none".into(),
+                permittivity_choice: "none".into(),
+                polar_choice: "none".into(),
+                ..Default::default()
+            };
+            for i in 0..count {
+                for (field, magnitude, unit) in [
+                    ("charge_number", 0., "elementary-charge"),
+                    ("molar_mass", 18., "gram / mole"),
+                    ("segment_count", 1.5, "dimensionless"),
+                    ("sigma_constant", 3. + i as f64 / 10., "angstrom"),
+                    ("dispersion_energy_over_k", 180., "kelvin"),
+                ] {
+                    document.entries.push(ParameterEntry {
+                        field: field.into(),
+                        identity: format!("{field}/{i}"),
+                        magnitude,
+                        unit: unit.into(),
+                        index: vec![i],
+                    });
+                }
+                for j in 0..i {
+                    document.entries.push(ParameterEntry {
+                        field: "k_ij".into(),
+                        identity: format!("k/{i}/{j}"),
+                        magnitude: 0.04,
+                        unit: "dimensionless".into(),
+                        index: vec![i, j],
+                    });
+                }
+            }
+            let model = HelmholtzModel::new(build_parameters(&document).unwrap(), vec![]).unwrap();
+            let n = vec![1. / count as f64; count];
+            let full = model.evaluate(315., 0.001, &n, Hessian).unwrap();
+            let state = model
+                .evaluate_point(&mut ws, 315., 0.001, &n, StateHessian)
+                .unwrap();
+            assert_eq!(state.gradient, full.gradient);
+            for (a, b) in state
+                .hessian
+                .chunks(count + 2)
+                .zip(full.hessian.chunks(count + 2))
+            {
+                assert_eq!(a[..2], b[..2]);
+            }
+        }
+    }
 }

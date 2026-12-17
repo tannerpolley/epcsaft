@@ -49,6 +49,10 @@ impl Policy {
             .split(',')
             .map(|s| s.trim().to_ascii_lowercase())
             .collect();
+        // Stage 3 has no native solver bridge. Keep these floors in force even
+        // when inspecting a workspace with the earlier migration policy.
+        policy.no_foreign_crates.push("epcsaft-eq".into());
+        policy.forbid_unsafe_crates.push("epcsaft-py".into());
         Ok(policy)
     }
 }
@@ -114,7 +118,13 @@ fn sources(dir: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
 
 fn check(root: &Path, policy: &Policy) -> Result<Vec<String>> {
     let output = Command::new(env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
-        .args(["metadata", "--locked", "--format-version", "1"])
+        .args([
+            "metadata",
+            "--locked",
+            "--all-features",
+            "--format-version",
+            "1",
+        ])
         .current_dir(root)
         .output()?;
     if !output.status.success() {
@@ -190,7 +200,18 @@ fn check(root: &Path, policy: &Policy) -> Result<Vec<String>> {
                     continue;
                 }
                 let dep = packages[id];
-                if !direct.contains(id) && (dep.links.is_some() || foreign(&dep.name)) {
+                // Pounce's transitive platform declarations link no solver.
+                // Rayon uses Cargo's links key to ensure a single Rust runtime.
+                let system_types = pkg.name == "epcsaft-eq"
+                    && dep.id.starts_with("registry+")
+                    && matches!(
+                        (dep.name.as_str(), dep.links.as_deref()),
+                        ("libc" | "windows-sys", None) | ("rayon-core", Some("rayon-core"))
+                    );
+                if !direct.contains(id)
+                    && !system_types
+                    && (dep.links.is_some() || foreign(&dep.name))
+                {
                     errors.push(format!(
                         "{manifest}:1: foreign-dependency: {} -> {} (transitive)",
                         pkg.name, dep.name

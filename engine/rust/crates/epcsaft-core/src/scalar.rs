@@ -1,5 +1,6 @@
 use crate::convergence::Failure;
 use crate::implicit::Lanes;
+use crate::jet::StateJet;
 use crate::{Jet, Taylor};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
@@ -318,7 +319,7 @@ fn absolute<L: Lanes>(x: L) -> L {
 // Only multiplication and triangular division depend on the choice of
 // coefficient algebra. Keep the operator and Scalar wiring identical.
 macro_rules! impl_scalar {
-    ($ty:ident, $new:ident, $values:ident) => {
+    ($ty:ident, $new:ident, $values:ident $(, $inline:meta)?) => {
         impl<B: Base, const N: usize> Add for $ty<B, N> {
             type Output = Self;
             fn add(self, rhs: Self) -> Self {
@@ -335,6 +336,7 @@ macro_rules! impl_scalar {
 
         impl<B: Base, const N: usize> Mul for $ty<B, N> {
             type Output = Self;
+            $(#[$inline])?
             fn mul(self, rhs: Self) -> Self {
                 self.product(rhs, false)
             }
@@ -475,3 +477,4 @@ macro_rules! impl_scalar {
 
 impl_scalar!(Jet, from_lanes, lanes);
 impl_scalar!(Taylor, from_coefficients, coefficients);
+impl_scalar!(StateJet, from_lanes, lanes, inline(always));
