@@ -631,17 +631,7 @@ fn refusal(r: &Observation, status: Status) -> Prediction {
 }
 /// Compatibility label for the actual retained equilibrium attempt.
 pub fn solver_status(state: &DeclaredResult) -> &'static str {
-    if !state.success() {
-        "FAILED"
-    } else if state
-        .attempts()
-        .last()
-        .is_some_and(|attempt| matches!(attempt.kind, epcsaft_eq::driver::AttemptKind::Newton))
-    {
-        "NEWTON_CONVERGED"
-    } else {
-        "SUCCESS"
-    }
+    state.solver_status()
 }
 impl Prediction {
     fn fail(&mut self, status: Status, message: impl Into<String>) {
