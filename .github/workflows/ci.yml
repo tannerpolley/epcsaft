@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       engine: ${{ steps.paths.outputs.engine }}
+      rust: ${{ steps.paths.outputs.rust }}
       explicit: ${{ steps.paths.outputs.explicit }}
       instrumented: ${{ steps.paths.outputs.instrumented }}
     steps:
@@ -50,8 +51,18 @@ jobs:
           ci='^\.github/(workflows/ci\.yml$|actions/linux-engine/)'
           smoke='^packaging/conda-forge/run_test\.py$'
           packaging='^(packaging/|\.github/(workflows|actions)/|\.zenodo\.json$|CITATION\.cff$|engine/VERSION\.txt$)'
-          if grep -Eq "$packaging" "$RUNNER_TEMP/changed"; then
-            echo 'packaging=true' >> "$GITHUB_OUTPUT"
+          select_paths() {
+            if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
+              echo "$1=true" >> "$GITHUB_OUTPUT"
+            fi
+          }
+          select_paths packaging "$packaging"
+          rust_only='^(engine/rust/|tools/check-rust\.sh$|\.github/actions/rust-env/)'
+          rust_native='^engine/(native/|tests/native/|build/subprojects/|meson\.(build|options)$)'
+          rust_tools='^(ARCHITECTURE\.yaml|tools/check-affected\.sh|tools/check-engine-architecture\.py|\.github/workflows/ci\.yml)$'
+          select_paths rust "$rust_only|$rust_native|$rust_tools"
+          if ! grep -Eqv "$prose|$rust_only" "$RUNNER_TEMP/changed"; then
+            exit 0
           fi
           if ! grep -Eq "$ci|$smoke" "$RUNNER_TEMP/changed" && ! grep -Eqv "$prose|$packaging" "$RUNNER_TEMP/changed"; then
             exit 0
@@ -59,11 +70,6 @@ jobs:
           echo 'engine=true' >> "$GITHUB_OUTPUT"
           # Release updates use engine/VERSION.txt and published metadata. Build inputs still select the native gate.
           build='(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^tools/(setup\.sh|native-source-cache\.sh|build-(engine\.sh|ipopt\.sh|ceres\.sh|mumps\.sh|jobs))$'
-          select_paths() {
-            if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
-              echo "$1=true" >> "$GITHUB_OUTPUT"
-            fi
-          }
           select_paths explicit '^engine/(native|tests/native)/'
           select_paths instrumented "^engine/(native/|bindings/|asl\.def$|ipopt-hidden\.map$)|$build|(^|/)\.clang-tidy$|^\.codex/environments/|^tools/check-pr-native$|$ci"
       - name: Lint packaging scripts and workflows
@@ -86,6 +92,7 @@ jobs:
     timeout-minutes: 60
     env:
       BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      EPCSAFT_SKIP_RUST: '1'
       CC: ccache gcc
       CXX: ccache g++
     steps:
@@ -98,17 +105,11 @@ jobs:
         id: dependencies
         with:
           cache: release-tests
-      - name: Install pinned Rust toolchain
-        working-directory: engine/rust
-        run: rustup toolchain install 1.96.1 --profile minimal --component rustfmt --component clippy --no-self-update
       - name: Build Engine
         id: engine
         run: |
           uv sync --python 3.13 --locked --all-packages --no-install-workspace --extra structure
           bash tools/setup.sh
-      - name: Check Rust on main
-        if: github.event_name == 'push'
-        run: bash tools/check-rust.sh
       - name: Import
         run: .venv/bin/python -c 'import epcsaft; print(epcsaft.provenance())'
       - name: Provision external IDAES tools
@@ -116,7 +117,7 @@ jobs:
         uses: ./.github/actions/idaes-tools
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Python suite and affected C++ and Rust tests
+      - name: Python suite and affected C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'pull_request' }}
         run: EPCSAFT_REGISTRY_CHECKED=1 bash tools/check-affected.sh --python "${BASE:-HEAD}"
       - name: Nightly Python suite
@@ -124,13 +125,6 @@ jobs:
         env:
           EPCSAFT_SKIP_NATIVE_REUSE: '1'
         run: bash tools/check-affected.sh --python --all
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rust-oracle
-          path: build/test-results/rust-oracle/
-          if-no-files-found: ignore
-          retention-days: 14
       - name: Explicit C++ tests
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && needs.paths.outputs.explicit == 'true' }}
         run: bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'
@@ -177,6 +171,61 @@ jobs:
           import json, os, sys
           print(*sorted({os.path.basename(test["cmd"][0]) for test in json.load(sys.stdin)}), sep="\n")
           ' | xargs -r meson compile -C "$build_dir" -j "$(tools/build-jobs)"
+
+  rust-checks:
+    name: Rust lint and tests
+    needs: paths
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.rust == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/rust-env
+        with:
+          cache: rust-checks
+      - run: bash tools/check-rust.sh --lint-and-test
+      - name: Flush compiler cache
+        if: always()
+        run: sccache --show-stats && sccache --stop-server || true
+
+  rust-oracle:
+    name: Rust oracle
+    needs: paths
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.rust == 'true') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      CC: ccache gcc
+      CXX: ccache g++
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/linux-engine
+        with:
+          cache: release-tests
+      - uses: ./.github/actions/rust-env
+        with:
+          cache: rust-oracle
+      - name: Prepare native oracle
+        run: |
+          uv sync --python 3.13 --locked --all-packages --no-install-workspace
+          bash tools/setup.sh --native
+      - run: bash tools/check-rust.sh --oracle
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: rust-oracle
+          path: build/test-results/rust-oracle/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Flush compiler cache
+        if: always()
+        run: sccache --show-stats && sccache --stop-server || true
 
   instrumented:
     name: Native lint and sanitizers
@@ -274,7 +323,7 @@ jobs:
 
   ci-gate:
     name: ci-gate
-    needs: [paths, build, instrumented, corpora]
+    needs: [paths, build, instrumented, corpora, rust-checks, rust-oracle]
     if: ${{ always() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     steps:
@@ -283,12 +332,15 @@ jobs:
           PATHS_RESULT: ${{ needs.paths.result }}
           BUILD_RESULT: ${{ needs.build.result }}
           INSTRUMENTED_RESULT: ${{ needs.instrumented.result }}
+          RUST_CHECKS_RESULT: ${{ needs.rust-checks.result }}
+          RUST_ORACLE_RESULT: ${{ needs.rust-oracle.result }}
           CORPORA_RESULT: ${{ needs.corpora.result }}
         run: |
           set -euo pipefail
           echo "paths=$PATHS_RESULT build=$BUILD_RESULT instrumented=$INSTRUMENTED_RESULT corpora=$CORPORA_RESULT"
           [[ "$PATHS_RESULT" == "success" ]] || exit 1
-          for res in "$BUILD_RESULT" "$INSTRUMENTED_RESULT" "$CORPORA_RESULT"; do
+          echo "rust-checks=$RUST_CHECKS_RESULT rust-oracle=$RUST_ORACLE_RESULT"
+          for res in "$RUST_CHECKS_RESULT" "$RUST_ORACLE_RESULT" "$BUILD_RESULT" "$INSTRUMENTED_RESULT" "$CORPORA_RESULT"; do
             case "$res" in
               success|skipped) ;;
               *) exit 1 ;;
