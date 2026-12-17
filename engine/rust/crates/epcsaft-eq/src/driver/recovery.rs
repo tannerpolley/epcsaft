@@ -254,12 +254,22 @@ pub fn solve_policy(
     if c.condition().is_none() && !start.trial && !limits.recovering && c.problem().is_some() {
         let point = c.generic_point()?;
         let at = rows::prepare_point(c, &point, Default::default())?;
-        let j = Matrix::new(
+        let mut j = Matrix::new(
             c.layout().rows().len(),
             point.len(),
             rows::jacobian_at(c, &at, false)?,
         )
         .map_err(refusal)?;
+        for col in 0..j.cols() {
+            let scale = (0..j.rows())
+                .map(|row| j[(row, col)].abs())
+                .fold(0., f64::max);
+            if scale > 0. {
+                for row in 0..j.rows() {
+                    j[(row, col)] /= scale;
+                }
+            }
+        }
         let rank = FullPivLU::factor(&j, lu_controls(&j))
             .map_err(refusal)?
             .rank();

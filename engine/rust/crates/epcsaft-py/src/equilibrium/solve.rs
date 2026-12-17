@@ -28,7 +28,17 @@ pub fn matrix(c: &compile::CompiledSystem, a: &rows::PhasePoint) -> PyResult<Mat
 }
 fn rank(c: &compile::CompiledSystem, point: &[f64]) -> PyResult<usize> {
     let a = rows::prepare_point(c, point, Default::default()).map_err(error)?;
-    let j = matrix(c, &a)?;
+    let mut j = matrix(c, &a)?;
+    for col in 0..j.cols() {
+        let scale = (0..j.rows())
+            .map(|row| j[(row, col)].abs())
+            .fold(0., f64::max);
+        if scale > 0. {
+            for row in 0..j.rows() {
+                j[(row, col)] /= scale;
+            }
+        }
+    }
     FullPivLU::factor(&j, lu(&j))
         .map(|f| f.rank())
         .map_err(|e| EosError::new_err(format!("{e:?}")))
