@@ -459,3 +459,19 @@ pub fn lever_jacobian(c: &CompiledSystem, point: &[f64]) -> Result<Vec<f64>> {
     }
     Ok(jac)
 }
+
+/// Temperature and log molar density in the pure critical chart.
+pub(crate) fn critical_gradients(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+) -> Result<crate::math::Matrix> {
+    let n = at.point.len();
+    let mut g = crate::math::Matrix::from_fn(2, n, |_, _| 0.);
+    for j in 0..n {
+        let geo = Geometry::new(c, &first(at, j), &[])?;
+        let f = &geo.phases[0];
+        g[(0, j)] = geo.t.mixed();
+        g[(1, j)] = (sum(&f.x) / f.v).log().mixed();
+    }
+    Ok(g)
+}

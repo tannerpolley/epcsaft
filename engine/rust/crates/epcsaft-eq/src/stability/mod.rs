@@ -18,3 +18,6 @@ pub use trials::{
     GridOptions, ObservationTrials, PreparedSuppliedTrials, StabilityMeasure, StabilityOptions,
     StabilityReport, StabilitySearchMode, same_stability_options, stability_test,
 };
+
+mod cooling;
+pub use cooling::cooling_onset;

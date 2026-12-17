@@ -722,3 +722,215 @@ fn single_feed_increment() {
     assert!(corrected.result.state.unwrap().pressure > seed.state.unwrap().pressure);
     assert_eq!(w.consumed.attempts, 2);
 }
+
+#[test]
+fn api_ordered_saturation_starts() {
+    let m = fluid(1);
+    let mut a = inputs(&m, vec![1.]);
+    a.specification.temperature = Intensive::Fixed(150.);
+    a.specification.pressure = Intensive::Free(None);
+    let c = compile(&m, vle(1, Pinned(0.)), a);
+    let invalid = EquilibriumStart {
+        temperature: Some(151.),
+        ..Default::default()
+    };
+    let seeds = [
+        invalid,
+        EquilibriumStart::default(),
+        EquilibriumStart::default(),
+    ];
+    let mut b = PounceBackend;
+    let limited = solve_equilibrium_starts(
+        &mut b,
+        &c,
+        &seeds,
+        &EquilibriumWorkLimits {
+            attempts: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(limited.budget_exhausted && limited.selected.is_none());
+    assert_eq!(
+        limited.causes[0],
+        "initialization: invalid declared seed: temperature seed on a fixed temperature"
+    );
+    assert_eq!(limited.causes[1], "unattempted");
+    let solved = solve_equilibrium_starts(&mut b, &c, &seeds, &Default::default()).unwrap();
+    assert_eq!(solved.selected, Some(1), "{:?}", solved.causes);
+    let r = solved.results[1].as_ref().unwrap();
+    assert_eq!(r.attempts.len(), 1, "{:?}", r.attempts);
+    assert_eq!(r.attempts[0].kind, AttemptKind::Newton);
+    let reference =
+        pure_saturation_pressure(&mut b, &m, 150., &mut DriverLimits::default()).unwrap();
+    assert!((r.state.as_ref().unwrap().pressure / reference.pressure - 1.).abs() <= 1e-12);
+    let warm = EquilibriumStart {
+        previous: Some(r.clone()),
+        ..Default::default()
+    };
+    assert!(
+        solve_equilibrium_starts(
+            &mut b,
+            &c.at_temperature(151.).unwrap(),
+            &[warm],
+            &Default::default()
+        )
+        .is_err()
+    );
+    assert!(matches!(
+        solve_equilibrium_starts(
+            &mut Fault(0, 1),
+            &bubble(&fluid(2), 180.),
+            &[EquilibriumStart::default()],
+            &Default::default()
+        ),
+        Err(DeclaredError::DriverDefect(_))
+    ));
+}
+
+#[test]
+fn api_pathology_scan() {
+    use epcsaft_eq::density_pathology_report;
+    let m = fluid(1);
+    let run = |limits| {
+        density_pathology_report(&m, &[190., 195.], 1e6, &Default::default(), &limits).unwrap()
+    };
+    let partial = run(EquilibriumWorkLimits {
+        attempts: Some(0),
+        ..Default::default()
+    });
+    assert_eq!(partial.stop, "partial");
+    assert_eq!(
+        partial.critical_candidates[0].cause,
+        "critical work budget exhausted"
+    );
+    let report = run(Default::default());
+    assert_eq!(report.critical_candidates.len(), 1);
+    let cand = &report.critical_candidates[0];
+    assert!(cand.confirmed, "{}", cand.cause);
+    assert_eq!(report.stop, "completed_declared_scan");
+    let at = cand.result.as_ref().unwrap().state.as_ref().unwrap();
+    assert!((at.temperature - 191.40058128833417).abs() < 1e-9);
+    assert!(!report.multiple_critical_points && !report.additional_dense_loop);
+}
+
+#[test]
+fn api_cooling_dew() {
+    let m = fluid(2);
+    let mut b = PounceBackend;
+    assert!(
+        matches!(epcsaft_eq::cooling_onset(&mut b,&bubble(&m,180.)),Err(DeclaredError::InvalidInput(s)) if s=="cooling onset requires a neutral fixed-pressure dew declaration")
+    );
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Free(Some(250.));
+    a.specification.pressure = Intensive::Fixed(2035211.5677328);
+    let c = compile(
+        &m,
+        DeclaredTopology::new(
+            phase(Liquid, Pinned(0.), &[0, 1]),
+            vec![phase(Vapor, Free, &[0, 1])],
+        )
+        .unwrap(),
+        a,
+    );
+    let (r, reports) = epcsaft_eq::cooling_onset(&mut b, &c).unwrap();
+    assert!(r.success, "{:?} reports {}", r.failure, reports.len());
+    assert!(!reports.is_empty() && reports.last().unwrap().completed);
+    assert!((r.state.unwrap().temperature / 239.370069623738 - 1.).abs() <= 1e-8);
+}
+
+#[test]
+fn api_differences() {
+    use epcsaft_eq::sensitivity::{
+        SolvedStateActionDirection as D, SolvedStateObservable as O, solved_state_difference,
+    };
+    let m = fluid(2);
+    let c = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        inputs(&m, vec![0.5, 0.5]),
+    );
+    let r = solve_compiled(&c).unwrap();
+    assert!(r.success, "{:?}", r.failure);
+    let rows = c
+        .jacobian_difference(r.coordinates(), 1e-5, 1e-6, 10.)
+        .unwrap();
+    assert_eq!(
+        rows.len(),
+        c.layout().rows().len() * c.layout().unknown_count()
+    );
+    assert!(rows.iter().any(|r| r.label.starts_with("pressure_equality")
+        && r.status == "passed"
+        && r.exact != 0.));
+    let os = [O::new(SolvedStateObservableKind::PhaseMoleFraction)];
+    let direction = D {
+        feed_amounts_mol: vec![1., 0.],
+        ..Default::default()
+    };
+    let check = solved_state_difference(&r, &os, &direction, 1e-5, 1e-6, 10.).unwrap();
+    assert_eq!(check[0].status, "passed", "{:?}", check[0]);
+    assert!((check[0].exact - 0.5).abs() < 1e-12);
+    let pressure = D {
+        pressure_pa: 1.,
+        ..Default::default()
+    };
+    let moved = solved_state_difference(&r, &os, &pressure, 1e5, 1e-6, 10.).unwrap();
+    assert_eq!(moved[0].status, "branch_changed");
+    let unsupported = D {
+        active_parameters: vec![1.],
+        ..Default::default()
+    };
+    assert_eq!(
+        solved_state_difference(&r, &os, &unsupported, 1e-5, 1e-6, 10.).unwrap()[0].status,
+        "unsupported_direction"
+    );
+}
+
+#[test]
+fn api_secondary_loop() {
+    let mut p = fluid(1).parameters().clone();
+    p.segment_count[0] = 7.9849;
+    p.sigma_constant[0] = 3.9869;
+    p.dispersion_energy_over_k[0] = 257.75;
+    std::sync::Arc::make_mut(&mut p.fixed).molar_mass_kg_per_mol[0] = 0.282553;
+    let m = HelmholtzModel::new(p, vec![]).unwrap();
+    let report = epcsaft_eq::density_pathology_report(
+        &m,
+        &[170., 180., 183., 780., 790.],
+        139e6,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    assert!(report.additional_dense_loop);
+    assert_eq!(report.critical_candidates.len(), 2);
+    for (candidate, tc) in report
+        .critical_candidates
+        .iter()
+        .zip([181.498966, 785.027938])
+    {
+        assert!(
+            candidate.confirmed,
+            "{} {:?}",
+            candidate.cause,
+            candidate
+                .result
+                .as_ref()
+                .map(|r| (r.residual_norm, r.state.as_ref().map(|s| s.temperature)))
+        );
+        assert!(
+            (candidate
+                .result
+                .as_ref()
+                .unwrap()
+                .state
+                .as_ref()
+                .unwrap()
+                .temperature
+                - tc)
+                .abs()
+                < 5e-6
+        )
+    }
+    assert!(report.multiple_critical_points && !report.partial);
+}
