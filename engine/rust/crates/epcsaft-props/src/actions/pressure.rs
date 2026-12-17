@@ -1,7 +1,7 @@
 //! Pressure is an independent coordinate. At each mask degree only the
 //! linear term of the density correction is missing from the EOS pressure.
 use super::*;
-use crate::density::DensityStart;
+use crate::density::{DensityError, DensityStart};
 use epcsaft_core::convergence::{DifferenceCheck, admit_difference_parameters, difference_check};
 
 type ReferenceValue = Result<(f64, f64), PropertyActionStatus>;
@@ -68,7 +68,22 @@ impl HelmholtzModel {
         d: &[PressureActionDirection],
         root: &DensityRoot,
     ) -> PropertyActionBatch {
-        let mut a = Path::new(self, t, root.molar_density, x, d, Some(p));
+        // Evaluate mixed parameter columns in the same order as the ASL
+        // upper triangle, then restore the caller's first-action order.
+        let reversed = if let [a, b] = d
+            && let ([left], [right]) = (a.parameter.as_slice(), b.parameter.as_slice())
+            && let Some(i) = self
+                .active_parameters()
+                .iter()
+                .position(|p| *p == left.coordinate)
+            && self.active_parameters()[..i].contains(&right.coordinate)
+        {
+            Some([b.clone(), a.clone()])
+        } else {
+            None
+        };
+        let directions = reversed.as_ref().map_or(d, |pair| pair.as_slice());
+        let mut a = Path::new(self, t, root.molar_density, x, directions, Some(p));
         if root.pressure_replayed {
             a.replay = Some(root.pressure_closure.achieved_pressure_pa)
         }
@@ -77,6 +92,9 @@ impl HelmholtzModel {
         if let Ok(residual) = closure {
             out.pressure_coefficient_residual = residual;
             out.density_action = (0..d.len()).map(|j| a.rho.lanes()[1 << j]).collect();
+            if reversed.is_some() {
+                out.density_action.swap(0, 1);
+            }
             if d.len() >= 2 {
                 out.density_mixed_action = Some(a.rho.lanes()[(1 << d.len()) - 1])
             }
@@ -88,6 +106,12 @@ impl HelmholtzModel {
                 root.convergence.cause.clone()
             };
         }
+        out.density_convergence =
+            (root.convergence.stop != Stop::Converged).then(|| root.convergence.clone());
+        out.first_numerical_failure = root
+            .first_numerical_failure
+            .clone()
+            .or_else(|| out.density_convergence.clone());
         out.root = Some(root.clone());
         out
     }
@@ -150,7 +174,7 @@ impl HelmholtzModel {
         x: &[f64],
         branch: DensityBranch,
         anchor: Option<f64>,
-    ) -> Result<DensityRoot, String> {
+    ) -> Result<DensityRoot, DensityError> {
         self.density_root(
             t,
             p,
@@ -161,7 +185,6 @@ impl HelmholtzModel {
                 ..Default::default()
             },
         )
-        .map_err(|e| e.to_string())
     }
     pub(super) fn resolved(
         &self,
@@ -170,11 +193,38 @@ impl HelmholtzModel {
         x: &[f64],
         obs: &[PropertyObservable],
         d: &[PressureActionDirection],
-        root: &Result<DensityRoot, String>,
+        root: &Result<DensityRoot, DensityError>,
     ) -> PropertyActionBatch {
         match root {
             Ok(q) => self.at_root(t, p, x, obs, d, q),
             Err(e) => {
+                let density_message = match e {
+                    DensityError::DensityUnavailable(Failure::Domain(message)) => message.clone(),
+                    _ => e.to_string(),
+                };
+                let density_convergence = match e {
+                    DensityError::Structure(error) => error.first_numerical_failure.clone(),
+                    DensityError::DensityUnavailable(Failure::Convergence(c)) => {
+                        Some(c.as_ref().clone())
+                    }
+                    _ => None,
+                };
+                let mut first_numerical_failure = density_convergence.clone();
+                if let DensityError::DensityUnavailable(failure) = e
+                    && !matches!(failure, Failure::Domain(_))
+                {
+                    epcsaft_core::trace::retain_failure(
+                        &mut first_numerical_failure,
+                        failure,
+                        "density closure",
+                    );
+                }
+                first_numerical_failure.get_or_insert_with(|| {
+                    epcsaft_core::convergence::refusal(
+                        format!("density closure: {density_message}"),
+                        epcsaft_core::convergence::WorkLimit::None,
+                    )
+                });
                 let mut results = vec![];
                 for &o in obs {
                     for i in o.components(x.len()) {
@@ -206,7 +256,11 @@ impl HelmholtzModel {
                         .unwrap_or_default(),
                     results,
                     density_status: DensityUnavailable,
-                    density_message: e.clone(),
+                    density_message,
+                    density_convergence,
+                    first_numerical_failure,
+                    site_conditioning: None,
+                    association_residual: None,
                     molar_density: None,
                     density_action: vec![],
                     density_mixed_action: None,
@@ -314,8 +368,14 @@ impl HelmholtzModel {
         }
         let exact = self.pressure_actions(t, p, x, branch, obs, std::slice::from_ref(d))?;
         let mut sides = vec![];
-        let mut refusal = None;
+        let mut refusal = exact
+            .molar_density
+            .is_none()
+            .then_some(("neighbor_unavailable", exact.density_message.clone()));
         for h in [step, -step] {
+            if refusal.is_some() {
+                break;
+            }
             let a = t + h * d.temperature;
             let b = p + h * d.pressure;
             let w = x
@@ -324,11 +384,14 @@ impl HelmholtzModel {
                 .map(|(x, y)| x + h * y)
                 .collect::<Vec<_>>();
             let root = self.pressure_center(a, b, &w, branch, exact.molar_density);
-            let side = self.resolved(a, b, &w, obs, &[], &root);
+            let side = self.resolved(a, b, &w, obs, std::slice::from_ref(d), &root);
             match exact.molar_density.zip(side.molar_density) {
-                None => refusal = Some("neighbor_unavailable"),
-                Some((r, s)) if (s / r).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value => {
-                    refusal = Some("branch_changed")
+                None => refusal = Some(("neighbor_unavailable", side.density_message.clone())),
+                Some((r, s))
+                    if side.results.len() != exact.results.len()
+                        || (s / r).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value =>
+                {
+                    refusal = Some(("branch_changed", side.density_message.clone()))
                 }
                 _ => {}
             }
@@ -340,10 +403,11 @@ impl HelmholtzModel {
             .enumerate()
             .map(|(i, r)| {
                 let label = format!("{:?}{:?}", r.observable, r.component);
-                if let Some(status) = refusal {
+                if let Some((status, cause)) = &refusal {
                     return Ok(DifferenceCheck {
                         label,
-                        status: status.into(),
+                        status: (*status).into(),
+                        cause: cause.clone(),
                         ..Default::default()
                     });
                 }

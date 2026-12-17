@@ -95,9 +95,18 @@ impl DensityLoopWitnesses {
         if side == DensitySide::NoLoopEvidence || reported_density_branch(side) == requested {
             return None;
         }
-        let witness = self.outer(requested)?;
+        use epcsaft_core::convergence::optional_number;
+        let (branch, side) = if requested == DensityBranch::Vapor {
+            ("vapor", "above")
+        } else {
+            ("liquid", "below")
+        };
+        let witness = self
+            .outer(requested)
+            .map_or_else(|| "none".into(), |v| optional_number(Some(v)));
         Some(format!(
-            "{requested:?} branch not admitted by the finite search at {rho} mol/m3, negative-slope witness {witness} mol/m3"
+            "{branch} branch not admitted by the finite search: the sole stable root {} mol/m3 lies {side} the negative-slope sample {witness} mol/m3",
+            optional_number(Some(rho))
         ))
     }
     pub fn snapshot_refusal(
@@ -202,6 +211,10 @@ impl DensityRoot {
     }
 }
 
+struct ScanCache {
+    coupled: bool,
+    nodes: BTreeMap<u64, Sample>,
+}
 #[derive(Default)]
 pub struct DensityWorkspace {
     pub(crate) state_chart: Option<crate::energy::StateChart>,
@@ -213,8 +226,21 @@ pub struct DensityWorkspace {
     gradient: Workspace<Jet<f64, 2>>,
     hessian: Workspace<Jet<f64, 4>>,
     cache: BTreeMap<u64, Sample>,
+    // Fixed T and x within one state-array partition. Search meshes stay local.
+    scan_cache: Option<ScanCache>,
     pub evaluations: usize,
     pub wider_evaluations: usize,
+}
+impl DensityWorkspace {
+    pub(crate) fn reuse_isotherm_samples(
+        &mut self,
+        plan: Option<epcsaft_eos::association_plan::Plan>,
+    ) {
+        self.scan_cache = plan.map(|plan| ScanCache {
+            coupled: !plan.one_partner_per_site,
+            nodes: BTreeMap::new(),
+        });
+    }
 }
 const MAX: usize = policy::DENSITY_MAX_ITERATIONS.value as usize;
 const HALF: f64 = policy::DENSITY_BISECTION_FRACTION.value;

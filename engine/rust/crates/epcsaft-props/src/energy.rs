@@ -423,7 +423,26 @@ impl HelmholtzModel {
             self.solver_options()
                 .criterion(epcsaft_core::numerical_policy::SolverOption::Association),
         );
-        let center = energy(&State::new(t, v, n.to_vec()), p, &mut ws.center)?;
+        let center_state = State::new(t, v, n.to_vec());
+        let center = if p.site_count() == 0 {
+            energy(&center_state, p, &mut ws.center)?
+        } else {
+            crate::workspace::with_trace_span_convergence("association_newton", || {
+                let result = energy(&center_state, p, &mut ws.center);
+                let record = &ws.center.association.diagnostics.record;
+                if let Ok(center) = &result
+                    && record.stop == epcsaft_core::convergence::Stop::Converged
+                {
+                    crate::workspace::trace_probe_values(
+                        "site_fractions",
+                        &center.site_fraction,
+                        0,
+                        "",
+                    );
+                }
+                (result, Some(record))
+            })?
+        };
         ws.counters.forward += 1;
         let diagnostics = &ws.center.association.diagnostics;
         let mut out = HelmholtzDerivatives {

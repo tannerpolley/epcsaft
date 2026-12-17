@@ -221,6 +221,18 @@ impl HelmholtzModel {
         formula: Formula,
     ) -> Result<InfiniteDilutionReference, Failure> {
         self.mass(x, Some(formula))?;
+        let fixed = &self.parameters().fixed;
+        if epcsaft_core::parameters::solvent_weighted_permittivity(fixed.permittivity_form)
+            && fixed.permittivity_solvent_normalized
+            && !x
+                .iter()
+                .zip(&fixed.permittivity_solvent)
+                .any(|(&amount, &solvent)| amount > 0. && solvent != 0)
+        {
+            return Err(Failure::Domain(
+                "permittivity has no solvent denominator".into(),
+            ));
+        }
         let state = self
             .close_reference(t, p, x, Branch::Liquid)?
             .into_state()?;

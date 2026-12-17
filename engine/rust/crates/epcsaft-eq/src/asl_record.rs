@@ -365,7 +365,7 @@ impl Archive<'_> {
     }
     fn tag(&mut self, tag: &str) -> Wire<()> {
         if self.atom(tag)? != tag {
-            return Err("unexpected record field".into());
+            return Err(format!("unexpected record field: {tag}"));
         }
         Ok(())
     }

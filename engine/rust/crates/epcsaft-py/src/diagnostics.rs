@@ -67,30 +67,11 @@ pub fn site_factor(
             .jacobian
             .as_ref()
             .ok_or(Failure::Arithmetic("missing association factor"))?;
-        // The native factor is published only after its full-rank pivot test.
-        let n = point.site_fractions.len();
-        let mut rank = c::NumericalRank {
-            basis: "implicit_site_fractions".into(),
-            rank: n,
-            dimension: n,
-            threshold: policy::ASSOCIATION_JACOBIAN_RANK.value * n as f64,
-            ..Default::default()
-        };
         let record = &sites.diagnostics.record;
-        c::observe_conditioning(
-            &mut rank,
-            c::ConditioningObservation {
-                operation: "association".into(),
-                norm: "pivot".into(),
-                method: "rank/pivot".into(),
-                point_kind: "endpoint".into(),
-                cause: String::new(),
-                condition: factor.amplification,
-                iteration: record.iterations,
-                available: true,
-                ..Default::default()
-            },
+        let rank = props::actions::site_conditioning(
             &point.site_fractions,
+            factor.amplification,
+            record.iterations,
         );
         Ok((rank, record.residual))
     })

@@ -251,7 +251,7 @@ impl HelmholtzModel {
             let laws = geometry::law_values(t, p)?;
             for row in &f.cation_mixing {
                 if row.slope_law >= 0 && !positive(laws[row.slope_law as usize]) {
-                    return Err(Failure::Domain("invalid evaluated ion mixing A_phi".into()));
+                    return Err(Failure::Domain("invalid evaluated ion_mixing A_phi".into()));
                 }
             }
             for &[target, slot, _] in &f.temperature_law_slot {
