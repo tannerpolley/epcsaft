@@ -202,7 +202,7 @@ pub fn spec(kind: ObservationKind) -> ObservationSpec {
         BulkRelativePermittivity          => (Electrolyte, "1", Primitive, None, None, false, false),
         Density                           => (Pressure, "mol/m^3", Primitive, None, None, false, false),
         IsobaricHeatCapacity              => (Pressure, "J/(mol K)", Primitive, Some(Property::TotalIsobaricHeatCapacity), None, false, false),
-        EquilibriumIsobaricHeatCapacity   => (Equilibrium, "J/(mol K)", Primitive, None, Some(Solved::EquilibriumIsobaricHeatCapacity), false, false),
+        EquilibriumIsobaricHeatCapacity   => (Equilibrium, "J/(mol-feed K)", Primitive, None, Some(Solved::EquilibriumIsobaricHeatCapacity), false, false),
         PhaseDensity                      => (Equilibrium, "mol/m^3", Projection::Density, None, Some(Solved::PhaseMolarDensity), false, true),
         EquilibriumPressure               => (Equilibrium, "Pa", Primitive, None, Some(Solved::Pressure), false, false),
         EquilibriumTemperature            => (Equilibrium, "K", Primitive, None, Some(Solved::Temperature), false, false),
@@ -681,11 +681,7 @@ impl Prediction {
     fn matches(&self, m: &HelmholtzModel, r: &Observation) -> bool {
         self.intact()
             && self.model.as_ref().is_some_and(|a| same_model(a, m))
-            && (spec(r.kind).owner != ObservationOwner::Solved
-                || self
-                    .compiled
-                    .as_ref()
-                    .is_some_and(|c| Some(c.problem()) == r.problem.as_ref()))
+            && (spec(r.kind).owner != ObservationOwner::Solved || self.compiled.is_some())
             && self.source.as_ref().is_some_and(|a| {
                 same_state(a, r)
                     || match spec(r.kind).owner {
@@ -711,7 +707,16 @@ impl Prediction {
                                 && a.branch == r.branch
                                 && same(&a.composition, &r.composition)
                         }
-                        ObservationOwner::Solved => a.kind == Stability,
+                        // A stability pressure ratio changes the solved experiment.
+                        // Ordinary solved rows already match the immutable source
+                        // above, independently of their continuation guesses.
+                        ObservationOwner::Solved => {
+                            a.kind == Stability
+                                && self
+                                    .compiled
+                                    .as_ref()
+                                    .is_some_and(|c| Some(c.problem()) == r.problem.as_ref())
+                        }
                     }
             })
     }

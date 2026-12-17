@@ -73,7 +73,7 @@ impl Center<'_> {
             || !c.inputs().specification.targets.is_empty()
             || !c.solids().is_empty()
             || self.shadow.is_some()
-            || !c.reference_diagnostics().is_empty()
+            || self.state.has_caloric_reference()
             || norm(&d[..2]) > 0.
             || norm(&d[w..]) > 0.
             || c.conserved_traces().iter().any(|&(i, _)| d[i + 2] != 0.)
@@ -131,6 +131,7 @@ impl Center<'_> {
     }
     pub(super) fn cp(&mut self, d: &[f64]) -> (SolvedStateActionValue, bool) {
         let mut out = SolvedStateActionValue {
+            diagnostic_message: None,
             observable: SolvedStateObservable::new(Kind::EquilibriumIsobaricHeatCapacity),
             value: None,
             action: None,

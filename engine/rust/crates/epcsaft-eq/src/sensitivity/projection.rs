@@ -35,6 +35,7 @@ fn status(s: P) -> Status {
     }
 }
 pub(super) struct Projection<'a, 's> {
+    pub detail: std::cell::Cell<Option<&'static str>>,
     pub qualified: &'a QualifiedState<'s>,
     pub at: &'a PhasePoint,
     pub center: Option<&'a Center<'s>>,
@@ -42,6 +43,32 @@ pub(super) struct Projection<'a, 's> {
     pub control: &'a [f64],
     pub state: &'a [Vec<f64>],
     pub order: usize,
+}
+impl QualifiedState<'_> {
+    pub(super) fn needs_fifth_order(&self, o: SolvedStateObservable, ds: &[Vec<f64>]) -> bool {
+        let c = self.system;
+        ds.len() == 3
+            && self.has_caloric_reference()
+            && matches!(
+                o.property,
+                Some(
+                    O::TotalIsobaricHeatCapacity
+                        | O::IdealIsobaricHeatCapacity
+                        | O::TotalIsochoricHeatCapacity
+                        | O::IdealIsochoricHeatCapacity
+                )
+            )
+            && ds.iter().all(|d| {
+                c.inputs().specification.temperature.is_free()
+                    || d[0] != 0.
+                    || (c.inputs().specification.pressure.is_free() || d[1] != 0.)
+                        && c.inputs().reactions.iter().any(|r| {
+                            r.reference
+                                .is_some_and(|a| a.reference_pressure_pa.is_none())
+                        })
+                    || norm(&d[2 + c.inputs().species.len()..rows::control_width(c)]) > 0.
+            })
+    }
 }
 impl<'a, 's> Projection<'a, 's> {
     pub(super) fn from_center(
@@ -52,6 +79,7 @@ impl<'a, 's> Projection<'a, 's> {
         order: usize,
     ) -> Self {
         Self {
+            detail: Default::default(),
             qualified: &center.state,
             at: &center.at,
             center: Some(center),
@@ -164,30 +192,9 @@ impl<'a, 's> Projection<'a, 's> {
             _ => None,
         };
         if let Some(eos) = residual
-            && (!c.reference_diagnostics().is_empty()
-                || c.solid_calorics().iter().any(|v| !v.is_empty())
-                || self.qualified.solid_calorics.iter().any(Option::is_some)
-                || !c.inputs().reactions.is_empty()
-                    && model
-                        .thermochemistry()
-                        .is_some_and(|r| r.component_intervals.iter().any(Vec::is_empty)))
+            && self.qualified.has_caloric_reference()
         {
-            let [h, s, cp, gp, gtp, gpp] = match self.order {
-                0 => rows::targets::ideal_calorics(
-                    c,
-                    &self.state[0],
-                    &[],
-                    p,
-                    &self.at.present,
-                    &self.qualified.solid_calorics,
-                    o,
-                )
-                .map_err(super::admission::row_status)?
-                .map(Poly::constant),
-                1 => self.ideal_calorics::<2>(p, o)?,
-                2 => self.ideal_calorics::<3>(p, o)?,
-                _ => self.ideal_calorics::<4>(p, o)?,
-            };
+            let [h, s, cp, gp, gtp, gpp] = self.caloric_reference(p, o)?;
             let t = self.poly(|j| self.rows.temperature[j]);
             let ideal = match eos {
                 O::ResidualEnthalpy => h,
@@ -348,53 +355,40 @@ impl<'a, 's> Projection<'a, 's> {
         };
         Ok(n * self.property(p, o, 0)?)
     }
-    fn gibbs_volume(&self, p: usize) -> Admitted<Poly> {
-        let at = self.at;
+    fn caloric_reference(&self, p: usize, o: O) -> Admitted<[Poly; 6]> {
         let c = self.qualified.system;
-        if c.reference_diagnostics().is_empty() {
-            return Ok(self.volume(p));
-        }
-        let dt = self.poly(|k| self.rows.temperature[k]) - Poly::constant(at.temperature);
-        let dp = self.poly(|k| self.rows.pressure[k]) - Poly::constant(at.pressure);
-        let moving = norm(dt.coefficients()) > 0. || norm(dp.coefficients()) > 0.;
-        if moving && self.order >= 3 {
-            return Err(Status::ReferenceUnavailable);
-        }
-        if self.order > 0
-            && norm(&self.rows.phase[1][p][2 + c.inputs().species.len()..rows::control_width(c)])
-                > 0.
-        {
-            return Err(Status::ReferenceUnavailable);
-        }
-        let standard = if moving {
-            crate::activities::reaction_standard_series(
-                c.model(),
-                c.inputs(),
-                at.temperature,
-                at.pressure,
-                self.order + 1,
+        Ok(match self.order {
+            0 => rows::targets::ideal_calorics(
+                c,
+                &self.state[0],
+                &[],
+                p,
+                &self.at.present,
+                &self.qualified.solid_calorics,
+                o,
             )
-            .map_err(super::admission::row_status)?
-            .standard
-        } else {
-            at.standard.clone()
-        };
-        let x = self.composition(p);
-        let column = |d: &[f64]| {
-            x.iter()
-                .zip(d)
-                .fold(Poly::ZERO, |s, (&x, &a)| s + x * Poly::constant(a))
-        };
-        let mut v = column(&standard.pressure_derivative)
-            + dp * column(&standard.pressure_second_derivative);
-        let power =
-            |a: Poly, k: usize| (1..=k).fold(Poly::ONE, |s, i| s * a / Poly::constant(i as f64));
-        for (a, b, d) in &standard.mixed {
-            if *b > 0 {
-                v += column(d) * power(dt, *a) * power(dp, b - 1);
-            }
+            .map_err(|e| {
+                if !c.solids().is_empty()
+                    && matches!(&e, crate::problem::DeclaredError::InvalidInput(msg) if msg == "inconsistent reaction caloric reference")
+                {
+                    self.detail.set(Some("supplied records inconsistent with solid caloric reference: residual exceeds the consistency criterion"));
+                }
+                super::admission::row_status(e)
+            })?
+            .map(Poly::constant),
+            1 => self.ideal_calorics::<2>(p, o)?,
+            2 => self.ideal_calorics::<3>(p, o)?,
+            _ => self.ideal_calorics::<4>(p, o)?,
+        })
+    }
+    fn gibbs_volume(&self, p: usize) -> Admitted<Poly> {
+        let v = self.volume(p);
+        if !self.qualified.has_caloric_reference() {
+            return Ok(v);
         }
-        Ok(self.volume(p) + Poly::constant(R) * self.poly(|k| self.rows.temperature[k]) * v)
+        // Internal energy uses the same pressure derivative of the Gibbs reference.
+        let [_, _, _, gp, _, _] = self.caloric_reference(p, O::IdealInternalEnergy)?;
+        Ok(v + gp)
     }
     // For a conserved trace, separate -R n_i log(n_i) before polarization.
     // Its mixed derivative vanishes if only one direction moves the trace.
@@ -502,30 +496,6 @@ impl<'a, 's> Projection<'a, 's> {
                 .any(|&(i, _)| i == o.component && ds.iter().any(|d| d[2 + i] != 0.))
         {
             return Err(Status::SupportChange);
-        }
-        if self.order == 3
-            && !c.reference_diagnostics().is_empty()
-            && matches!(
-                o.property,
-                Some(
-                    O::TotalIsobaricHeatCapacity
-                        | O::IdealIsobaricHeatCapacity
-                        | O::TotalIsochoricHeatCapacity
-                        | O::IdealIsochoricHeatCapacity
-                )
-            )
-            && ds.iter().all(|d| {
-                c.inputs().specification.temperature.is_free()
-                    || d[0] != 0.
-                    || d[1] != 0.
-                        && c.inputs().reactions.iter().any(|r| {
-                            r.reference
-                                .is_some_and(|a| a.reference_pressure_pa.is_none())
-                        })
-                    || norm(&d[2 + c.inputs().species.len()..rows::control_width(c)]) > 0.
-            })
-        {
-            return Err(Status::EnergyOrderUnavailable);
         }
         self.get(o)
     }

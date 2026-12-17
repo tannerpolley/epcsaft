@@ -83,6 +83,22 @@ impl<'a> QualifiedState<'a> {
                 .collect(),
         }
     }
+    pub(super) fn has_caloric_reference(&self) -> bool {
+        let c = self.system;
+        !c.reference_diagnostics().is_empty()
+            || c.solid_calorics().iter().any(|v| !v.is_empty())
+            || self.solid_calorics.iter().any(Option::is_some)
+            || !c.inputs().reactions.is_empty()
+                && c.model()
+                    .helmholtz()
+                    .and_then(|m| m.thermochemistry())
+                    .is_some_and(|r| {
+                        c.phases()
+                            .iter()
+                            .flat_map(|p| &p.support)
+                            .any(|&i| r.component_intervals[i].is_empty())
+                    })
+    }
     pub(super) fn validate(&self) -> problem::Result<()> {
         let n = self.system.solids().len();
         problem::require(
@@ -327,7 +343,7 @@ pub(super) fn row_status(e: problem::DeclaredError) -> Status {
         Status::ThermalBoundary
     } else if msg.contains("missing thermal interval") {
         Status::OutsideInterval
-    } else if msg.contains("thermochem") || msg.contains("undetermined neutral caloric reference") {
+    } else if msg.contains("thermochem") {
         Status::MissingThermochemistry
     } else if msg.contains("energy order") || msg.contains("energyorderunavailable") {
         Status::EnergyOrderUnavailable
