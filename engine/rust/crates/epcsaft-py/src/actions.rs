@@ -118,12 +118,34 @@ domain_record!(
         neutral_status
     ]
 );
-record!(
-    ResidualEnergyAction,
-    a::ResidualEnergyAction,
-    [action, status]
-    #[getter]fn diagnostics(&self)->PropertyActionDiagnostics{PropertyActionDiagnostics(None)}
-);
+#[pyclass(module = "epcsaft._core")]
+#[derive(Clone)]
+pub struct ResidualEnergyAction(pub a::ResidualEnergyAction, pub PropertyActionDiagnostics);
+#[pymethods]
+impl ResidualEnergyAction {
+    #[getter]
+    fn action(&self) -> Option<f64> {
+        self.0.action
+    }
+    #[getter]
+    fn status(&self, py: Python<'_>) -> Output {
+        self.0.status.view(py)
+    }
+    #[getter]
+    fn diagnostics(&self) -> PropertyActionDiagnostics {
+        self.1.clone()
+    }
+}
+impl View for a::ResidualEnergyAction {
+    fn view(&self, py: Python<'_>) -> Output {
+        ResidualEnergyAction(self.clone(), PropertyActionDiagnostics::default()).into_py_any(py)
+    }
+}
+impl View for ResidualEnergyAction {
+    fn view(&self, py: Python<'_>) -> Output {
+        self.clone().into_py_any(py)
+    }
+}
 record!(
     ResidualEnergyGradient,
     a::ResidualEnergyGradient,
@@ -131,9 +153,52 @@ record!(
 );
 
 #[pyclass(module = "epcsaft._core")]
-pub struct PropertyActionDiagnostics(pub Option<props::density::DensityRoot>);
+#[derive(Clone, Default)]
+pub struct PropertyActionDiagnostics(
+    Option<props::density::DensityRoot>,
+    Option<Arc<epcsaft_core::convergence::NumericalRank>>,
+    Option<f64>,
+);
+impl PropertyActionDiagnostics {
+    pub fn reference(
+        model: &props::HelmholtzModel,
+        s: &props::reference::ReferenceState,
+    ) -> PyResult<Self> {
+        let mut out = Self(Some(s.root.clone()), None, None);
+        if !model.parameters().fixed.site_component.is_empty() {
+            // Reference snapshots retain the density but no site factor. Project
+            // the native first-order factor at that same T, V and composition.
+            let (rank, residual) = diagnostics::site_factor(model, s)?;
+            out.1 = Some(Arc::new(rank));
+            out.2 = Some(residual);
+        }
+        Ok(out)
+    }
+}
 #[pymethods]
 impl PropertyActionDiagnostics {
+    #[getter]
+    fn site_conditioning(&self, py: Python<'_>) -> Output {
+        self.1.view(py)
+    }
+    #[getter]
+    fn site_rank(&self) -> Option<usize> {
+        self.1.as_ref().map(|r| r.rank)
+    }
+    #[getter]
+    fn site_pivot_ratio(&self) -> Option<f64> {
+        self.1.as_ref().map(|r| r.observation.condition)
+    }
+    #[getter]
+    fn association_residual(&self) -> Option<f64> {
+        self.2
+    }
+    #[getter]
+    fn stability_determinant(&self) -> Option<f64> {
+        // Density amplification is rho RT / (dP/drho).
+        let root = self.0.as_ref()?;
+        Some(root.molar_density / root.convergence.amplification?)
+    }
     #[getter]
     fn branch(&self, py: Python<'_>) -> Output {
         self.0
@@ -226,7 +291,7 @@ impl PropertyActionBatch {
     }
     #[getter]
     fn diagnostics(&self) -> PropertyActionDiagnostics {
-        PropertyActionDiagnostics(self.0.root.clone())
+        PropertyActionDiagnostics(self.0.root.clone(), None, None)
     }
     #[getter]
     fn solver_options(&self, py: Python<'_>) -> Output {

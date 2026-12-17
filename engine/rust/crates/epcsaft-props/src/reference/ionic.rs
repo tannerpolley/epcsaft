@@ -17,20 +17,19 @@ impl Formula {
         (f64::from(self.stoichiometry[0]) * a[0] + f64::from(self.stoichiometry[1]) * a[1])
             / self.count()
     }
-    fn validate(self, m: &HelmholtzModel) -> Result<(), Failure> {
+    pub fn validate(self, m: &HelmholtzModel) -> Result<(), Failure> {
         let z = &m.parameters().fixed.charge_number;
         let [a, b] = self.ions;
         let [u, v] = self.stoichiometry;
         require(
-            a < z.len()
-                && b < z.len()
-                && a != b
-                && u > 0
-                && v > 0
-                && z[a] != 0
+            a < z.len() && b < z.len() && a != b && u > 0 && v > 0,
+            "reference requires two distinct ions and positive stoichiometry",
+        )?;
+        require(
+            z[a] != 0
                 && z[b] != 0
                 && i64::from(u) * i64::from(z[a]) + i64::from(v) * i64::from(z[b]) == 0,
-            "two distinct ions and charge-balanced stoichiometry",
+            "reference formula must be charge neutral with two ions",
         )
     }
 }
@@ -119,7 +118,7 @@ pub struct SechenovSecant {
 fn phi(s: &ReferenceState, i: usize) -> Result<f64, Failure> {
     s.log_phi[i].ok_or_else(|| Failure::Unavailable {
         order: 1,
-        cause: "reference fugacity unavailable".into(),
+        cause: "reference insertion fugacity unavailable".into(),
     })
 }
 fn single(x: &[f64]) -> Option<usize> {
@@ -129,7 +128,8 @@ fn single(x: &[f64]) -> Option<usize> {
 }
 impl HelmholtzModel {
     fn mass(&self, x: &[f64], formula: Option<Formula>) -> Result<f64, Failure> {
-        self.validate_electroneutrality(x)?;
+        self.validate_electroneutrality(x)
+            .map_err(|_| invalid("invalid reference solvent composition or molar mass"))?;
         let f = &self.parameters().fixed;
         require(
             f.molar_mass_kg_per_mol.len() == x.len(),
@@ -195,8 +195,14 @@ impl HelmholtzModel {
         p: f64,
         x: &[f64],
     ) -> Result<InfiniteDilutionReference, Failure> {
-        self.mass(x, None)?;
-        require(single(x).is_some(), "pure neutral solvent required")?;
+        if single(x).is_none() || self.mass(x, None).is_err() {
+            return Err(Failure::Unavailable {
+                order: 0,
+                cause:
+                    "PureSolventUnavailable: require one neutral solvent with positive molar mass"
+                        .into(),
+            });
+        }
         let solvent_state = self
             .close_reference(t, p, x, Branch::Liquid)?
             .into_state()?;
@@ -240,10 +246,39 @@ impl HelmholtzModel {
         x: &[f64],
         reference: &InfiniteDilutionReference,
     ) -> Result<SolventActivity, Failure> {
-        let finite = self
-            .close_reference(t, p, x, Branch::Liquid)?
-            .into_state()?;
-        self.solvent_at(&finite, &reference.solvent_state, None)
+        let pure = &reference.solvent_state;
+        let refuse = |cause: &str| Failure::Unavailable {
+            order: 0,
+            cause: cause.into(),
+        };
+        if !pure.matches(self, t, p, &pure.composition) || pure.composition.len() != x.len() {
+            return Err(refuse("SolventReferenceMismatch"));
+        }
+        let s = single(&pure.composition)
+            .ok_or_else(|| refuse("PureSolventUnavailable: missing pure reference"))?;
+        self.validate_electroneutrality(x)?;
+        if x[s] == 0. {
+            return Err(refuse("PureSolventUnavailable: zero solvent fraction"));
+        }
+        if x == pure.composition {
+            let width = self.active_parameters().len();
+            return Ok(SolventActivity {
+                solvent_activity: 1.,
+                log_activity: 0.,
+                osmotic_coefficient: None,
+                mole_fraction_osmotic_coefficient: None,
+                solvent_activity_parameter_derivative: vec![Some(0.); width],
+                osmotic_parameter_derivative: vec![None; width],
+            });
+        }
+        let finite = self.close_reference(t, p, x, Branch::Liquid)?;
+        if finite.status == MixingStatus::BranchUnavailable {
+            return Err(refuse(&format!(
+                "VaporSideState: mixture: {}",
+                finite.cause
+            )));
+        }
+        self.solvent_at(&finite.into_state()?, pure, None)
     }
     fn solvent_at(
         &self,
@@ -282,10 +317,9 @@ impl HelmholtzModel {
         }
         let log_activity = chemical / x[s] + delta.ln_1p() - d.ln_1p();
         let activity = log_activity.exp();
-        require(
-            log_activity.is_finite() && activity.is_finite(),
-            "nonfinite solvent activity",
-        )?;
+        if !log_activity.is_finite() || !activity.is_finite() {
+            return Err(Failure::Arithmetic("nonfinite solvent activity"));
+        }
         let admitted = d
             >= self.parameters().fixed.molar_mass_kg_per_mol[s]
                 * policy::OSMOTIC_MOLALITY_FLOOR.value;
@@ -347,8 +381,9 @@ impl HelmholtzModel {
             .formula
             .ok_or_else(|| invalid("ionic reference required"))?;
         let mass = self.mass(x, Some(q))?;
-        let s =
-            single(x).ok_or_else(|| invalid("full solute molalities require one pure solvent"))?;
+        let s = single(x)
+            .filter(|&i| x[i] == 1.)
+            .ok_or_else(|| invalid("full solute molalities require one pure solvent"))?;
         require(
             positive(m)
                 && molalities.len() == x.len()
@@ -363,7 +398,7 @@ impl HelmholtzModel {
         require(
             (mass * (molalities[q.ions[j]] - m * f64::from(q.stoichiometry[j])) / total).abs()
                 <= policy::COMPOSITION_SUM_TOLERANCE.value,
-            "formula cation molality",
+            "solute molalities must match the selected formula cation molality",
         )?;
         let composition = x
             .iter()
@@ -382,7 +417,10 @@ impl HelmholtzModel {
         y: Vec<f64>,
     ) -> Result<ElectrolyteActivity, Failure> {
         let pure = &reference.solvent_state;
-        require(pure.matches(self, t, p, x), "ionic reference mismatch")?;
+        require(
+            pure.matches(self, t, p, x),
+            "electrolyte reference model, temperature, pressure or solvent mismatch",
+        )?;
         let q = reference.formula.unwrap();
         let [a, b] = q.ions;
         let base = reference
@@ -513,19 +551,31 @@ impl HelmholtzModel {
         self.validate_electroneutrality(x)?;
         let z = &self.parameters().fixed.charge_number;
         require(
-            gauge == "eos"
-                && positive(standard)
-                && z.get(hydrogen) == Some(&1)
-                && z.get(water) == Some(&0)
-                && x[water] > 0.
-                && reference
-                    .solvent_state
-                    .matches(self, t, p, &unit(x.len(), water))
-                && reference
-                    .formula
-                    .is_some_and(|q| q.ions.contains(&hydrogen)),
-            "aqueous hydrogen reference or gauge",
+            gauge == "eos" && positive(standard),
+            "pH requires the eos single-ion gauge and positive finite standard molality",
         )?;
+        require(
+            z.get(hydrogen) == Some(&1) && z.get(water) == Some(&0),
+            "declare a monovalent hydrogen cation and neutral aqueous solvent",
+        )?;
+        if !reference
+            .solvent_state
+            .matches(self, t, p, &unit(x.len(), water))
+            || !reference
+                .formula
+                .is_some_and(|q| q.ions.contains(&hydrogen))
+        {
+            return Err(Failure::Unavailable {
+                order: 0,
+                cause: "missing aqueous hydrogen-ion reference".into(),
+            });
+        }
+        if x[water] == 0. {
+            return Err(Failure::Unavailable {
+                order: 0,
+                cause: "aqueous solvent absent".into(),
+            });
+        }
         if x[hydrogen] == 0. {
             return Ok(AqueousPH {
                 hydrogen_activity: 0.,
@@ -775,7 +825,7 @@ impl HelmholtzModel {
                 && positive(total)
                 && positive(increment)
                 && final_amount.is_none_or(positive),
-            "formula amounts",
+            "positive formula amounts required",
         )?;
         let close = |amount: f64| {
             let mut x = background.to_vec();
