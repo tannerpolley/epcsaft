@@ -111,18 +111,28 @@ impl<B: Base, const N: usize> Div for Jet<B, N> {
     }
 }
 
-/// The state chart needs T and V columns of the Hessian, but no amount-amount
-/// entries. Pack the first derivatives followed by (TT, VT, VV, n₁T, n₁V, …).
+/// Pack the center, first derivatives and lower triangle in row order.
+/// The partial state chart (9, 12 or 15 lanes) retains just the T and V
+/// columns of the triangle. Full charts use (width + 1)(width + 2)/2 lanes.
 /// Keep each contraction in the same summation order as a two-label Jet.
 #[derive(Clone, Copy, Debug)]
 pub struct StateJet<B: Base, const N: usize>([B; N]);
 
 impl<B: Base, const N: usize> StateJet<B, N> {
-    pub const WIDTH: usize = N / 3;
+    const PARTIAL: bool = matches!(N, 9 | 12 | 15);
+    pub const WIDTH: usize = match N {
+        9 | 12 | 15 => N / 3,
+        10 => 3,
+        21 => 5,
+        28 => 6,
+        36 => 7,
+        66 => 10,
+        _ => panic!("unsupported state jet layout"),
+    };
 
     pub const fn from_lanes(lanes: [B; N]) -> Self {
         const {
-            assert!(matches!(N, 9 | 12 | 15));
+            assert!(Self::PARTIAL || N == (Self::WIDTH + 1) * (Self::WIDTH + 2) / 2);
         }
         Self(lanes)
     }
@@ -140,6 +150,28 @@ impl<B: Base, const N: usize> StateJet<B, N> {
 
     #[inline(always)]
     pub fn pairs(mut visit: impl FnMut(usize, usize, usize)) {
+        if !Self::PARTIAL {
+            // Expose the static row lengths to the vectorizer.
+            let mut row = |i: usize| {
+                if i < Self::WIDTH {
+                    let start = Self::WIDTH + 1 + i * (i + 1) / 2;
+                    for j in 0..i + 1 {
+                        visit(start + j, i, j);
+                    }
+                }
+            };
+            row(0);
+            row(1);
+            row(2);
+            row(3);
+            row(4);
+            row(5);
+            row(6);
+            row(7);
+            row(8);
+            row(9);
+            return;
+        }
         visit(Self::WIDTH + 1, 0, 0);
         for i in 1..Self::WIDTH {
             visit(Self::WIDTH + 2 * i, i, 0);
@@ -165,24 +197,52 @@ impl<B: Base, const N: usize> Lanes for StateJet<B, N> {
     }
 }
 
+// Keep the full triangular kernels out of the EOS expression tree. Separate
+// formal increments so the inner loop never multiplies by their zero center.
+impl<B: Base, const N: usize> StateJet<B, N> {
+    #[inline(never)]
+    fn full_product<const INCREMENT: bool>(&self, rhs: &Self) -> Self {
+        self.multiply(rhs, INCREMENT)
+    }
+    #[inline(always)]
+    fn stationary(a: &[B; N]) -> bool {
+        a[1..=Self::WIDTH]
+            .iter()
+            .fold(true, |zero, &x| zero & (x == B::ZERO))
+    }
+    #[inline(always)]
+    fn multiply(&self, rhs: &Self, increment: bool) -> Self {
+        let (a, b) = (&self.0, &rhs.0);
+        // If either first variation vanishes, the Hessian cross terms
+        // vanish together, even when the second variation does not.
+        if !Self::PARTIAL && !increment && (Self::stationary(a) || Self::stationary(b)) {
+            let mut c = core::array::from_fn(|i| a[i] * b[0] + a[0] * b[i]);
+            c[0] = a[0] * b[0];
+            return Self(c);
+        }
+        let start = |k: usize| if increment { B::ZERO } else { a[k] * b[0] };
+        let mut c = [B::ZERO; N];
+        c[0] = start(0);
+        for i in 1..Self::WIDTH + 1 {
+            c[i] = start(i) + a[0] * b[i];
+        }
+        Self::pairs(|k, i, j| {
+            c[k] = start(k) + a[j + 1] * b[i + 1] + a[i + 1] * b[j + 1] + a[0] * b[k];
+        });
+        Self(c)
+    }
+}
+
 impl<B: Base, const N: usize> Convolution for StateJet<B, N> {
     #[inline(always)]
     fn product(self, rhs: Self, increment: bool) -> Self {
-        let (a, b) = (self.0, rhs.0);
-        let mut c = if increment {
-            [B::ZERO; N]
+        if Self::PARTIAL {
+            self.multiply(&rhs, increment)
+        } else if increment {
+            self.full_product::<true>(&rhs)
         } else {
-            a.map(|v| v * b[0])
-        };
-        for i in 1..=Self::WIDTH {
-            c[i] += a[0] * b[i];
+            self.full_product::<false>(&rhs)
         }
-        Self::pairs(|k, i, j| {
-            c[k] += a[j + 1] * b[i + 1];
-            c[k] += a[i + 1] * b[j + 1];
-            c[k] += a[0] * b[k];
-        });
-        Self(c)
     }
 }
 
@@ -190,10 +250,25 @@ impl<B: Base, const N: usize> Div for StateJet<B, N> {
     type Output = Self;
     #[inline(always)]
     fn div(self, rhs: Self) -> Self {
-        let (a, b) = (self.0, rhs.0);
+        if Self::PARTIAL {
+            self.quotient(&rhs)
+        } else {
+            self.full_div(&rhs)
+        }
+    }
+}
+
+impl<B: Base, const N: usize> StateJet<B, N> {
+    #[inline(never)]
+    fn full_div(&self, rhs: &Self) -> Self {
+        self.quotient(rhs)
+    }
+    #[inline(always)]
+    fn quotient(&self, rhs: &Self) -> Self {
+        let (a, b) = (&self.0, &rhs.0);
         let mut q = [B::ZERO; N];
         q[0] = a[0] / b[0];
-        for i in 1..=Self::WIDTH {
+        for i in 1..Self::WIDTH + 1 {
             q[i] = (a[i] - (B::ZERO + b[i] * q[0])) / b[0];
         }
         Self::pairs(|k, i, j| {
