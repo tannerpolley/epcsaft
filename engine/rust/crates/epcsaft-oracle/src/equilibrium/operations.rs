@@ -124,7 +124,25 @@ fn run(a: &mut Rows<'_>, op: &str, name: &str, x: f64, mut f: Fixture) -> Result
             a.trials(&stability_test(b, &c, &r, &o, w).map_err(debug)?);
         }
         "binary" => {
-            let z = stability_measure(b, &c, &r, &Default::default(), w).map_err(debug)?;
+            let mut z = stability_measure(b, &c, &r, &Default::default(), w).map_err(debug)?;
+            // At the parent composition a whole parent phase can be
+            // withdrawn. The optional donor search otherwise runs only
+            // for a negative TPD, whose sign is unresolved here.
+            for t in &mut z.report.trials {
+                if !t.resolved_descent
+                    && t.composition == c.feed_composition()
+                    && t.present_phase_comparisons.iter().any(|d| {
+                        d.composition_max_distance.max(d.volume_log_distance)
+                            <= policy::PHASE_COINCIDENCE_DISTANCE.value
+                    })
+                    && t.quantities["tpd_over_rt"].abs()
+                        <= t.quantities["numerical_plane_value_error_over_rt"]
+                {
+                    t.quantities
+                        .entry("donor_capacity_mol".into())
+                        .or_insert(c.feed_total());
+                }
+            }
             a.tag("available", z.available as usize);
             a.chunks("cause", &z.cause);
             a.add("minimum", 0, "1", z.value, "no_minimum");
@@ -639,9 +657,12 @@ fn callback(a: &mut Rows<'_>, f: &Fixture, r: &EquilibriumResult) -> Result<()> 
                 y.action,
                 epcsaft_eq::problem::solved_state_status_name(y.status),
             );
-            if !solid
-                && (i, j) == (0, 1)
-                && let Ok((value, scale)) = super::replay::reactive_tp(r)
+            if (i, j) == (0, 1)
+                && let Ok((value, scale)) = if solid {
+                    super::replay::solid_tp(r)
+                } else {
+                    super::replay::reactive_tp(r)
+                }
             {
                 a.1.last_mut().unwrap().set_wider_replay(value, scale);
             }

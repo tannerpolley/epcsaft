@@ -75,10 +75,14 @@ fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
             && c.phases()
                 .iter()
                 .any(|p| p.kind == PhaseKind::Vapor && p.amount == AmountKind::Pinned(0.));
-        if matches!(
-            status,
-            InfeasibleProblemDetected | MaximumIterationsExceeded
-        ) || (step && (coalesced || (none && stalled && pinned)))
+        let branch = matches!(&r.failure, Some(DeclaredError::InvalidInput(s))
+            if matches!(s.as_str(), "swapped phase labels" | "density side mismatch" | "density outside anchored branch"));
+        if pinned && (branch || (stalled && attempt::correct(status)))
+            || matches!(
+                status,
+                InfeasibleProblemDetected | MaximumIterationsExceeded
+            )
+            || (step && (coalesced || (none && stalled && pinned)))
             || (matches!(
                 status,
                 SolveSucceeded | SolvedToAcceptableLevel | FeasiblePointFound
@@ -182,6 +186,12 @@ pub fn solve_compiled_with_recovery(
         && source_eligible(c)
     {
         result = recover(c, result, backend, limits, source)?;
+    }
+    if let Err(e) = polish::refine_bubble(c, start, &mut result, limits) {
+        if matches!(e, DeclaredError::DriverDefect(_)) {
+            return Err(e);
+        }
+        result.estimate_failure = Some(e);
     }
     result.work_consumed = limits.consumed.since(before);
     Ok(result)
@@ -292,8 +302,13 @@ pub fn continue_compiled(
             return Ok(result);
         }
         let seed = if start.coordinates.is_empty()
-            && c.inputs().specification.temperature.is_free()
-            && newton_eligible(c)
+            && (c.inputs().specification.temperature.is_free() && newton_eligible(c)
+                || c.phases().len() == 1
+                    && !c.inputs().reactions.is_empty()
+                    && c.phases()[0].amount == AmountKind::Free
+                    && c.inputs().specification.targets.is_empty()
+                    && !c.inputs().specification.temperature.is_free()
+                    && !c.inputs().specification.pressure.is_free())
         {
             crate::boundary::boundary_start(c)?.coordinates
         } else if start.coordinates.is_empty() {
@@ -317,6 +332,22 @@ pub fn continue_compiled(
         }
         let warm = start.warm.is_some();
         let fast = if !warm
+            && start.origin == SolveOrigin::Declaration
+            && start.coordinates.is_empty()
+            && !limits.recovering
+            && nested.is_none()
+            && attempt::supplied_liquid_split(c)
+            && limits.remaining.iterations > 3
+            && limits.remaining.attempts > 1
+            && c.inputs().limits.attempt_iterations.is_none()
+            && limits.deadline.is_none()
+        {
+            let r = attempt::run(c, &seed, start, AttemptKind::LiquidSplit, backend, limits)?;
+            if r.success && r.requested_tolerance_met || limits.exhausted() {
+                return Ok(r);
+            }
+            Some(r)
+        } else if !warm
             && (start.origin == SolveOrigin::Declaration
                 || start.origin == SolveOrigin::Discovery
                 || c.inputs().loading.is_some())

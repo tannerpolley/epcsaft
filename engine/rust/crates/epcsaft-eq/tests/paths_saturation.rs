@@ -956,3 +956,21 @@ fn api_secondary_loop() {
     }
     assert!(report.multiple_critical_points && !report.partial);
 }
+
+#[test]
+fn near_critical_bubble_recovers_from_low_pressure() {
+    let m = fluid(2);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(265.95);
+    a.specification.pressure = Intensive::Free(Some(1e5));
+    let c = compile(&m, vle(2, Pinned(0.)), a);
+    let start = epcsaft_eq::boundary::boundary_start(&c).unwrap();
+    let r =
+        try_solve_compiled(&c, &start, &mut PounceBackend, &mut DriverLimits::default()).unwrap();
+    assert!((r.state.as_ref().unwrap().pressure / 6_842_279.877_428_355 - 1.).abs() <= 1e-12);
+    assert!(r.success && r.requested_tolerance_met);
+    assert!(r.estimate_failure.is_none());
+    use epcsaft_eq::sensitivity::{QualifiedState, equilibrium_numerical_estimates};
+    let e = equilibrium_numerical_estimates(&QualifiedState::new(&c, r.coordinates())).unwrap();
+    assert!(e.coordinates.radius.iter().all(|v| v.is_finite()));
+}

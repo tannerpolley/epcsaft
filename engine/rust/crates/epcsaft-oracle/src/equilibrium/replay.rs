@@ -73,14 +73,9 @@ pub(super) fn caloric(r: &EquilibriumResult) -> Result<(W, W)> {
 // The v9 two-liquid fixture has A + B = C, K = 1, and zero standards.
 // Work in extensive T, V, n_A, n_B, n_C, P coordinates for each liquid.
 type Phase = [W; 6];
-type Direction = [Phase; 2];
 
 // Labelled derivatives of G/(RT) along the affine inventory subspace.
-fn gibbs<const N: usize>(
-    m: &HelmholtzModel,
-    x: &Direction,
-    directions: &[&Direction],
-) -> Result<W> {
+fn gibbs<const N: usize>(m: &HelmholtzModel, x: &[Phase], directions: &[&[Phase]]) -> Result<W> {
     let mut value = W::ZERO;
     for (l, phase) in x.iter().enumerate() {
         let seed = |i: usize| {
@@ -209,4 +204,74 @@ pub(super) fn reactive_tp(r: &EquilibriumResult) -> Result<(W, W)> {
         *term = refined(&lu, &a, rhs)?[2] * x[0][2] / (w(4.) * t * p);
     }
     Ok((terms[1] - terms[0], terms[1].abs() + terms[0].abs()))
+}
+
+// The v10 active salt has only two independent liquid coordinates at
+// fixed feed: extensive volume and dissolved salt. A mole of dissolved
+// salt adds one of each ion and removes one mole of solid. Differentiate
+// these two Gibbs stationarity equations, without the KKT multipliers.
+pub(super) fn solid_tp(r: &EquilibriumResult) -> Result<(W, W)> {
+    use epcsaft_eq::rows;
+    let w = W::from_f64;
+    let c = &r.compiled;
+    let m = c.model().helmholtz().unwrap();
+    let st = r.state.as_ref().ok_or("missing solid state")?;
+    let f = &st.phases[0];
+    let t = w(st.temperature);
+    let p = w(st.pressure);
+    let n = w(f.amount);
+    let x = [[
+        t,
+        n * w(f.volume),
+        n * w(f.composition[0]),
+        n * w(f.composition[1]),
+        n * w(f.composition[2]),
+        p,
+    ]];
+    let mut basis = [[[W::ZERO; 6]; 1]; 2];
+    basis[0][0][1] = x[0][1];
+    basis[1][0][3] = W::ONE;
+    basis[1][0][4] = W::ONE;
+    let a = gibbs::<4>(m, &x, &[&basis[0], &basis[0]])?;
+    let b = gibbs::<4>(m, &x, &[&basis[0], &basis[1]])?;
+    let d = gibbs::<4>(m, &x, &[&basis[1], &basis[1]])?;
+    let det = a * d - b * b;
+    let solve = |u: W, v: W| [(d * u - b * v) / det, (a * v - b * u) / det];
+    let mut scale = W::ZERO;
+    let mut terms = [W::ZERO; 2];
+    for (term, sign) in terms.iter_mut().zip([-W::ONE, W::ONE]) {
+        // The declared infinite-dilution reference is shared input. Only
+        // its explicit T,P derivatives enter in this extensive chart.
+        let mut control = vec![0.; rows::control_width(c)];
+        control[0] = st.temperature;
+        // The P-dependent part is V_s(P-P_ref)/(RT). Keep it separate
+        // from the much larger thermal terms until wider contraction.
+        let dp = sign * p * w(c.inputs().solids[0].molar_volume_m3_per_mol) / (w(R) * t);
+        let zero = vec![0.; st.point.len()];
+        let s = rows::evaluate_row_series(c, st, &[st.point.clone(), zero.clone(), zero], &control)
+            .map_err(debug)?;
+        if let Some((_, e)) = s.unavailable {
+            return Err(debug(e));
+        }
+        let mut path = [[t, W::ZERO, W::ZERO, W::ZERO, W::ZERO, sign * p]];
+        let q = solve(
+            -gibbs::<4>(m, &x, &[&basis[0], &path])?,
+            w(s.solid_gibbs[1][0]) + dp - gibbs::<4>(m, &x, &[&basis[1], &path])?,
+        );
+        for (v, u) in q.into_iter().zip(basis) {
+            for (y, k) in path[0].iter_mut().zip(u[0]) {
+                *y += v * k
+            }
+        }
+        let volume = -gibbs::<8>(m, &x, &[&basis[0], &path, &path])?;
+        let reference = w(2.) * (w(s.solid_gibbs[2][0]) - dp);
+        let dissolved = gibbs::<8>(m, &x, &[&basis[1], &path, &path])?;
+        let q2 = solve(volume, reference - dissolved);
+        // Absolute physical contributions to the dissolved-salt response,
+        // before subtracting either the reference or the polarized paths.
+        scale += ((b * volume).abs() + a.abs() * (reference.abs() + dissolved.abs()))
+            / (det.abs() * w(4.) * t * p);
+        *term = -q2[1] / (w(4.) * t * p);
+    }
+    Ok((terms[1] - terms[0], scale))
 }

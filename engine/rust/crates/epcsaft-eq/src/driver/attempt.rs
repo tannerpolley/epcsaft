@@ -59,7 +59,11 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
             y[j] = x[i].ln()
         }
         if let Some(j) = b.amount {
-            y[j] = c.feed_total() * (1. - pinned) / free as f64
+            y[j] = if supplied_liquid_split(c) {
+                c.feed_total()
+            } else {
+                c.feed_total() * (1. - pinned) / free as f64
+            }
         }
         if let Some(j) = b.volume
             && let Some(m) = c.model().helmholtz()
@@ -90,6 +94,34 @@ pub(super) fn seed_from(c: &CompiledSystem, present: Option<&PhasePoint>) -> Res
         crate::boundary::reacting_split(c, &mut y)?;
     }
     Ok(y)
+}
+pub(super) fn supplied_liquid_split(c: &CompiledSystem) -> bool {
+    let a = c.inputs();
+    let [first, second] = c.phases() else {
+        return false;
+    };
+    c.problem().is_some()
+        && !c.layout().feasibility()
+        && c.layout().unknown_count() == c.layout().rows().len()
+        && a.species.iter().any(|s| s.charge != 0)
+        && a.reactions.is_empty()
+        && !a.specification.temperature.is_free()
+        && !a.specification.pressure.is_free()
+        && a.specification.targets.is_empty()
+        && a.source_reference.is_none()
+        && a.prescribed_liquid_composition.is_none()
+        && a.loading.is_none()
+        && c.solids().is_empty()
+        && first.support == second.support
+        && c.phases().iter().all(|p| {
+            p.kind == PhaseKind::Liquid
+                && p.amount == AmountKind::Free
+                && !p.composition_guess.is_empty()
+        })
+        && c.n_feed()
+            .iter()
+            .enumerate()
+            .all(|(i, x)| (*x > 0.) == first.support.contains(&i))
 }
 pub fn newton_eligible(c: &CompiledSystem) -> bool {
     eligible(c, false)
@@ -268,6 +300,9 @@ pub(super) fn run(
             options.max_iter = options
                 .max_iter
                 .min(i32::try_from(limits.remaining.iterations).unwrap_or(i32::MAX));
+            if kind == AttemptKind::LiquidSplit {
+                options.max_iter = options.max_iter.min(3);
+            }
             if let Some(deadline) = limits.deadline {
                 let seconds = deadline
                     .saturating_duration_since(Instant::now())

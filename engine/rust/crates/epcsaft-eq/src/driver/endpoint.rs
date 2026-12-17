@@ -115,7 +115,9 @@ fn branches(
             return Err(refusal(("mechanical slope / RT", i, slope / sum)));
         }
         let anchor = start.anchors.get(i).copied();
-        limits.evaluate()?;
+        if limits.expired() || limits.remaining.evaluations == 0 {
+            return Err(DeclaredError::Budget(None));
+        }
         let root = m
             .density_root(
                 at.temperature,
@@ -341,7 +343,9 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
 }
 fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<()> {
     let at = &p.at;
-    let (j, scale, floors) = p.linearization(c)?;
+    let scale = p.scale(c);
+    let width = at.point.len();
+    let j = Matrix::new(width, width, rows::jacobian_at(c, at, false)?).map_err(refusal)?;
     let n = j.rows();
     let policy = sensitivity_policy(&j);
     let required_rank = r.active_solids.iter().any(|x| *x)
@@ -383,25 +387,9 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
             "singular log-charge equations",
         )?;
     }
-    // The optional projection is not the assembly floor used for admission.
-    // Retain a refused projection separately, including the unscaled correction.
-    let estimates = floors.and_then(|f| {
-        sensitivity::linear_error(&nj, &scale, &p.numerical, &f, &Matrix::identity(n), policy)
-            .map_err(refusal)
-    });
-    match estimates {
-        Ok(e) => {
-            r.correction = e.correction;
-            r.correction_floor = e.floor
-        }
-        Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
-        Err(e) => {
-            r.estimate_failure = Some(e);
-            let rhs = p.numerical.iter().map(|v| -v).collect::<Vec<_>>();
-            if let Ok(d) = FullPivLU::factor(&nj, lu_controls(&nj)).and_then(|lu| lu.solve(&rhs)) {
-                r.correction = d
-            }
-        }
+    let rhs = p.numerical.iter().map(|v| -v).collect::<Vec<_>>();
+    if let Ok(d) = FullPivLU::factor(&nj, lu_controls(&nj)).and_then(|lu| lu.solve(&rhs)) {
+        r.correction = d;
     }
     let split = !has(c, TargetKind::Volume)
         && !c.inputs().specification.targets.is_empty()
@@ -543,7 +531,10 @@ pub(super) fn qualify(
         }
     }
     certify(c, &p, r)?;
-    branches(c, &p.at, start, r, limits)?;
+    if let Err(e) = branches(c, &p.at, start, r, limits) {
+        r.branch_refused = !matches!(e, DeclaredError::Budget(_) | DeclaredError::DriverDefect(_));
+        return Err(e);
+    }
     if limits.expired() {
         return Err(DeclaredError::Budget(None));
     }

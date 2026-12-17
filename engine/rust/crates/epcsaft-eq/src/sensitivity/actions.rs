@@ -172,6 +172,8 @@ pub struct SolvedStateActionBatch {
     pub rank: Option<usize>,
     pub condition: Option<f64>,
     pub used_adjoint: bool,
+    pub maximum_energy_order: usize,
+    pub linear_solves: usize,
 }
 impl SolvedStateActionBatch {
     pub(super) fn refused(os: &[SolvedStateObservable], order: usize, status: Status) -> Self {
@@ -190,6 +192,8 @@ impl SolvedStateActionBatch {
             rank: None,
             condition: None,
             used_adjoint: false,
+            maximum_energy_order: 0,
+            linear_solves: 0,
         }
     }
 }
@@ -370,6 +374,8 @@ pub(super) struct Center<'a> {
     mode: Option<ModeBlock>,
     pub factor: EquilibratedFactor,
     first: Vec<(Vec<f64>, Tangent)>,
+    linear_solves: usize,
+    maximum_energy_order: usize,
     pub reverse: Option<Vec<f64>>,
     pub thermal: Option<SolvedStateActionValue>,
     pub shadow: Option<(usize, usize)>,
@@ -432,6 +438,8 @@ impl<'a> Center<'a> {
             jacobian,
             factor,
             first: vec![],
+            linear_solves: 0,
+            maximum_energy_order: 0,
             central: vec![],
             reverse: None,
             thermal: None,
@@ -519,6 +527,7 @@ impl<'a> Center<'a> {
             }
             state.push(vec![0.; self.at.point.len()]);
             let partial = self.series(&state, d)?;
+            self.linear_solves += 1;
             let mut x = self
                 .factor
                 .tangent(&partial.rows[k])
@@ -557,6 +566,14 @@ impl<'a> Center<'a> {
             });
         }
         let rows = self.series(&state, d)?;
+        if depth >= 2
+            && c.model().helmholtz().is_some()
+            && rows.phase[1]
+                .iter()
+                .any(|phase| norm(&phase[..phase.len() - 2]) > 0.)
+        {
+            self.maximum_energy_order = self.maximum_energy_order.max(depth + 1);
+        }
         if norm(&rows.temperature[1..]) > 0. {
             if c.inputs()
                 .specification
@@ -633,6 +650,8 @@ impl<'a> Center<'a> {
         os: &[SolvedStateObservable],
         ds: &[Vec<f64>],
     ) -> SolvedStateActionBatch {
+        self.linear_solves = 0;
+        self.maximum_energy_order = 0;
         let order = ds.len();
         let c = self.state.system;
         let mut batch = SolvedStateActionBatch::refused(os, order, Status::Available);
@@ -692,6 +711,49 @@ impl<'a> Center<'a> {
         let paths = 1usize << (order - 1);
         let mut sum = vec![Sum::default(); os.len()];
         let mut failure = gate.err();
+        // A solid amount is itself a state coordinate. Solve its mixed
+        // variation directly, avoiding subtraction of large pure curvatures.
+        if failure.is_none()
+            && order == 2
+            && magnitude != 0.
+            && self.mode.is_none()
+            && self.shadow.is_none()
+            && self.state.ties.is_empty()
+            && c.conserved_traces().is_empty()
+            && os
+                .iter()
+                .all(|o| o.kind == Kind::SolidAmount && c.solids()[o.phase].column.is_some())
+        {
+            let result = (|| {
+                let a = self.follow(&ds[0], 1)?;
+                let b = self.follow(&ds[1], 1)?;
+                let partial = rows::mixed_forcing(c, &self.at, [&a.state[1], &b.state[1]], ds)
+                    .map_err(row_status)?;
+                self.maximum_energy_order = 3;
+                self.linear_solves += 1;
+                let mixed = self.factor.tangent(&partial).map_err(solve_status)?;
+                batch.maximum_backward_error =
+                    a.error.max(b.error).max(mixed.diagnostics.backward_error);
+                Ok::<_, Status>(mixed.value)
+            })();
+            for item in &mut batch.results {
+                if item.status == Status::Available {
+                    match &result {
+                        Ok(x) => {
+                            item.action = Some(if self.at.present[item.observable.phase] {
+                                x[c.solids()[item.observable.phase].column.unwrap()]
+                            } else {
+                                0.
+                            })
+                        }
+                        Err(e) => item.status = *e,
+                    }
+                }
+            }
+            batch.linear_solves = self.linear_solves;
+            batch.maximum_energy_order = self.maximum_energy_order;
+            return batch;
+        }
         if failure.is_none() && magnitude != 0. {
             for mask in 0..paths {
                 let mut d = vec![0.; ds[0].len()];
@@ -760,6 +822,8 @@ impl<'a> Center<'a> {
                 _ => item.status = Status::Nonfinite,
             }
         }
+        batch.linear_solves = self.linear_solves;
+        batch.maximum_energy_order = self.maximum_energy_order;
         batch
     }
 }
@@ -934,15 +998,40 @@ pub struct EquilibriumNumericalEstimates {
     pub physical_scale: Vec<f64>,
     pub jacobian: Matrix,
     pub coordinates: LinearError,
+    // A left scaling used only by the solve. Export canonical rows above.
+    pressure_scale: Vec<f64>,
     /// The defining residual was evaluated in wider arithmetic before export.
     pub wider_residual_available: bool,
 }
 pub fn equilibrium_numerical_estimates(
     s: &QualifiedState<'_>,
 ) -> Admitted<EquilibriumNumericalEstimates> {
-    let center = Center::new(s)?;
     let c = s.system;
     let n = s.point.len();
+    // A pinned neutral bubble requires no clamp or mode probes. Avoid
+    // inverting the unscaled Jacobian before the physical error solve.
+    let bubble = crate::driver::newton_eligible(c)
+        && c.inputs().specification.pressure.is_free()
+        && c.n_feed().len() > 1
+        && s.clamped_rows.is_empty();
+    let (at, def, jacobian) = if bubble {
+        let at = s.point_data().map_err(row_status)?;
+        let def = rows::evaluate_at(c, &at).map_err(row_status)?.values;
+        s.gate(&at, &def, None, false)?;
+        let j = Matrix::new(n, n, rows::jacobian_at(c, &at, false).map_err(row_status)?)
+            .map_err(|_| Status::RankDeficient)?;
+        (at, def, j)
+    } else {
+        let center = Center::new(s)?;
+        let def = center
+            .series(
+                std::slice::from_ref(&center.at.point),
+                &vec![0.; rows::extended_control_width(c)],
+            )?
+            .rows
+            .remove(0);
+        (center.at, def, center.jacobian)
+    };
     // Isothermal replay lets the row owner compare the phase gradient in
     // wider arithmetic, including the implicit association error.
     let floor_point = rows::prepare_point(
@@ -959,18 +1048,11 @@ pub fn equilibrium_numerical_estimates(
     let wider_residual_available = wide.is_some();
     let residual = match wide {
         Some(rows) => rows,
-        None => center
-            .series(
-                std::slice::from_ref(&center.at.point),
-                &vec![0.; rows::extended_control_width(c)],
-            )?
-            .rows
-            .remove(0),
+        None => def,
     };
     let u = rows::row_uncertainty_at(c, &floor_point).map_err(row_status)?;
-    let physical_scale = scales(c, &center.at);
+    let physical_scale = scales(c, &at);
     let mut row_floor = vec![0.; n];
-    let jacobian = center.jacobian;
     let j = (0..n)
         .flat_map(|i| jacobian.row(i).iter().copied())
         .collect::<Vec<_>>();
@@ -982,35 +1064,82 @@ pub fn equilibrium_numerical_estimates(
         &mut row_floor,
     )
     .map_err(|_| Status::IllConditioned)?;
-    let coordinates = linear_error(
+    let mut pressure_scale = vec![];
+    let identity = Matrix::identity(n);
+    let coordinates = match linear_error(
         &jacobian,
         &physical_scale,
         &residual,
         &row_floor,
-        &Matrix::identity(n),
+        &identity,
         policy_for(n),
     )
-    .map_err(solve_status)?;
+    .map_err(solve_status)
+    {
+        Err(Status::LinearSolveResidual) if bubble => {
+            // Near coalescence, a unit inverse column can lose the backward
+            // test in ideal-pressure units. Change the row units to relative
+            // pressure and retry with the identical rank and residual tests.
+            pressure_scale = c
+                .layout()
+                .rows()
+                .iter()
+                .map(|row| {
+                    if row.kind == RowKind::Pressure {
+                        R * at.temperature / (at.phases[row.phase].volume * at.pressure)
+                    } else {
+                        1.
+                    }
+                })
+                .collect();
+            projected_error(
+                &jacobian,
+                &physical_scale,
+                &residual,
+                &row_floor,
+                &identity,
+                &pressure_scale,
+            )?
+        }
+        other => other?,
+    };
     Ok(EquilibriumNumericalEstimates {
         residual,
         row_floor,
         physical_scale,
         jacobian,
         coordinates,
+        pressure_scale,
         wider_residual_available,
     })
+}
+fn projected_error(
+    j: &Matrix,
+    h: &[f64],
+    r: &[f64],
+    floor: &[f64],
+    g: &Matrix,
+    scale: &[f64],
+) -> Admitted<LinearError> {
+    let n = r.len();
+    if scale.is_empty() {
+        return linear_error(j, h, r, floor, g, policy_for(n)).map_err(solve_status);
+    }
+    let a = Matrix::from_fn(n, n, |i, k| j[(i, k)] * scale[i]);
+    let res = super::factor::scale(r, scale).map_err(solve_status)?;
+    let floors = super::factor::scale(floor, scale).map_err(solve_status)?;
+    linear_error(&a, h, &res, &floors, g, policy_for(n)).map_err(solve_status)
 }
 pub fn project_numerical_estimate(
     e: &EquilibriumNumericalEstimates,
     gradients: &Matrix,
 ) -> Admitted<LinearError> {
-    linear_error(
+    projected_error(
         &e.jacobian,
         &e.physical_scale,
         &e.residual,
         &e.row_floor,
         gradients,
-        policy_for(e.residual.len()),
+        &e.pressure_scale,
     )
-    .map_err(solve_status)
 }

@@ -125,6 +125,7 @@ fn wider_replay_rejects_errors_beyond_the_cancellation_budget() {
             &["first.2.action", "second.1.action"][..],
         ),
         ("eq.asl_record.v9", &["hessian.1"][..]),
+        ("eq.asl_record.v10", &["hessian.1"][..]),
     ] {
         let c = suite().iter().find(|c| c.id == case).unwrap();
         let mut reference: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
@@ -133,7 +134,11 @@ fn wider_replay_rejects_errors_beyond_the_cancellation_budget() {
         for (r, v) in reference.iter_mut().zip(original) {
             if let Some(budget) = v.cancellation_budget {
                 witnessed.push(r.key.observable.clone());
-                assert!(v.estimates.unwrap().1 <= budget);
+                assert!(
+                    v.estimates.unwrap().1 <= budget,
+                    "{case} {:?} {budget}",
+                    v.estimates
+                );
                 *r.value.as_mut().unwrap() += 3. * budget;
             }
         }
@@ -206,4 +211,65 @@ fn live_equilibrium() {
         "ddb1a5f96257e2d626185f5fac9d63d107b6763ab63ff3dc8d8dbc4e768472c3"
     );
     assert!(passed, "equilibrium parity failed, see {}", dir.display());
+}
+
+#[test]
+fn common_control_requires_a_physical_state_and_the_original_path() {
+    let c = suite()
+        .iter()
+        .find(|c| c.id == "eq.continuation.envelope")
+        .unwrap();
+    let rows: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
+    for name in [
+        "point.19.T",
+        "point.20.phase",
+        "point.23.x.2",
+        "point.25.rho.1",
+        "point.35.P",
+    ] {
+        let mut reference = rows.clone();
+        let row = reference
+            .iter_mut()
+            .find(|r| r.key.observable == name)
+            .unwrap();
+        *row.value.as_mut().unwrap() *= 1. + 1e-8;
+        let result = compare_rows(std::slice::from_ref(c), &reference);
+        assert!(
+            result
+                .iter()
+                .any(|r| r.candidate.key.observable == name && r.disposition == Disposition::Fail),
+            "{name}"
+        );
+    }
+}
+#[test]
+fn stability_diagnostics_cannot_hide_changes_to_the_minimum_or_descent() {
+    let c = suite()
+        .iter()
+        .find(|c| c.id == "eq.stability.binary")
+        .unwrap();
+    for name in [
+        "uncertainty",
+        "minimum",
+        "trial.3.resolved",
+        "trial.0.donor_capacity_mol",
+    ] {
+        let mut reference: Vec<_> = c.rows.iter().map(|r| r.candidate.clone()).collect();
+        let row = reference
+            .iter_mut()
+            .find(|r| r.key.observable == name)
+            .unwrap();
+        *row.value.as_mut().unwrap() += if name == "uncertainty" {
+            4. * f64::EPSILON
+        } else {
+            1e-8
+        };
+        let result = compare_rows(std::slice::from_ref(c), &reference);
+        assert!(
+            result
+                .iter()
+                .any(|r| r.candidate.key.observable == name && r.disposition == Disposition::Fail),
+            "{name}"
+        );
+    }
 }

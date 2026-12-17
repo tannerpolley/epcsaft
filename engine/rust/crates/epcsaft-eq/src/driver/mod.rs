@@ -166,6 +166,7 @@ pub enum AttemptKind {
     Cold,
     Warm,
     PhysicalAmounts,
+    LiquidSplit,
 }
 #[derive(Clone, Debug)]
 pub struct Attempt {
@@ -197,6 +198,8 @@ pub struct ClampedSpecies {
 pub struct EquilibriumResult {
     pub compiled: CompiledSystem,
     pub success: bool,
+    /// A converged corrector may still fail branch admission on a path.
+    pub(crate) branch_refused: bool,
     pub converged: bool,
     pub converged_to_floor: bool,
     pub requested_tolerance_met: bool,
@@ -235,6 +238,7 @@ impl EquilibriumResult {
         Self {
             compiled: c.clone(),
             success: false,
+            branch_refused: false,
             converged: false,
             converged_to_floor: false,
             requested_tolerance_met: false,
@@ -338,7 +342,13 @@ pub fn try_solve_compiled(
     backend: &mut dyn NlpBackend,
     limits: &mut DriverLimits,
 ) -> Result<EquilibriumResult> {
-    solve_compiled_with_recovery(c, start, backend, limits, None)
+    solve_compiled_with_recovery(
+        c,
+        start,
+        backend,
+        limits,
+        Some(&mut crate::source::source_recovery),
+    )
 }
 
 mod starts;

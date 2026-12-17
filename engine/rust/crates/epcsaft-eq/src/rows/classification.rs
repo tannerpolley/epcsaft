@@ -82,9 +82,150 @@ fn first(at: &PhasePoint, j: usize) -> Vec<Jet<f64, 2>> {
         .map(|(i, &v)| Jet::seed(v, &[f64::from(i == j)]))
         .collect()
 }
+// Fixed-T,P Gibbs cells use log x, N, log eta. The packing coefficient is
+// linear in x, so dV/d(log x_i) is the component's contribution to V.
+pub(crate) fn gibbs_blocks(c: &CompiledSystem) -> bool {
+    let a = c.inputs();
+    c.model()
+        .helmholtz()
+        .is_some_and(|m| !m.parameters().fixed.ideal_gas)
+        && (a.species.iter().any(|s| s.charge != 0)
+            || (c.phases().len() > 1 && a.reactions.is_empty()))
+        && !c.layout().feasibility()
+        && c.condition().is_none()
+        && !a.specification.temperature.is_free()
+        && !a.specification.pressure.is_free()
+        && a.specification.targets.is_empty()
+        && c.solids().is_empty()
+        && a.loading.is_none()
+        && a.prescribed_liquid_composition.is_none()
+        && c.layout().constraint_rows().all(|r| {
+            matches!(
+                c.layout().rows()[r].kind,
+                RowKind::Moiety | RowKind::Normalization | RowKind::Electro
+            )
+        })
+}
+fn gibbs_derivative(c: &CompiledSystem, at: &PhasePoint, second: bool) -> Result<Vec<f64>> {
+    let n = at.point.len();
+    let mut out = vec![0.; if second { n * n } else { n }];
+    let m = c.model().helmholtz().unwrap();
+    let theta = m.active_parameter_values();
+    let pressure = at.pressure / (R * at.temperature);
+    for ((f, b), spec) in at.phases.iter().zip(c.layout().phases()).zip(c.phases()) {
+        let x = &f.composition;
+        let d = &f.derivative;
+        let w = d.gradient.len();
+        let v = f.volume;
+        let a = f.amount;
+        let l = b.volume.unwrap();
+        let sx = sum(x);
+        let gv = d.gradient[1] - sx / v + pressure;
+        let mut terms = vec![];
+        let mut component = vec![0.; x.len()];
+        for (j, &i) in b.composition.clone().zip(&spec.support) {
+            component[i] = x[i];
+            let dv = phase::packing(m, at.temperature, &component, &theta) / f.eta;
+            component[i] = 0.;
+            let mu = d.gradient[2 + i] + (x[i] / v).ln() + at.standard.derivative[0][i];
+            terms.push((j, i, dv, mu));
+        }
+        if !second {
+            if let Some(k) = b.amount {
+                out[k] = d.value
+                    + ideal::mechanical(x, v, 1., false).map_err(invalid)?
+                    + pressure * v
+                    + dot(&at.standard.derivative[0], x);
+            }
+            out[l] = -v * a * gv;
+            for (j, i, dv, mu) in terms {
+                out[j] = a * (mu * x[i] + gv * dv)
+            }
+            continue;
+        }
+        require(
+            d.hessian.len() == w * w,
+            "complete phase Hessian before differentiating",
+        )?;
+        let mut put = |i: usize, j: usize, value: f64| {
+            out[i * n + j] = value;
+            out[j * n + i] = value;
+        };
+        let hvv = a * (d.hessian[w + 1] + sx / (v * v));
+        let hxv = |i: usize| a * (d.hessian[(2 + i) * w + 1] - 1. / v);
+        put(l, l, v * v * hvv + a * gv * v);
+        if let Some(k) = b.amount {
+            put(l, k, -v * gv)
+        }
+        for &(j, i, dv, mu) in &terms {
+            put(j, l, -v * (x[i] * hxv(i) + dv * hvv) - a * gv * dv);
+            if let Some(k) = b.amount {
+                put(j, k, mu * x[i] + gv * dv)
+            }
+            for &(k, h, du, _) in &terms {
+                if k > j {
+                    break;
+                }
+                let diagonal = if i == h {
+                    a * x[i] + a * mu * x[i] + a * gv * dv
+                } else {
+                    0.
+                };
+                put(
+                    j,
+                    k,
+                    a * (x[i] * (x[h] * d.hessian[(2 + i) * w + 2 + h]))
+                        + x[i] * hxv(i) * du
+                        + dv * hxv(h) * x[h]
+                        + dv * hvv * du
+                        + diagonal,
+                );
+            }
+        }
+    }
+    require(
+        out.iter().all(|x| x.is_finite()),
+        "nonfinite Gibbs derivative",
+    )?;
+    Ok(out)
+}
+fn constraint_blocks(c: &CompiledSystem, at: &PhasePoint, lambda: &[f64]) -> Result<Vec<f64>> {
+    let n = at.point.len();
+    let mut h = vec![0.; n * n];
+    for (r, &weight) in c.layout().constraint_rows().zip(lambda) {
+        let row = &c.layout().rows()[r];
+        for (p, (f, b)) in at.phases.iter().zip(c.layout().phases()).enumerate() {
+            if row.kind != RowKind::Moiety && p != row.phase {
+                continue;
+            }
+            for (j, &i) in b.composition.clone().zip(&c.phases()[p].support) {
+                let coeff = match row.kind {
+                    RowKind::Moiety => c.b()[(row.index, i)] / c.feed_total(),
+                    RowKind::Electro => c.inputs().species[i].charge as f64,
+                    _ => 1.,
+                };
+                let v = weight * coeff * f.composition[i];
+                if row.kind == RowKind::Moiety {
+                    h[j * n + j] += v * f.amount;
+                    if let Some(k) = b.amount {
+                        h[k * n + j] += v;
+                        h[j * n + k] += v;
+                    }
+                } else {
+                    h[j * n + j] += v;
+                }
+            }
+        }
+    }
+    require(h.iter().all(|x| x.is_finite()), "nonfinite curvature")?;
+    Ok(h)
+}
 pub fn objective_gradient_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f64>> {
     if c.layout().feasibility() {
         return Ok(vec![0.; at.point.len()]);
+    }
+    if gibbs_blocks(c) {
+        return gibbs_derivative(c, at, false);
     }
     (0..at.point.len())
         .map(|j| {
@@ -120,6 +261,9 @@ pub fn objective_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f
     if c.layout().feasibility() {
         return Ok(vec![0.; at.point.len().pow(2)]);
     }
+    if gibbs_blocks(c) {
+        return gibbs_derivative(c, at, true);
+    }
     second(at, |y| Ok(kernel(c, at, y, &[], false, false)?.objective))
 }
 pub fn constraint_hessian_at(
@@ -134,6 +278,9 @@ pub fn constraint_hessian_at(
     )?;
     if lambda.iter().all(|&v| v == 0.) {
         return Ok(vec![0.; at.point.len().pow(2)]);
+    }
+    if gibbs_blocks(c) {
+        return constraint_blocks(c, at, lambda);
     }
     second(at, |y| {
         let a = targets::row_kernel(c, at, y, &[], c.layout().feasibility())?;
@@ -538,4 +685,187 @@ pub(crate) fn critical_gradients(
         g[(1, j)] = (sum(&f.x) / f.v).log().mixed();
     }
     Ok(g)
+}
+
+/// Partial D_ab F for two independently labelled control and state tangents.
+/// The missing state lane is supplied by the implicit solve J y_ab = -D_ab F.
+pub(crate) fn mixed_forcing(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    tangents: [&[f64]; 2],
+    directions: &[Vec<f64>],
+) -> Result<Vec<f64>> {
+    type J = Jet<f64, 4>;
+    let y = at
+        .point
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| J::seed(v, &[tangents[0][i], tangents[1][i]]))
+        .collect::<Vec<_>>();
+    let d = directions[0]
+        .iter()
+        .zip(&directions[1])
+        .map(|(&a, &b)| J::seed(0., &[a, b]))
+        .collect::<Vec<_>>();
+    Ok(targets::row_kernel(c, at, &y, &d, true)?
+        .rows
+        .into_iter()
+        .map(J::mixed)
+        .collect())
+}
+
+/// Gradients of relative pressure, log density, log packing, feed-scaled
+/// phase amounts and normalized mole fractions for the bubble error test.
+pub(crate) fn bubble_projection(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+) -> Result<crate::math::Matrix> {
+    let width = at.point.len();
+    let mut projection = crate::math::Matrix::from_fn(
+        1 + at.phases.len() * (3 + c.n_feed().len()),
+        width,
+        |_, _| 0.,
+    );
+    for j in 0..width {
+        let g = Geometry::new(c, &first(at, j), &[])?;
+        let mut i = 0;
+        projection[(i, j)] = g.p.mixed() / at.pressure;
+        for f in g.phases {
+            let total = sum(&f.x);
+            for v in [
+                -f.v.log(),
+                f.eta.log(),
+                f.amount / Jet::from_f64(c.feed_total()),
+            ]
+            .into_iter()
+            .chain(f.x.iter().map(|&x| x / total))
+            {
+                i += 1;
+                projection[(i, j)] = v.mixed();
+            }
+        }
+    }
+    Ok(projection)
+}
+
+/// Re-evaluate the neutral fixed-temperature rows before binary64 rounding.
+/// The logarithmic chart, packing rule and energy contractions are shared
+/// with the ordinary rows. The small residual is converted only at the end.
+pub(crate) fn bubble_residual(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    y: &[WiderFloat],
+) -> Result<Vec<f64>> {
+    use WiderFloat as W;
+    let k = W::from_f64;
+    let t = k(at.temperature);
+    let pressure = y[c.layout().column(Coordinate::Pressure).unwrap()];
+    let model = c.model().helmholtz().unwrap();
+    let theta = model
+        .active_parameter_values()
+        .into_iter()
+        .map(k)
+        .collect::<Vec<_>>();
+    let mut phases = vec![];
+    for ((b, spec), f) in c.layout().phases().iter().zip(c.phases()).zip(&at.phases) {
+        let mut x = vec![W::ZERO; c.n_feed().len()];
+        for (j, &i) in b.composition.clone().zip(&spec.support) {
+            x[i] = y[j].exp();
+        }
+        let v = phase::packing(model, t, &x, &theta) / y[b.volume.unwrap()].exp();
+        let amount = b.amount.map_or(k(f.amount), |j| y[j]);
+        phases.push((x, v, amount));
+    }
+    let mut seed = vec![W::ZERO; 2 + c.n_feed().len() + theta.len()];
+    let mut out = vec![];
+    for row in c.layout().rows() {
+        let (x, v, _) = &phases[row.phase];
+        let mut gradient = |j: usize| -> Result<W> {
+            seed[j] = W::ONE;
+            let value = model
+                .residual_contraction(t, *v, x, &[&seed])
+                .map_err(invalid)?;
+            seed[j] = W::ZERO;
+            Ok(value)
+        };
+        let i = row.index;
+        let value = match row.kind {
+            RowKind::Chemical => {
+                (x[i] / *v).log() + gradient(2 + i)? + k(at.standard.derivative[0][i])
+                    - reaction::species_plane(c, y, i)
+            }
+            RowKind::Pressure => W::ONE - *v * (gradient(1)? + pressure / (k(R) * t)),
+            RowKind::Normalization => sum(x) - W::ONE,
+            RowKind::Moiety => {
+                let b = c.b().row(i);
+                let feed = at.feed.iter().copied().map(k).collect::<Vec<_>>();
+                (phases
+                    .iter()
+                    .fold(W::ZERO, |s, (x, _, a)| s + *a * dot(b, x))
+                    - dot(b, &feed))
+                    / k(c.feed_total())
+            }
+            _ => return Err(invalid("unsupported wider bubble row")),
+        };
+        out.push(value.checked_f64().map_err(invalid)?);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{compile::compile_declared, declared::*};
+    use AmountKind::Free;
+    use PhaseKind::{Liquid, Vapor};
+    use epcsaft_props::HelmholtzModel;
+    mod fixture {
+        include!("../../tests/common/gibbs.rs");
+    }
+    use fixture::*;
+
+    #[test]
+    fn gibbs_blocks_match_labelled_jets() {
+        let m = model(&[0, 1, -1, 0]);
+        let mut a = inputs(&m, vec![2., 0.1, 0.1, 1.]);
+        a.reactions.push(reaction(&[0., 1., 1., -1.], 2.));
+        let ionic = compile(&m, one(4), a);
+        let m = model(&[0, 0]);
+        let neutral = compile(&m, vle(2, Free), inputs(&m, vec![2., 3.]));
+        for c in [&ionic, &neutral] {
+            assert!(gibbs_blocks(c));
+            let at = prepare_point(c, &c.generic_point().unwrap(), Default::default()).unwrap();
+            let weights = c
+                .layout()
+                .constraint_rows()
+                .map(|i| i as f64 - 0.6)
+                .collect::<Vec<_>>();
+            let expected = second(&at, |y| {
+                let a = targets::row_kernel(c, &at, y, &[], false)?;
+                Ok(c.layout()
+                    .constraint_rows()
+                    .zip(&weights)
+                    .fold(a.objective, |v, (i, &w)| v + Jet::from_f64(w) * a.rows[i]))
+            })
+            .unwrap();
+            for (v, r) in hessian_at(c, &at, &weights)
+                .unwrap()
+                .into_iter()
+                .zip(expected)
+            {
+                assert!((v - r).abs() <= 1e-12, "{v} != {r}");
+            }
+            for (j, v) in objective_gradient_at(c, &at)
+                .unwrap()
+                .into_iter()
+                .enumerate()
+            {
+                let r = kernel(c, &at, &first(&at, j), &[], false, false)
+                    .unwrap()
+                    .objective
+                    .mixed();
+                assert!((v - r).abs() <= 1e-12, "{v} != {r}");
+            }
+        }
+    }
 }

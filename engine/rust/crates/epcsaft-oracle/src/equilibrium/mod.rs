@@ -1,5 +1,6 @@
 //! Live Protocol v1 differential witnesses for equilibrium.
 mod cases;
+mod envelope;
 mod operations;
 mod replay;
 mod report;
@@ -143,5 +144,57 @@ pub(crate) fn compare_inventory(
         }
         out.push(v);
     }
+    if complete {
+        envelope::verify(&mut out);
+        stability_uncertainty(&mut out);
+    }
     out
+}
+
+// The binary witness supplies dimensionless TPD/RT and the arithmetic
+// uncertainty of its minimizing trial. Compare that diagnostic on the
+// unit TPD scale only if the two-component dot-product rounding bound
+// covers its change and both reports resolve the same set of minima.
+fn stability_uncertainty(out: &mut [Comparison]) -> Option<()> {
+    let rows = out
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.candidate.key.case == "eq.stability.binary")
+        .map(|(i, v)| (v.candidate.key.observable.as_str(), i))
+        .collect::<HashMap<_, _>>();
+    let i = *rows.get("uncertainty")?;
+    if out[i].cause != "outside_limit"
+        || rows
+            .values()
+            .any(|&k| k != i && out[k].disposition != Disposition::Pass)
+    {
+        return None;
+    }
+    let pair = |key: &str| -> Option<[f64; 2]> {
+        let v = &out[*rows.get(key)?];
+        Some([v.reference.as_ref()?.value?, v.candidate.value?])
+    };
+    let u = pair("uncertainty")?;
+    let m = pair("minimum")?;
+    if u.iter().any(|&x| x <= 0.) || (u[0] - u[1]).abs() > 2. * f64::EPSILON {
+        return None;
+    }
+    let n = pair("trials")?[0] as usize;
+    if n == 0 || n > rows.len() {
+        return None;
+    }
+    for j in 0..n {
+        let t = pair(&format!("trial.{j}.tpd_over_rt"))?;
+        if (t[0] - m[0] <= 2. * u[0]) != (t[1] - m[1] <= 2. * u[1]) {
+            return None;
+        }
+    }
+    out[i] = compare::compare(
+        out[i].reference.clone(),
+        out[i].candidate.clone(),
+        Mode::Relative1e12,
+        Some(1.),
+        None,
+    );
+    Some(())
 }

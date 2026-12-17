@@ -527,3 +527,112 @@ fn fluid_motion(
     }
     Ok(result)
 }
+
+/// The ordinary Newton correction is sufficient except at an ill-conditioned
+/// mixture boundary. Iterative refinement keeps the residual and iterate in
+/// wider arithmetic and uses the scaled binary64 Jacobian as the correction
+/// solver. Re-admit the exported binary64 endpoint through the ordinary gates.
+pub(super) fn refine_bubble(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    r: &mut EquilibriumResult,
+    limits: &mut DriverLimits,
+) -> Result<()> {
+    use epcsaft_core::{Scalar, WiderFloat as W};
+    if !r.success
+        || !newton_eligible(c)
+        || c.inputs().specification.temperature.is_free()
+        || !c.inputs().specification.pressure.is_free()
+        || c.n_feed().len() < 2
+        || c.inputs().source_reference.is_some()
+        || c.model().kind() != ModelKind::Helmholtz
+        || matches!(start.origin, SolveOrigin::Nested | SolveOrigin::Discovery)
+        || limits.expired()
+    {
+        return Ok(());
+    }
+    let mut p = Point::new(c, r.coordinates().to_vec(), Default::default())?;
+    let (j, scale, floor) = p.linearization(c)?;
+    let projection = rows::bubble_projection(c, &p.at)?;
+    let estimate = sensitivity::linear_error(
+        &j,
+        &scale,
+        &p.rows.values,
+        &floor?,
+        &projection,
+        sensitivity_policy(&j),
+    );
+    // The projected Newton correction alone is a lower bound on the
+    // forward radius. Near coalescence an inverse column can fail its
+    // backward test even when this particular right hand side resolves.
+    let radius = match estimate {
+        Ok(e) => norm(&e.radius),
+        Err(e) => {
+            let n = scale.len();
+            let scaled = Matrix::from_fn(n, n, |i, k| j[(i, k)] * scale[k]);
+            let lu = FullPivLU::factor(&scaled, lu_controls(&scaled)).map_err(refusal)?;
+            require(lu.rank() == n, "singular mixture projection")?;
+            let delta = lu.solve(&p.rows.values).map_err(refusal)?;
+            let lower = (0..projection.rows())
+                .map(|i| {
+                    (0..n)
+                        .map(|k| projection[(i, k)] * scale[k] * delta[k])
+                        .sum::<f64>()
+                        .abs()
+                })
+                .fold(0., f64::max);
+            if lower <= policy::MIXTURE_FORWARD_ERROR.value {
+                return Err(refusal(e));
+            }
+            lower
+        }
+    };
+    if radius <= policy::MIXTURE_FORWARD_ERROR.value {
+        return Ok(());
+    }
+    let mut y =
+        p.at.point
+            .iter()
+            .copied()
+            .map(W::from_f64)
+            .collect::<Vec<_>>();
+    let bounds = EquilibriumNlpView::new(c, &p.at.point, false)?.physical_bounds();
+    for _ in 0..policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize {
+        limits.evaluate()?;
+        let residual = rows::bubble_residual(c, &p.at, &y)?;
+        let n = y.len();
+        let jac = rows::jacobian_at(c, &p.at, false)?;
+        let scaled = Matrix::from_fn(n, n, |i, j| jac[i * n + j] * scale[j]);
+        let lu = FullPivLU::factor(&scaled, lu_controls(&scaled)).map_err(refusal)?;
+        require(lu.rank() == n, "singular mixture correction")?;
+        let delta = lu
+            .solve(&residual.iter().map(|v| -v).collect::<Vec<_>>())
+            .map_err(refusal)?;
+        if norm(&residual) <= c.inputs().policy.tolerances.row
+            && norm(&delta) <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
+        {
+            let mut refined = r.clone();
+            endpoint::qualify(c, p, start, true, limits, &mut refined)?;
+            require(
+                refined.requested_tolerance_met
+                    && norm(&refined.raw_residuals) <= c.inputs().policy.tolerances.row,
+                "exported mixture residual",
+            )?;
+            *r = refined;
+            return Ok(());
+        }
+        for ((v, d), s) in y.iter_mut().zip(delta).zip(&scale) {
+            *v += W::from_f64(d) * W::from_f64(*s);
+        }
+        let mut x = y
+            .iter()
+            .map(|v| v.checked_f64().map_err(refusal))
+            .collect::<Result<Vec<_>>>()?;
+        require(
+            bounded(&mut x, &bounds),
+            "mixture correction outside bounds",
+        )?;
+        p = Point::new(c, x, Default::default())?;
+    }
+    Err(refusal("mixture correction did not converge"))
+}
