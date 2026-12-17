@@ -11,6 +11,7 @@ use epcsaft_core::{
         self, ConditioningObservation, Convergence, NumericalRank, ResidualHistory, Stop, WorkLimit,
     },
     implicit::{self, Lanes},
+    linear_error::compensated_defect,
     numerical_policy::*,
     parameters::{
         ASSOCIATION_GEOMETRIC_MEAN_EDGE, ASSOCIATION_ION_PAIR_EDGE, AssociationRuleKind as Rule,
@@ -611,6 +612,20 @@ impl<'a, S: Scalar> Inputs<'a, S> {
     fn rows(&self, sites: &[S], out: &mut Products<S>) {
         products(self.r, self.x, self.p, sites, self.delta, out)
     }
+    fn matrix(&self, sites: &[S], q: &[S], out: &mut Vec<S::Real>) {
+        let n = sites.len();
+        out.resize(n * n, S::Real::ZERO);
+        for (a, &y) in sites.iter().enumerate() {
+            for b in 0..n {
+                out[a * n + b] = y.center()
+                    * self.r.center()
+                    * self.x[self.p.site_component[b] as usize].center()
+                    * S::Real::from_f64(self.p.site_multiplicity[b] as f64)
+                    * self.delta[a * n + b].center();
+            }
+            out[a * n + a] += S::Real::ONE + q[a].center();
+        }
+    }
 }
 impl Center<'_> {
     fn validate(&self) -> Result<(), Failure> {
@@ -639,20 +654,6 @@ impl Center<'_> {
         }
         Ok(())
     }
-    fn matrix(&self, sites: &[f64], q: &[f64], out: &mut Vec<f64>) {
-        let n = sites.len();
-        out.resize(n * n, 0.);
-        for (a, &y) in sites.iter().enumerate() {
-            for b in 0..n {
-                out[a * n + b] = y
-                    * self.r
-                    * self.x[self.p.site_component[b] as usize]
-                    * self.p.site_multiplicity[b] as f64
-                    * self.delta[a * n + b];
-            }
-            out[a * n + a] += 1. + q[a];
-        }
-    }
     fn refusal(&self, lu: &Lu, point: &[f64], iteration: usize, residual: f64) -> Convergence {
         let mut rank = NumericalRank {
             basis: "mass_action_site_fractions".into(),
@@ -678,18 +679,28 @@ impl Center<'_> {
             },
             point,
         );
-        let stop = if lu.rank < point.len() {
-            Stop::Singular
+        let (stop, mut cause) = if lu.rank < point.len() {
+            (
+                Stop::Singular,
+                String::from("association Jacobian is singular"),
+            )
         } else {
-            Stop::IllConditioned
+            (
+                Stop::IllConditioned,
+                String::from("association Jacobian is ill-conditioned"),
+            )
         };
+        if !self.p.site_ids.is_empty() {
+            cause.push_str("; declared association sites: ");
+            cause.push_str(&self.p.site_ids.join(", "));
+        }
         Convergence {
             stop,
             residual,
             iterations: iteration,
             amplification: Some(lu.ratio),
             rank: Some(Arc::new(rank)),
-            cause: format!("association_pivot_refusal {:?}", self.p.site_ids),
+            cause,
             ..Default::default()
         }
     }
@@ -1210,6 +1221,10 @@ where
     let floor = tol.value * w.sites.len() as f64;
     let half = S::Real::from_f64(0.5);
     let mut rows = Products::default();
+    let mut jacobian = Vec::new();
+    let mut forcing = Vec::new();
+    let mut coefficients = Vec::new();
+    let mut defect = vec![S::Real::ZERO; w.sites.len()];
     for degree in 0..=S::DEGREE {
         for k in (0..S::COUNT).filter(|&k| S::degree(k) == degree) {
             let mut step = if k == 0 {
@@ -1223,12 +1238,36 @@ where
             let mut previous = S::Real::INFINITY;
             let mut moved = true;
             let mut forcing_scale = 1.;
+            if k != 0 {
+                // The kth mass-action row is affine in X_k. Keep its forcing
+                // fixed so cancelling products are not rounded anew at each
+                // update. Only the preconditioner uses the binary64 factor.
+                w.residual.clone_from(&w.sites);
+                for site in &mut w.residual {
+                    site.set(k, S::Real::ZERO);
+                }
+                inputs.rows(&w.residual, &mut rows);
+                if jacobian.is_empty() {
+                    inputs.matrix(&w.sites, &rows.q, &mut jacobian);
+                }
+                forcing.clear();
+                forcing.extend(rows.residuals.iter().map(|v| -v.get(k)));
+            }
             loop {
-                inputs.rows(&w.sites, &mut rows);
+                if k == 0 {
+                    inputs.rows(&w.sites, &mut rows);
+                    for (d, row) in defect.iter_mut().zip(&rows.residuals) {
+                        *d = -row.center();
+                    }
+                } else {
+                    coefficients.clear();
+                    coefficients.extend(w.sites.iter().map(|v| v.get(k)));
+                    compensated_defect(&jacobian, &coefficients, &forcing, &mut defect)?;
+                }
                 let mut norm = S::Real::ZERO;
                 let mut scale = S::Real::ONE;
-                for (&s, &v) in w.sites.iter().zip(&rows.residuals) {
-                    let abs = v.get(k).abs();
+                for (&s, &v) in w.sites.iter().zip(&defect) {
+                    let abs = v.abs();
                     let ratio = (s.get(k) / s.center()).abs();
                     if !abs.is_finite() || !ratio.is_finite() {
                         return Err(Failure::Arithmetic("nonfinite association defect"));
@@ -1276,10 +1315,9 @@ where
                     progress.cause = "stagnated at rounding floor".into();
                 } else {
                     previous = norm;
-                    let b = rows
-                        .residuals
+                    let b = defect
                         .iter()
-                        .map(|v| (-v.get(k)).binary())
+                        .map(|v| v.binary())
                         .collect::<Result<Vec<_>, _>>()?;
                     moved = false;
                     for (s, d) in w.sites.iter_mut().zip(factor.solve(&b)) {
@@ -1296,6 +1334,7 @@ where
                     continue;
                 }
                 if k != 0 {
+                    inputs.rows(&w.sites, &mut rows);
                     check_action(k, &rows.residuals, forcing_scale, &mut w.diagnostics.worst)?;
                 }
                 if w.diagnostics.refinement.as_ref().is_none_or(|r| {
