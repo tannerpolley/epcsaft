@@ -1907,15 +1907,10 @@ pub fn bootstrap_fit(
     let e = Evaluator::new(seed, r)?;
     if e.chart(&out.optimizer)?.physical != out.physical {
         return Err(invalid(
-            "bootstrap base coordinates disagree with physical values",
-        ));
-    }
-    let base = refit(out, &e);
-    if e.chart(&out.optimizer)?.physical != out.physical {
-        return Err(invalid(
             "fit bootstrap base physical coordinates differ from the fitted chart",
         ));
     }
+    let base = refit(out, &e);
     let groups = r
         .observations
         .iter()
