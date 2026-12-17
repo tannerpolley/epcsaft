@@ -67,6 +67,25 @@ impl Row {
     }
 }
 
+fn solid_interval_error(
+    t: f64,
+    p: f64,
+    t_min: f64,
+    t_max: f64,
+    p_min: Option<f64>,
+    p_max: Option<f64>,
+) -> Option<String> {
+    if p_min.is_some_and(|a| p < a) || p_max.is_some_and(|a| p > a) {
+        Some("pressure outside reaction correlation".into())
+    } else if t < t_min || t > t_max {
+        Some(format!(
+            "temperature outside reaction correlation; T={t:.6} K; interval=[{t_min:.6},{t_max:.6}] K"
+        ))
+    } else {
+        None
+    }
+}
+
 /// Each prepared record owns its centers. Inverse saturation has a distinct chart.
 #[derive(Default)]
 struct Centers<T>(std::collections::VecDeque<(bool, Vec<f64>, T)>);

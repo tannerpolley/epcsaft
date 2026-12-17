@@ -155,9 +155,6 @@ impl Property {
         if q.len() != solid + self.model.active_parameters().len() {
             return Err("argument count differs".into());
         }
-        if q[2..solid].iter().any(|&w| w < 0.) || q[2..solid].iter().sum::<f64>() <= 0. {
-            return Err("weights must be nonnegative with a positive sum".into());
-        }
         let row = if caloric {
             if r.selector >= caloric_asl_rows().len() {
                 return Err("invalid observable selector".into());
@@ -169,6 +166,15 @@ impl Property {
             }
             r.selector
         };
+        if q.iter().any(|v| !v.is_finite())
+            || q[..2].iter().any(|&v| v <= 0.)
+            || q[2..solid].iter().any(|&w| w < 0.)
+        {
+            return Err("T and P must be finite and positive, weights finite and nonnegative, parameters finite".into());
+        }
+        if q[2..solid].iter().sum::<f64>() <= 0. {
+            return Err("weights must have a positive sum".into());
+        }
         let (first, count) = if caloric {
             (end, caloric_asl_rows().len())
         } else if row >= response {
@@ -366,10 +372,24 @@ impl Composition {
         if zz > 0. {
             let total = w.iter().sum::<f64>();
             let x: Vec<_> = w.iter().map(|v| v / total).collect();
-            point
-                .model
-                .validate_electroneutrality(&x)
-                .map_err(|e| e.to_string())?;
+            point.model.validate_electroneutrality(&x).map_err(|e| {
+                use epcsaft_core::{
+                    Failure, convergence::optional_number,
+                    numerical_policy::COMPOSITION_SUM_TOLERANCE,
+                };
+                match e {
+                    Failure::Declaration(msg, None) if msg == "non-electroneutral composition" => {
+                        let charge = z.iter().zip(&x).map(|(a, b)| a * b).sum();
+                        format!(
+                            "{msg}: charge sum {}; expected 0 within {}",
+                            optional_number(Some(charge)),
+                            optional_number(Some(COMPOSITION_SUM_TOLERANCE.value))
+                        )
+                    }
+                    Failure::Declaration(msg, None) => msg,
+                    _ => e.to_string(),
+                }
+            })?;
             let zw = z.iter().zip(w).map(|(a, b)| a * b).sum::<f64>();
             let z1 = z.iter().sum::<f64>();
             let abs = z.iter().zip(w).map(|(a, b)| a.abs() * b).sum::<f64>();
@@ -667,15 +687,15 @@ fn solid_row(
             s.name
         )
     };
-    if t < s.temperature_min
-        || t > s.temperature_max
-        || s.pressure_min_pa.is_some_and(|a| p < a)
-        || s.pressure_max_pa.is_some_and(|a| p > a)
-    {
-        row.fail(
-            0,
-            message("OutsideInterval", "outside reaction correlation"),
-        );
+    if let Some(detail) = crate::solid_interval_error(
+        t,
+        p,
+        s.temperature_min,
+        s.temperature_max,
+        s.pressure_min_pa,
+        s.pressure_max_pa,
+    ) {
+        row.fail(0, message("OutsideInterval", &detail));
         return;
     }
     let [a, b, c, e1, e2, e3] = s.coefficients;
