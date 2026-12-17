@@ -65,8 +65,44 @@ pub fn native(e: Failure) -> PyErr {
         Failure::Declaration(msg, None) if msg == "undeclared or invalid polar pair" => {
             ParameterError::new_err("undeclared or invalid polar pair (k_ij_qq or k_ij_mu_q)")
         }
-        Failure::Declaration(msg, None) => ParameterError::new_err(msg),
+        Failure::Declaration(msg, None) => ParameterError::new_err(match msg.as_str() {
+            "neutral density-temperature slot" => "dielectric coordinate requires a neutral density-temperature slot".into(),
+            "invalid permittivity solvent" => "invalid permittivity neutral solvent".into(),
+            "unconsumed ion_solvent_suppression_coefficient" => "unconsumed ion_solvent_suppression_coefficient (alpha)".into(),
+            "missing or unconsumed solvent dielectric law" => "missing or unconsumed solvent dielectric law; check solvent membership and solvent_molar_volume".into(),
+            "group ion declarations" => "invalid group ion declarations (check charge, molecular ion and msa_diameter)".into(),
+            "invalid group pair" => "invalid or excluded group pair".into(),
+            "invalid ideal interval sequence or anchor" => "invalid ideal interval sequence or ideal anchor outside its interval".into(),
+            "positive neutral solvent required" => {
+                "osmotic pressure requires a neutral solvent with positive mole fraction".into()
+            }
+            "composition tangent" => {
+                "direction must preserve composition balance and charge balance".into()
+            }
+            "neutral combination" => "combination must be charge neutral".into(),
+            "factor support or dependent charges" => {
+                "thermodynamic factor requires positive support and distinct dependent charges"
+                    .into()
+            }
+            _ => msg,
+        }),
         Failure::Shape(msg) => ParameterError::new_err(msg),
+        Failure::Domain(msg) if msg.starts_with("ion-pair coupling outside series domain") => {
+            ParameterError::new_err(format!("Ebeling b: {msg}"))
+        }
+        Failure::Domain(msg) => ParameterError::new_err(msg),
+        Failure::Convergence(c) if c.cause.starts_with("association_pivot_refusal") => {
+            let reason = if c.stop == epcsaft_core::convergence::Stop::Singular {
+                "singular"
+            } else {
+                "ill-conditioned"
+            };
+            let message = format!(
+                "association Jacobian is {reason}; declared association sites: {}",
+                c.cause.trim_start_matches("association_pivot_refusal ")
+            );
+            attach(ConvergenceError::new_err(message), Some(*c), None)
+        }
         Failure::Convergence(c) => attach(
             ConvergenceError::new_err(epcsaft_core::convergence::describe(&c)),
             Some(*c),
