@@ -759,9 +759,9 @@ fn boundary_actions(
                 species: c.inputs().species.clone(),
                 policy: c.inputs().policy,
             };
-            let matches = types::compiled(&model, &expected)
+            let matches = super::compiled(&model, &expected)
                 .and_then(|a| {
-                    types::compiled(&model, &supplied)
+                    super::compiled(&model, &supplied)
                         .map(|b| a.inputs() == b.inputs() && a.topology() == b.topology())
                 })
                 .unwrap_or(false);
