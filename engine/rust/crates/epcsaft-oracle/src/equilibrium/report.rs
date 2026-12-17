@@ -270,7 +270,7 @@ impl Rows<'_> {
             }
         }
     }
-    pub(super) fn trials(&mut self, r: &StabilityReport) {
+    pub(super) fn trials(&mut self, r: &StabilityReport, parent: Option<&CompiledSystem>) {
         self.tag("completed", r.completed as usize);
         self.tag("descent", r.descent() as usize);
         self.tag("trials", r.trials.len());
@@ -278,6 +278,28 @@ impl Rows<'_> {
             self.chunks(&format!("trial.{i}.evidence"), &t.evidence);
             self.vector(&format!("trial.{i}.x"), &t.composition, "1");
             self.tag(&format!("trial.{i}.resolved"), t.resolved_descent as usize);
+            let coincident = t.present_phase_comparisons.iter().any(|d| {
+                d.composition_max_distance.max(d.volume_log_distance)
+                    <= policy::PHASE_COINCIDENCE_DISTANCE.value
+            });
+            // A parent tie can skip the optional donor search. Preserve
+            // that absence, including its position in the ordered manifest.
+            if let Some(c) = parent
+                && !t.quantities.contains_key("donor_capacity_mol")
+                && !t.resolved_descent
+                && coincident
+                && t.composition == c.feed_composition()
+                && t.quantities["tpd_over_rt"].abs()
+                    <= t.quantities["numerical_plane_value_error_over_rt"]
+            {
+                self.add(
+                    &format!("trial.{i}.donor_capacity_mol"),
+                    0,
+                    "mol",
+                    None,
+                    "unresolved_parent_tie",
+                );
+            }
             for (name, &v) in &t.quantities {
                 if matches!(
                     name.as_str(),
@@ -290,12 +312,7 @@ impl Rows<'_> {
                         if name.contains("_mol") { "mol" } else { "1" },
                     );
                     // A trial returning to its parent has TPD / RT = 0.
-                    if name == "tpd_over_rt"
-                        && t.present_phase_comparisons.iter().any(|d| {
-                            d.composition_max_distance.max(d.volume_log_distance)
-                                <= policy::PHASE_COINCIDENCE_DISTANCE.value
-                        })
-                    {
+                    if name == "tpd_over_rt" && coincident {
                         self.1.last_mut().unwrap().natural_scale = Some(1.);
                     }
                 }

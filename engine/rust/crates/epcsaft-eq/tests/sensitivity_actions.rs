@@ -340,6 +340,9 @@ fn heat_capacity_adjoint_and_stale_records() {
     let b = solved_state_first_actions(&s, &cp, &[feed(), temp()], &mut cache).unwrap();
 
     assert!(b[0].used_adjoint);
+    assert_eq!(b[0].maximum_energy_order, 3);
+    // Feed and thermal tangents are reused by the adjoint contraction.
+    assert_eq!(b[0].linear_solves, 3);
     assert!(!b[1].used_adjoint);
     let v = b[0].results[0].value.unwrap();
     let slope = b[0].results[0].action.unwrap();

@@ -49,6 +49,12 @@ pub fn recover_from_source(
         target.condition().is_none() && a.loading.is_none(),
         "unsupported temperature source",
     )?;
+    let mut phases = target.topology().phases().to_vec();
+    for phase in &mut phases {
+        phase.composition_guess.clear();
+        phase.packing_guess = None;
+    }
+    let topology = crate::declared::DeclaredTopology::new(phases.remove(0), phases)?;
     let mut attempts = vec![];
     let mut last = None;
     let mut first = None;
@@ -58,11 +64,16 @@ pub fn recover_from_source(
         }
         let mut source = a.clone();
         source.specification.temperature = Intensive::Fixed(t);
-        if a.specification.temperature.is_free() {
-            source.specification.pressure = Intensive::Free(None)
+        if a.specification.temperature.is_free() || a.specification.pressure.is_free() {
+            // The pressure at a temperature source is an unknown. A
+            // declared target guess can put the vapor on a dense root.
+            source.specification.pressure = Intensive::Free(None);
         }
         let candidate = (|| {
-            let c = rebuild(target, target.model(), source)?;
+            let c = crate::compile::compile_declared(
+                target.model(),
+                &crate::declared::DeclaredProblem::new(topology.clone(), source)?,
+            )?;
             let mut start = boundary_start(&c)?;
             start.origin = SolveOrigin::Recovery;
             correct(b, &c, &start, w)

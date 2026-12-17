@@ -121,7 +121,7 @@ fn run(a: &mut Rows<'_>, op: &str, name: &str, x: f64, mut f: Fixture) -> Result
                 trials: Some(vec![phase("mixed", PhaseKind::Vapor, vec![0, 1])]),
                 ..Default::default()
             };
-            a.trials(&stability_test(b, &c, &r, &o, w).map_err(debug)?);
+            a.trials(&stability_test(b, &c, &r, &o, w).map_err(debug)?, None);
         }
         "binary" => {
             let z = stability_measure(b, &c, &r, &Default::default(), w).map_err(debug)?;
@@ -129,7 +129,7 @@ fn run(a: &mut Rows<'_>, op: &str, name: &str, x: f64, mut f: Fixture) -> Result
             a.chunks("cause", &z.cause);
             a.add("minimum", 0, "1", z.value, "no_minimum");
             a.add("uncertainty", 0, "1", z.uncertainty, "no_estimate");
-            a.trials(&z.report);
+            a.trials(&z.report, Some(&c));
             let d = discover_phases(
                 b,
                 &m,
@@ -639,9 +639,12 @@ fn callback(a: &mut Rows<'_>, f: &Fixture, r: &EquilibriumResult) -> Result<()> 
                 y.action,
                 epcsaft_eq::problem::solved_state_status_name(y.status),
             );
-            if !solid
-                && (i, j) == (0, 1)
-                && let Ok((value, scale)) = super::replay::reactive_tp(r)
+            if (i, j) == (0, 1)
+                && let Ok((value, scale)) = if solid {
+                    super::replay::solid_tp(r)
+                } else {
+                    super::replay::reactive_tp(r)
+                }
             {
                 a.1.last_mut().unwrap().set_wider_replay(value, scale);
             }

@@ -49,7 +49,7 @@ impl ContinuationResult {
                     Stop::LeftDomain
                 }
             }
-            Ok(r) => {
+            Ok(mut r) => {
                 if let Some(e @ DeclaredError::DriverDefect(_)) = r.failure.clone() {
                     return Err(e);
                 }
@@ -70,6 +70,13 @@ impl ContinuationResult {
                     }
                 };
                 self.failure = r.failure.clone();
+                // The path retains the admission failure. Its last_result
+                // reports the independent corrector outcome and no warm dual.
+                if r.branch_refused && r.converged {
+                    r.success = true;
+                    r.failure = None;
+                }
+                r.dual = None;
                 self.rejected.push(r);
                 s
             }
@@ -332,7 +339,8 @@ pub fn continue_equilibrium(
         "invalid continuation options",
     )?;
     interpolate(from, to, 1., parameters)?;
-    let start = crate::boundary::caloric_start(b, from, w)?;
+    let mut start = crate::boundary::caloric_start(b, from, w)?;
+    start.origin = crate::driver::SolveOrigin::Coordinate;
     let seed = correct(b, from, &start, w)?;
     trace(b, seed, to, parameters, options, w)
 }
@@ -395,6 +403,7 @@ pub(crate) fn trace(
                 }
             };
             let mut start = predict(at, &direction, next - q, densities(at));
+            start.warm = current.warm_start().warm;
             if !parameters.is_empty()
                 && let Ok(estimated) =
                     rows::prepare_point(&c, &start.coordinates, Default::default())

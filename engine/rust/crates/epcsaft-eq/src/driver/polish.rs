@@ -527,3 +527,157 @@ fn fluid_motion(
     }
     Ok(result)
 }
+
+/// The ordinary Newton correction is sufficient except at an ill-conditioned
+/// mixture boundary. Iterative refinement keeps the residual and iterate in
+/// wider arithmetic and uses the scaled binary64 Jacobian as the correction
+/// solver. Re-admit the exported binary64 endpoint through the ordinary gates.
+pub(super) fn refine_bubble(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    r: &mut EquilibriumResult,
+    limits: &mut DriverLimits,
+) -> Result<()> {
+    use epcsaft_core::{Scalar, WiderFloat as W};
+    if !r.success
+        || !newton_eligible(c)
+        || c.inputs().specification.temperature.is_free()
+        || !c.inputs().specification.pressure.is_free()
+        || c.n_feed().len() < 2
+        || c.inputs().source_reference.is_some()
+        || c.model().kind() != ModelKind::Helmholtz
+        || matches!(start.origin, SolveOrigin::Nested | SolveOrigin::Discovery)
+        || limits.expired()
+    {
+        return Ok(());
+    }
+    let mut p = Point::new(c, r.coordinates().to_vec(), Default::default())?;
+    let (j, scale, floor) = p.linearization(c)?;
+    let projection = rows::bubble_projection(c, &p.at)?;
+    let estimate = sensitivity::linear_error(
+        &j,
+        &scale,
+        &p.rows.values,
+        &floor?,
+        &projection,
+        sensitivity_policy(&j),
+    );
+    match estimate {
+        Ok(e) if norm(&e.radius) <= policy::MIXTURE_FORWARD_ERROR.value => return Ok(()),
+        // A failed inverse-column residual test cannot bound the forward
+        // error. The wider correction checks full rank before every solve.
+        Ok(_) | Err(sensitivity::SensitivityError::Math(MathError::Residual)) => {}
+        Err(e) => return Err(refusal(e)),
+    }
+    let mut y =
+        p.at.point
+            .iter()
+            .copied()
+            .map(W::from_f64)
+            .collect::<Vec<_>>();
+    let bounds = EquilibriumNlpView::new(c, &p.at.point, false)?.physical_bounds();
+    for _ in 0..policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize {
+        limits.evaluate()?;
+        let residual = rows::bubble_residual(c, &p.at, &y)?;
+        let n = y.len();
+        let jac = rows::jacobian_at(c, &p.at, false)?;
+        let scaled = Matrix::from_fn(n, n, |i, j| jac[i * n + j] * scale[j]);
+        let lu = FullPivLU::factor(&scaled, lu_controls(&scaled)).map_err(refusal)?;
+        require(lu.rank() == n, "singular mixture correction")?;
+        let delta = lu
+            .solve(&residual.iter().map(|v| -v).collect::<Vec<_>>())
+            .map_err(refusal)?;
+        if norm(&residual) <= c.inputs().policy.tolerances.row
+            && norm(&delta) <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
+        {
+            limits.evaluate()?;
+            let radius = returned_bubble_radius(c, &p, &y, &jac)?;
+            require(
+                radius <= policy::MIXTURE_FORWARD_ERROR.value,
+                "exported mixture forward error",
+            )?;
+            let mut refined = r.clone();
+            endpoint::qualify(c, p, start, true, limits, &mut refined)?;
+            require(
+                refined.requested_tolerance_met
+                    && norm(&refined.raw_residuals) <= c.inputs().policy.tolerances.row,
+                "exported mixture residual",
+            )?;
+            *r = refined;
+            return Ok(());
+        }
+        for ((v, d), s) in y.iter_mut().zip(delta).zip(&scale) {
+            *v += W::from_f64(d) * W::from_f64(*s);
+        }
+        let mut x = y
+            .iter()
+            .map(|v| v.checked_f64().map_err(refusal))
+            .collect::<Result<Vec<_>>>()?;
+        require(
+            bounded(&mut x, &bounds),
+            "mixture correction outside bounds",
+        )?;
+        p = Point::new(c, x, Default::default())?;
+    }
+    Err(refusal("mixture correction did not converge"))
+}
+
+/// Replay the binary64 export in wider arithmetic. The projected radius
+/// includes the displacement from the internal iterate and output rounding.
+fn returned_bubble_radius(
+    c: &CompiledSystem,
+    p: &Point,
+    internal: &[epcsaft_core::WiderFloat],
+    jac: &[f64],
+) -> Result<f64> {
+    use epcsaft_core::{Scalar, WiderFloat as W};
+    let wide = |v: &[f64]| v.iter().copied().map(W::from_f64).collect::<Vec<_>>();
+    let exported = wide(&p.at.point);
+    let residual = rows::bubble_residual(c, &p.at, &exported)?;
+    let scale = p.scale(c);
+    let n = scale.len();
+    let u = rows::row_uncertainty_at(c, &p.at)?;
+    // The wide gradients avoid binary64 evaluation error. Retain the
+    // inner site-solve bound for associating mixtures.
+    let mut floor = vec![W::ZERO; n];
+    let inner = if p
+        .at
+        .phases
+        .iter()
+        .any(|f| !f.derivative.site_fractions.is_empty())
+    {
+        wide(&u.inner)
+    } else {
+        vec![W::ZERO; n]
+    };
+    epcsaft_core::linear_error::canonical_row_floor(
+        &wide(jac),
+        &wide(&scale),
+        &wide(&u.terms),
+        &inner,
+        &mut floor,
+    )
+    .map_err(refusal)?;
+    let floor = floor
+        .into_iter()
+        .map(|x| x.checked_f64().map_err(refusal))
+        .collect::<Result<Vec<_>>>()?;
+    let j = Matrix::new(n, n, jac.to_vec()).map_err(refusal)?;
+    let projection = rows::bubble_projection(c, &p.at)?;
+    let pressure_scale = sensitivity::relative_pressure_scale(c, &p.at);
+    let e =
+        sensitivity::projected_error(&j, &scale, &residual, &floor, &projection, &pressure_scale)
+            .map_err(refusal)?;
+    let mut radius = 0_f64;
+    for (i, bound) in e.radius.iter().enumerate() {
+        let displacement = exported
+            .iter()
+            .zip(internal)
+            .zip(projection.row(i))
+            .fold(W::ZERO, |sum, ((a, b), g)| {
+                sum + (*a - *b).abs() * W::from_f64(g.abs())
+            });
+        radius = radius.max(bound + displacement.checked_f64().map_err(refusal)? + f64::EPSILON);
+    }
+    Ok(radius)
+}

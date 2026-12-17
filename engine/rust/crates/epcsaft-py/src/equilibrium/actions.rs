@@ -200,6 +200,8 @@ fn batch(
         maximum_linear_residual = b.maximum_backward_error,
         central_residual = r.0.residual_norm,
         central_floor = r.0.floor,
+        maximum_energy_order = b.maximum_energy_order,
+        linear_solves = b.linear_solves,
         state_factorizations = usize::from(b.rank.is_some())
     )?;
     output!(
