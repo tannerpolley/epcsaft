@@ -61,7 +61,7 @@ pub(super) fn has_calorics(c: &CompiledSystem) -> bool {
 }
 /// Third diameter moment on *independent*, possibly unnormalized amounts.
 /// The property composition API requires sum(x)=1, which is itself a row here.
-fn packing<S: Scalar>(model: &HelmholtzModel, t: S, x: &[S], theta: &[S]) -> S {
+pub(crate) fn packing<S: Scalar>(model: &HelmholtzModel, t: S, x: &[S], theta: &[S]) -> S {
     use ParameterFamily::*;
     let k = S::from_f64;
     let p = model.parameters();
@@ -73,6 +73,7 @@ fn packing<S: Scalar>(model: &HelmholtzModel, t: S, x: &[S], theta: &[S]) -> S {
             .position(|a| a.family == family && a.indices.contains(&index))
             .map_or(k(base), |j| theta[j])
     };
+    let scale = k(PI) / k(6.) * k(NUMBER_DENSITY_PER_ANGSTROM3);
     let mut moment = S::ZERO;
     for j in 0..f.groups.as_ref().map_or(x.len(), |g| g.rows.len()) {
         let (i, m, sigma, epsilon) = if let Some(g) = &f.groups {
@@ -98,9 +99,9 @@ fn packing<S: Scalar>(model: &HelmholtzModel, t: S, x: &[S], theta: &[S]) -> S {
         } else {
             active(PackingDiameter, i, p.packing_diameter_angstrom[i])
         };
-        moment += x[i] * m * (d * d * d);
+        moment += scale * x[i] * m * d * d * d;
     }
-    k(PI / 6. * NUMBER_DENSITY_PER_ANGSTROM3) * moment
+    moment
 }
 
 impl<S: Lanes<Real = f64>> Geometry<S> {

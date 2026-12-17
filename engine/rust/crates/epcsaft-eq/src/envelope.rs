@@ -150,6 +150,7 @@ pub fn trace_envelope(
     out.accept(q, initial);
     let mut heading = vec![];
     let mut orientation = vec![];
+    let mut passage_tangent = None;
     let mut step = 0.;
     let mut closing = false;
     let mut passed = false;
@@ -179,7 +180,10 @@ pub fn trace_envelope(
             out.critical_points.push(candidate);
             return Ok(out);
         }
-        let d = match tangent(c, at, &[], &orientation) {
+        let d = match passage_tangent
+            .take()
+            .map_or_else(|| tangent(c, at, &[], &orientation), Ok)
+        {
             Ok(v) => v,
             Err(e) => {
                 out.failure = Some(e);
@@ -292,7 +296,11 @@ pub fn trace_envelope(
                     return Ok(out);
                 }
                 if straddle {
-                    let other = chart(&next, point, &tangent(&next, point, &[], &[])?)?;
+                    // The phase labels have switched. Use the tangent in
+                    // the new chart for both interpolation and prediction.
+                    let direction = tangent(&next, point, &[], &[])?;
+                    let other = chart(&next, point, &direction)?;
+                    passage_tangent = Some(direction);
                     let value = |i: usize| hermite(from, to, z[i], other[i]);
                     let seed = [value(0), value(1), (value(2) + value(3)) / 2.];
                     out.critical_seeds.push(seed);

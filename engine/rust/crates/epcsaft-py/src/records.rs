@@ -25,9 +25,12 @@ named!(
 
 #[pyclass(module = "epcsaft._core", from_py_object)]
 #[derive(Clone, Default)]
-struct AmountSpec(props::AmountSpec);
+pub struct AmountSpec(pub props::AmountSpec);
 #[pymethods]
 impl AmountSpec {
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> Self {
+        self.clone()
+    }
     #[new]
     fn new() -> Self {
         Self::default()
@@ -57,19 +60,22 @@ impl AmountSpec {
         self.0.kind = v.0;
     }
 }
-#[pyclass(module = "epcsaft._core")]
-#[derive(Default)]
+#[pyclass(module = "epcsaft._core", from_py_object)]
+#[derive(Default, Clone)]
 pub struct NeutralReferenceDeclaration {
     #[pyo3(get, set)]
-    solvent_index: Option<usize>,
+    pub solvent_index: Option<usize>,
     #[pyo3(get, set)]
-    solute_molality_ratios: Vec<f64>,
+    pub solute_molality_ratios: Vec<f64>,
     #[pyo3(get, set)]
-    standard_molality_mol_per_kg: f64,
-    species: Vec<r::SpeciesReference>,
+    pub standard_molality_mol_per_kg: f64,
+    pub species: Vec<r::SpeciesReference>,
 }
 #[pymethods]
 impl NeutralReferenceDeclaration {
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> Self {
+        self.clone()
+    }
     #[new]
     fn new() -> Self {
         Self::default()
@@ -103,7 +109,7 @@ impl NeutralReferenceDeclaration {
         }
     }
 }
-#[pyclass(module = "epcsaft._core", from_py_object)]
+#[pyclass(module = "epcsaft._core", from_py_object, subclass)]
 #[derive(Clone)]
 pub struct ReactionReference {
     pub basis: r::ReferenceSourceBasis,
@@ -112,6 +118,9 @@ pub struct ReactionReference {
 }
 #[pymethods]
 impl ReactionReference {
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> Self {
+        self.clone()
+    }
     #[new]
     #[pyo3(signature=(source_basis,reference_pressure_pa=None))]
     fn new(source_basis: Arg<r::ReferenceSourceBasis>, reference_pressure_pa: Option<f64>) -> Self {
@@ -129,22 +138,25 @@ impl ReactionReference {
         self.basis = v.0;
     }
 }
-#[pyclass(module = "epcsaft._core", get_all, set_all, from_py_object)]
+#[pyclass(module = "epcsaft._core", get_all, set_all, from_py_object, subclass)]
 #[derive(Clone)]
-struct ReactionLogPolynomial {
-    a: f64,
-    b: f64,
-    c: f64,
-    d: f64,
-    reference_temperature: f64,
-    temperature_min: f64,
-    temperature_max: f64,
-    standard_state_id: String,
-    e: f64,
-    f: f64,
+pub struct ReactionLogPolynomial {
+    pub a: f64,
+    pub b: f64,
+    pub c: f64,
+    pub d: f64,
+    pub reference_temperature: f64,
+    pub temperature_min: f64,
+    pub temperature_max: f64,
+    pub standard_state_id: String,
+    pub e: f64,
+    pub f: f64,
 }
 #[pymethods]
 impl ReactionLogPolynomial {
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> Self {
+        self.clone()
+    }
     #[new]
     #[pyo3(signature=(a,b,c,d,reference_temperature,temperature_min,temperature_max,standard_state_id,e=0.,f=0.))]
     fn new(
@@ -173,22 +185,25 @@ impl ReactionLogPolynomial {
         }
     }
 }
-#[pyclass(module = "epcsaft._core", get_all, set_all)]
-#[derive(Default)]
-struct SolidSpec {
-    name: String,
-    stoichiometry: Vec<f64>,
-    equilibrium_constant: Option<f64>,
-    correlation: Option<ReactionLogPolynomial>,
-    reference: Option<ReactionReference>,
-    molar_volume_m3_per_mol: f64,
-    amount: AmountSpec,
-    calorics: Vec<IdealInterval>,
-    pressure_min_pa: Option<f64>,
-    pressure_max_pa: Option<f64>,
+#[pyclass(module = "epcsaft._core", get_all, set_all, from_py_object)]
+#[derive(Default, Clone)]
+pub struct SolidSpec {
+    pub name: String,
+    pub stoichiometry: Vec<f64>,
+    pub equilibrium_constant: Option<f64>,
+    pub correlation: Option<ReactionLogPolynomial>,
+    pub reference: Option<ReactionReference>,
+    pub molar_volume_m3_per_mol: f64,
+    pub amount: AmountSpec,
+    pub calorics: Vec<IdealInterval>,
+    pub pressure_min_pa: Option<f64>,
+    pub pressure_max_pa: Option<f64>,
 }
 #[pymethods]
 impl SolidSpec {
+    fn __deepcopy__(&self, _memo: &Bound<'_, PyAny>) -> Self {
+        self.clone()
+    }
     #[new]
     fn new() -> Self {
         Self::default()
@@ -229,7 +244,7 @@ fn indices(items: Vec<i32>) -> PyResult<Vec<usize>> {
         })
         .collect()
 }
-fn interval(i: &props::ideal::Interval) -> asl::IdealInterval {
+pub fn interval(i: &props::ideal::Interval) -> asl::IdealInterval {
     use props::ideal::Form::*;
     let anchors = |a: &props::ideal::Anchor| vec![a.t, a.h, a.s];
     let (form, coefficients, anchors) = match &i.correlation.form {
@@ -252,7 +267,7 @@ fn interval(i: &props::ideal::Interval) -> asl::IdealInterval {
         anchors,
     }
 }
-fn snapshot(document: ParameterDocument, m: &HelmholtzModel) -> PyResult<asl::ModelRecord> {
+pub fn snapshot(document: ParameterDocument, m: &HelmholtzModel) -> PyResult<asl::ModelRecord> {
     let d: surface::ParameterDocument = document.into();
     let document = asl::AslDocument {
         component_ids: d.component_ids,

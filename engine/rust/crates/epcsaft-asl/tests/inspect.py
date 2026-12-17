@@ -22,8 +22,8 @@ def audit(library):
     print(f"sole export: {exports[0]}")
     dynamic = output("readelf", "-d", library)
     flags = next((line for line in dynamic.splitlines() if "(FLAGS_1)" in line), "")
-    if "NODELETE" not in flags.split():
-        raise RuntimeError(f"NODELETE missing: {flags}")
+    if not {"NOW", "NODELETE"}.issubset(flags.split()):
+        raise RuntimeError(f"NOW or NODELETE missing: {flags}")
     print(flags.strip())
     needed = re.findall(r"\(NEEDED\).*?\[(.*?)\]", dynamic)
     resolved = output("ldd", library)
@@ -31,7 +31,7 @@ def audit(library):
         raise RuntimeError(resolved)
     if any(
         re.search(
-            "python|epcsaft_native|fortran|ifcore|ifport|ipopt|blas|lapack|mumps|pounce|highs|sundials|gurobi|cplex|quadmath|flang",
+            r"lib(?:stdc|c)\+\+|python|epcsaft_native|fortran|ifcore|ifport|ipopt|blas|lapack|mumps|pounce|highs|sundials|gurobi|cplex|quadmath|flang",
             dep,
             re.I,
         )
@@ -67,7 +67,8 @@ def probe(library, directory):
         + "17:solvent_fractions,1:3,6:0x1p+0,6:0x0p+0,6:0x0p+0,"
         "4:ions,1:2,1:1,1:2,13:stoichiometry,1:2,1:1,1:1,"
     )
-    rows = output(binary, library, prop, ionic).splitlines()
+    equilibrium = (RUST.parent / "tests/fixtures/asl/equilibrium.v9.txt").read_text()
+    rows = output(binary, library, prop, ionic, equilibrium).splitlines()
     # Compile C's measured sizes, alignments and offsets as Rust const assertions.
     checks = ["use epcsaft_asl::ffi::{AmplExports, Arglist as arglist};"]
     for row in rows:
@@ -98,7 +99,7 @@ def probe(library, directory):
         text=True,
         check=True,
     )
-    print("dlopen/dlsym/funcadd_ASL: PASS (5 registrations and live calls)")
+    print("dlopen/dlsym/funcadd_ASL: PASS (25 registrations and live equilibrium, pressure and ionic calls)")
     for name in ("AmplExports", "arglist"):
         layout = [row.split() for row in rows if row.startswith(name + " ")]
         _, size, alignment = layout[0]

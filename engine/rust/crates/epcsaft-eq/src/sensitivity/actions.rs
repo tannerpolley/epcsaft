@@ -663,12 +663,12 @@ impl<'a> Center<'a> {
                     status: Status::Available,
                 };
                 if observable.kind != Kind::EquilibriumIsobaricHeatCapacity {
-                    let p = Projection {
-                        center: self,
-                        rows: &origin,
-                        state: std::slice::from_ref(&self.at.point),
-                        order: 0,
-                    };
+                    let p = Projection::from_center(
+                        self,
+                        &origin,
+                        std::slice::from_ref(&self.at.point),
+                        0,
+                    );
                     match p.get(observable) {
                         Ok(x) => item.value = Some(x.coefficients()[0]),
                         Err(e) => item.status = e,
@@ -715,12 +715,7 @@ impl<'a> Center<'a> {
                     }
                 };
                 batch.maximum_backward_error = batch.maximum_backward_error.max(path.error);
-                let p = Projection {
-                    center: self,
-                    rows: &path.rows,
-                    state: &path.state,
-                    order,
-                };
+                let p = Projection::from_center(self, &path.rows, &path.state, order);
                 for (item, s) in batch.results.iter_mut().zip(&mut sum) {
                     if item.status != Status::Available
                         || item.observable.kind == Kind::EquilibriumIsobaricHeatCapacity
@@ -768,6 +763,21 @@ impl<'a> Center<'a> {
         batch
     }
 }
+fn validate_observable(s: &QualifiedState<'_>, o: SolvedStateObservable) -> problem::Result<()> {
+    o.validate(s.system)?;
+    if matches!(
+        o.kind,
+        Kind::PhaseLogActivity
+            | Kind::PhaseLogFugacityCoefficient
+            | Kind::PhaseResidualChemicalPotentialOverRt
+    ) {
+        require(
+            s.system.phases()[o.phase].support.contains(&o.component),
+            "species outside phase support",
+        )?;
+    }
+    Ok(())
+}
 pub(super) fn validate(
     s: &QualifiedState<'_>,
     os: &[SolvedStateObservable],
@@ -778,22 +788,120 @@ pub(super) fn validate(
         !os.is_empty() && !ds.is_empty(),
         "empty solved-state request",
     )?;
-    for (i, o) in os.iter().enumerate() {
-        o.validate(s.system)?;
-        require(!os[..i].contains(o), "duplicate solved-state selector")?;
-        if matches!(
-            o.kind,
-            Kind::PhaseLogActivity
-                | Kind::PhaseLogFugacityCoefficient
-                | Kind::PhaseResidualChemicalPotentialOverRt
-        ) {
-            require(
-                s.system.phases()[o.phase].support.contains(&o.component),
-                "species outside phase support",
-            )?;
-        }
+    for (i, &o) in os.iter().enumerate() {
+        validate_observable(s, o)?;
+        require(!os[..i].contains(&o), "duplicate solved-state selector")?;
     }
     ds.iter().map(|d| d.control(s.system)).collect()
+}
+fn caloric_observable(o: SolvedStateObservable) -> bool {
+    matches!(
+        o.kind,
+        Kind::SystemEnthalpy
+            | Kind::SystemEntropy
+            | Kind::SystemInternalEnergy
+            | Kind::PhaseEnthalpy
+            | Kind::SolidEnthalpy
+            | Kind::EquilibriumIsobaricHeatCapacity
+    ) || matches!(
+        o.property,
+        Some(
+            PropertyObservable::IdealEnthalpy
+                | PropertyObservable::ResidualEnthalpy
+                | PropertyObservable::TotalEnthalpy
+                | PropertyObservable::IdealEntropy
+                | PropertyObservable::ResidualEntropy
+                | PropertyObservable::TotalEntropy
+                | PropertyObservable::IdealInternalEnergy
+                | PropertyObservable::ResidualInternalEnergy
+                | PropertyObservable::TotalInternalEnergy
+                | PropertyObservable::IdealIsobaricHeatCapacity
+                | PropertyObservable::TotalIsobaricHeatCapacity
+                | PropertyObservable::IdealIsochoricHeatCapacity
+                | PropertyObservable::TotalIsochoricHeatCapacity
+        )
+    )
+}
+/// Zero-order observable read without sensitivity factorization or weak-solid derivative rejection.
+pub fn solved_state_observable_value(
+    s: &QualifiedState<'_>,
+    observable: SolvedStateObservable,
+) -> problem::Result<SolvedStateActionValue> {
+    s.validate()?;
+    validate_observable(s, observable)?;
+    let refused = |status| {
+        Ok(SolvedStateActionValue {
+            observable,
+            value: None,
+            action: None,
+            status,
+        })
+    };
+    let c = s.system;
+    if (caloric_observable(observable) && observable.kind != Kind::SolidEnthalpy)
+        || observable.kind == Kind::EquilibriumIsobaricHeatCapacity
+    {
+        if c.model()
+            .helmholtz()
+            .is_some_and(|m| m.parameters().fixed.ideal_gas)
+        {
+            return refused(Status::EnergyOrderUnavailable);
+        }
+        if c.inputs()
+            .reactions
+            .iter()
+            .any(|r| matches!(r.law, ReactionLaw::SpeciesThermochemistry))
+        {
+            return refused(Status::ReferenceUnavailable);
+        }
+    }
+    if observable.kind == Kind::EquilibriumIsobaricHeatCapacity {
+        return refused(Status::EnergyOrderUnavailable);
+    }
+    let at = match s.point_data() {
+        Ok(at) => at,
+        Err(e) => return refused(row_status(e)),
+    };
+    let control = vec![0.; rows::extended_control_width(c)];
+    let origin = match ModeBlock::new(c, &at) {
+        Ok(Some(block)) => match block.series(std::slice::from_ref(&at.point), &control) {
+            Ok(r) => r,
+            Err(status) => return refused(status),
+        },
+        Ok(None) => {
+            let mut r = match rows::evaluate_row_series(
+                c,
+                &at,
+                std::slice::from_ref(&at.point),
+                &control,
+            ) {
+                Ok(r) => r,
+                Err(e) => return refused(row_status(e)),
+            };
+            if let Some((_, e)) = r.unavailable.take() {
+                return refused(row_status(e));
+            }
+            r
+        }
+        Err(status) => return refused(status),
+    };
+    let p = Projection {
+        qualified: s,
+        at: &at,
+        center: None,
+        rows: &origin,
+        state: std::slice::from_ref(&at.point),
+        order: 0,
+    };
+    match p.get(observable) {
+        Ok(x) => Ok(SolvedStateActionValue {
+            observable,
+            value: Some(x.coefficients()[0]),
+            action: None,
+            status: Status::Available,
+        }),
+        Err(status) => refused(status),
+    }
 }
 /// One mixed derivative, in physical units, for each requested row.
 pub fn solved_state_actions(
@@ -826,7 +934,7 @@ pub struct EquilibriumNumericalEstimates {
     pub physical_scale: Vec<f64>,
     pub jacobian: Matrix,
     pub coordinates: LinearError,
-    /// The row owner currently exports binary64 residuals only.
+    /// The defining residual was evaluated in wider arithmetic before export.
     pub wider_residual_available: bool,
 }
 pub fn equilibrium_numerical_estimates(
@@ -835,13 +943,6 @@ pub fn equilibrium_numerical_estimates(
     let center = Center::new(s)?;
     let c = s.system;
     let n = s.point.len();
-    let residual = center
-        .series(
-            std::slice::from_ref(&center.at.point),
-            &vec![0.; rows::extended_control_width(c)],
-        )?
-        .rows
-        .remove(0);
     // Isothermal replay lets the row owner compare the phase gradient in
     // wider arithmetic, including the implicit association error.
     let floor_point = rows::prepare_point(
@@ -854,6 +955,18 @@ pub fn equilibrium_numerical_estimates(
         },
     )
     .map_err(row_status)?;
+    let wide = rows::pure_residual(c, &floor_point).map_err(row_status)?;
+    let wider_residual_available = wide.is_some();
+    let residual = match wide {
+        Some(rows) => rows,
+        None => center
+            .series(
+                std::slice::from_ref(&center.at.point),
+                &vec![0.; rows::extended_control_width(c)],
+            )?
+            .rows
+            .remove(0),
+    };
     let u = rows::row_uncertainty_at(c, &floor_point).map_err(row_status)?;
     let physical_scale = scales(c, &center.at);
     let mut row_floor = vec![0.; n];
@@ -884,7 +997,7 @@ pub fn equilibrium_numerical_estimates(
         physical_scale,
         jacobian,
         coordinates,
-        wider_residual_available: false,
+        wider_residual_available,
     })
 }
 pub fn project_numerical_estimate(

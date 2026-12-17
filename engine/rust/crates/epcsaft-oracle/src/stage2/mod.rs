@@ -2,14 +2,14 @@
 mod aqueous;
 mod cases;
 mod replay;
-mod rows;
+pub(crate) mod rows;
 
 use crate::protocol::RequestCase;
 use cases::Point;
 use epcsaft_props::density::DensityBranch;
 use std::fmt::Write;
 
-fn digest(op: &str, fixture: &str, bytes: &[u8]) -> String {
+pub(crate) fn digest(op: &str, fixture: &str, bytes: &[u8]) -> String {
     crate::sha256::digest([op.as_bytes(), b"\0", fixture.as_bytes(), b"\0", bytes].concat())
 }
 pub(crate) fn valid_payload(case: &RequestCase) -> bool {

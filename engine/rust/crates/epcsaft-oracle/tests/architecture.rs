@@ -104,6 +104,10 @@ pyo3={path='../../foreign/pyo3'}
 native-sys={path='../../foreign/native-sys'}
 "#,
     );
+    w.package(
+        "eq",
+        "[dependencies]\nsolver={package='ipopt',path='../../foreign/ipopt',optional=true}",
+    );
     for name in ["ipopt", "pyo3", "native-sys"] {
         let dir = w.0.join("foreign").join(name);
         fs::create_dir_all(dir.join("src")).unwrap();
@@ -119,6 +123,7 @@ native-sys={path='../../foreign/native-sys'}
         "dependency: epcsaft-core -> epcsaft-props (hidden)",
         "reverse-oracle: epcsaft-core -> epcsaft-oracle",
         "foreign-dependency: epcsaft-core -> ipopt",
+        "foreign-dependency: epcsaft-eq -> ipopt (solver)",
         "foreign-dependency: epcsaft-core -> pyo3",
         "foreign-dependency: epcsaft-core -> native-sys",
     ]);
@@ -187,11 +192,13 @@ fn unsafe_and_ffi() {
     w.package("py", "");
     w.package("core", "");
     w.package("oracle", "");
-    w.source("py", "lib.rs", "#[allow(unsafe_code)] mod adapter {}");
+    w.package("asl", "");
+    w.source("asl", "lib.rs", "#[allow(unsafe_code)] mod adapter {}");
     w.source("oracle", "tools.rs", "fn step1(x:f64)->bool{x<0.5}");
     w.check(&[]);
     w.source("oracle", "lib.rs", "");
     w.source("py", "lib.rs", "#![allow(unsafe_code)]");
+    w.source("asl", "lib.rs", "#![allow(unsafe_code)]");
     w.source(
         "core",
         "bad.rs",
@@ -209,7 +216,9 @@ extern "C" {}
     );
     w.check(&[
         "unsafe-root: missing",
-        "unsafe-root: crate-wide",
+        "epcsaft-asl/src/lib.rs:1: unsafe-root: crate-wide",
+        "epcsaft-py/src/lib.rs:1: unsafe-root: missing",
+        "epcsaft-py/src/lib.rs:1: unsafe: unsafe lint override",
         "bad.rs:1: unsafe",
         "bad.rs:2: unsafe",
         "bad.rs:3: unsafe",
@@ -311,9 +320,12 @@ fn foreign_walk_stops_at_workspace_members() {
     let rug = "[dependencies]\nrug={path='../../foreign/rug'}";
     w.package("eq", rug);
     w.package("fit", "[dependencies]\nepcsaft-eq={path='../epcsaft-eq'}");
-    w.check(&[]);
+    w.check(&["foreign-dependency: epcsaft-eq -> gmp-mpfr-sys"]);
     w.package("core", rug);
-    w.check(&["foreign-dependency: epcsaft-core -> gmp-mpfr-sys"]);
+    w.check(&[
+        "foreign-dependency: epcsaft-core -> gmp-mpfr-sys",
+        "foreign-dependency: epcsaft-eq -> gmp-mpfr-sys",
+    ]);
 }
 
 #[test]

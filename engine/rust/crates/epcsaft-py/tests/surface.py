@@ -16,16 +16,17 @@ class Boundary(unittest.TestCase):
         self.assertEqual(core.__backend__, "rust-candidate")
         self.assertTrue(Path(ep.__file__).is_relative_to(sys.prefix))
         self.assertTrue(ep.installed_packet_root().is_dir())
-        for name in ("equilibrium", "regression", "state_point"):
+        for name in ("regression", "capeopen"):
             self.assertIsNone(find_spec(f"epcsaft.{name}"))
         for name in ("Superancillary", "DensityPathologyReport", "StatePoint"):
-            self.assertFalse(hasattr(ep, name))
+            self.assertTrue(hasattr(ep, name))
         for name in ep.__all__:
             self.assertTrue(hasattr(ep, name), name)
         stub = Path(ep.__file__).with_name("_core.pyi")
         names = {n.name for n in ast.parse(stub.read_text()).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
         self.assertEqual(names.difference(dir(core)), set())
-        self.assertFalse(names & {"EquilibriumProblem", "FitResult", "Superancillary"})
+        self.assertNotIn("FitResult", names)
+        self.assertTrue({"EquilibriumProblem", "Superancillary", "ContinuationResult"} <= names)
         for name in ("AmountKind", "AmountSpec", "SolidSpec", "SpeciesReference", "ReferenceSourceBasis",
                      "ReactionReference", "NeutralReferenceDeclaration", "property_asl_record",
                      "caloric_asl_rows", "property_asl_rows", "ionic_reference_asl_record"):
