@@ -271,6 +271,15 @@ pub fn constraint_hessian_at(
     at: &PhasePoint,
     lambda: &[f64],
 ) -> Result<Vec<f64>> {
+    constraint_curvature(c, at, lambda, true)
+}
+
+pub(crate) fn constraint_curvature(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    lambda: &[f64],
+    contract_phases: bool,
+) -> Result<Vec<f64>> {
     let rows = c.layout().constraint_rows().collect::<Vec<_>>();
     require(
         lambda.is_empty() || lambda.len() == rows.len(),
@@ -284,7 +293,8 @@ pub fn constraint_hessian_at(
     }
     // Keep the original summation order on nonreactive boundaries. Near
     // phase coalescence, regrouping these terms can move the solved pressure.
-    let contract = c.layout().feasibility()
+    let contract = contract_phases
+        && c.layout().feasibility()
         && !c.inputs().reactions.is_empty()
         && c.inputs().specification.pressure.is_free()
         && !c.inputs().specification.temperature.is_free()

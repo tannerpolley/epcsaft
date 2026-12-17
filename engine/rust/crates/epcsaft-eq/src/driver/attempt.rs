@@ -539,7 +539,10 @@ pub(super) fn run(
     let mut result = EquilibriumResult::empty(c);
     result.raw_point = seed.to_vec();
     let outcome = (|| {
-        let view = EquilibriumNlpView::new(c, seed, kind == AttemptKind::PhysicalAmounts)?;
+        let mut view = EquilibriumNlpView::new(c, seed, kind == AttemptKind::PhysicalAmounts)?;
+        // Coordinate correctors follow a supplied branch. Preserve the labelled
+        // summation used by the continuation and saturation searches.
+        view.contract_phases = start.origin != SolveOrigin::Coordinate;
         let bounds = view.physical_bounds();
         let newton = kind == AttemptKind::Newton;
         let mut can_correct = true;
