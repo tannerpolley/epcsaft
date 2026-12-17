@@ -48,6 +48,54 @@ record!(Tolerance,policy::Tolerance,[name,value,category,source,factor]
 fn tolerances(py: Python<'_>) -> Output {
     policy::ENTRIES.view(py)
 }
+pub fn site_factor(
+    model: &props::HelmholtzModel,
+    s: &props::reference::ReferenceState,
+) -> PyResult<(c::NumericalRank, f64)> {
+    props::with_workspace(model, |ws| {
+        // Use the occupied composition support. An absent ion has a separate
+        // insertion limit and cannot seed a bulk composition derivative.
+        let point = model.evaluate_point(
+            ws,
+            s.temperature,
+            1. / s.density(),
+            &s.composition,
+            props::DerivativeOrder::PhaseParameterGradient,
+        )?;
+        let sites = &ws.first.association;
+        let factor = sites
+            .jacobian
+            .as_ref()
+            .ok_or(Failure::Arithmetic("missing association factor"))?;
+        // The native factor is published only after its full-rank pivot test.
+        let n = point.site_fractions.len();
+        let mut rank = c::NumericalRank {
+            basis: "implicit_site_fractions".into(),
+            rank: n,
+            dimension: n,
+            threshold: policy::ASSOCIATION_JACOBIAN_RANK.value * n as f64,
+            ..Default::default()
+        };
+        let record = &sites.diagnostics.record;
+        c::observe_conditioning(
+            &mut rank,
+            c::ConditioningObservation {
+                operation: "association".into(),
+                norm: "pivot".into(),
+                method: "rank/pivot".into(),
+                point_kind: "endpoint".into(),
+                cause: String::new(),
+                condition: factor.amplification,
+                iteration: record.iterations,
+                available: true,
+                ..Default::default()
+            },
+            &point.site_fractions,
+        );
+        Ok((rank, record.residual))
+    })
+    .map_err(errors::native)
+}
 record!(ConditioningObservation,c::ConditioningObservation,[operation,basis,norm,method,cause,point_kind,criterion,dimension,rank,precision_bits,iteration,attempt,stage,phase,component,threshold,condition,matrix_norm,error,criterion_value,export_displacement,coordinates,row_scale,column_scale,controls,available]
     fn __repr__(slf:&Bound<'_,Self>)->PyResult<String>{describe(slf.as_any(),"ConditioningObservation",&["operation","basis","rank","dimension","condition","cause","available"])}
 );

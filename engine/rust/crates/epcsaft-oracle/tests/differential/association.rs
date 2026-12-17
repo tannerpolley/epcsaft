@@ -90,6 +90,7 @@ fn refinement() -> Vec<(String, f64)> {
     let repeat = run(298.15, 54000., [0.95, 0.025, 0.025]);
     let mut rows = vec![("repeat".into(), (a == repeat) as u8 as f64)];
     for (prefix, (_, r)) in [("a", a), ("b", b)] {
+        assert!(r.residual <= r.floor.unwrap());
         for (name, v) in [
             ("criterion", r.criterion.unwrap().value),
             ("floor", r.floor.unwrap()),
@@ -362,7 +363,8 @@ where
             let zero = observable.starts_with("F.")
                 || (name != "reactive.v1" && observable.starts_with("gradient."))
                 || observable == "action_residual"
-                || observable == "maximum_residual";
+                || observable == "maximum_residual"
+                || observable.ends_with(".residual");
             let key = Key {
                 case: id.clone(),
                 observable,

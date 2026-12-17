@@ -93,6 +93,14 @@ const K: &str = "kelvin";
 const LENGTH: &str = "angstrom";
 const MIX_UNIT: &str = "kilogram ** 0.5 / mole ** 0.5";
 impl ParameterEntry {
+    fn id(&self) -> &str {
+        if self.identity.is_empty() {
+            &self.field
+        } else {
+            &self.identity
+        }
+    }
+
     fn factor(&self, unit: &str) -> Result<f64> {
         match (unit, self.unit.as_str()) {
             ("molar mass", "gram / mole") | ("liter / mole", "liter / mole") => Ok(1e-3),
@@ -100,7 +108,8 @@ impl ParameterEntry {
             (a, b) if a == b && a != "molar mass" && !a.is_empty() => Ok(1.),
             _ => Err(invalid(format!(
                 "unit {} for {}: expected {unit}",
-                self.unit, self.field
+                self.unit,
+                self.id()
             ))),
         }
     }
@@ -124,14 +133,22 @@ type Rows<'a> = BTreeMap<&'a str, BTreeMap<Index, &'a ParameterEntry>>;
 fn fixed_rows<'a>(d: &'a ParameterDocument, prefix: &str) -> Result<Rows<'a>> {
     let mut rows = Rows::new();
     for e in &d.entries {
-        if let Some(field) = e.field.strip_prefix(prefix) {
-            require(
-                rows.entry(field)
-                    .or_default()
-                    .insert(e.index.clone(), e)
-                    .is_none(),
-                "duplicate fixed entry",
-            )?;
+        if let Some(field) = e.field.strip_prefix(prefix)
+            && rows
+                .entry(field)
+                .or_default()
+                .insert(e.index.clone(), e)
+                .is_some()
+        {
+            return Err(invalid(format!(
+                "duplicate {} entry {}",
+                if prefix == "group_" {
+                    "group"
+                } else {
+                    "charge graph"
+                },
+                e.id()
+            )));
         }
     }
     Ok(rows)
@@ -220,7 +237,11 @@ fn graph(d: &ParameterDocument) -> Result<Option<Arc<ChargeGraph>>> {
     let energy = match take(&mut rows, "energy", &[], ONE)? {
         0. => ChargeEnergy::FormFactorOnly,
         1. => ChargeEnergy::ChargedHardChain,
-        _ => return Err(invalid("unsupported charge graph energy")),
+        _ => {
+            return Err(invalid(
+                "unsupported charge graph energy or finite-k overlap",
+            ));
+        }
     };
     require(
         take(&mut rows, "polarization", &[], ONE)? == 0.
@@ -314,15 +335,15 @@ fn choices(d: &ParameterDocument) -> Result<FixedParameters> {
         "invalid association choice or topology",
     )?;
     if let Some(scale) = &d.association_volume_scale {
-        require(
-            !f.ideal_gas && d.association_choice == "general-site",
-            "association scale requires general-site",
-        )?;
         f.association_volume_scale = match scale.as_str() {
             "diameter-cubed" => AssociationVolumeScale::DiameterCubed,
             "sigma-cubed" => AssociationVolumeScale::SigmaCubed,
-            _ => return Err(invalid("unknown association_volume_scale")),
+            _ => return Err(invalid(format!("unknown association_volume_scale {scale}"))),
         };
+        require(
+            !f.ideal_gas && d.association_choice == "general-site",
+            "association_volume_scale requires general-site association",
+        )?;
     }
     f.electrolyte_form = match d.electrolyte_choice.as_str() {
         "none" => Declared::default(),
@@ -341,7 +362,7 @@ fn choices(d: &ParameterDocument) -> Result<FixedParameters> {
     };
     require(
         f.electrolyte_form.declared() == f.ionic_dispersion.declared(),
-        "missing or unconsumed ionic dispersion",
+        "missing or unconsumed model/electrolyte/ionic_dispersion",
     )?;
     f.permittivity_form = match d.permittivity_choice.as_str() {
         "none" => Declared::default(),
@@ -1326,23 +1347,30 @@ impl<'a> Visit<'a> {
         let shared = field.name == "ion_suppression_coefficient" && entry.index.is_empty();
         if field.usage.1 == 0 || shared && density_temperature_ion_suppression(f.permittivity_form)
         {
-            return Err(invalid(format!("unconsumed {}", entry.field)));
+            return Err(invalid(format!("unconsumed {}", entry.id())));
         }
         let shape = if shared { Global } else { field.shape };
         let bounds = shape.bounds(n, s, d.entries.len());
         let mut ix = entry.index.clone();
         if ix.len() != bounds.len() + usize::from(declaration) {
-            return Err(invalid(format!("invalid index for {}", entry.field)));
+            return Err(invalid(format!("invalid index for {}", entry.id())));
         }
         if declaration {
             require(ix.remove(0) <= i32::MAX as usize, "law number out of range")?
         }
-        require(
-            ix.iter().zip(bounds).all(|(&i, b)| i < b),
-            "invalid parameter index",
-        )?;
-        if matches!(shape, Pair | Loading) {
-            require(ix[0] != ix[1], "invalid component pair")?
+        if ix.iter().zip(bounds).any(|(&i, b)| i >= b) {
+            let cause = if shape == Term {
+                "invalid temperature law term"
+            } else {
+                "invalid index for"
+            };
+            return Err(invalid(format!("{cause} {}", entry.id())));
+        }
+        if matches!(shape, Pair | Loading) && ix[0] == ix[1] {
+            return Err(invalid(format!(
+                "invalid component pair for {}",
+                entry.id()
+            )));
         }
         if matches!(shape, Cation | Mixing | Triple) && ix[1] > ix[2] {
             ix.swap(1, 2)
@@ -1405,18 +1433,24 @@ impl<'a> Visit<'a> {
         }
         let reference = if self.law {
             let t = e.value(K)?;
-            require(positive(t), "invalid law reference temperature")?;
+            if !positive(t) {
+                return Err(invalid(format!(
+                    "invalid reference temperature for {}",
+                    e.id()
+                )));
+            }
             t
         } else {
             0.
         };
         let info = (target, reference);
-        require(
-            decl.laws
-                .insert(e.index[0], info)
-                .is_none_or(|old| old == info),
-            "conflicting temperature law",
-        )?;
+        if decl
+            .laws
+            .insert(e.index[0], info)
+            .is_some_and(|old| old != info)
+        {
+            return Err(invalid(format!("conflicting temperature law {}", e.id())));
+        }
         if shape != Cation {
             let number = e.index[0] as i32;
             decl.owners.insert((target, self.slot), number);
@@ -1531,12 +1565,11 @@ impl<'a> Visit<'a> {
         let &(target, reference) = decl
             .laws
             .get(&number)
-            .ok_or(invalid("temperature law term without its law"))?;
+            .ok_or_else(|| invalid(format!("temperature law term without its law: {}", e.id())))?;
         let constant = self.field.law >= VOLUME_CORRECTION;
-        require(
-            (reference == 0.) == constant,
-            "invalid temperature law term",
-        )?;
+        if (reference == 0.) != constant {
+            return Err(invalid(format!("invalid temperature law term {}", e.id())));
+        }
         let power = if constant {
             0
         } else if self.field.shape == Slope {
@@ -1563,10 +1596,12 @@ impl<'a> Visit<'a> {
             self.slot = slot;
         } else {
             self.slot = p.temperature_law_coefficient.len();
-            require(
-                decl.identities.insert(&e.identity),
-                "repeated temperature law coefficient",
-            )?;
+            if !decl.identities.insert(&e.identity) {
+                return Err(invalid(format!(
+                    "repeated temperature law coefficient {}",
+                    e.id()
+                )));
+            }
             if power == 0 {
                 decl.intercepts.insert(number, self.slot);
             }
@@ -1625,17 +1660,17 @@ impl<'a> Visit<'a> {
                 .max(self.reverse + 1)
         };
         let (a, b) = (self.slot, self.reverse);
-        require(
-            v.is_finite()
-                && match field.usage.2 {
-                    Any => true,
-                    Nonnegative => v >= 0.,
-                    Positive => v > 0.,
-                    Flag => v == 0. || v == 1.,
-                    One => v == 1.,
-                },
-            "invalid parameter magnitude",
-        )?;
+        let valid = v.is_finite()
+            && match field.usage.2 {
+                Any => true,
+                Nonnegative => v >= 0.,
+                Positive => v > 0.,
+                Flag => v == 0. || v == 1.,
+                One => v == 1.,
+            };
+        if !valid {
+            return Err(invalid(format!("invalid {}", self.entry.id())));
+        }
         match field.target {
             Family(family) => {
                 if matches!(family, F::KijQQ | F::KijMuQ) {
@@ -1723,6 +1758,7 @@ fn resolve_association(
     owners: &mut Owners,
     rows: &Rows,
     rules: &[&ParameterEntry],
+    names: &[String],
 ) -> Result<()> {
     let s = f.site_component.len();
     let n = f.charge_number.len();
@@ -1740,50 +1776,58 @@ fn resolve_association(
             "wolbach-sandler" => SizeCorrected,
             "geometric-mean-strength" => GeometricMeanStrength,
             "induced-association" => Induced,
-            _ => return Err(invalid("unknown association rule")),
+            _ => return Err(invalid(format!("unknown association rule {}", rule.id()))),
         };
         require(
             kind != SizeCorrected
                 || f.association_volume_scale != AssociationVolumeScale::DiameterCubed,
-            "incompatible diameter scale and combining rule",
+            "association_volume_scale diameter-cubed is incompatible with wolbach-sandler",
         )?;
         let ix = &rule.index;
         let (i, j) = (ix[0], ix[1]);
         let (out, rev) = (i * s + j, j * s + i);
         let pair = |a: usize, b: usize| a.min(b) * s + a.max(b);
         let (a, b) = (pair(ix[2], ix[3]), pair(ix[4], ix[5]));
-        require(
-            component(i) != component(j) && compatible(i, j) && f.association_active[out] == 0,
-            "invalid or duplicate association output edge",
-        )?;
+        if component(i) == component(j) || !compatible(i, j) {
+            return Err(invalid(format!(
+                "combining rule needs unlike donor-acceptor endpoints: {}",
+                rule.id()
+            )));
+        }
         for k in [a, b] {
             let (u, v) = (k / s, k % s);
-            require(
-                u != v
-                    && component(u) == component(v)
-                    && f.association_active[k] != 0
-                    && compatible(u, v),
-                "combining rule needs an active donor-acceptor self edge",
-            )?;
+            if u == v
+                || component(u) != component(v)
+                || f.association_active[k] == 0
+                || !compatible(u, v)
+            {
+                return Err(invalid(format!(
+                    "combining rule needs an active donor-acceptor self edge: {}",
+                    rule.id()
+                )));
+            }
         }
         let contains = |k: usize, u| k / s == u || k % s == u;
         if kind == Induced {
             require(
                 contains(a, i) != contains(a, j),
-                "induced association needs partner self edge",
+                "induced association needs the partner self edge",
             )?;
             let site = if contains(a, i) { j } else { i };
             require(
                 (0..s).all(|k| {
                     component(k) != component(site) || f.association_active[site * s + k] == 0
                 }),
-                "induced site already has self edge",
+                "induced association site already has a self edge",
             )?;
-        } else {
-            require(
-                contains(a, i) && contains(b, j) || contains(a, j) && contains(b, i),
-                "self edges must contain output sites",
-            )?
+        } else if !(contains(a, i) && contains(b, j) || contains(a, j) && contains(b, i)) {
+            return Err(invalid(format!(
+                "combining rule self edges must contain the output sites: {}",
+                rule.id()
+            )));
+        }
+        if f.association_active[out] != 0 {
+            return Err(invalid(format!("duplicate {}", rule.id())));
         }
         let volume = owners
             .remove(&(VOLUME_CORRECTION, out.min(rev)))
@@ -1792,14 +1836,17 @@ fn resolve_association(
             .remove(&(ENERGY_CORRECTION, out.min(rev)))
             .unwrap_or(-1);
         if kind == GeometricMeanStrength {
-            require(energy < 0 && volume < 0, "corrections on geometric mean")?;
+            require(
+                energy < 0 && volume < 0,
+                "corrections are incompatible with geometric-mean-strength",
+            )?;
             for k in [a, b] {
                 require(
                     (owners.contains_key(&(Law::AssociationEnergyOverK as i32, k))
                         || positive(p.association_energy_over_k[k]))
                         && (owners.contains_key(&(Law::AssociationVolume as i32, k))
                             || positive(p.association_volume[k])),
-                    "geometric mean requires positive self energy and volume",
+                    "geometric-mean-strength requires strictly positive self energy and volume",
                 )?;
             }
         }
@@ -1856,7 +1903,7 @@ fn resolve_association(
                             .zip(&p.temperature_law_coefficient)
                             .all(|(t, &v)| t != l || v == 0.)
                     }),
-                "diameter-cubed requires identically zero l_ij",
+                "association_volume_scale diameter-cubed requires identically zero l_ij on active site pairs",
             )?;
         }
         if i < j {
@@ -1864,7 +1911,17 @@ fn resolve_association(
         }
     }
     for (pair, active) in cross {
-        coverage(rows, "no_cross_association", &pair, !active)?
+        if get(rows, "no_cross_association", &pair).is_some() == active {
+            let cause = if active {
+                "no_cross_association contradicts a cross edge"
+            } else {
+                "missing cross association or no_cross_association"
+            };
+            return Err(invalid(format!(
+                "{cause}: {}/{}",
+                names[pair[0]], names[pair[1]]
+            )));
+        }
     }
     Ok(())
 }
@@ -2018,7 +2075,11 @@ fn resolve(
                     "{} component/{}/{}",
                     if present { "unconsumed" } else { "missing" },
                     d.component_ids[i],
-                    field.name
+                    if field.name == "sigma_constant" {
+                        "segment_diameter"
+                    } else {
+                        field.name
+                    }
                 )));
             }
         }
@@ -2055,15 +2116,19 @@ fn resolve(
     for i in 0..n {
         for j in i + 1..n {
             let slot = i * n + j;
+            let pair_path = |name: &str| {
+                let (a, b) = (&d.component_ids[i], &d.component_ids[j]);
+                format!("pair/{}/{}/{name}", a.min(b), a.max(b))
+            };
             if mixed {
                 let ion = f.charge_number[i] != 0;
-                coverage(
-                    rows,
-                    "ion_solvent_suppression_coefficient",
-                    &[i, j],
-                    ion != (f.charge_number[j] != 0)
-                        && f.permittivity_solvent[if ion { j } else { i }] != 0,
-                )?;
+                let name = "ion_solvent_suppression_coefficient";
+                let needed = ion != (f.charge_number[j] != 0)
+                    && f.permittivity_solvent[if ion { j } else { i }] != 0;
+                if get(rows, name, &[i, j]).is_some() != needed {
+                    let cause = if needed { "missing" } else { "unconsumed" };
+                    return Err(invalid(format!("{cause} {}", pair_path(name))));
+                }
             }
             if excluded(f, i, j) {
                 for name in [
@@ -2071,20 +2136,27 @@ fn resolve(
                     "k_ij_reference_temperature",
                     "k_ij_reciprocal_temperature_slope",
                 ] {
-                    coverage(rows, name, &[i, j], false)?
+                    if let Some(entry) = get(rows, name, &[i, j]) {
+                        return Err(invalid(format!(
+                            "unconsumed {} under exclude-same-sign-ion-pairs",
+                            entry.id()
+                        )));
+                    }
                 }
-            } else if f.groups.is_none() {
-                coverage(rows, "k_ij", &[i, j], true)?
+            } else if f.groups.is_none() && get(rows, "k_ij", &[i, j]).is_none() {
+                return Err(invalid(format!("missing {}", pair_path("k_ij"))));
             }
             let t = f.k_ij_reference_temperature_k[slot];
             require(
                 t == 0. || !decl.owners.contains_key(&(Law::Kij as i32, slot)),
-                "unconsumed slope on law pair",
+                "unconsumed k_ij slope of a temperature law pair",
             )?;
-            require(
-                p.k_ij_reciprocal_temperature_slope[slot] == 0. || t != 0.,
-                "missing pair reference temperature",
-            )?;
+            if p.k_ij_reciprocal_temperature_slope[slot] != 0. && t == 0. {
+                return Err(invalid(format!(
+                    "missing pair reference temperature/{}/{}",
+                    d.component_ids[i], d.component_ids[j]
+                )));
+            }
         }
     }
     if !f.charging_solvation_membership.contains(&0) {
@@ -2146,9 +2218,17 @@ fn read(
         if e.field.starts_with("group_") || e.field.starts_with("charge_graph_") {
             continue;
         }
-        let field = lookup
-            .get(&e.field)
-            .ok_or_else(|| invalid(format!("unknown or unconsumed parameter field {}", e.field)))?;
+        let field = lookup.get(&e.field).ok_or_else(|| {
+            if f.ideal_gas {
+                invalid(format!("ideal-gas unconsumed {}", e.id()))
+            } else {
+                invalid(format!(
+                    "unknown parameter field {} for {}",
+                    e.field,
+                    e.id()
+                ))
+            }
+        })?;
         let visit = Visit::new(e, field, d, &f)?;
         visit.declare(&d.component_ids, &mut decl, &mut f)?;
         visits.push((number, visit));
@@ -2181,7 +2261,7 @@ fn read(
             .insert(visit.ix.clone(), e)
             .is_some()
         {
-            return Err(invalid(format!("duplicate {}", e.field)));
+            return Err(invalid(format!("duplicate {}", e.id())));
         }
         if field.shape == Edge && field.law < VOLUME_CORRECTION {
             let kind = if matches!(field.target, Family(F::ContactDistance)) {
@@ -2271,7 +2351,14 @@ fn read(
                 }
             }
         }
-        resolve_association(&mut f, &p, &mut decl.owners, &rows, &rules)?;
+        resolve_association(
+            &mut f,
+            &p,
+            &mut decl.owners,
+            &rows,
+            &rules,
+            &d.component_ids,
+        )?;
     }
     p.fixed = Arc::new(f);
     validate_bimsa(&p)?;

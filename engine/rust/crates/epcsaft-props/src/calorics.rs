@@ -57,7 +57,8 @@ impl State {
                     continue;
                 }
                 let error = |cause: &str| {
-                    invalid(format!("species {i} {term:?} on {basis:?} basis: {cause}"))
+                    let name = if enthalpy { "enthalpy" } else { "entropy" };
+                    invalid(format!("species {i} {name} on {basis:?} basis: {cause}"))
                 };
                 let a = self
                     .formation_references

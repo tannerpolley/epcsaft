@@ -204,8 +204,16 @@ unsafe fn evaluate(
         let call = || -> Result<Row, String> {
             let strings = family.strings();
             let ionic = family == Family::Ionic;
+            let arity = match family {
+                Family::Property | Family::Caloric => {
+                    "property callback requires real arguments and three strings"
+                }
+                Family::Ionic => "ionic reference callback requires T, P, record and ion selector",
+                Family::Saturation => "expected a fixed intensive, parameters, record and mode",
+                _ => "equilibrium callback requires real q and the record",
+            };
             if !(1..=MAX_REAL as c_int).contains(&args.nr) {
-                return Err("invalid argument count or buffers".into());
+                return Err(arity.into());
             }
             let nr = args.nr as usize;
             for (i, used) in mask[..nr].iter_mut().enumerate() {
@@ -222,7 +230,7 @@ unsafe fn evaluate(
                 || args.ra.is_null()
                 || args.sa.is_null()
             {
-                return Err("invalid argument count or buffers".into());
+                return Err(arity.into());
             }
             for i in 0..args.n {
                 // SAFETY: The host supplies n map entries and n was validated.
@@ -251,6 +259,11 @@ unsafe fn evaluate(
                 )
             };
             if (matches!(family, Family::Property | Family::Caloric) && phase > 1)
+                || family == Family::Amount && (row >= 2 || phase >= 64)
+                || matches!(
+                    family,
+                    Family::Solid | Family::SolidH | Family::PhaseH | Family::Index
+                ) && row >= 64
                 || ionic && row > 1
                 || family == Family::Saturation && row > 2
             {
@@ -259,7 +272,7 @@ unsafe fn evaluate(
             if ionic && nr != 2 {
                 return Err("ionic reference requires exactly two real arguments".into());
             }
-            if family.name() != "equilibrium"
+            if matches!(family, Family::Ionic | Family::Saturation)
                 && (q.iter().any(|x| !x.is_finite())
                     || q.iter()
                         .take(if family == Family::Saturation { 1 } else { 2 })
@@ -296,6 +309,8 @@ unsafe fn evaluate(
                 let kind = family.name();
                 let message = if reason.starts_with("epcsaft_") {
                     reason
+                } else if kind == "equilibrium" {
+                    format!("epcsaft_equilibrium:untyped:request: {reason}")
                 } else if family == Family::Ionic {
                     format!("epcsaft_{kind}:{reason}")
                 } else {
