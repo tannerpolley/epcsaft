@@ -318,7 +318,32 @@ pub fn solve(
     } else {
         Default::default()
     };
-    driver::try_solve_compiled(c, &seed, &mut PounceBackend, &mut limits)
+    driver::try_solve_compiled(c, &seed, &mut PounceBackend, &mut limits).map_err(|error| {
+        // A finite public row tolerance can underflow in the inner target or
+        // overflow when the dual target is scaled to the declared feed.
+        if let q::DeclaredError::DriverDefect(defect) = &error
+            && matches!(defect.cause, eq::nlp::Cause::InvalidInput(_))
+        {
+            let row = c.inputs().policy.tolerances.row;
+            let inner = if c.layout().feasibility() {
+                row
+            } else {
+                row * policy::EQUILIBRIUM_INNER_TOLERANCE_FACTOR.value
+            };
+            let objective = 1. / c.feed_total();
+            let dual = dual_tolerance(inner, objective);
+            if inner <= 0. || !inner.is_finite() || dual <= 0. || !dual.is_finite() {
+                return q::DeclaredError::InvalidInput(format!(
+                    "EQUILIBRIUM_ROW_RESIDUAL={row:e} objective_factor={objective:e} produces invalid inner target={inner:e} or dual_inf_tol={dual:e}"
+                ));
+            }
+        }
+        error
+    })
+}
+
+fn dual_tolerance(inner: f64, objective_factor: f64) -> f64 {
+    inner * (1. / objective_factor).max(1.)
 }
 #[pyfunction]
 #[pyo3(signature=(model,problem,component_ids=Vec::new()))]
@@ -1289,7 +1314,7 @@ impl EquilibriumResult {
                     ("constr_viol_tol".into(), t),
                     (
                         "dual_inf_tol".into(),
-                        t * (1. / s.options.objective_factor).max(1.),
+                        dual_tolerance(t, s.options.objective_factor),
                     ),
                 ])
             })
