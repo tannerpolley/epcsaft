@@ -23,6 +23,7 @@ epcsaft-core = { path = "../epcsaft-core" }
 epcsaft-eos = { path = "../epcsaft-eos" }
 epcsaft-props = { path = "../epcsaft-props" }
 epcsaft-eq = { path = "../epcsaft-eq" }
+epcsaft-fit = { path = "../epcsaft-fit" }
 proc-macro2 = { version = "1", features = ["span-locations"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
