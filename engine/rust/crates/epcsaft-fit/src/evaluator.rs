@@ -743,18 +743,18 @@ impl ObservationEvaluator {
             },
         )
         .map_err(|error| {
-            if let (Some(failure), hydration::HoldError::Refused { cause, .. }) = (failure, &error)
+            if let (Some(failure), hydration::HoldError::Refused { cause, ion, .. }) =
+                (failure, &error)
             {
                 use epcsaft_core::convergence::{Convergence, NumericalRank, Stop};
                 use hydration::HoldFailure;
                 let (message, stop, residual, iterations, rank) = match cause {
-                    HoldFailure::OutsideBracket {
-                        low_error,
-                        high_error,
-                    } => (
+                    // Neither endpoint is a root iterate. Preserve the bounding
+                    // errors in HoldFailure, without inventing an iterate residual.
+                    HoldFailure::OutsideBracket { .. } => (
                         "hydration root outside bracket",
                         Stop::LeftDomain,
-                        low_error.abs().min(high_error.abs()),
+                        f64::NAN,
                         0,
                         None,
                     ),
@@ -771,7 +771,7 @@ impl ObservationEvaluator {
                         Some((0, *cutoff)),
                     ),
                     HoldFailure::Exhausted(h) => (
-                        "hydration iteration budget exhausted",
+                        "hydration hold exhausted",
                         Stop::BudgetExhausted,
                         h.energy_error.abs(),
                         h.iterations,
@@ -784,10 +784,12 @@ impl ObservationEvaluator {
                     stop,
                     residual,
                     iterations,
-                    cause: message.into(),
+                    evaluations: iterations + 2,
+                    cause: format!("hydration ion {ion}: {message}"),
                     rank: rank.map(|(rank, threshold)| {
                         NumericalRank {
-                            basis: "hydration diameter derivative".into(),
+                            basis: "hydration energy derivative with respect to Born diameter"
+                                .into(),
                             dimension: 1,
                             rank,
                             threshold,

@@ -497,6 +497,29 @@ mod tests {
     };
 
     #[test]
+    fn cold_density_recovery_retains_failed_anchor() {
+        use super::super::{Observation, ObservationKind, ObservationStatus, direct};
+        let model = mixture();
+        let mut cache = ReferenceCache::new(&model);
+        let row = Observation {
+            kind: ObservationKind::Density,
+            temperature: T,
+            pressure: P,
+            composition: PURE.to_vec(),
+            branch: Liquid,
+            ..Default::default()
+        };
+        let cold = direct::predict(&model, &row, &mut cache, None);
+        let anchor = cold.value.unwrap() * (2. * DENSITY_ANCHOR_LOG_WINDOW.value).exp();
+        let recovered = direct::predict(&model, &row, &mut cache, Some(anchor));
+        assert_eq!(recovered.status, ObservationStatus::Available);
+        assert_eq!(recovered.value, cold.value);
+        let first = recovered.first_numerical_failure.unwrap();
+        assert!(first.cause.contains("density anchor"));
+        assert!(first.residual > first.criterion.unwrap().value);
+    }
+
+    #[test]
     fn only_matching_regular_centers_seed_pressure_closure() {
         let model = mixture();
         let mut cache = ReferenceCache::new(&model);

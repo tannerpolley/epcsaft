@@ -17,6 +17,7 @@ use epcsaft_props::{
         ParameterActionDirection, PressureActionDirection as Direction, PropertyActionBatch,
         PropertyActionStatus as Action,
     },
+    density::DensityError,
     reaction_log_value,
     reference::{ElectrolyteInputDirection, Formula},
 };
@@ -338,6 +339,15 @@ pub(super) fn predict(
                     ..Default::default()
                 },
             )
+            .inspect_err(|error| {
+                p.first_numerical_failure = match error {
+                    DensityError::Structure(e) => e.first_numerical_failure.clone(),
+                    DensityError::DensityUnavailable(epcsaft_core::Failure::Convergence(c)) => {
+                        Some((**c).clone())
+                    }
+                    _ => None,
+                };
+            })
             .ok()
         })
         .filter(|v| v.regular() && v.branch == r.branch);
@@ -356,7 +366,10 @@ pub(super) fn predict(
         Ok(batch) => {
             if let Some(root) = &batch.root {
                 p.convergence = Some(root.convergence.clone());
-                p.first_numerical_failure = root.first_numerical_failure.clone();
+                if p.first_numerical_failure.is_none() {
+                    p.first_numerical_failure
+                        .clone_from(&root.first_numerical_failure);
+                }
                 p.branch = Some(root.branch);
                 p.stable_root_count = root.stable_root_count;
                 p.anchor_density = root.regular().then_some(root.molar_density);

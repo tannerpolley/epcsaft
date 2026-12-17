@@ -166,6 +166,8 @@ pub struct Solution {
     pub gradient: Vec<f64>,
     pub projected_gradient: f64,
     pub termination: Termination,
+    /// Distinguish a trust-region limit from exhausting the outer restart budget.
+    pub inner_iteration_limit: bool,
     pub initial_cost: f64,
     pub iterations: Vec<Iteration>,
     pub evaluations: usize,
@@ -275,15 +277,15 @@ impl Point {
         let j = Matrix::from_fn(self.residuals.len(), free.len(), |i, k| {
             self.jacobian[(i, free[k])] * scales[k]
         });
+        // Ceres clamps squared Jacobi column norms, then takes one
+        // square root after dividing by the current trust-region radius.
         let diagonal: Vec<_> = (0..free.len())
             .map(|k| {
-                j.column_norm(k, 0)
-                    .powi(2)
-                    .clamp(c.min_diagonal, c.max_diagonal)
-                    .sqrt()
+                let squared = (0..j.rows()).map(|i| j[(i, k)].powi(2)).sum::<f64>();
+                (squared.clamp(c.min_diagonal, c.max_diagonal) / radius).sqrt()
             })
             .collect();
-        let solve = augmented_qr(&j, &self.residuals, &diagonal, radius.recip(), c.qr_cutoff)?;
+        let solve = augmented_qr(&j, &self.residuals, &diagonal, 1., c.qr_cutoff)?;
         if solve.rank != free.len() {
             return Err(Error::Singular);
         }
@@ -331,6 +333,7 @@ struct Run<'a, P, F> {
     evaluations: usize,
     failures: Vec<EvaluationError>,
     round: usize,
+    inner_iteration_limit: bool,
 }
 impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
     fn limit(&mut self) -> Option<Termination> {
@@ -413,7 +416,16 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
             let free = free_columns(&pinned);
             let scales: Vec<_> = free
                 .iter()
-                .map(|&i| 1.0 / (1.0 + self.current.jacobian.column_norm(i, 0)))
+                .map(|&i| {
+                    let j = &self.current.jacobian;
+                    let squared = (0..j.rows()).map(|k| j[(k, i)].powi(2)).sum::<f64>();
+                    let norm = if squared.is_finite() {
+                        squared.sqrt()
+                    } else {
+                        j.column_norm(i, 0)
+                    };
+                    1.0 / (1.0 + norm)
+                })
                 .collect();
             let mut radius = c.initial_radius;
             let mut divisor = c.shrink_factor;
@@ -427,6 +439,7 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                     break;
                 }
                 if let Some(stop) = self.limit() {
+                    self.inner_iteration_limit = stop == Termination::IterationLimit;
                     return stop;
                 }
                 if radius <= c.min_radius {
@@ -470,10 +483,27 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                 };
                 if let Some(point) = trial {
                     let previous_cost = self.current.cost;
-                    // Two rounded costs can tie despite a resolved reduction.
-                    // For quadratic rows, difference the squares before summing.
-                    // Robust residuals contain derivative weights, not rho itself.
-                    let change = if previous_cost == point.cost
+                    let change = previous_cost - point.cost;
+                    let roundoff =
+                        c.roundoff_per_row * self.current.residuals.len() as f64 * previous_cost;
+                    // A parameter stop at the cost floor keeps the accepted
+                    // point. Still commit a resolved decrease near an exact fit.
+                    if small_step && (change <= roundoff || predicted <= roundoff) {
+                        converged = true;
+                        break;
+                    }
+                    if previous_cost > 0.
+                        && change.abs() <= c.function_tolerance * previous_cost
+                        && predicted <= roundoff
+                    {
+                        converged = true;
+                        roundoff_stop = change.abs() <= roundoff;
+                        break;
+                    }
+                    // Outside the cost floor a quadratic reduction can still
+                    // be resolved by differencing the squares before summing.
+                    let change = if change == 0.
+                        && predicted > roundoff
                         && self.objective.rows.iter().all(|r| r.loss == Loss::None)
                     {
                         self.current
@@ -483,10 +513,8 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                             .map(|(a, b)| 0.5 * (a - b) * (a + b))
                             .sum()
                     } else {
-                        previous_cost - point.cost
+                        change
                     };
-                    let roundoff =
-                        c.roundoff_per_row * self.current.residuals.len() as f64 * previous_cost;
                     let ratio = change / predicted;
                     if ratio > c.min_gain {
                         let join = bounds
@@ -510,16 +538,6 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                             break;
                         }
                         continue;
-                    }
-                    if small_step
-                        || (previous_cost > 0.0
-                            && change.abs() <= roundoff
-                            && predicted <= roundoff)
-                    {
-                        converged = true;
-                        roundoff_stop = true;
-                        self.record(false, radius);
-                        break;
                     }
                 }
                 self.record(false, radius);
@@ -633,6 +651,7 @@ pub fn solve_with_clock(
         evaluations: 1,
         failures: Vec::new(),
         round: 0,
+        inner_iteration_limit: false,
     };
     let mut termination = run.optimize();
     // Restore the evaluator at exactly the returned optimizer, even after a rejection.
@@ -648,6 +667,7 @@ pub fn solve_with_clock(
         cost: run.current.cost,
         gradient: run.current.gradient,
         termination,
+        inner_iteration_limit: run.inner_iteration_limit,
         initial_cost,
         iterations: run.iterations,
         evaluations: run.evaluations,
