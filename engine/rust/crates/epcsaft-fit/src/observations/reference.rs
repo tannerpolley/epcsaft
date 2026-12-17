@@ -103,7 +103,7 @@ type FormulaKey = ([usize; 2], [i32; 2]);
 type LawKey = (String, [u64; 10]);
 
 /// One immutable model and one evaluation per worker. Rc keeps centers local.
-pub(crate) struct ReferenceCache<'a> {
+pub struct ReferenceCache<'a> {
     model: &'a HelmholtzModel,
     roots: Entries<Key, DensityCenter>,
     states: Entries<(Key, bool, bool), State>,
@@ -114,7 +114,7 @@ pub(crate) struct ReferenceCache<'a> {
 }
 
 impl<'a> ReferenceCache<'a> {
-    pub(crate) fn new(model: &'a HelmholtzModel) -> Self {
+    pub fn new(model: &'a HelmholtzModel) -> Self {
         Self {
             model,
             roots: vec![],
@@ -125,6 +125,10 @@ impl<'a> ReferenceCache<'a> {
             columns: vec![],
         }
     }
+
+    pub fn set_previous_initial(&mut self, _previous: Option<&super::Prediction>) {}
+
+    pub fn clear_pressures(&mut self) {}
 
     pub(crate) fn regular_density(
         &mut self,

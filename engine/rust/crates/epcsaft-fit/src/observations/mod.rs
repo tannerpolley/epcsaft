@@ -1,9 +1,9 @@
 //! Declared measurements and their physical projections.
+pub mod countercurrent;
 pub mod direct;
-// The evaluation workspace will consume this cache when batching is integrated.
 #[cfg_attr(not(test), expect(dead_code))]
-pub(crate) mod reference;
-use crate::coordinates::ReactionCoordinate;
+pub mod reference;
+use crate::coordinates::{CalibrationLaws, CoordinateSet, ReactionCoordinate};
 use crate::residual::{residual, validate_residual_declaration};
 pub use crate::{
     api::{CheckMetric, ObservationStatus},
@@ -11,8 +11,20 @@ pub use crate::{
 };
 use ObservationKind::*;
 use ObservationStatus as Status;
-use epcsaft_eq::declared::{DeclaredProblem, ReactionSpec, same_problem_state};
-use epcsaft_props::{HelmholtzModel, actions::PropertyObservable, density::DensityBranch};
+pub use countercurrent::Countercurrent;
+use epcsaft_core::convergence::Convergence;
+use epcsaft_eq::declared::{
+    DeclaredProblem, DeclaredResult, DeclaredSystem, DriverLimits, LoadingReport,
+    ObservationTrials, PreparedSuppliedTrials, ReactionSpec, RefusedOperation, StabilityMeasure,
+    StabilityReport, same_problem_state,
+};
+use epcsaft_props::{
+    HelmholtzModel,
+    actions::{PropertyObservable, ResidualEnergyAction},
+    density::DensityBranch,
+};
+pub use reference::ReferenceCache;
+use std::{fmt, sync::Arc, time::Instant};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum ObservationKind {
@@ -319,6 +331,8 @@ pub struct Observation {
     pub log_terms: Vec<(f64, Observation)>,
     pub pure_branches: Vec<DensityBranch>,
     pub electron_count: f64,
+    pub stability_options: ObservationTrials,
+    pub countercurrent: Option<Countercurrent>,
 }
 impl Default for Observation {
     fn default() -> Self {
@@ -359,6 +373,8 @@ impl Default for Observation {
             log_terms: vec![],
             pure_branches: vec![],
             electron_count: 0.,
+            stability_options: ObservationTrials::default(),
+            countercurrent: None,
         }
     }
 }
@@ -374,13 +390,89 @@ pub struct ObservationInputDirection {
     /// An extra physical reaction column, after active model parameters.
     pub reaction: Option<ReactionCoordinate>,
 }
-#[derive(Clone, Debug, Default)]
+#[derive(Clone)]
 pub struct Prediction {
     pub value: Option<f64>,
     pub residual: Option<f64>,
     pub status: Status,
     pub message: String,
     pub unit: &'static str,
+    pub analytical_osmotic_coefficient: Option<f64>,
+    pub analytical_osmotic_cause: String,
+    pub component_ids: Vec<String>,
+    pub refused_operation: Option<RefusedOperation>,
+    pub convergence: Option<Convergence>,
+    pub refusal_convergence: Option<Convergence>,
+    pub first_numerical_failure: Option<Convergence>,
+    pub branch: Option<DensityBranch>,
+    pub stable_root_count: Option<usize>,
+    pub requested_tolerance_met: Option<bool>,
+    pub solved: Option<Arc<DeclaredResult>>,
+    pub compiled: Option<Arc<DeclaredSystem>>,
+    pub final_solved: Option<Arc<DeclaredResult>>,
+    pub final_compiled: Option<Arc<DeclaredSystem>>,
+    pub saturation: Option<Arc<LoadingReport>>,
+    pub saturation_loading: Option<f64>,
+    pub endpoint_loading: Option<f64>,
+    pub added_amount: Option<f64>,
+    pub enthalpy_difference: Option<f64>,
+    pub cap_branch: String,
+    pub stability: Option<Arc<StabilityMeasure>>,
+    pub supplied_stability: Option<Arc<StabilityReport>>,
+    pub supplied_available: bool,
+    pub pressure_reference: Option<Arc<Prediction>>,
+    pub reference_pressure_ratio: f64,
+    pub stability_raw_gradient: Vec<f64>,
+}
+impl Default for Prediction {
+    fn default() -> Self {
+        Self {
+            value: None,
+            residual: None,
+            status: Status::default(),
+            message: String::new(),
+            unit: "",
+            analytical_osmotic_coefficient: None,
+            analytical_osmotic_cause: String::new(),
+            component_ids: Vec::new(),
+            refused_operation: None,
+            convergence: None,
+            refusal_convergence: None,
+            first_numerical_failure: None,
+            branch: None,
+            stable_root_count: None,
+            requested_tolerance_met: None,
+            solved: None,
+            compiled: None,
+            final_solved: None,
+            final_compiled: None,
+            saturation: None,
+            saturation_loading: None,
+            endpoint_loading: None,
+            added_amount: None,
+            enthalpy_difference: None,
+            cap_branch: String::new(),
+            stability: None,
+            supplied_stability: None,
+            supplied_available: false,
+            pressure_reference: None,
+            reference_pressure_ratio: 1.,
+            stability_raw_gradient: Vec::new(),
+        }
+    }
+}
+impl fmt::Debug for Prediction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Prediction")
+            .field("value", &self.value)
+            .field("residual", &self.residual)
+            .field("status", &self.status)
+            .field("message", &self.message)
+            .field("unit", &self.unit)
+            .field("cap_branch", &self.cap_branch)
+            .field("supplied_available", &self.supplied_available)
+            .finish_non_exhaustive()
+    }
 }
 #[derive(Clone, Debug, Default)]
 pub struct PredictionGradient {
@@ -389,7 +481,26 @@ pub struct PredictionGradient {
     pub central_value: Option<f64>,
     pub status: Status,
     pub message: String,
+    pub parameter_actions: Vec<ResidualEnergyAction>,
+    pub first_numerical_failure: Option<Convergence>,
+    pub refusal_convergence: Option<Convergence>,
+    pub raw_minimum: Vec<f64>,
     pub virial_columns: Vec<epcsaft_props::VirialParameterColumn>,
+}
+#[derive(Default)]
+pub struct PredictOptions<'a> {
+    pub start: Option<&'a DeclaredResult>,
+    pub prepared: Option<Arc<DeclaredSystem>>,
+    pub previous: Option<&'a Prediction>,
+    pub previous_model: Option<&'a HelmholtzModel>,
+    pub same_parameters: bool,
+    pub deadline: Option<Instant>,
+    pub admission: &'a [&'a Observation],
+    pub recover_bubble: bool,
+    pub earlier: Option<&'a Prediction>,
+    pub calibration_laws: Option<&'a CalibrationLaws>,
+    pub supplied: Option<Arc<PreparedSuppliedTrials>>,
+    pub component_ids: Vec<String>,
 }
 type Outcome<T> = Result<T, Status>;
 fn positive(v: f64) -> bool {
@@ -569,6 +680,84 @@ pub fn differentiate_group(
     m: &HelmholtzModel,
     rows: &[Observation],
     inputs: &[ObservationInputDirection],
+) -> Vec<PredictionGradient> {
+    rows.iter().map(|r| differentiate(m, r, inputs)).collect()
+}
+
+pub fn validate_declaration_with(
+    r: &Observation,
+    m: &HelmholtzModel,
+    _calibration_laws: &CalibrationLaws,
+) -> Outcome<()> {
+    validate_declaration(r, m)
+}
+
+pub fn validate_with(
+    r: &Observation,
+    m: &HelmholtzModel,
+    _prepared: Option<&DeclaredSystem>,
+    calibration_laws: &CalibrationLaws,
+) -> Outcome<()> {
+    validate_declaration_with(r, m, calibration_laws)
+}
+
+pub fn project_prediction_with(
+    _m: &HelmholtzModel,
+    r: &Observation,
+    prediction: &mut Prediction,
+    _calibration_laws: &CalibrationLaws,
+) {
+    if let Some(v) = prediction.value {
+        let projected = project_prediction(r, v);
+        prediction.unit = projected.unit;
+        prediction.value = projected.value;
+        prediction.residual = projected.residual;
+        prediction.status = projected.status;
+    }
+}
+
+pub fn pressure_reference_row(r: &Observation) -> Observation {
+    Observation {
+        kind: EquilibriumPressure,
+        problem: r.pressure_reference.clone(),
+        observed: 1.,
+        form: ResidualForm::Difference,
+        scale: 1.,
+        ..Default::default()
+    }
+}
+
+pub fn predict_with(
+    m: &HelmholtzModel,
+    r: &Observation,
+    _options: PredictOptions<'_>,
+    _references: Option<&mut ReferenceCache<'_>>,
+    _limits: Option<&mut DriverLimits>,
+) -> Prediction {
+    predict(m, r)
+}
+
+pub fn differentiate_with(
+    m: &HelmholtzModel,
+    r: &Observation,
+    _prediction: &Prediction,
+    _calibration_laws: &CalibrationLaws,
+) -> PredictionGradient {
+    differentiate(m, r, &[])
+}
+
+pub type OptimizerAction<'a> = &'a dyn Fn(&[f64], &mut [f64]);
+
+#[allow(clippy::too_many_arguments)]
+pub fn differentiate_group_with(
+    m: &HelmholtzModel,
+    rows: &[&Observation],
+    _prediction: &Prediction,
+    _coordinates: Option<&CoordinateSet>,
+    inputs: &[ObservationInputDirection],
+    _optimizer_action: Option<OptimizerAction<'_>>,
+    _references: Option<&mut ReferenceCache<'_>>,
+    _calibration_laws: &CalibrationLaws,
 ) -> Vec<PredictionGradient> {
     rows.iter().map(|r| differentiate(m, r, inputs)).collect()
 }
