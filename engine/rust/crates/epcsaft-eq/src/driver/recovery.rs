@@ -224,14 +224,15 @@ pub fn solve_compiled_with_recovery(
 ) -> Result<EquilibriumResult> {
     let recover = !start.trial && start.origin != SolveOrigin::Discovery;
     // An injected optimizer owns this cold solve, including its defect
-    // propagation. A free-amount two-phase flash also needs optimizer duals
-    // for warm continuation.
+    // propagation. A free-amount vapor-liquid flash needs optimizer duals
+    // for warm continuation. Keep Newton for distinct liquid split seeds.
     let injected;
     let start = if start.origin == SolveOrigin::Declaration
         && start.coordinates.is_empty()
         && newton_eligible(c)
         && !two_density::eligible(c)
-        && (!backend.is_default() || !c.layout().feasibility())
+        && (!backend.is_default()
+            || (!c.layout().feasibility() && matches!(c.phases(), [a, b] if a.kind != b.kind)))
     {
         injected = StartPoint {
             origin: SolveOrigin::Backend,

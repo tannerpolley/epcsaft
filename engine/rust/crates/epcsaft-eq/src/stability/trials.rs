@@ -1231,6 +1231,18 @@ impl Search<'_, '_> {
                     .insert("liquid_root_log_displacement".into(), distance);
             }
             require(anchored, "trial outside pressure-root window")?;
+            // A charged fitting trial must stay on its declared branch even
+            // when the compiler omitted the dependent charge balance.
+            if charged && self.options.mode == StabilitySearchMode::Fitting {
+                require(
+                    !matches!(
+                        (side, t.phase.kind),
+                        (DensitySide::Vapor, PhaseKind::Liquid)
+                            | (DensitySide::Liquid, PhaseKind::Vapor)
+                    ),
+                    "density side mismatch",
+                )?;
+            }
             require(
                 !grid
                     || matches!(
