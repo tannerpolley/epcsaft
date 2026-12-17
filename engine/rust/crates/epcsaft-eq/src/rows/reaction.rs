@@ -1,6 +1,7 @@
 //! Density-gauge reaction standards, solution plane and S6 solid potentials.
 use super::*;
 use crate::activities::reaction_standard_series;
+use epcsaft_props::reference as refs;
 
 pub(super) fn species_plane<S: Scalar>(c: &CompiledSystem, y: &[S], i: usize) -> S {
     y[c.layout().primal_size()..]
@@ -68,7 +69,10 @@ pub(super) fn standards<S: Lanes<Real = f64>>(
     let dt = g.t - k(at.temperature);
     let dp = g.p - k(at.pressure);
     let requested;
-    let st = if (varies(dt) || varies(dp)) && at.standard.derivative.len() <= S::DEGREE {
+    let st = if (varies(dt)
+        || varies(dp) && (!c.inputs().specification.pressure.is_free() || S::DEGREE > 2))
+        && at.standard.derivative.len() <= S::DEGREE
+    {
         requested = reaction_standard_series(
             c.model(),
             c.inputs(),
@@ -108,13 +112,11 @@ pub(super) fn standards<S: Lanes<Real = f64>>(
         let qr = crate::math::PivotedQr::factor(&nu, crate::compile::lu_controls(&nu))
             .map_err(invalid)?;
         let mut rhs = vec![S::ZERO; nu.rows()];
-        for d in st
-            .reference_diagnostics
-            .iter()
-            .filter(|_| g.theta.iter().any(|&v| varies(v)))
-        {
-            let i = d.reaction_index;
-            rhs[i] = -reference_action(c, g, &c.inputs().reactions[i], ReferencePart::Parameters)?;
+        if g.theta.iter().any(|&v| varies(v)) && !st.reference_diagnostics.is_empty() {
+            let columns = reference_columns(c, g, &c.inputs().reactions, false)?;
+            for (d, col) in st.reference_diagnostics.iter().zip(columns.iter()) {
+                rhs[d.reaction_index] = -reference_action(g, col, ReferencePart::Parameters)?;
+            }
         }
         if let Some(source) = source {
             for ((q, law), v) in source
@@ -156,13 +158,70 @@ enum ReferencePart {
     Value,
     Temperature,
 }
-fn reference_action<S: Lanes<Real = f64>>(
+fn reference_columns<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     g: &Geometry<S>,
-    law: &ReactionSpec,
-    part: ReferencePart,
-) -> Result<S> {
-    use epcsaft_props::reference as refs;
+    laws: &[ReactionSpec],
+    thermal: bool,
+) -> Result<std::sync::Arc<Vec<refs::ReactionDiagnostic>>> {
+    let active = g
+        .theta
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &a)| varies(a).then_some(i))
+        .collect::<Vec<_>>();
+    if S::DEGREE > 2 && !active.is_empty() {
+        return Err(unavailable(
+            "third parameter derivative of reference unavailable",
+        ));
+    }
+    let delta = |x: S| x - S::from_f64(x.center());
+    let mut pairs = vec![];
+    for (j, &a) in active.iter().enumerate() {
+        for &b in &active[j..] {
+            if varies(delta(g.theta[a]) * delta(g.theta[b])) {
+                pairs.push((a, b));
+            }
+        }
+    }
+    // Parameter axes at a solved center are visited separately by the
+    // sensitivity kernel. Lift their union once, without a dense theta² block.
+    let parameters = if active.is_empty() {
+        vec![]
+    } else {
+        (0..g.theta.len()).collect()
+    };
+    let order = S::DEGREE + usize::from(thermal);
+    let pressure_order = (1..=S::DEGREE)
+        .rev()
+        .find(|&i| varies(power(delta(g.p), i)))
+        .unwrap_or_default();
+    let temperature_order = (1..=S::DEGREE)
+        .rev()
+        .find(|&i| varies(power(delta(g.t), i)))
+        .unwrap_or_default()
+        + usize::from(thermal);
+    reference_batch(
+        c,
+        g.t.center(),
+        g.p.center(),
+        laws,
+        refs::ReferenceOrders {
+            order,
+            parameters: &parameters,
+            pairs: &pairs,
+            pressure_order,
+            temperature_order,
+        },
+    )
+}
+fn reference_batch(
+    c: &CompiledSystem,
+    t: f64,
+    p: f64,
+    laws: &[ReactionSpec],
+    orders: refs::ReferenceOrders<'_>,
+) -> Result<std::sync::Arc<Vec<refs::ReactionDiagnostic>>> {
     let m = c
         .model()
         .helmholtz()
@@ -188,50 +247,97 @@ fn reference_action<S: Lanes<Real = f64>>(
             })
             .collect(),
     };
-    let r = law
-        .reference
-        .ok_or_else(|| invalid("missing reaction reference"))?;
-    let row = refs::ReactionReference {
-        stoichiometry: law.stoichiometry.clone(),
-        reference_pressure_pa: r.reference_pressure_pa,
-        source_basis: match r.source_basis {
-            ReferenceSourceBasis::CommonMolalityInfiniteDilution => {
-                refs::ReferenceSourceBasis::CommonMolalityInfiniteDilution
-            }
-            ReferenceSourceBasis::RawMoleFractionInfiniteDilution => {
-                refs::ReferenceSourceBasis::RawMoleFractionInfiniteDilution
-            }
-        },
-    };
-    let active = g
-        .theta
+    let rows = laws
         .iter()
-        .enumerate()
-        .filter_map(|(i, &a)| varies(a).then_some(i))
+        .filter_map(|law| {
+            let r = law.reference?;
+            Some(refs::ReactionReference {
+                stoichiometry: law.stoichiometry.clone(),
+                reference_pressure_pa: r.reference_pressure_pa,
+                source_basis: match r.source_basis {
+                    ReferenceSourceBasis::CommonMolalityInfiniteDilution => {
+                        refs::ReferenceSourceBasis::CommonMolalityInfiniteDilution
+                    }
+                    ReferenceSourceBasis::RawMoleFractionInfiniteDilution => {
+                        refs::ReferenceSourceBasis::RawMoleFractionInfiniteDilution
+                    }
+                },
+            })
+        })
         .collect::<Vec<_>>();
-    if S::DEGREE > 2 && !active.is_empty() {
-        return Err(unavailable(
-            "third parameter derivative of reference unavailable",
-        ));
+    m.reaction_reference_actions(t, p, &decl, &rows, orders)
+        .map_err(invalid)
+}
+
+// Isothermal boundary iterations consume d/dP and d²/dP² only. Reuse
+// the ordinary standard-state center and its minimum-norm species gauge.
+pub(super) fn pressure_standard(
+    c: &CompiledSystem,
+    t: f64,
+    p: f64,
+) -> Result<crate::activities::StandardTerm> {
+    let cols = reference_batch(
+        c,
+        t,
+        p,
+        &c.inputs().reactions,
+        refs::ReferenceOrders {
+            order: 2,
+            parameters: &[],
+            pairs: &[],
+            pressure_order: 2,
+            temperature_order: 0,
+        },
+    )?;
+    let mut st = reaction_standard_series(c.model(), c.inputs(), t, p, 0)?.standard;
+    for (d, col) in st.reference_diagnostics.iter_mut().zip(cols.iter()) {
+        d.reference.clone_from(col);
     }
+    let nu = crate::activities::reaction_matrix(c.inputs());
+    let qr =
+        crate::math::PivotedQr::factor(&nu, crate::compile::lu_controls(&nu)).map_err(invalid)?;
+    for (b, column) in [
+        (1, &mut st.pressure_derivative),
+        (2, &mut st.pressure_second_derivative),
+    ] {
+        let mut rhs = vec![0.; nu.rows()];
+        for d in &st.reference_diagnostics {
+            rhs[d.reaction_index] =
+                -d.partial(0, b)
+                    .ok_or_else(|| DeclaredError::RefusedOperation {
+                        operation: RefusedOperation::SourceRecovery,
+                        detail: format!(
+                            "reaction {} reference derivative (0,{b}) unavailable",
+                            d.reaction_index
+                        ),
+                    })?;
+        }
+        *column = qr.minimum_norm(&rhs).map_err(invalid)?;
+        let residual = crate::stoichiometry::product(&nu, column)
+            .iter()
+            .zip(&rhs)
+            .fold(0f64, |v, (a, b)| v.hypot(a - b));
+        let criterion = f64::EPSILON.sqrt() * rhs.iter().copied().fold(0f64, f64::hypot).max(1.);
+        require(
+            residual.is_finite() && residual <= criterion,
+            "inconsistent standard state",
+        )?;
+    }
+    Ok(st)
+}
+fn reference_action<S: Lanes<Real = f64>>(
+    g: &Geometry<S>,
+    column: &refs::ReactionDiagnostic,
+    part: ReferencePart,
+) -> Result<S> {
     let derivative = usize::from(part == ReferencePart::Temperature);
-    let columns = m
-        .reaction_references_with_parameters(
-            g.t.center(),
-            g.p.center(),
-            &decl,
-            &[row],
-            S::DEGREE + derivative,
-            &active,
-        )
-        .map_err(invalid)?;
     let delta = |x: S| x - S::from_f64(x.center());
     let mut v = if part == ReferencePart::Value {
-        S::from_f64(columns[0].log_scale)
+        S::from_f64(column.log_scale)
     } else {
         S::ZERO
     };
-    for col in &columns[0].derivatives {
+    for col in &column.derivatives {
         if col.temperature_order < derivative
             || (col.parameters.is_empty()
                 && (part == ReferencePart::Parameters
@@ -275,7 +381,8 @@ pub(super) fn solids<S: Lanes<Real = f64>>(
                 .copied()
                 .unwrap_or(S::ZERO);
         if varies(g.t) || g.theta.iter().any(|&v| varies(v)) {
-            log_k += reference_action(c, g, law, ReferencePart::Increment)?;
+            let cols = reference_columns(c, g, std::slice::from_ref(law), false)?;
+            log_k += reference_action(g, &cols[0], ReferencePart::Increment)?;
             if varies(g.t) {
                 let ReactionLaw::Correlation(poly) = &law.law else {
                     return Err(unavailable("solid ln K temperature slope unavailable"));
@@ -349,6 +456,17 @@ pub(super) fn thermal_targets<S: Lanes<Real = f64>>(
     let k = S::from_f64;
     let t = g.t;
     let rt = k(R) * t;
+    let columns = if c
+        .inputs()
+        .reactions
+        .iter()
+        .any(|law| law.reference.is_some())
+    {
+        reference_columns(c, g, &c.inputs().reactions, true)?
+    } else {
+        Default::default()
+    };
+    let mut refs = columns.iter();
     let mut out = vec![];
     for (i, law) in c.inputs().reactions.iter().enumerate() {
         let (mut l, mut slope, tr) = match &law.law {
@@ -364,8 +482,11 @@ pub(super) fn thermal_targets<S: Lanes<Real = f64>>(
             }
         };
         if law.reference.is_some() {
-            l += reference_action(c, g, law, ReferencePart::Value)?;
-            slope += reference_action(c, g, law, ReferencePart::Temperature)?;
+            let col = refs
+                .next()
+                .ok_or_else(|| invalid("missing reaction reference"))?;
+            l += reference_action(g, col, ReferencePart::Value)?;
+            slope += reference_action(g, col, ReferencePart::Temperature)?;
         }
         let j = control_width(c) + 4 * i;
         if let Some(q) = control.get(j..j + 4) {

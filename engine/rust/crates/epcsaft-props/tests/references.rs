@@ -413,3 +413,118 @@ fn fourth_reference_column_is_absent_at_the_liquid_join() {
     );
     assert!(series.contraction[4].is_none())
 }
+
+#[test]
+fn mixed_batch_reuses_fixed_pressure_and_admitted_centers() {
+    use epcsaft_props::workspace::{pop_trace, push_trace, with_trace_span};
+    let m = mixture();
+    let d = NeutralReferenceDeclaration {
+        solvent_index: 0,
+        solute_molality_ratios: vec![0., 1., 1., 1.],
+        standard_molality_mol_per_kg: 1.,
+        species_reference: vec![],
+    };
+    let fixed = ReactionReference {
+        stoichiometry: vec![0., 1., 1., -1.],
+        reference_pressure_pa: Some(P),
+        source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+    };
+    let mut moving = fixed.clone();
+    moving.reference_pressure_pa = None;
+    let trace = Arc::new(std::sync::Mutex::new(epcsaft_core::trace::Trace::default()));
+    push_trace(Arc::downgrade(&trace));
+    let first = with_trace_span("batch", || {
+        m.reaction_references(T, P, &d, &[moving.clone(), fixed.clone()], 1)
+    })
+    .unwrap();
+    let second = with_trace_span("batch", || {
+        m.reaction_references(T, 1.01 * P, &d, &[moving.clone(), fixed.clone()], 1)
+    })
+    .unwrap();
+    pop_trace(&trace);
+    assert_ne!(
+        first[0].derivatives[0].value,
+        second[0].derivatives[0].value
+    );
+    assert_eq!(
+        first[1].derivatives[0].value,
+        second[1].derivatives[0].value
+    );
+    let trace = trace.lock().unwrap();
+    assert_eq!(
+        trace
+            .events
+            .iter()
+            .filter(|e| e.name == "reference_cache_miss")
+            .count(),
+        2
+    );
+    let count = |name: &str| trace.spans.iter().filter(|s| s.name == name).count();
+    assert_eq!(count("solve_density"), 2);
+    assert_eq!(count("reference_column"), 8);
+}
+
+#[test]
+fn sparse_parameter_columns_match_directional_insertions() {
+    use epcsaft_props::{ActiveParameter, ParameterFamily::Kij, actions::ParameterActionDirection};
+    let parameters = vec![
+        ActiveParameter {
+            family: Kij,
+            indices: vec![1, 4],
+        },
+        ActiveParameter {
+            family: Kij,
+            indices: vec![6, 9],
+        },
+    ];
+    let m = HelmholtzModel::new(mixture().parameters().clone(), parameters.clone()).unwrap();
+    let d = NeutralReferenceDeclaration {
+        solvent_index: 0,
+        solute_molality_ratios: vec![0., 1., 1., 1.],
+        standard_molality_mol_per_kg: 1.,
+        species_reference: vec![],
+    };
+    let row = ReactionReference {
+        stoichiometry: vec![0., 1., 1., -1.],
+        reference_pressure_pa: None,
+        source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+    };
+    let cols = m
+        .reaction_reference_actions(
+            T,
+            P,
+            &d,
+            std::slice::from_ref(&row),
+            ReferenceOrders {
+                order: 2,
+                pressure_order: 0,
+                temperature_order: 1,
+                parameters: &[0, 1],
+                pairs: &[],
+            },
+        )
+        .unwrap();
+    let solvent = m.solvent_reference(T, P, &PURE).unwrap();
+    assert_eq!(cols[0].derivatives.len(), 6);
+    for (j, parameter) in parameters.iter().enumerate() {
+        let dir = PressureActionDirection {
+            parameter: vec![ParameterActionDirection {
+                coordinate: parameter.clone(),
+                value: 1.,
+            }],
+            ..Default::default()
+        };
+        let reference = m
+            .reference_taylor(&solvent.solvent_state, &row.stoichiometry, &dir, 1)
+            .unwrap();
+        let value = cols[0]
+            .derivatives
+            .iter()
+            .find(|c| c.parameters == [j] && c.temperature_order == 0)
+            .unwrap()
+            .value
+            .unwrap();
+        assert_eq!(value, reference.contraction[1].unwrap());
+        assert_eq!(value == 0., j == 1);
+    }
+}

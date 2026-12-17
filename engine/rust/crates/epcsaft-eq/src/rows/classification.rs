@@ -271,6 +271,15 @@ pub fn constraint_hessian_at(
     at: &PhasePoint,
     lambda: &[f64],
 ) -> Result<Vec<f64>> {
+    constraint_curvature(c, at, lambda, true)
+}
+
+pub(crate) fn constraint_curvature(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    lambda: &[f64],
+    contract_phases: bool,
+) -> Result<Vec<f64>> {
     let rows = c.layout().constraint_rows().collect::<Vec<_>>();
     require(
         lambda.is_empty() || lambda.len() == rows.len(),
@@ -282,13 +291,89 @@ pub fn constraint_hessian_at(
     if gibbs_blocks(c) {
         return constraint_blocks(c, at, lambda);
     }
-    second(at, |y| {
-        let a = targets::row_kernel(c, at, y, &[], c.layout().feasibility())?;
+    // Keep the original summation order on nonreactive boundaries. Near
+    // phase coalescence, regrouping these terms can move the solved pressure.
+    let contract = contract_phases
+        && c.layout().feasibility()
+        && !c.inputs().reactions.is_empty()
+        && c.inputs().specification.pressure.is_free()
+        && !c.inputs().specification.temperature.is_free()
+        && c.condition().is_none()
+        && !phase::has_calorics(c)
+        && c.model().helmholtz().is_some();
+    let mut h = second(at, |y| {
+        let a = targets::row_kernel(c, at, y, &[], c.layout().feasibility() && !contract)?;
         Ok(rows
             .iter()
             .zip(lambda)
             .fold(Jet::ZERO, |s, (&i, &v)| s + Jet::from_f64(v) * a.rows[i]))
-    })
+    })?;
+    if contract {
+        add_phase_curvature(c, at, &rows, lambda, &mut h)?;
+    }
+    Ok(h)
+}
+
+// The labelled row kernel already differentiates the chart, the factor -v
+// in the pressure row, and all first and second energy terms. Only the
+// phase-local D³F[sum(lambda_i e_i), Dq, Dq] remains.
+fn add_phase_curvature(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    rows: &[usize],
+    lambda: &[f64],
+    h: &mut [f64],
+) -> Result<()> {
+    let m = c.model().helmholtz().unwrap();
+    let n = at.point.len();
+    for (p, f) in at.phases.iter().enumerate() {
+        let mut fixed = vec![0.; f.derivative.gradient.len()];
+        for (&r, &weight) in rows.iter().zip(lambda) {
+            let row = &c.layout().rows()[r];
+            if row.phase == p && at.clamped[r].is_none() {
+                match row.kind {
+                    RowKind::Chemical => fixed[2 + row.index] += weight,
+                    RowKind::Pressure => fixed[1] -= weight * f.volume,
+                    _ => {}
+                }
+            }
+        }
+        if fixed.iter().all(|&a| a == 0.) {
+            continue;
+        }
+        let block = &c.layout().phases()[p];
+        let columns = block
+            .composition
+            .clone()
+            .chain(block.volume)
+            .collect::<Vec<_>>();
+        let mut axes = Vec::new();
+        for &j in &columns {
+            let g = Geometry::new(c, &first(at, j), &[])?;
+            let phase = &g.phases[p];
+            let mut axis = vec![0.; fixed.len()];
+            axis[1] = phase.v.mixed();
+            for (a, x) in axis[2..].iter_mut().zip(&phase.x) {
+                *a = x.mixed();
+            }
+            axes.push(axis);
+        }
+        let (status, triangle) = m
+            .contracted_energy_hessian(at.temperature, f.volume, &f.composition, &[fixed], &axes)
+            .map_err(invalid)?;
+        if status != epcsaft_props::actions::PropertyActionStatus::Available {
+            return Err(unavailable(format!("energy order 3: {status:?}")));
+        }
+        let mut k = 0;
+        for (a, &i) in columns.iter().enumerate() {
+            for &j in &columns[..=a] {
+                h[i * n + j] += triangle[k];
+                h[j * n + i] = h[i * n + j];
+                k += 1;
+            }
+        }
+    }
+    require(h.iter().all(|v| v.is_finite()), "nonfinite curvature")
 }
 pub fn hessian_at(c: &CompiledSystem, at: &PhasePoint, lambda: &[f64]) -> Result<Vec<f64>> {
     let mut h = objective_hessian_at(c, at)?;
@@ -823,6 +908,37 @@ mod tests {
         include!("../../tests/common/gibbs.rs");
     }
     use fixture::*;
+
+    #[test]
+    fn bubble_curvature_matches_labelled_jets() {
+        let m = model(&[0, 0]);
+        let mut a = inputs(&m, vec![2., 3.]);
+        a.reactions.push(reaction(&[1., -1.], 2.));
+        a.specification.pressure = Intensive::Free(Some(5e6));
+        let c = compile(&m, vle(2, AmountKind::Pinned(0.)), a);
+        assert!(c.layout().feasibility());
+        let at = prepare_point(&c, &c.generic_point().unwrap(), Default::default()).unwrap();
+        let weights = c
+            .layout()
+            .constraint_rows()
+            .map(|i| i as f64 - 0.6)
+            .collect::<Vec<_>>();
+        let expected = second(&at, |y| {
+            let a = targets::row_kernel(&c, &at, y, &[], true)?;
+            Ok(c.layout()
+                .constraint_rows()
+                .zip(&weights)
+                .fold(Jet::ZERO, |v, (i, &w)| v + Jet::from_f64(w) * a.rows[i]))
+        })
+        .unwrap();
+        for (v, r) in constraint_hessian_at(&c, &at, &weights)
+            .unwrap()
+            .into_iter()
+            .zip(expected)
+        {
+            assert!((v - r).abs() <= 1e-12, "{v} != {r}");
+        }
+    }
 
     #[test]
     fn gibbs_blocks_match_labelled_jets() {

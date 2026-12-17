@@ -327,13 +327,14 @@ pub fn continue_compiled(
         {
             crate::boundary::boundary_start(c)?.coordinates
         } else if start.coordinates.is_empty() {
-            match attempt::seed_from(
+            match attempt::seed_with_limits(
                 c,
                 nested
                     .as_ref()
                     .filter(|s| s.success)
                     .and_then(|s| s.state.as_ref()),
                 &mut seed_failure,
+                Some(limits),
             ) {
                 Ok(y) => y,
                 Err(e) if seed_failure.is_some() => {
