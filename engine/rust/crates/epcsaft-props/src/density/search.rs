@@ -1,5 +1,6 @@
 //! Mechanical branch discovery on a single connected isotherm.
 use super::*;
+use crate::workspace::trace_probe_values;
 use DensityBranch::*;
 use epcsaft_core::{
     convergence::Stop,
@@ -170,10 +171,25 @@ impl<'a> Isotherm<'a> {
         Ok(())
     }
     pub fn at(&mut self, r: f64) -> Result<Sample, Failure> {
+        self.sample_at(r, true)
+    }
+    fn sample_at(&mut self, r: f64, reusable: bool) -> Result<Sample, Failure> {
         if let Some(&point) = self.ws.cache.get(&r.to_bits()) {
             return Ok(point);
         }
         self.charge()?;
+        // A memo hit still counts against this search's evaluation budget.
+        if reusable
+            && self.first.is_none()
+            && let Some(&point) = self
+                .ws
+                .scan_cache
+                .as_ref()
+                .and_then(|memo| memo.nodes.get(&r.to_bits()))
+        {
+            self.ws.cache.insert(r.to_bits(), point);
+            return Ok(point);
+        }
         let result = ordinary(&mut self.path, self.t, r);
         retain_first(
             &mut self.first,
@@ -182,7 +198,15 @@ impl<'a> Isotherm<'a> {
         );
         let point =
             match result.inspect_err(|err| retain_failure(&mut self.first, err, "density scan")) {
-                Ok(point) => point,
+                Ok(point) => {
+                    if reusable
+                        && self.first.is_none()
+                        && let Some(memo) = &mut self.ws.scan_cache
+                    {
+                        memo.nodes.insert(r.to_bits(), point);
+                    }
+                    point
+                }
                 Err(Failure::Convergence(c))
                     if c.stop == Stop::ConvergedToFloor
                         && c.criterion
@@ -333,7 +357,12 @@ impl<'a> Isotherm<'a> {
                             && lo.rho.next_up() == hi.rho))
                 {
                     return Err(Failure::Domain(
-                        "density bracket unresolved within search budget".into(),
+                        if strict {
+                            "density diagnostic bracket unresolved within search budget"
+                        } else {
+                            "density root bracket unresolved within the search budget"
+                        }
+                        .into(),
                     ));
                 }
                 return Ok(result);
@@ -525,6 +554,23 @@ impl<'a> Isotherm<'a> {
         &mut self,
         d: DensityInterval,
     ) -> Result<Option<(Crossing, Crossing, f64)>, DensityError> {
+        let before = self.ws.evaluations;
+        let result = self.dense_folds(d, before);
+        if let Err(error) = &result {
+            trace_probe_values(
+                "density_spinodal_unresolved",
+                &[(self.ws.evaluations - before) as f64],
+                0,
+                &error.to_string(),
+            );
+        }
+        result
+    }
+    fn dense_folds(
+        &mut self,
+        d: DensityInterval,
+        before: usize,
+    ) -> Result<Option<(Crossing, Crossing, f64)>, DensityError> {
         let coeff = self.domain.packing_coefficient;
         if d.upper * coeff < DENSE[0] {
             return Ok(None);
@@ -559,6 +605,16 @@ impl<'a> Isotherm<'a> {
             }
             dense.push(point)
         }
+        trace_probe_values(
+            "density_spinodal_sentinel",
+            &[
+                dense[0].rho,
+                dense.last().unwrap().rho,
+                (self.ws.evaluations - before) as f64,
+            ],
+            0,
+            "",
+        );
         let mut down = dense
             .windows(2)
             .position(|v| v[0].slope > 0. && v[1].slope < 0.);
@@ -614,6 +670,18 @@ impl<'a> Isotherm<'a> {
             self.marginal = true;
             return Err(self.structure("unresolved high-density spinodal pair"));
         }
+        trace_probe_values(
+            "density_secondary_folds",
+            &[
+                falling.best.rho,
+                falling.best.pressure,
+                rising.best.rho,
+                rising.best.pressure,
+                (self.ws.evaluations - before) as f64,
+            ],
+            0,
+            "",
+        );
         Ok(Some((falling, rising, dense.last().unwrap().pressure)))
     }
     fn secondary_witness(&mut self, up: Crossing) {
@@ -884,6 +952,24 @@ impl<'a> Isotherm<'a> {
         )
         .into())
     }
+    fn enumeration_error(
+        &mut self,
+        interval: DensityInterval,
+        error: DensityError,
+    ) -> DensityError {
+        use epcsaft_core::convergence::optional_number;
+        if !self.subdivide {
+            return error;
+        }
+        if let DensityError::DensityUnavailable(failure) = &error {
+            retain_failure(&mut self.first, failure, "density enumeration");
+        }
+        self.structure(format!(
+            "could not resolve the density structure; curvature order; T={} K; P={} Pa; enumeration interval=[{},{}] mol/m3; unresolved: {error}",
+            optional_number(Some(self.t)), optional_number(Some(self.target)),
+            optional_number(Some(interval.lower)), optional_number(Some(interval.upper))
+        ))
+    }
     fn selected(
         &mut self,
         c: Candidate,
@@ -896,16 +982,19 @@ impl<'a> Isotherm<'a> {
             c.cross
         } else {
             self.crossing(c.cross.lo, c.cross.hi, false, true, false)
-                .map_err(|e| {
-                    if c.subdivide {
-                        self.structure(format!(
-                            "unresolved density structure after curvature reversal: {e}"
-                        ))
-                    } else {
-                        e.into()
-                    }
-                })?
+                .map_err(|e| self.enumeration_error(c.interval, e.into()))?
         };
+        trace_probe_values(
+            "density_selected_bracket",
+            &[
+                c.cross.lo.rho,
+                c.cross.hi.rho,
+                refined.lo.rho,
+                refined.hi.rho,
+            ],
+            0,
+            "",
+        );
         let p = refined.best;
         if p.slope <= 0. {
             return Err(self.structure("pressure crossing has nonpositive slope"));
@@ -992,6 +1081,32 @@ impl<'a> Isotherm<'a> {
             rank: Some(Arc::new(rank.clone())),
             ..Default::default()
         };
+        // A checked association enclosure relies on the signs at both
+        // adjacent densities. A disjoint replay witness disproves those signs.
+        if c.subdivide
+            && self.p.site_count() > 0
+            && refined.lo.rho.next_up() == refined.hi.rho
+            && let Some(w) = &closure.witness
+            && (w.upper_density < refined.lo.rho || w.lower_density > refined.hi.rho)
+        {
+            if !matches!(stop, Stop::Converged | Stop::ConvergedToFloor) {
+                retain_first(&mut self.first, Some(record), false);
+            } else {
+                retain_first(
+                    &mut self.first,
+                    Some(epcsaft_core::convergence::refusal(
+                        "density enumeration: density root bracket unresolved within the search budget"
+                            .into(),
+                        epcsaft_core::convergence::WorkLimit::None,
+                    )),
+                    false,
+                );
+            }
+            return Err(self.enumeration_error(
+                c.interval,
+                self.structure("density root bracket unresolved within the search budget"),
+            ));
+        }
         let mut first = self.first.clone();
         if !matches!(stop, Stop::Converged | Stop::ConvergedToFloor) {
             retain_first(&mut first, Some(record.clone()), false)
@@ -1038,7 +1153,16 @@ impl Structured<'_, '_> {
         if self.points.get(i).is_some_and(|p| p.rho == r) {
             return None;
         }
-        let q = self.iso.at(r).ok()?;
+        // Only the first sample of a coupled structured search is independent
+        // of its earlier site series. Keep subsequent samples search-local.
+        let reusable = self.points.is_empty()
+            || self
+                .iso
+                .ws
+                .scan_cache
+                .as_ref()
+                .is_none_or(|memo| !memo.coupled);
+        let q = self.iso.sample_at(r, reusable).ok()?;
         if !q.curvature.is_finite() || q.curvature == 0. || q.slope == 0. {
             return None;
         }
@@ -1420,7 +1544,10 @@ fn density_root_inner(
     };
     let mut roots = vec![];
     for d in iso.domain.intervals.clone() {
-        roots.extend(iso.enumerate(d, start, request)?)
+        roots.extend(
+            iso.enumerate(d, start, request)
+                .map_err(|e| iso.enumeration_error(d, e))?,
+        )
     }
     let n = roots.len();
     if let Some(gap) = &iso.domain.unresolved

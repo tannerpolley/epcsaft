@@ -1668,6 +1668,12 @@ impl<'a> Visit<'a> {
                 Flag => v == 0. || v == 1.,
                 One => v == 1.,
             };
+        if field.name == "charged_molecule_ion" && v != 1. {
+            return Err(invalid(format!(
+                "charged_molecule_ion is not 1: {}",
+                self.entry.id()
+            )));
+        }
         if !valid {
             return Err(invalid(format!("invalid {}", self.entry.id())));
         }
@@ -1732,7 +1738,9 @@ impl<'a> Visit<'a> {
                     )?;
                     f.pathway_loading = [self.ix[0] as i32, self.ix[1] as i32];
                 }
-                _ if field.shape == Pair => require(v == 0., "nonzero pair marker")?,
+                _ if field.shape == Pair && v != 0. => {
+                    return Err(invalid(format!("nonzero declaration {}", self.entry.id())));
+                }
                 _ => {}
             },
         }
@@ -2391,6 +2399,15 @@ pub fn fitted_document(
             output.entries[number].magnitude = value / scale;
         }
     })?;
-    verify_slots(&build_parameters(&output)?, fitted)?;
+    let decoded = build_parameters(&output)?;
+    for field in schema(&output, &decoded.fixed) {
+        if let Family(family) = field.target {
+            verify_slots(field.name, family.values(&decoded), family.values(fitted))?;
+        }
+    }
+    require(
+        decoded.fixed == fitted.fixed,
+        "fitted fixed declarations differ from document",
+    )?;
     Ok(output)
 }

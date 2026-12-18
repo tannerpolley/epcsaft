@@ -851,11 +851,20 @@ impl HelmholtzModel {
             parameter_columns: n * self.active_parameters().len(),
             ..Default::default()
         };
+        let fixed_isotherm = at_pressure
+            && count > 1
+            && out.sites > 0
+            && temperature[1..]
+                .iter()
+                .all(|t| t.to_bits() == temperature[0].to_bits())
+            && composition[1..]
+                .iter()
+                .all(|x| bitwise_equal(x, &composition[0]));
         let run = |range: std::ops::Range<usize>| {
             with_workspace(self, |ws| {
                 let mut rows: Vec<Result<State, DensityError>> = Vec::with_capacity(range.len());
-                // Reuse a completed pressure scan only for an identical request
-                // within this partition. Density searches own their scratch.
+                ws.density
+                    .reuse_isotherm_samples(fixed_isotherm.then(|| self.association_plan()));
                 for k in range {
                     let x = &composition[if composition.len() == 1 { 0 } else { k }];
                     let t = temperature[k];
@@ -882,6 +891,7 @@ impl HelmholtzModel {
                     };
                     rows.push(row);
                 }
+                ws.density.reuse_isotherm_samples(None);
                 Ok(rows)
             })
         };

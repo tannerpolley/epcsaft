@@ -158,13 +158,19 @@ pub struct PropertyActionDiagnostics(
     Option<props::density::DensityRoot>,
     Option<Arc<epcsaft_core::convergence::NumericalRank>>,
     Option<f64>,
+    Option<epcsaft_core::convergence::Convergence>,
 );
 impl PropertyActionDiagnostics {
     pub fn reference(
         model: &props::HelmholtzModel,
         s: &props::reference::ReferenceState,
     ) -> PyResult<Self> {
-        let mut out = Self(Some(s.root.clone()), None, None);
+        let mut out = Self(
+            Some(s.root.clone()),
+            None,
+            None,
+            s.root.first_numerical_failure.clone(),
+        );
         if !model.parameters().fixed.site_component.is_empty() {
             // Reference snapshots retain the density but no site factor. Project
             // the native first-order factor at that same T, V and composition.
@@ -231,10 +237,7 @@ impl PropertyActionDiagnostics {
     }
     #[getter]
     fn first_numerical_failure(&self, py: Python<'_>) -> Output {
-        self.0
-            .as_ref()
-            .and_then(|r| r.first_numerical_failure.clone())
-            .view(py)
+        self.3.view(py)
     }
 }
 #[pyclass(module = "epcsaft._core", dict)]
@@ -274,12 +277,7 @@ impl PropertyActionBatch {
     }
     #[getter]
     fn density_convergence(&self, py: Python<'_>) -> Output {
-        self.0
-            .root
-            .as_ref()
-            .filter(|r| r.convergence.stop != epcsaft_core::convergence::Stop::Converged)
-            .map(|r| r.convergence.clone())
-            .view(py)
+        self.0.density_convergence.view(py)
     }
     #[getter]
     fn density_pressure_closure(&self, py: Python<'_>) -> Output {
@@ -291,7 +289,12 @@ impl PropertyActionBatch {
     }
     #[getter]
     fn diagnostics(&self) -> PropertyActionDiagnostics {
-        PropertyActionDiagnostics(self.0.root.clone(), None, None)
+        PropertyActionDiagnostics(
+            self.0.root.clone(),
+            self.0.site_conditioning.clone(),
+            self.0.association_residual,
+            self.0.first_numerical_failure.clone(),
+        )
     }
     #[getter]
     fn solver_options(&self, py: Python<'_>) -> Output {

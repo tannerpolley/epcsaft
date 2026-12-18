@@ -8,14 +8,18 @@ use crate::{
     parameters::{positive, require},
 };
 pub use dense::*;
-pub use energy::{ResidualEnergyAction, ResidualEnergyGradient};
+pub use energy::{ResidualEnergyAction, ResidualEnergyGradient, site_conditioning};
+use epcsaft_core::convergence::{Convergence, NumericalRank, Stop};
 use epcsaft_core::{
     Failure, Jet, Scalar, numerical_policy as policy,
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 use epcsaft_eos::ideal;
-use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PropertyObservable {
@@ -104,6 +108,10 @@ pub struct PropertyActionBatch {
     pub density_action: Vec<f64>,
     pub density_mixed_action: Option<f64>,
     pub root: Option<DensityRoot>,
+    pub density_convergence: Option<Convergence>,
+    pub first_numerical_failure: Option<Convergence>,
+    pub site_conditioning: Option<Arc<NumericalRank>>,
+    pub association_residual: Option<f64>,
     pub pressure_coefficient_residual: f64,
 }
 
@@ -135,6 +143,8 @@ struct Path<'a> {
     k: usize,
     regular: bool,
     cache: RefCell<BTreeMap<Vec<usize>, Value>>,
+    site_conditioning: OnceCell<Arc<NumericalRank>>,
+    association_residual: Cell<Option<f64>>,
 }
 impl<'a> Path<'a> {
     fn new(
@@ -182,6 +192,8 @@ impl<'a> Path<'a> {
             k: d.len(),
             regular,
             cache: Default::default(),
+            site_conditioning: Default::default(),
+            association_residual: Default::default(),
         }
     }
     fn f(&self, axes: &[usize]) -> Value {
@@ -365,7 +377,6 @@ impl<'a> Path<'a> {
             return self.ideal(kind, false);
         }
         self.support(i)?;
-        let r = J::from_f64(R);
         let t = self.t;
         let rho = self.rho;
         match o {
@@ -387,15 +398,25 @@ impl<'a> Path<'a> {
                 Ok(value)
             }
             LogFugacityCoefficient => {
-                let z = if let Some(p) = self.target {
-                    p / (r * t * rho)
+                let log_z = if let Some(p) = self.target {
+                    // Keep the direct Z value. Differentiate its logarithm by
+                    // factor so independent P and T labels have no cancelling
+                    // cross terms that can swamp the mixed density response.
+                    let z = p.center() / (R * t.center() * rho.center());
+                    if z <= 0. {
+                        return Err(CentralPropertyUnavailable);
+                    }
+                    let mut lanes = *(p.log() - t.log() - rho.log()).lanes();
+                    lanes[0] = z.ln();
+                    J::from_lanes(lanes)
                 } else {
-                    self.value(CompressibilityFactor, None)?
+                    let z = self.value(CompressibilityFactor, None)?;
+                    if z.center() <= 0. {
+                        return Err(CentralPropertyUnavailable);
+                    }
+                    z.log()
                 };
-                if z.center() <= 0. {
-                    return Err(CentralPropertyUnavailable);
-                }
-                Ok(self.f(&[2 + i.unwrap()])? - z.log())
+                Ok(self.f(&[2 + i.unwrap()])? - log_z)
             }
             TotalGibbs => {
                 Ok(self.value(TotalEnthalpy, None)?
@@ -521,6 +542,17 @@ impl<'a> Path<'a> {
             density_action: vec![],
             density_mixed_action: None,
             root: None,
+            density_convergence: None,
+            first_numerical_failure: None,
+            site_conditioning: self
+                .site_conditioning
+                .get()
+                .or_else(|| center.site_conditioning.get())
+                .cloned(),
+            association_residual: self
+                .association_residual
+                .get()
+                .or(center.association_residual.get()),
             pressure_coefficient_residual: 0.,
         }
     }
@@ -554,7 +586,8 @@ impl HelmholtzModel {
             for item in &a.parameter {
                 require(item.value.is_finite(), "direction parameter")?;
                 if !self.active_parameters().contains(&item.coordinate) {
-                    item.coordinate.validate(self.parameters())?;
+                    item.coordinate
+                        .validate_coordinate(self.parameters(), false)?;
                 }
             }
             let balanced = |charge: bool| {

@@ -154,8 +154,11 @@ fn item(
         value = v.value,
         action = v.action,
         status = v.status.view(py)?,
-        diagnostic_message = (v.status != q::SolvedStateActionStatus::Available)
-            .then(|| detail.unwrap_or_else(|| q::solved_state_status_name(v.status).to_owned()))
+        diagnostic_message = (v.status != q::SolvedStateActionStatus::Available).then(|| detail
+            .unwrap_or_else(|| v
+                .diagnostic_message
+                .unwrap_or_else(|| q::solved_state_status_name(v.status))
+                .to_owned()))
     )
 }
 pub fn system(
@@ -165,6 +168,11 @@ pub fn system(
     molar: bool,
     total: Option<f64>,
 ) -> Output {
+    if molar && r.solid_amounts().iter().any(|&n| n > 0.) {
+        return Err(ParameterError::new_err(
+            "the Mole basis counts fluid phases",
+        ));
+    }
     let o = Observable::new(kind);
     let mut v = run(py, "system_property", || {
         sens::solved_state_observable_value(&r.0.action_state(), o)
@@ -195,6 +203,7 @@ fn batch(
     ds: &[Direction],
 ) -> Output {
     let c = &r.0.compiled;
+    let temperature = r.0.state.as_ref().map(|s| s.temperature);
     let results =
         b.results
             .iter()
@@ -202,6 +211,23 @@ fn batch(
             .map(|(v, o)| {
                 use q::SolvedStateActionStatus as Status;
                 let detail = match v.status {
+                    Status::ReferenceUnavailable if ds.iter().any(|d| {
+                        d.reaction_coefficients.iter().zip(&c.inputs().reactions).any(|(a, r)| {
+                            matches!(r.law, q::ReactionLaw::SpeciesThermochemistry) && a.iter().any(|&v| v != 0.)
+                        })
+                    }) => Some("species-derived law has no independent coefficients".into()),
+                    Status::ReferenceUnavailable if ds.iter().any(|d| d.solid_log_k.iter().any(|&x| x != 0.)) =>
+                        Some("solid ln K direction carries no temperature slope; calorics need d(delta ln K_s)/dT".into()),
+                    Status::ReferenceUnavailable if ds.len() == 3 && ds.iter().all(|d| d.active_parameters.iter().any(|&x| x != 0.)) =>
+                        Some("third EOS-parameter derivative of the reaction reference unavailable".into()),
+                    Status::ThermalBoundary if c.inputs().reactions.iter().any(|r| {
+                        matches!(&r.law, q::ReactionLaw::Correlation(p) if temperature == Some(p.temperature_min) || temperature == Some(p.temperature_max))
+                    }) => Some("reaction law derivative crosses an interval endpoint".into()),
+                    Status::OutsideInterval => temperature.and_then(|t| {
+                        c.solid_calorics().iter().zip(&c.inputs().solids).find(|(records, _)| {
+                            !records.is_empty() && props::ideal::interval(records, t).is_none()
+                        }).map(|(_, solid)| format!("record excludes temperature for solid {}", solid.dissolution.name))
+                    }),
                     Status::ReferenceUnavailable
                         if ds.iter().any(|d| {
                             d.reaction_coefficients

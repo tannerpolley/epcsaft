@@ -15,6 +15,36 @@ pub struct ResidualEnergyGradient {
     pub status: PropertyActionStatus,
 }
 
+pub fn site_conditioning(point: &[f64], amplification: f64, iterations: usize) -> NumericalRank {
+    use epcsaft_core::convergence as c;
+    // The native factor is published only after its full-rank pivot test.
+    let n = point.len();
+    let mut rank = c::NumericalRank {
+        basis: "implicit_site_fractions".into(),
+        rank: n,
+        dimension: n,
+        threshold: policy::ASSOCIATION_JACOBIAN_RANK.value * n as f64,
+        ..Default::default()
+    };
+
+    c::observe_conditioning(
+        &mut rank,
+        c::ConditioningObservation {
+            operation: "association".into(),
+            norm: "pivot".into(),
+            method: "rank/pivot".into(),
+            point_kind: "endpoint".into(),
+            cause: String::new(),
+            condition: amplification,
+            iteration: iterations,
+            available: true,
+            ..Default::default()
+        },
+        point,
+    );
+    rank
+}
+
 pub(super) fn classify(e: Failure) -> PropertyActionStatus {
     match e {
         Failure::Unavailable { cause, .. } => match cause.as_str() {
@@ -325,7 +355,30 @@ impl Path<'_> {
             self.model.active_parameters(),
             &theta,
         );
-        let f = energy(&s, &p, scratch)?.residual;
+        let terms = energy(&s, &p, scratch)?;
+        let sites = &scratch.association;
+        if !terms.site_fraction.is_empty()
+            && let Some(factor) = &sites.jacobian
+        {
+            let previous = self.association_residual.get().unwrap_or_default();
+            self.association_residual
+                .set(Some(previous.max(sites.diagnostics.worst.normalized)));
+            if !self.model.solver_options().nested_solve {
+                self.site_conditioning.get_or_init(|| {
+                    let point = terms
+                        .site_fraction
+                        .iter()
+                        .map(|v| v.center())
+                        .collect::<Vec<_>>();
+                    Arc::new(site_conditioning(
+                        &point,
+                        factor.amplification,
+                        sites.diagnostics.record.iterations,
+                    ))
+                });
+            }
+        }
+        let f = terms.residual;
         let offset = ((1 << axes.len()) - 1) * size;
         let mut c = [0.; 16];
         c[..size].copy_from_slice(&f.lanes()[offset..offset + size]);

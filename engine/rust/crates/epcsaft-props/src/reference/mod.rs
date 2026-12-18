@@ -205,6 +205,11 @@ impl HelmholtzModel {
                     | crate::density::DensityError::DensityUnavailable(Failure::Domain(_)) => {
                         BranchUnavailable
                     }
+                    crate::density::DensityError::DensityUnavailable(Failure::Convergence(
+                        ref c,
+                    )) if c.stop == epcsaft_core::convergence::Stop::LeftDomain => {
+                        BranchUnavailable
+                    }
                     _ => DensityUnavailable,
                 };
                 return Ok(MixingReference::new(side, status, e.to_string()));
