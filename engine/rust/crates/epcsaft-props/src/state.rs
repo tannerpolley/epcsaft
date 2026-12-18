@@ -262,6 +262,7 @@ impl HelmholtzModel {
     }
     pub(crate) fn pressure_request(
         &self,
+        x: &[f64],
         branch: DensityBranch,
         anchor: Option<f64>,
     ) -> DensityRequest {
@@ -271,7 +272,8 @@ impl HelmholtzModel {
             // In liquid brines a binary64 crossing can shift the density
             // by several ulps, enough to lose closure after ASL scaling.
             replay_pressure: branch == DensityBranch::Liquid
-                && self.parameters().fixed.electrolyte_form.declared(),
+                && self.parameters().fixed.electrolyte_form.declared()
+                && epcsaft_eos::helmholtz::has_ions(&self.parameters().fixed.charge_number, x),
             ..Default::default()
         }
     }
@@ -290,7 +292,7 @@ impl HelmholtzModel {
         capacities: PartialHeatCapacities,
     ) -> Result<(State, DensityRoot), DensityError> {
         self.validate_composition(x)?;
-        let mut request = self.pressure_request(branch, anchor_density);
+        let mut request = self.pressure_request(x, branch, anchor_density);
         let mut root = self.density_root_with_workspace(t, p, x, request, ws)?;
         let rt = R * t;
         let tol = self.solver_options().value(SolverOption::Density);

@@ -97,6 +97,34 @@ fn retain_density_failure(first: &mut Option<Convergence>, e: &DensityError) {
     }
 }
 
+// The bubble fugacity estimate and the packing-coordinate start use
+// the same branch search, independent of ASL pressure publication.
+fn seed_density(
+    m: &epcsaft_props::HelmholtzModel,
+    t: f64,
+    p: f64,
+    x: &[f64],
+    branch: DensityBranch,
+    first: &mut Option<Convergence>,
+) -> Result<f64> {
+    let root = m
+        .density_root(
+            t,
+            p,
+            x,
+            DensityRequest {
+                branch,
+                ..Default::default()
+            },
+        )
+        .inspect_err(|e| retain_density_failure(first, e))
+        .map_err(refusal)?;
+    if first.is_none() {
+        *first = root.first_numerical_failure;
+    }
+    Ok(root.molar_density)
+}
+
 // One bubble-pressure correction after solving the present liquid.
 // A single dense vapor root must first be moved onto the vapor side.
 fn bubble_seed(
@@ -115,19 +143,26 @@ fn bubble_seed(
         if limits.is_some_and(DriverLimits::expired) {
             return Err(DeclaredError::Budget(None));
         }
-        let s = m
-            .state_at_pressure(
-                c.seed_temperature(),
+        let t = c.seed_temperature();
+        let branch = branch(c.phases()[phase].kind);
+        let s = if branch == DensityBranch::Liquid {
+            let rho = seed_density(m, t, p, &x[phase], branch, first)?;
+            m.state(t, rho, &x[phase], false, Default::default())
+                .map_err(refusal)?
+        } else {
+            m.state_at_pressure(
+                t,
                 p,
                 &x[phase],
-                branch(c.phases()[phase].kind),
+                branch,
                 None,
                 false,
                 false,
                 Default::default(),
             )
             .inspect_err(|e| retain_density_failure(first, e))
-            .map_err(refusal)?;
+            .map_err(refusal)?
+        };
         if first.is_none() {
             *first = s.first_numerical_failure.clone();
         }
@@ -348,24 +383,16 @@ pub(super) fn seed_with_limits(
             let eta = if let Some(guess) = spec.packing_guess {
                 guess
             } else {
-                let root = m
-                    .density_root(
-                        c.seed_temperature(),
-                        pressure,
-                        &x,
-                        DensityRequest {
-                            branch: branch(spec.kind),
-                            ..Default::default()
-                        },
-                    )
-                    .inspect_err(|e| retain_density_failure(first, e))
-                    .map_err(refusal)?;
-                if first.is_none() {
-                    *first = root.first_numerical_failure;
-                }
-                root.molar_density
-                    * m.packing_fraction_coefficient(c.seed_temperature(), &x)
-                        .map_err(refusal)?
+                seed_density(
+                    m,
+                    c.seed_temperature(),
+                    pressure,
+                    &x,
+                    branch(spec.kind),
+                    first,
+                )? * m
+                    .packing_fraction_coefficient(c.seed_temperature(), &x)
+                    .map_err(refusal)?
             };
             y[j] = eta.ln();
         }

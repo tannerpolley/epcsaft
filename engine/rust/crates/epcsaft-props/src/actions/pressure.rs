@@ -176,7 +176,7 @@ impl HelmholtzModel {
         branch: DensityBranch,
         anchor: Option<f64>,
     ) -> Result<DensityRoot, DensityError> {
-        self.density_root(t, p, x, self.pressure_request(branch, anchor))
+        self.density_root(t, p, x, self.pressure_request(x, branch, anchor))
     }
     pub(super) fn resolved(
         &self,
