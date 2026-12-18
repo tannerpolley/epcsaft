@@ -156,6 +156,18 @@ pub fn evaluate_row_series(
     state: &[Vec<f64>],
     control: &[f64],
 ) -> Result<RowSeries> {
+    row_series(c, at, state, control, false)
+}
+
+// Mixed actions admit the original axes before polarization. With at most
+// two parameter directions the pure cubic parameter terms cancel in the sum.
+pub(crate) fn row_series(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    state: &[Vec<f64>],
+    control: &[f64],
+    polarized: bool,
+) -> Result<RowSeries> {
     let width = control_width(c);
     let mode = matches!(
         c.condition(),
@@ -226,6 +238,16 @@ pub fn evaluate_row_series(
                 0 => append(c, &center, &state[0], &[], 0, &mut out),
                 1 => coefficient::<2>(c, &center, state, control, &mut out),
                 2 => coefficient::<3>(c, &center, state, control, &mut out),
+                3 if !polarized
+                    && !c.reference_diagnostics().is_empty()
+                    && control[2 + c.inputs().species.len()..width]
+                        .iter()
+                        .any(|&x| x != 0.) =>
+                {
+                    Err(unavailable(
+                        "third parameter derivative of reference unavailable",
+                    ))
+                }
                 _ if mode => Err(unavailable(format!(
                     "{:?}",
                     SolvedStateActionStatus::EnergyOrderUnavailable

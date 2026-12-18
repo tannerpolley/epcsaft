@@ -371,6 +371,10 @@ pub fn build_superancillary(
     work: &mut DriverLimits,
 ) -> Result<Superancillary> {
     let tol = tol.into().unwrap_or(p::SUPERANCILLARY_RELATIVE_ERROR.value);
+    require(
+        model.parameters().fixed.charge_graph.is_none(),
+        "superancillary does not support an explicit charge graph",
+    )?;
     let upper = t_max.into().unwrap_or(f64::MAX);
     require(
         positive(t_min) && positive(upper) && upper > t_min && positive(tol) && tol < 1.,

@@ -17,6 +17,81 @@ pub(crate) fn eligible(c: &CompiledSystem) -> bool {
         && c.inputs().specification.pressure.is_free()
         && c.phases().iter().all(|p| p.support == [0])
 }
+// Neighboring log-packing coordinates can round to the same density.
+// Return the two adjacent chart coordinates across the first density change.
+fn adjacent_density(
+    mut from: f64,
+    rho: f64,
+    packing: f64,
+    upwards: bool,
+) -> Option<(f64, f64, f64)> {
+    for _ in 0..policy::DENSITY_MAX_ITERATIONS.value as usize {
+        let to = if upwards {
+            from.next_up()
+        } else {
+            from.next_down()
+        };
+        let adjacent = (packing / to.exp()).recip();
+        if adjacent != rho {
+            return Some((from, to, adjacent));
+        }
+        from = to;
+    }
+    None
+}
+
+impl EquilibriumResult {
+    pub fn phase_pressure_closures(
+        &self,
+    ) -> std::result::Result<
+        Vec<epcsaft_props::density::DensityPressureClosure>,
+        epcsaft_core::Failure,
+    > {
+        use epcsaft_props::density::pressure_witness;
+        let c = &self.compiled;
+        let (Some(m), Some(at)) = (c.model().helmholtz(), &self.state) else {
+            return Ok(vec![]);
+        };
+        let t = at.temperature;
+        let target = at.pressure;
+        let tol = m.solver_options().value(policy::SolverOption::Density);
+        let mut ws = Default::default();
+        at.phases
+            .iter()
+            .enumerate()
+            .map(|(i, f)| {
+                let rho = f.composition.iter().sum::<f64>() / f.volume;
+                let point = wider_pressure(m.parameters(), t, rho, &f.composition, &mut ws)?;
+                let mut closure = pressure_closure(&point, R * t, target, tol);
+                if eligible(c) && !closure.requested_tolerance_met && point.uncertainty.is_finite()
+                {
+                    let packing = rows::phase::packing(m, t, &[1.], &m.active_parameter_values());
+                    let coordinate = at.point[c.layout().phases()[i].volume.unwrap()];
+                    if let Some((from, to, adjacent)) =
+                        adjacent_density(coordinate, rho, packing, closure.signed_residual_pa < 0.)
+                        && let Ok(other) =
+                            wider_pressure(m.parameters(), t, adjacent, &[1.], &mut ws)
+                    {
+                        let (lo, hi) = if adjacent < rho {
+                            (&other, &point)
+                        } else {
+                            (&point, &other)
+                        };
+                        closure.witness = pressure_witness(
+                            lo,
+                            hi,
+                            R * t,
+                            target,
+                            tol,
+                            Some((from.min(to), from.max(to))),
+                        );
+                    }
+                }
+                Ok(closure)
+            })
+            .collect()
+    }
+}
 struct Pair<T = f64> {
     u: [T; 2],
     residual: [T; 2],
@@ -91,7 +166,7 @@ fn refine(
     p: &polish::Point,
     u: [f64; 2],
     liquid: usize,
-    replay_vapor: bool,
+    pressure_replay: bool,
     reference: bool,
     w: &mut DriverLimits,
 ) -> Result<(polish::Point, f64, f64)> {
@@ -119,7 +194,7 @@ fn refine(
         let next = |alpha: Wide| [at.u[0] + alpha * delta[0], at.u[1] + alpha * delta[1]];
         if max(at.residual) <= at.floor
             || next(Wide::ONE) == at.u
-            || (!reference && !replay_vapor && small)
+            || (!reference && !pressure_replay && small)
         {
             break;
         }
@@ -146,7 +221,7 @@ fn refine(
             at = candidate
         } else {
             require(
-                reference || (replay_vapor && small),
+                reference || (pressure_replay && small),
                 "two-density correction did not contract at working precision",
             )?;
             break;
@@ -176,16 +251,10 @@ fn refine(
         let closure = pressure_closure(&current, R * c.seed_temperature(), target, tol);
         if !closure.requested_tolerance_met {
             let j = c.layout().phases()[liquid].volume.unwrap();
-            for _ in 0..policy::DENSITY_MAX_ITERATIONS.value as usize {
-                y[j] = if closure.signed_residual_pa < 0. {
-                    y[j].next_up()
-                } else {
-                    y[j].next_down()
-                };
-                let adjacent = (packing / y[j].exp()).recip();
-                if adjacent == rho {
-                    continue;
-                }
+            if let Some((_, to, adjacent)) =
+                adjacent_density(y[j], rho, packing, closure.signed_residual_pa < 0.)
+            {
+                y[j] = to;
                 w.evaluate()?;
                 let probe = wider_pressure(
                     m.parameters(),
@@ -206,7 +275,6 @@ fn refine(
                         endpoint = candidate
                     }
                 }
-                break;
             }
         }
     }
@@ -313,7 +381,7 @@ pub(crate) fn run(
                     let error = inverse * (norm(&pair.residual) + pair.floor);
                     let pressure_replay = replay(
                         &p,
-                        1 - l,
+                        l,
                         m.solver_options().value(policy::SolverOption::Density),
                     );
                     let mut rank = polish::numerical_rank(&jac, &lu, "log_density");

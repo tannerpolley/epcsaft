@@ -1092,6 +1092,9 @@ impl Search<'_, '_> {
         let z = &a.model.parameters().fixed.charge_number;
         let (temp, p) = (a.at.temperature, a.at.pressure);
         let supplied = self.options.mode == StabilitySearchMode::Supplied;
+        if grid {
+            t.composition.clone_from(&x);
+        }
         let mut eta = if supplied && let Some(value) = t.phase.packing_guess {
             value
         } else {
@@ -1103,7 +1106,11 @@ impl Search<'_, '_> {
             {
                 require(
                     density.density_side() == DensitySide::Liquid,
-                    "trial start outside condensed domain",
+                    if grid {
+                        "stability density branch unresolved"
+                    } else {
+                        "trial start outside condensed domain"
+                    },
                 )?;
             }
             density.molar_density

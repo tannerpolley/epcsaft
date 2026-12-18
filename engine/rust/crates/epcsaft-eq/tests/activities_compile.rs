@@ -418,6 +418,7 @@ fn activity_affinity_transfer_and_salt_bases() {
         DrivingForceStatus::GaugeDependent
     );
     let salt = SaltMolality {
+        name: "salt".into(),
         formula: vec![(1, 1), (2, 1)],
         molality_mol_per_kg: 0.3,
     };
@@ -428,6 +429,7 @@ fn activity_affinity_transfer_and_salt_bases() {
             &m,
             0,
             &[SaltMolality {
+                name: "salt".into(),
                 formula: vec![(1, 1)],
                 molality_mol_per_kg: 1.
             }]

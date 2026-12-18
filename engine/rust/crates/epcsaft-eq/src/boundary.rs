@@ -256,6 +256,9 @@ fn feed_partition(
     let l = state(z, DensityBranch::Liquid)?;
     let k = (0..z.len())
         .map(|i| {
+            if z[i] == 0. {
+                return Ok(1.);
+            }
             Ok((log_phi(&l, i)?
                 - if gas.stable_root_count.unwrap_or(0) > 1 {
                     log_phi(&gas, i)?
@@ -273,15 +276,15 @@ fn feed_partition(
     seed_partition(c, y, z, &k, c.feed_total(), keep_liquid)?;
     if let Some(j) = c.layout().column(Coordinate::Pressure) {
         if c.phases()[v].amount == AmountKind::Pinned(0.) {
-            let x = c.layout().phases()[v]
-                .composition
-                .clone()
-                .map(|j| y[j].exp())
-                .collect::<Vec<_>>();
+            let x = partition_composition(c, y, v);
             let vapor = state(&x, DensityBranch::Vapor)?;
+            // The one-pass pressure update uses the partitioned donor, which
+            // differs from the feed when the feed root was not liquid-side.
+            let donor = partition_composition(c, y, 1 - v);
+            let liquid = state(&donor, DensityBranch::Liquid)?;
             let mut sum = 0.;
-            for (i, &w) in z.iter().enumerate() {
-                sum += w * (log_phi(&l, i)? - log_phi(&vapor, i)?).exp();
+            for &i in &c.phases()[1 - v].support {
+                sum += donor[i] * (log_phi(&liquid, i)? - log_phi(&vapor, i)?).exp();
             }
             if positive(p * sum) {
                 p *= sum;
@@ -301,7 +304,9 @@ fn seed_partition(
     keep_liquid: bool,
 ) -> Result<()> {
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
-    let split = if c.phases().iter().all(|s| s.amount == AmountKind::Free) {
+    let split = if c.phases().iter().all(|s| s.amount == AmountKind::Free)
+        && c.removed_species().is_empty()
+    {
         let balance = |beta: f64| {
             z.iter()
                 .zip(k)
@@ -364,6 +369,15 @@ fn seed_partition(
     Ok(())
 }
 
+fn partition_composition(c: &CompiledSystem, y: &[f64], i: usize) -> Vec<f64> {
+    let mut x = vec![0.; c.n_feed().len()];
+    let block = &c.layout().phases()[i];
+    for (j, &k) in block.composition.clone().zip(&c.phases()[i].support) {
+        x[k] = y[j].exp();
+    }
+    x
+}
+
 fn partition_densities(
     c: &CompiledSystem,
     y: &mut [f64],
@@ -373,10 +387,7 @@ fn partition_densities(
     let m = c.model().helmholtz().unwrap();
     let t = c.seed_temperature();
     for (i, block) in c.layout().phases().iter().enumerate() {
-        let mut x = vec![0.; c.n_feed().len()];
-        for (j, &k) in block.composition.clone().zip(&c.phases()[i].support) {
-            x[k] = y[j].exp();
-        }
+        let x = partition_composition(c, y, i);
         let branch = if c.phases()[i].kind == PhaseKind::Vapor {
             DensityBranch::Vapor
         } else {
@@ -589,10 +600,13 @@ pub(crate) fn boundary_start_with_failure(
         && c.phases().len() == 2
         && c.phases()[0].kind != c.phases()[1].kind
         && c.n_feed().len() > 1
-        && c.phases()
-            .iter()
-            .all(|f| f.support.len() == c.n_feed().len() && f.composition_guess.is_empty())
-        && c.feed_composition().iter().copied().all(positive)
+        && c.phases().iter().all(|f| {
+            f.composition_guess.is_empty()
+                && c.feed_composition()
+                    .iter()
+                    .enumerate()
+                    .all(|(i, &z)| (z > 0.) == f.support.contains(&i))
+        })
         && (a.reactions.is_empty() || a.specification.temperature.is_free())
         && a.species.iter().all(|s| s.charge == 0)
     {

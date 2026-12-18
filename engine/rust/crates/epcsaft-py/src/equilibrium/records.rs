@@ -7,7 +7,8 @@ macro_rules! mutable {
  ($name:ident,$($key:ident:$ty:ty),*)=>{
  #[pyclass(module="epcsaft._core",get_all,set_all)]
  struct $name{$($key:$ty),*}
- #[pymethods]impl $name{#[new]fn new()->Self{Self::from(eq::$name::default())}}
+ #[pymethods]impl $name{#[new]fn new()->Self{Self::from(eq::$name::default())}
+ fn __repr__(slf:&Bound<'_,Self>)->PyResult<String>{describe(slf.as_any(),stringify!($name),&[$(stringify!($key)),*])}}
  impl From<eq::$name> for $name{fn from(v:eq::$name)->Self{Self{$($key:v.$key),*}}}
  impl $name{fn native(&self)->eq::$name{eq::$name{$($key:self.$key.clone()),*}}}
  }}

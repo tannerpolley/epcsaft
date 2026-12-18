@@ -131,7 +131,8 @@ fn references(
     // failure of a higher derivative of an admitted standard.
     for (&row, diagnostic) in indices.iter().zip(values.iter()) {
         for (i, kind) in d.species_reference.iter().enumerate() {
-            if *kind != SpeciesReference::PureGas
+            if *kind == SpeciesReference::InfiniteDilution
+                || Some(i) == d.solvent_index
                 || laws[row].stoichiometry[i] == 0.
                 || diagnostic.species[i].is_some()
             {
@@ -139,17 +140,22 @@ fn references(
             }
             let mut x = vec![0.; diagnostic.species.len()];
             x[i] = 1.;
+            let branch = if *kind == SpeciesReference::PureGas {
+                DensityBranch::Vapor
+            } else {
+                DensityBranch::Liquid
+            };
             let reference = model
-                .close_reference(
-                    t,
-                    diagnostic.reference_pressure_pa,
-                    &x,
-                    DensityBranch::Vapor,
-                )
+                .close_reference(t, diagnostic.reference_pressure_pa, &x, branch)
                 .map_err(invalid)?;
             if reference.status == refs::MixingStatus::BranchUnavailable {
                 return Err(DeclaredError::InvalidInput(format!(
-                    "pure reference species {i}: vapor branch not established by the finite search: {}",
+                    "pure reference species {i}: {} branch not established by the finite search: {}",
+                    if branch == DensityBranch::Vapor {
+                        "vapor"
+                    } else {
+                        "liquid"
+                    },
                     reference.cause
                 )));
             }
@@ -1022,6 +1028,7 @@ pub fn solid_activities(c: &CompiledSystem, amounts_mol: &[f64]) -> Result<Vec<O
 }
 #[derive(Clone, Debug)]
 pub struct SaltMolality {
+    pub name: String,
     pub formula: Vec<(usize, u32)>,
     pub molality_mol_per_kg: f64,
 }
@@ -1055,7 +1062,7 @@ pub fn salt_solute_molalities(
         }
         require(
             exact_zero_dot(&counts, &z).map_err(invalid)?,
-            "charged salt formula",
+            &format!("{} formula unit must be electroneutral", salt.name),
         )?;
     }
     require(

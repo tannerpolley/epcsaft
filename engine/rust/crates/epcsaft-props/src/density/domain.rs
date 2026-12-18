@@ -147,7 +147,9 @@ pub fn density_bounds(
     domain.offered.upper = domain.geometric_cap * policy::DENSITY_UPPER_FRACTION.value;
     let DensityInterval { lower, upper } = domain.offered;
     if !p.fixed.ideal_gas && (!positive(lower) || lower >= upper) {
-        return Err(Failure::Domain("density domain is empty".into()));
+        // A diagnostic grid uses the geometric cap independently of P/RT.
+        // Only the root search requires a nonempty pressure scan interval.
+        return Ok(domain);
     }
     if p.contact_distance_angstrom.is_empty() {
         domain.retain(lower, upper)

@@ -1525,6 +1525,10 @@ fn density_root_inner(
         return Ok(root);
     }
     let mut iso = Isotherm::new(p, options, t, target, x, ws)?;
+    let offered = iso.domain.offered;
+    if !positive(offered.lower) || offered.lower >= offered.upper {
+        return Err(Failure::Domain("density domain is empty".into()).into());
+    }
     if let DensityStart::Anchor(r) = request.start {
         let c = iso.anchor(r, branch)?;
         return iso.selected(c, branch, None, request.replay_pressure);

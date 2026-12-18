@@ -23,7 +23,7 @@ fn inputs(
     let f = &m.parameters().fixed;
     require(
         m.parameters().component_count() == 1 && !f.ideal_gas && f.charge_number == [0],
-        "one neutral nonideal component required",
+        "saturation requires one neutral component with a residual EOS",
     )?;
     Ok(DeclaredInputs {
         model: ModelKind::Helmholtz,
@@ -295,7 +295,10 @@ pub fn pure_saturation_pressure(
     t: f64,
     w: &mut DriverLimits,
 ) -> Result<PureSaturation> {
-    require(positive(t), "invalid temperature")?;
+    require(
+        positive(t),
+        "saturation requires finite positive temperature",
+    )?;
     query(b, m, Intensive::Fixed(t), Intensive::Free(None), false, w)
 }
 pub fn pure_saturation_temperature(
@@ -304,16 +307,25 @@ pub fn pure_saturation_temperature(
     pressure: f64,
     w: &mut DriverLimits,
 ) -> Result<PureSaturation> {
-    require(positive(pressure), "invalid pressure")?;
+    require(
+        positive(pressure),
+        "saturation requires finite positive pressure",
+    )?;
     let (mut hi, pc) = critical(b, m, None, w)?;
-    require(pressure < pc, "pressure at or above critical")?;
+    if pressure >= pc {
+        return Err(refused("pressure at or above the pure critical pressure"));
+    }
     let mut lo = 0.;
     loop {
         if w.exhausted() {
             return Err(DeclaredError::Budget(None));
         }
         let t = lo + (hi - lo) / 2.;
-        require(t > lo && t < hi, "no distinct stable roots")?;
+        if !(t > lo && t < hi) {
+            return Err(refused(
+                "no distinct stable liquid and vapor roots at fixed pressure",
+            ));
+        }
         let root = m
             .density_root(
                 t,

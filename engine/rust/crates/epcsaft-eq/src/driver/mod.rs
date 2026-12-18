@@ -392,5 +392,6 @@ pub fn try_solve_compiled(
 
 mod starts;
 pub(crate) mod two_density;
+pub(crate) use recovery::structural_refusal;
 pub use starts::{EquilibriumStart, EquilibriumStartsResult, solve_equilibrium_starts};
 pub(crate) use starts::{attempt_limits, check_limits, description};

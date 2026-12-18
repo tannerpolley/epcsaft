@@ -170,11 +170,6 @@ fn reference_columns<S: Lanes<Real = f64>>(
         .enumerate()
         .filter_map(|(i, &a)| varies(a).then_some(i))
         .collect::<Vec<_>>();
-    if S::DEGREE > 2 && !active.is_empty() {
-        return Err(unavailable(
-            "third parameter derivative of reference unavailable",
-        ));
-    }
     let delta = |x: S| x - S::from_f64(x.center());
     let mut pairs = vec![];
     for (j, &a) in active.iter().enumerate() {

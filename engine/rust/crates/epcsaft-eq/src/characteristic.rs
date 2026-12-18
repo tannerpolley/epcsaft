@@ -206,19 +206,18 @@ pub fn characteristic_level(
     let zero = Term::default();
     let (ar, arr, art, arrr, arrt, artt) = if rho == 0. {
         let v = model.virial_coefficient_actions(t, x, t, &[])?;
-        if thermal && !model.parameters().fixed.ideal_gas {
-            return Err(Failure::Unavailable {
-                order: 2,
-                cause: "thermal vacuum gradient requires the second temperature action of B".into(),
-            });
-        }
+        let curvature = if thermal {
+            Term::new(model.second_virial_thermal_curvature(t, x)?) * sr
+        } else {
+            zero
+        };
         (
             Term::new(v.second) * sr,
             Term::new(v.third) * (sr * sr),
             Term::new(v.second_action) * sr,
             zero,
             Term::new(v.third_action) * (sr * sr),
-            zero,
+            curvature,
         )
     } else {
         let volume = 1. / rho;
@@ -1266,6 +1265,7 @@ pub fn trace_characteristic(
     model: &HelmholtzModel,
     r: &CharacteristicRequest,
 ) -> Result<CharacteristicTrace, Failure> {
+    model.require_neutral_virial()?;
     let mut out = trace(
         r,
         |t, rho| characteristic_level(model, r, t, rho),

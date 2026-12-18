@@ -76,7 +76,7 @@ fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
                 .iter()
                 .any(|p| p.kind == PhaseKind::Vapor && p.amount == AmountKind::Pinned(0.));
         let branch = matches!(&r.failure, Some(DeclaredError::InvalidInput(s))
-            if matches!(s.as_str(), "swapped phase labels" | "density side mismatch" | "density outside anchored branch"));
+            if s.ends_with("swapped phase labels") || s.contains("branch not admitted") || s == "density outside anchored branch");
         if pinned && (branch || (stalled && attempt::correct(status)))
             || matches!(
                 status,
@@ -199,9 +199,19 @@ fn recover(
         other => other,
     })?;
     match outcome {
-        Some(next) if next.success => Ok(combine(primary, next)),
+        Some(mut next) if next.success => {
+            if let Some(err) = &primary.failure {
+                next.message_suffix
+                    .push_str(&format!("; recovered after: {}", description(err)));
+            }
+            Ok(combine(primary, next))
+        }
         Some(next) => {
             let mut r = primary;
+            if let Some(err) = &next.failure {
+                r.message_suffix
+                    .push_str(&format!("; recovery: {}", description(err)));
+            }
             r.attempts.extend(next.attempts);
             Ok(r)
         }
@@ -244,21 +254,8 @@ pub fn solve_compiled_with_recovery(
     };
     solve_policy(c, start, backend, limits, source, recover, true)
 }
-pub fn solve_policy(
-    c: &CompiledSystem,
-    start: &StartPoint,
-    backend: &mut dyn NlpBackend,
-    limits: &mut DriverLimits,
-    source: Option<&mut SourceRecovery<'_>>,
-    recover_sources: bool,
-    select_endpoint: bool,
-) -> Result<EquilibriumResult> {
-    let before = limits.consumed;
-    if c.condition().is_none()
-        && !start.trial
-        && !limits.recovering
-        && c.problem().is_some()
-        && let Ok(point) = c.generic_point()
+pub(crate) fn structural_refusal(c: &CompiledSystem) -> Option<EquilibriumResult> {
+    if let Ok(point) = c.generic_point()
         && let Ok(at) = rows::prepare_point(c, &point, Default::default())
         && let Ok(jac) = rows::jacobian_at(c, &at, false)
         && let Ok(mut j) = Matrix::new(c.layout().rows().len(), point.len(), jac)
@@ -281,8 +278,28 @@ pub fn solve_policy(
             r.failure = Some(DeclaredError::InvalidInput(
                 "rank-deficient declared equations; nonlinear solve not run".into(),
             ));
-            return Ok(r);
+            return Some(r);
         }
+    }
+    None
+}
+pub fn solve_policy(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+    source: Option<&mut SourceRecovery<'_>>,
+    recover_sources: bool,
+    select_endpoint: bool,
+) -> Result<EquilibriumResult> {
+    let before = limits.consumed;
+    if c.condition().is_none()
+        && !start.trial
+        && !limits.recovering
+        && c.problem().is_some()
+        && let Some(r) = structural_refusal(c)
+    {
+        return Ok(r);
     }
     if c.layout().column(Coordinate::Mode(0)).is_some() {
         let initial = (|| {
@@ -468,18 +485,20 @@ fn local(
             return Ok(result);
         }
         let mut seed_failure = None;
-        let seed = if start.coordinates.is_empty() && !c.inputs().specification.targets.is_empty() {
+        let associating_pressure = c.inputs().specification.pressure.is_free()
+            && c.n_feed().len() > 1
+            && c.model()
+                .helmholtz()
+                .is_some_and(|m| !m.parameters().fixed.site_component.is_empty());
+        let unseeded = start.coordinates.is_empty();
+        let seed = if unseeded && !c.inputs().specification.targets.is_empty() {
             crate::boundary::caloric_start(backend, c, limits)?.coordinates
-        } else if start.coordinates.is_empty()
+        } else if unseeded
             && (initial_only
                 || (nested.is_none()
                     && c.phases().len() == 2
                     && !start.trial
-                    && !(c.inputs().specification.pressure.is_free()
-                        && c.n_feed().len() > 1
-                        && c.model()
-                            .helmholtz()
-                            .is_some_and(|m| !m.parameters().fixed.site_component.is_empty())))
+                    && !associating_pressure)
                 || c.inputs().specification.temperature.is_free() && newton_eligible(c)
                 || c.phases().len() == 1
                     && !c.inputs().reactions.is_empty()
@@ -502,7 +521,7 @@ fn local(
                 }
                 Err(e) => return Err(e),
             }
-        } else if start.coordinates.is_empty() {
+        } else if unseeded {
             match attempt::seed_with_limits(
                 c,
                 nested
@@ -599,7 +618,41 @@ fn local(
             }
         }
         if let Some(fast) = fast {
-            result = combine(fast, result)
+            result = combine(fast, result);
+            // An infeasibility stop inside the row roundoff bound is inconclusive.
+            // Recheck an associating boundary from the partitioned feed, keeping
+            // the original attempts and any site-solve failure they encountered.
+            if associating_pressure
+                && unseeded
+                && !start.trial
+                && !limits.exhausted()
+                && result.optimizer_outcome.as_ref().is_some_and(|o| {
+                    o.status == Status::InfeasibleProblemDetected && o.stop.is_none()
+                })
+                && result.floor.is_finite()
+                && result.residual_norm <= policy::FLOOR_MARGIN.value * result.floor
+            {
+                match crate::boundary::boundary_start_with_failure(
+                    c,
+                    &mut result.first_numerical_failure,
+                ) {
+                    Ok(boundary) if boundary.coordinates != seed => {
+                        let retry = attempt::run(
+                            c,
+                            &boundary.coordinates,
+                            start,
+                            AttemptKind::Cold,
+                            backend,
+                            limits,
+                        )?;
+                        result = combine(result, retry);
+                    }
+                    Err(e @ (DeclaredError::DriverDefect(_) | DeclaredError::Budget(_))) => {
+                        return Err(e);
+                    }
+                    _ => {}
+                }
+            }
         }
         if warm
             && !result.success
