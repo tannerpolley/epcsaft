@@ -64,8 +64,12 @@ def run(*cmd: str, cwd: Path = RUST) -> str:
 def install_toolchain() -> tuple[str, ...]:
     # Runner PATH may select standalone Cargo, which ignores rust-toolchain.toml.
     channel = tomllib.loads((RUST / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
-    run("rustup", "toolchain", "install", channel, "--profile", "minimal")
-    return "rustup", "run", channel
+    runner = ("rustup", "run", channel)
+    try:
+        run(*runner, "rustc", "-vV")
+    except subprocess.CalledProcessError:
+        run("rustup", "toolchain", "install", channel, "--profile", "minimal", "--no-self-update")
+    return runner
 
 
 def pins(strict: bool, features: list[str], runner: tuple[str, ...] = ()) -> dict[str, Any]:
