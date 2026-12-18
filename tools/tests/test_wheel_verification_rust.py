@@ -20,6 +20,12 @@ asl = "epcsaft/libepcsaft_asl.so"
 info = "epcsaft-1.0.0.dist-info"
 
 
+def test_windows_rust_system_dependencies():
+    assert native.system_library("bcryptprimitives.dll", "win_amd64", "cp313")
+    assert not native.system_library("bcryptprimitives_extra.dll", "win_amd64", "cp313")
+    assert not native.system_library("libgomp.dll", "win_amd64", "cp313")
+
+
 def archive_at(root: Path, files: dict[str, bytes], platform: str = linux,
                marker: str = "Generator: maturin 1.9") -> Path:
     tag = f"cp313-cp313-{platform}"
