@@ -267,7 +267,22 @@ pub(crate) fn thermodynamic_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> R
     if gibbs_blocks(c) {
         return gibbs_derivative(c, at, true);
     }
-    second(at, |y| Ok(kernel(c, at, y, &[], false, false)?.objective))
+    second(at, |y| {
+        let terms = kernel(c, at, y, &[], false, false)?;
+        // The TV objective is Helmholtz energy. Certification needs the
+        // Lagrangian curvature, including P/(RT) times the volume Hessian
+        // at the solved pressure (a fixed multiplier in this differentiation).
+        if c.inputs()
+            .specification
+            .targets
+            .iter()
+            .any(|(k, _)| *k == TargetKind::Volume)
+        {
+            Ok(terms.objective + Jet::from_f64(at.pressure / (R * at.temperature)) * terms.volume)
+        } else {
+            Ok(terms.objective)
+        }
+    })
 }
 pub fn constraint_hessian_at(
     c: &CompiledSystem,

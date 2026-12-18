@@ -274,7 +274,7 @@ fn feed_partition(
     let keep_liquid = c.inputs().reactions.is_empty()
         && c.phases()[v].amount == AmountKind::Pinned(0.)
         && l.density_side() == epcsaft_props::density::DensitySide::Liquid;
-    seed_partition(c, y, z, &k, c.feed_total(), keep_liquid)?;
+    seed_partition(c, y, z, &k, c.feed_total(), Some(keep_liquid))?;
     if let Some(j) = c.layout().column(Coordinate::Pressure) {
         if c.phases()[v].amount == AmountKind::Pinned(0.) {
             let x = partition_composition(c, y, v);
@@ -302,15 +302,19 @@ fn seed_partition(
     z: &[f64],
     k: &[f64],
     total: f64,
-    keep_liquid: bool,
-) -> Result<()> {
+    feed: Option<bool>,
+) -> Result<bool> {
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
-    let split = if c.phases().iter().all(|s| s.amount == AmountKind::Free)
-        && c.removed_species().is_empty()
+    let split = if (feed.is_none() || c.inputs().reactions.is_empty())
+        && c.phases().iter().all(|s| s.amount == AmountKind::Free)
+        && (feed.is_none() || c.removed_species().is_empty())
     {
         let balance = |beta: f64| {
             z.iter()
                 .zip(k)
+                // Removed spectators have z = K = 0. Their absent terms
+                // must not turn the vapor endpoint into 0/0.
+                .filter(|(z, _)| **z > 0.)
                 .map(|(z, k)| z * (k - 1.) / (1. - beta + beta * k))
                 .sum::<f64>()
         };
@@ -334,16 +338,15 @@ fn seed_partition(
     } else {
         None
     };
-    // A failed split of a speciated parent leaves the original feed seed
-    // intact. For a neutral flash, still partition the feed by fugacity.
-    if split.is_none()
-        && !c.inputs().reactions.is_empty()
-        && c.phases().iter().all(|s| s.amount == AmountKind::Free)
-    {
-        return Ok(());
+    if feed.is_none() && split.is_none() {
+        return Ok(false);
     }
     for (i, block) in c.layout().phases().iter().enumerate() {
-        if split.is_none() && i != v && keep_liquid && c.phases()[i].amount == AmountKind::Free {
+        if split.is_none()
+            && i != v
+            && feed == Some(true)
+            && c.phases()[i].amount == AmountKind::Free
+        {
             continue;
         }
         let mut x = z
@@ -360,14 +363,29 @@ fn seed_partition(
         for x in &mut x {
             *x /= sum
         }
-        for (j, &s) in block.composition.clone().zip(&c.phases()[i].support) {
+        let support = &c.phases()[i].support;
+        if split.is_none() && !c.inputs().reactions.is_empty() {
+            // As in phase_start, initialize zero-feed products inside the
+            // logarithmic chart, then normalize over this phase's support.
+            let mut sum = 0.;
+            for &j in support {
+                if x[j] <= 0. {
+                    x[j] = 1. / support.len() as f64;
+                }
+                sum += x[j];
+            }
+            for &j in support {
+                x[j] /= sum;
+            }
+        }
+        for (j, &s) in block.composition.clone().zip(support) {
             y[j] = x[s].ln()
         }
         if let Some(j) = block.amount {
             y[j] = total * split.map_or(1., |beta| if i == v { beta } else { 1. - beta })
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 fn partition_composition(c: &CompiledSystem, y: &[f64], i: usize) -> Vec<f64> {
@@ -536,7 +554,7 @@ pub(crate) fn reacting_split(
     }
     let mut trial = y.to_vec();
     let Some((total, x)) = speciate_phase(c, &mut trial, 1 - v, first)? else {
-        return Ok(());
+        return feed_partition(c, y, first);
     };
     let state = |x: &[f64], branch| {
         m.state_at_pressure(
@@ -572,8 +590,10 @@ pub(crate) fn reacting_split(
     for &i in support {
         k[i] = (log_phi(&liquid, i)? - k[i]).exp();
     }
-    seed_partition(c, y, &x, &k, total, false)?;
-    partition_densities(c, y, c.seed_pressure(), &mut None)
+    if !seed_partition(c, y, &x, &k, total, None)? {
+        return feed_partition(c, y, first);
+    }
+    partition_densities(c, y, c.seed_pressure(), first)
 }
 
 pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
@@ -1193,7 +1213,10 @@ pub fn caloric_start(
     w.remaining.iterations = remaining.saturating_sub(w.consumed.iterations - before);
     let r = result?;
     if !r.success {
-        if c.inputs().specification.flash_pair() || kind == TargetKind::Volume {
+        // A failed auxiliary TP split is not a refusal of the caloric
+        // declaration. Let the original free-temperature cell start from
+        // its own phase guesses, as for an unavailable volume seed.
+        if c.inputs().specification.flash_pair() || kind == TargetKind::Volume || !pure {
             return boundary_start(c);
         }
         return Err(r.failure.unwrap_or_else(|| refused("caloric source")));

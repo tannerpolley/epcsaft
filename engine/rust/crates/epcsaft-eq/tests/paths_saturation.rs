@@ -726,6 +726,107 @@ fn spinodal_path() {
 }
 
 #[test]
+fn reactive_ph_survives_disappearance_in_the_tp_seed() {
+    use epcsaft_props::{
+        ThermochemistryRecord,
+        ideal::{Anchor, Correlation, Form, Interval},
+    };
+    let tp = reactive();
+    let interval = Interval {
+        lower: 273.15,
+        upper: 400.,
+        lower_inclusive: true,
+        upper_inclusive: true,
+        correlation: Correlation {
+            source_pressure: 1e5,
+            form: Form::Polynomial(
+                vec![40., 0.],
+                Anchor {
+                    t: 300.,
+                    h: 0.,
+                    s: 0.,
+                },
+            ),
+        },
+    };
+    let mut thermal = ThermochemistryRecord {
+        standard_pressure: 1e5,
+        component_intervals: vec![vec![interval]; 3],
+        formation_references: vec![],
+    };
+    thermal.component_intervals.resize(9, vec![]);
+    let m = HelmholtzModel::with_options(
+        mea().parameters().clone(),
+        vec![],
+        Some(thermal),
+        Default::default(),
+    )
+    .unwrap();
+    let mut a = tp.inputs().clone();
+    // At 313.15 K the bubble pressure is only 6.48 kPa. The free-T
+    // declaration must retain its two phase guesses even if TP loses V.
+    a.specification.pressure = Intensive::Fixed(45000.);
+    a.specification.temperature = Intensive::Free(Some(313.15));
+    a.specification.targets = vec![(TargetKind::Enthalpy, TargetValue::Extensive(-1e5))];
+    let mut v = tp.phases()[1].clone();
+    v.amount = Free;
+    let c = compile(
+        &m,
+        DeclaredTopology::new(tp.phases()[0].clone(), vec![v]).unwrap(),
+        a,
+    );
+    let mut w = DriverLimits::default();
+    let seed = epcsaft_eq::boundary::caloric_start(&mut PounceBackend, &c, &mut w).unwrap();
+    assert!(w.consumed.attempts > 0);
+    for f in c.layout().phases() {
+        assert_eq!(seed.coordinates[f.amount.unwrap()], c.feed_total());
+    }
+}
+
+#[test]
+fn reactive_unavailable_parent_split_uses_feed_fugacities() {
+    let tp = reactive();
+    let mut a = tp.inputs().clone();
+    a.specification.pressure = Intensive::Fixed(45000.);
+    let topology = DeclaredTopology::new(
+        phase(Liquid, Free, &(0..9).collect::<Vec<_>>()),
+        vec![phase(Vapor, Free, &[0, 1, 2])],
+    )
+    .unwrap();
+    let c = compile(&mea(), topology, a);
+    let y = cold_start(&c).unwrap();
+    let at = epcsaft_eq::rows::prepare_point(&c, &y, Default::default()).unwrap();
+    assert_eq!(at.phases[1].amount, c.feed_total());
+    // All six zero-feed products are seeded at 1/9 before normalization.
+    assert!((at.phases[0].composition[3] - 1. / 15.).abs() < 1e-14);
+    assert!((at.phases[1].composition.iter().sum::<f64>() - 1.).abs() < 1e-14);
+}
+
+#[test]
+fn binary_tv_certifies_the_fixed_volume_lagrangian() {
+    let m = fluid(2);
+    let mut a = inputs(&m, vec![50., 50.]);
+    a.specification.temperature = Intensive::Fixed(200.);
+    a.specification.pressure = Intensive::Free(Some(2e6));
+    // Volume of the C++ methane/ethane TP split at 200 K and 2 MPa.
+    a.specification.targets = vec![(
+        TargetKind::Volume,
+        TargetValue::Extensive(0.021925941301811847),
+    )];
+    let mut l = phase(Liquid, Free, &[0, 1]);
+    let mut v = phase(Vapor, Free, &[0, 1]);
+    l.composition_guess = vec![0.3, 0.7];
+    v.composition_guess = vec![0.88, 0.12];
+    let c = compile(&m, DeclaredTopology::new(l, vec![v]).unwrap(), a);
+    let r = solve_compiled(&c).unwrap();
+    assert!(r.success && r.reduced_hessian_ok, "{:?}", r.failure);
+    let at = r.state.unwrap();
+    assert!((at.pressure / 2e6 - 1.).abs() < 1e-10);
+    assert!((at.phases[1].amount - 26.19703063904784).abs() < 1e-8);
+    assert!((r.reduced_hessian_minimum.unwrap() - 0.01568591462098343).abs() < 1e-10);
+}
+
+#[test]
 fn volume_lever_and_ideal_speciation() {
     use epcsaft_eq::{
         boundary::{caloric_start, ideal_speciation},

@@ -217,7 +217,7 @@ pub(super) fn seed_with_limits(
     let ratios = reactive_split_seed(c, first)?;
     let declared_pair = present.is_none()
         && !c.inputs().reactions.is_empty()
-        && !c.layout().feasibility()
+        && (!c.layout().feasibility() || !c.inputs().specification.targets.is_empty())
         && matches!(c.phases(), [a, b] if a.kind != b.kind)
         && c.phases()
             .iter()
