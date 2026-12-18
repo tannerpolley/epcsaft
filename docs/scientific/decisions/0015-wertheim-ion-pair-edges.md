@@ -76,28 +76,33 @@ uncorrected unit site each, and one Ebeling edge. Require $0<a\le D$,
 $g^{\rm hs}\ge1$, $0<b_D\le b\le30$, positive free volume and a finite
 positive bulk dielectric. Outside the length restriction the stationary
 equation can have three roots. The model adds no fitted parameter and
-excludes Born charging. See [full EOS §6.7](../../../engine/docs/science/full-eos.md#67-symmetric-variational-binding-msa).
+excludes Born charging. See [full EOS §6.8](../../../engine/docs/science/full-eos.md#68-symmetric-variational-binding-msa).
 
 The four-cell MgSO₄ comparison crossing screening feedback with frozen and
-recalibrated Mg–water $k$ failed the predictive requirement
+recalibrated Mg–water $k$ (trained on 24 Zhang et al. rows at 273.15,
+298.15, 348.15 and 373.15 K) failed the predictive requirement
 (`benchmarks/2026-variational-bimsa/README.md`,
 [reviewed on #602](https://github.com/tannerpolley/epcsaft/issues/602#issuecomment-7720276171)).
-On six withheld Zhang et al. osmotic coefficients at 323.15 K, with each
-model fitted to its own $k$, the mean absolute error rose from 0.02804 for
-MSA + IP1 to 0.04485 for BiMSA. The gain of −0.01680 (2 of 6 wins)
-exceeds the mean scatter scale of 0.00913 ($0.012\,\Phi_{\rm obs}$). At a
-common calibration the sign reverses: −0.02691 at the IP1 fit (1 win) and
-+0.03551 at the BiMSA fit (6 wins). Refitting alone gives −0.05231
-(0 wins). At the IP1 fit, feedback raises $\Phi$ at both endpoints by
-0.07362 and 0.04964. Moving IP1 to the BiMSA fit lowers them by 0.02545
-and 0.09551. Together the changes flatten a curve that already rises too
-slowly (endpoint rise 0.56650 for IP1 and 0.47247 for BiMSA versus 0.62960
-observed). All four coherent source shifts and all nine profile
-combinations give the same decision. Yang et al. water activities at
-323.15 and 373.15 K cannot distinguish the models at their 95% expanded
-uncertainty of about 0.050 (absolute gains below 0.0051). On the 15
-primitive 2:2 Ewald points at 298.15 K, BiMSA gives $\Phi$ MAE 0.06914
-versus 0.06647 for MSA + IP1 and 0.02006 for unpaired MSA.
+Defining gain as reference MAE minus candidate MAE (positive reduces
+error) and a win as a row with smaller absolute error, on six withheld
+Zhang et al. osmotic coefficients at 323.15 K (1.0933–4.0057 mol/kg) with
+each model fitted to its own $k$, the MAE rose from 0.02804 for MSA + IP1
+to 0.04485 for BiMSA. This MAE increase of 0.01680 (gain −0.01680, 2 of 6
+wins) exceeds the mean scatter scale of 0.00913 ($0.012\,\Phi_{\rm obs}$).
+At a common calibration the gain sign reverses: −0.02691 at the IP1 fit
+(1 win) and +0.03551 at the BiMSA fit (6 wins); moving IP1 alone to the
+BiMSA fit gives gain −0.05231 (0 wins). At the IP1 fit, feedback raises
+$\Phi$ at both endpoints by 0.07362 and 0.04964. Moving IP1 to the BiMSA
+fit lowers them by 0.02545 and 0.09551. Together the changes flatten a
+curve that already rises too slowly (endpoint rise 0.56650 for IP1 and
+0.47247 for BiMSA versus 0.62960 observed). All four coherent source shifts
+and all nine profile combinations give the same decision. Yang et al. water
+activities at 323.15 K (0.2019–4.3147 mol/kg, 14 rows) and 373.15 K
+(0.2432–4.1806 mol/kg, 13 rows) cannot distinguish the models at their 95%
+expanded uncertainty of about 0.050 (absolute gains below 0.0051). On the
+15 primitive 2:2 Ewald points at 298.15 K (0.0001–1.5 mol/dm³), BiMSA
+gives $\Phi$ MAE 0.06914 versus 0.06647 for MSA + IP1 and 0.02006 for
+unpaired MSA.
 
 Symmetric BiMSA therefore remains admitted only within the restrictions
 above and carries no predictive qualification for aqueous MgSO₄ or mixed
