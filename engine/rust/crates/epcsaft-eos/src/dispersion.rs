@@ -131,12 +131,30 @@ pub fn moments<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<[S; 2], Failure> {
+    let [first, second] = pair_sums::<S, false>(t, x, p, g)?;
+    if first.is_finite() && second.is_finite() {
+        Ok([first / t, second / (t * t)])
+    } else {
+        // Individually scaled terms can still sum to a finite result.
+        pair_sums::<S, true>(t, x, p, g)
+    }
+}
+
+fn pair_sums<S: Lanes, const SCALE_EACH: bool>(
+    t: S,
+    x: &[S],
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+) -> Result<[S; 2], Failure> {
     let rows = segment_view(p);
     let c = S::from_f64;
     let (mut first, mut second) = (S::ZERO, S::ZERO);
     for i in 0..rows.size() {
+        let a = rows.owner(i);
+        let xi = x[a] * rows.count(i);
+        // Fallback corrections (including parameter seeds) are ordered.
         for j in 0..rows.size() {
-            let (a, b) = (rows.owner(i), rows.owner(j));
+            let b = rows.owner(j);
             let (l, energy) = if let Some(groups) = &p.fixed.groups {
                 if excluded(p, a, b) {
                     continue;
@@ -157,14 +175,34 @@ pub fn moments<S: Lanes>(
                     if excluded(p, i, j) {
                         S::ZERO
                     } else {
-                        geometric_energy(rows.energy(i), rows.energy(j), i == j)? * (S::ONE - k)
+                        let ei = rows.energy(i);
+                        // Preserve the root's range failures for active energy columns.
+                        let e = if i == j
+                            && ei.center() > S::Real::ZERO
+                            && (1..S::COUNT).all(|lane| ei.get(lane) == S::Real::ZERO)
+                            && (ei.center() * ei.center()).is_finite()
+                            && ei.center() * ei.center() >= S::Real::from_f64(f64::MIN_POSITIVE)
+                        {
+                            ei
+                        } else {
+                            geometric_energy(ei, rows.energy(j), i == j)?
+                        };
+                        e * (S::ONE - k)
                     },
                 )
             };
-            let s = c(0.5) * (g.sigma[i] + g.sigma[j]) * (S::ONE - l);
-            let w = x[a] * x[b] * rows.count(i) * rows.count(j) * s * s * s;
-            first += w * energy / t;
-            second += w * energy * energy / (t * t);
+            let mut s = c(0.5) * (g.sigma[i] + g.sigma[j]);
+            if live(l) {
+                s *= S::ONE - l;
+            }
+            let weighted = xi * x[b] * rows.count(j) * s * s * s * energy;
+            if SCALE_EACH {
+                first += weighted / t;
+                second += weighted * energy / (t * t);
+            } else {
+                first += weighted;
+                second += weighted * energy;
+            }
         }
     }
     Ok([first, second])
@@ -288,4 +326,141 @@ pub fn cation_mixing<S: Lanes>(
             + p.cation_triple_mixing[first] * x[i] * x[j] * x[k] / (mass * mass);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use epcsaft_core::{
+        Jet,
+        parameters::{SegmentGroups, SegmentPair, SegmentRow},
+    };
+    use std::sync::Arc;
+
+    type J = Jet<f64, 8>;
+
+    // Original ordered, individually temperature-scaled sums.
+    fn ordered(t: J, x: &[J], p: &Parameters<J>, g: &Geometry<J>) -> [J; 2] {
+        let rows = segment_view(p);
+        let mut sums = [J::ZERO; 2];
+        for i in 0..rows.size() {
+            for j in 0..rows.size() {
+                let (a, b) = (rows.owner(i), rows.owner(j));
+                if excluded(p, a, b) {
+                    continue;
+                }
+                let (l, e) = if let Some(groups) = &p.fixed.groups {
+                    let pair = groups.pair(i, j);
+                    (
+                        J::constant(pair.l),
+                        J::constant(
+                            (groups.rows[i].epsilon * groups.rows[j].epsilon).sqrt()
+                                * (1. - pair.k)
+                                * (groups.phi[a] * groups.phi[b]).sqrt(),
+                        ),
+                    )
+                } else {
+                    (
+                        pair_correction(TemperatureLaw::Lij, i, j, t, p, &g.laws).unwrap(),
+                        geometric_energy(rows.energy(i), rows.energy(j), i == j).unwrap()
+                            * (J::ONE - correction(t, p, g, i, j).unwrap()),
+                    )
+                };
+                let s = J::constant(0.5) * (g.sigma[i] + g.sigma[j]) * (J::ONE - l);
+                let w = x[a] * x[b] * rows.count(i) * rows.count(j) * s * s * s;
+                sums[0] += w * e / t;
+                sums[1] += w * e * e / (t * t);
+            }
+        }
+        sums
+    }
+
+    #[test]
+    fn finite_scaled_sum_beyond_unscaled_range() {
+        let mut p = Parameters {
+            segment_count: vec![1.; 2],
+            dispersion_energy_over_k: vec![10.; 2],
+            k_ij: vec![0.; 4],
+            l_ij: vec![0.; 4],
+            ..Default::default()
+        };
+        Arc::make_mut(&mut p.fixed).charge_number = vec![0; 2];
+        let g = Geometry {
+            sigma: vec![1.3e102; 2],
+            ..Default::default()
+        };
+        let [_, second] = moments(100., &[0.5; 2], &p, &g).unwrap();
+        assert!((second / 2.197e304 - 1.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn ordered_pair_actions() {
+        let c = J::constant;
+        let t = J::seed(310., &[1., 0., 0.]);
+        let seed = J::seed(0., &[0., 1., 0.]);
+        let mut p = Parameters {
+            segment_count: vec![c(1.), c(2.), c(1.2)],
+            dispersion_energy_over_k: vec![c(150.) + seed, c(220.), c(180.)],
+            k_ij: vec![c(0.05); 9],
+            l_ij: vec![J::ZERO; 9],
+            k_ij_reciprocal_temperature_slope: vec![c(12.); 9],
+            ..Default::default()
+        };
+        let f = Arc::make_mut(&mut p.fixed);
+        f.charge_number = vec![0, 1, 1];
+        f.ionic_dispersion = IonicDispersion::ExcludeSameSign.into();
+        f.k_ij_reference_temperature_k = vec![300.; 9];
+        let mut g = Geometry {
+            sigma: vec![c(3.), c(4.), c(3.5)],
+            ..Default::default()
+        };
+        let check = |p: &Parameters<J>, g: &Geometry<J>| {
+            for fraction in [1e-14, 0.3] {
+                let y = J::seed(fraction, &[0., 0., 1.]);
+                let x = [c(0.8) - y, y, c(0.2)];
+                let actual = moments(t, &x, p, g).unwrap();
+                for (a, b) in actual.into_iter().zip(ordered(t, &x, p, g)) {
+                    for (&v, &r) in a.lanes().iter().zip(b.lanes()) {
+                        assert!((v - r).abs() <= 1e-12 * r.abs().max(v.abs()), "{v} vs {r}");
+                    }
+                }
+            }
+        };
+        p.l_ij[1] = seed;
+        p.l_ij[3] = seed;
+        check(&p, &g);
+        p.l_ij[3] = J::ZERO;
+        p.k_ij[3] += seed;
+        p.k_ij_reciprocal_temperature_slope[6] += seed;
+        check(&p, &g);
+        p.k_ij[3] += c(0.1);
+        Arc::make_mut(&mut p.fixed).temperature_law_slot = vec![[TemperatureLaw::Lij as i32, 2, 0]];
+        g.laws = vec![seed + (t - c(310.)) / c(100.)];
+        check(&p, &g);
+        g.laws[0] = J::ONE;
+        assert!(matches!(
+            moments(t, &[c(0.3); 3], &p, &g),
+            Err(Failure::Domain(_))
+        ));
+        g.laws[0] = seed;
+        p.dispersion_energy_over_k[0] = seed;
+        assert!(matches!(
+            moments(t, &[c(0.3); 3], &p, &g),
+            Err(Failure::Unavailable { order: 3, .. })
+        ));
+        Arc::make_mut(&mut p.fixed).groups = Some(Arc::new(SegmentGroups {
+            rows: (0..3)
+                .map(|component| SegmentRow {
+                    component,
+                    m: 1.,
+                    epsilon: 150. + component as f64,
+                    ..Default::default()
+                })
+                .collect(),
+            pairs: [((0, 1), SegmentPair { k: 0.2, l: 0.1 })].into(),
+            phi: vec![1., 0.9, 0.8],
+            ..Default::default()
+        }));
+        check(&p, &g);
+    }
 }
