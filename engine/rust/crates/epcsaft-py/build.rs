@@ -9,6 +9,7 @@ fn link_extension(mut args: Vec<OsString>) {
     let linker = if let Some(i) = args.iter().position(|a| a == "-exported_symbols_list") {
         args[i] = "-exported_symbol".into();
         args[i + 1] = "_PyInit__core".into();
+        args.push("-headerpad_max_install_names".into());
         OsString::from("ld")
     } else {
         // GCC's -wrapper passes the actual linker driver as the first argument.

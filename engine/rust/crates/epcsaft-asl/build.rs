@@ -11,6 +11,7 @@ fn link_asl(mut args: Vec<OsString>) -> ! {
         .expect("missing rustc cdylib export list");
     args[i] = "-exported_symbol".into();
     args[i + 1] = "_funcadd_ASL".into();
+    args.push("-headerpad_max_install_names".into());
     let status = Command::new("ld").args(args).status().unwrap();
     std::process::exit(status.code().unwrap_or(1));
 }

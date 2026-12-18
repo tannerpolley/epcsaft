@@ -61,7 +61,18 @@ def run(*cmd: str, cwd: Path = RUST) -> str:
     return subprocess.check_output(cmd, cwd=cwd, text=True).strip()
 
 
-def pins(strict: bool, features: list[str]) -> dict[str, Any]:
+def install_toolchain() -> tuple[str, ...]:
+    # Runner PATH may select standalone Cargo, which ignores rust-toolchain.toml.
+    channel = tomllib.loads((RUST / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+    runner = ("rustup", "run", channel)
+    try:
+        run(*runner, "rustc", "-vV")
+    except subprocess.CalledProcessError:
+        run("rustup", "toolchain", "install", channel, "--profile", "minimal", "--no-self-update")
+    return runner
+
+
+def pins(strict: bool, features: list[str], runner: tuple[str, ...] = ()) -> dict[str, Any]:
     version = (ROOT / "engine/VERSION.txt").read_text().strip()
     if not re.fullmatch(r"\d+\.\d+\.\d+", version):
         raise ValueError("invalid engine/VERSION.txt")
@@ -69,7 +80,7 @@ def pins(strict: bool, features: list[str]) -> dict[str, Any]:
     data = tomllib.loads(lock.read_text())
     if data.get("version") != 4 or not data.get("package"):
         raise ValueError("invalid Cargo.lock")
-    compiler = run("rustc", "-vV")
+    compiler = run(*runner, "rustc", "-vV")
     target = next(
         line.split()[1] for line in compiler.splitlines() if line.startswith("host:")
     )
@@ -85,6 +96,7 @@ def pins(strict: bool, features: list[str]) -> dict[str, Any]:
             ):
                 raise ValueError("unpinned Cargo.lock dependency")
         graph = run(
+            *runner,
             "cargo",
             "tree",
             "--locked",
@@ -128,7 +140,7 @@ def feature_args(features: list[str]) -> list[str]:
     return ["--features", ",".join(features)] if features else []
 
 
-def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
+def wheel(stage: Path, pin: dict[str, Any], platform: str, runner: tuple[str, ...]) -> Path:
     archive = stage / "source.tar"
     run(
         "git",
@@ -146,6 +158,7 @@ def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
     rust = engine / "rust"
     if digest(rust / "Cargo.lock") != pin["lock_sha256"]:
         raise ValueError("archive lock mismatch")
+    shutil.copy2(rust / "rust-toolchain.toml", engine / "rust-toolchain.toml")
     # Use the candidate's PyO3 constructor and descriptor adaptations on archived sources.
     candidate = runpy.run_path(str(rust / "crates/epcsaft-py/candidate/build.py"))
     package = candidate["stage_package"](engine / "candidate")
@@ -154,6 +167,7 @@ def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
     linux = platform.startswith("manylinux") or platform == "linux-64"
     link_args = linux_link_args(stage, pin["target"]) if linux else []
     run(
+        *runner,
         "cargo",
         "rustc",
         "--release",
@@ -187,13 +201,8 @@ bindings = "pyo3"
 include = [{{path = "epcsaft/{library}", format = "wheel"}}]
 """)
     compat = ["--compatibility", "manylinux_2_28"] if linux else []
-    toolchain = tomllib.loads((rust / "rust-toolchain.toml").read_text())["toolchain"][
-        "channel"
-    ]
     run(
-        "rustup",
-        "run",
-        toolchain,
+        *runner,
         "uvx",
         "--from",
         f"maturin=={MATURIN}",
@@ -294,7 +303,8 @@ def main() -> None:
         parser.error("stage must be outside checkout")
     if not args.dry_run and not args.artifact:
         parser.error("--artifact required")
-    pin = pins(args.strict or not args.dry_run, args.feature)
+    runner = () if args.dry_run else install_toolchain()
+    pin = pins(args.strict or not args.dry_run, args.feature, runner)
     stage.mkdir(parents=True, exist_ok=False)
     manifest = stage / "manifest.json"
     manifest.write_text(json.dumps(pin, indent=2))
@@ -314,7 +324,7 @@ def main() -> None:
         parser.error("wrong Python ABI")
     if not pin["pyo3"]:
         parser.error("candidate unavailable: epcsaft-py has no locked PyO3 binding")
-    artifact = wheel(stage, pin, job["platform"])
+    artifact = wheel(stage, pin, job["platform"], runner)
     name, version, python, abi, tag = artifact.stem.split("-")
     if (name, version, python, abi) != (
         "epcsaft",

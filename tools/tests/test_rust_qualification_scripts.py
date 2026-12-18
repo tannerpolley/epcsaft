@@ -6,6 +6,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,61 @@ def test_manifest(tmp_path: Path) -> None:
         tmp_path / "bad",
         success=False,
     )
+
+
+def test_pinned_build_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(TOOLS))
+    build = runpy.run_path(str(TOOLS / "build.py"))
+    run = build["run"]
+    pin_file = ROOT / "engine/rust/rust-toolchain.toml"
+    channel = tomllib.loads(pin_file.read_text())["toolchain"]["channel"]
+    calls = []
+    installed = True
+    target = tmp_path / "target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    def capture(*cmd: str, cwd: Path = ROOT) -> str:
+        if cmd[:2] == ("git", "status"):
+            return ""
+        if cmd[0] == "git":
+            return run(*cmd, cwd=cwd)
+        calls.append(cmd)
+        if cmd == ("rustup", "run", channel, "rustc", "-vV"):
+            if not installed:
+                raise subprocess.CalledProcessError(1, cmd)
+            return "rustc 1.96.1\nhost: x86_64-apple-darwin"
+        if "cargo" in cmd and "tree" in cmd:
+            return "epcsaft-py v0.0.0\nepcsaft-asl v0.0.0"
+        if "rustc" in cmd and "cargo" in cmd:
+            (target / "release").mkdir(parents=True)
+            (target / "release/libepcsaft_asl.dylib").touch()
+        if "uvx" in cmd:
+            assert (cwd / "rust-toolchain.toml").read_bytes() == pin_file.read_bytes()
+            raise RuntimeError("reached maturin")
+        return ""
+
+    monkeypatch.setitem(run.__globals__, "run", capture)
+    runner = build["install_toolchain"]()
+    assert calls == [("rustup", "run", channel, "rustc", "-vV")]
+    calls.clear()
+    installed = False
+    runner = build["install_toolchain"]()
+    assert calls == [
+        ("rustup", "run", channel, "rustc", "-vV"),
+        ("rustup", "toolchain", "install", channel, "--profile", "minimal", "--no-self-update"),
+    ]
+    calls.clear()
+    installed = True
+    pin = build["pins"](True, [], runner)
+    assert calls[0] == ("rustup", "run", channel, "rustc", "-vV")
+    assert calls[1][:5] == ("rustup", "run", channel, "cargo", "tree")
+    calls.clear()
+    with pytest.raises(RuntimeError, match="reached maturin"):
+        build["wheel"](tmp_path, pin, "macosx_x86_64", runner)
+    assert [cmd[:4] for cmd in calls] == [
+        ("rustup", "run", channel, tool) for tool in ("cargo", "uvx")
+    ]
 
 
 def test_invalid_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
