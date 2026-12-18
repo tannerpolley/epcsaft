@@ -749,7 +749,13 @@ impl EquilibriumResult {
         let Event::Coalescence(i, j) = self.0.topology_event else {
             return None;
         };
-        let a = self.0.state.as_ref()?;
+        let pair = format!(
+            "declared phases {} and {} coalesced",
+            phases[i].name, phases[j].name
+        );
+        let Some(a) = &self.0.state else {
+            return Some(format!("{prefix}{pair}"));
+        };
         let (x, y) = (&a.phases[i], &a.phases[j]);
         let (sx, sy) = (
             x.composition.iter().sum::<f64>(),
@@ -762,10 +768,6 @@ impl EquilibriumResult {
             .zip(&y.composition)
             .map(|(x, y)| (x / sx - y / sy).abs())
             .fold((eta(i) - eta(j)).abs(), f64::max);
-        let pair = format!(
-            "declared phases {} and {} coalesced",
-            phases[i].name, phases[j].name
-        );
         let distance =
             format!(" (phase distance {d} at most PHASE_COINCIDENCE_DISTANCE); phases_coincide");
         let spec = &c.inputs().specification;
@@ -848,36 +850,8 @@ impl EquilibriumResult {
     }
     #[getter]
     fn phase_pressure_closures(&self, py: Python<'_>) -> Output {
-        use props::density::{pressure_closure, wider_pressure};
-        let Some(m) = self.0.compiled.model().helmholtz() else {
-            return Vec::<f64>::new().view(py);
-        };
-        let Some(a) = &self.0.state else {
-            return Vec::<f64>::new().view(py);
-        };
-        let rt = epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K * a.temperature;
-        let mut ws = Default::default();
         let rows = py
-            .detach(|| {
-                a.phases
-                    .iter()
-                    .map(|f| {
-                        let p = wider_pressure(
-                            m.parameters(),
-                            a.temperature,
-                            density(f),
-                            &f.composition,
-                            &mut ws,
-                        )?;
-                        Ok(pressure_closure(
-                            &p,
-                            rt,
-                            a.pressure,
-                            m.solver_options().value(policy::SolverOption::Density),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, epcsaft_core::Failure>>()
-            })
+            .detach(|| self.0.phase_pressure_closures())
             .map_err(errors::native)?;
         rows.view(py)
     }
@@ -906,7 +880,18 @@ impl EquilibriumResult {
     }
     #[getter]
     fn declaration(&self, py: Python<'_>) -> Output {
-        class(py, "_snapshot")?.call1((&self.1,)).map(Bound::unbind)
+        let declaration = class(py, "_snapshot")?.call1((&self.1,))?;
+        if !declaration.is_none() && !self.0.compiled.removed_species().is_empty() {
+            // A replay starts on the solved support, including exact inventory zeros.
+            let phases = get!(declaration, phases, Vec<Any>);
+            for (phase, spec) in phases.iter().zip(self.0.compiled.phases()) {
+                phase.setattr("support", &spec.support)?;
+                phase.setattr("support_declared", true)?;
+                phase.setattr("composition_guess", &spec.composition_guess)?;
+            }
+            declaration.setattr("phases", phases)?;
+        }
+        Ok(declaration.unbind())
     }
     #[getter]
     fn discovery(&self, py: Python<'_>) -> Option<Object> {
@@ -923,6 +908,28 @@ impl EquilibriumResult {
     #[getter]
     fn message(&self) -> String {
         let mut message = self.base_message();
+        if self.0.success
+            && self.0.compiled.n_feed().len() == 1
+            && self.phase_count() == 2
+            && let Ok(closures) = self.0.phase_pressure_closures()
+        {
+            for (i, closure) in closures
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| !c.requested_tolerance_met)
+            {
+                let why = if closure.witness.is_some() {
+                    "limited by the packing chart"
+                } else {
+                    "unresolved"
+                };
+                message.push_str(&format!(
+                    "; phase {} pressure closure {why}, residual {} Pa",
+                    i + 1,
+                    closure.signed_residual_pa
+                ));
+            }
+        }
         for report in [&self.0.vanished_phase_stability, &self.0.recovery_stability]
             .into_iter()
             .flatten()
@@ -1091,6 +1098,13 @@ impl EquilibriumResult {
     }
     #[getter]
     fn phase_pressures(&self) -> Vec<f64> {
+        if self.0.success
+            && self.0.compiled.n_feed().len() == 1
+            && self.phase_count() == 2
+            && let Ok(closures) = self.0.phase_pressure_closures()
+        {
+            return closures.iter().map(|c| c.achieved_pressure_pa).collect();
+        }
         self.phases()
             .iter()
             .filter_map(|f| {

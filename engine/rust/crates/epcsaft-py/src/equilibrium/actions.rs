@@ -338,7 +338,9 @@ fn solved_state_actions(
         if central.0.solid_candidate.is_some() {
             return Ok(sens::classified_solid_actions(&central.0, &reads, &ds, false)?.remove(0));
         }
-        sens::solved_state_actions(&central.0.action_state(), &reads, &ds)
+        let mut state = central.0.action_state();
+        state.system = &compiled.0;
+        sens::solved_state_actions(&state, &reads, &ds)
     })?;
     with_domains(
         py,
@@ -388,12 +390,9 @@ fn solved_state_first_actions(
         if central.0.solid_candidate.is_some() {
             return sens::classified_solid_actions(&central.0, &os, &ds, true);
         }
-        sens::solved_state_first_actions(
-            &central.0.action_state(),
-            &os,
-            &ds,
-            &mut Default::default(),
-        )
+        let mut state = central.0.action_state();
+        state.system = &compiled.0;
+        sens::solved_state_first_actions(&state, &os, &ds, &mut Default::default())
     })?;
     let domains = report_domains(py, state)?;
     batches

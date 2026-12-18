@@ -80,6 +80,28 @@ pub fn trace_probe(name: &'static str, value: f64, iteration: u32) {
     trace_probe_values(name, &[value], iteration, "");
 }
 
+/// Record a diagnostic vector inside the active callback span.
+pub fn trace_diagnostic(name: &'static str, values: &[f64]) {
+    if let Some(trace) = active_trace()
+        && let Ok(mut trace) = trace.lock()
+        && trace.diagnostics
+    {
+        trace.probe(name, values, 0, "");
+    }
+}
+
+pub fn with_callback_span<T, E>(
+    name: &'static str,
+    body: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let guard = TraceSpanGuard::start(name);
+    let result = body();
+    if let Some(span) = guard {
+        span.finish(result.is_ok(), None, None);
+    }
+    result
+}
+
 pub(crate) fn trace_probe_values(name: &'static str, values: &[f64], iteration: u32, reason: &str) {
     if let Some(trace) = active_trace()
         && let Ok(mut trace) = trace.lock()

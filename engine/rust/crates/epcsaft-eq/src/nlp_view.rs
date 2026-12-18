@@ -377,13 +377,17 @@ impl NlpProblem for EquilibriumNlpView {
         if out.len() != self.indices.len() {
             return Err(defect("constraint count"));
         }
+        // Keep the established public trace name across solver backends.
         self.callback(Operation::G, x, |v| {
-            v.evaluated()?;
-            let rows = &v.cache.rows.as_ref().unwrap().values;
-            for (a, &i) in out.iter_mut().zip(&v.indices) {
-                *a = rows[i];
-            }
-            Ok(())
+            epcsaft_props::workspace::with_callback_span("ipopt_eval_g", || {
+                v.evaluated()?;
+                let rows = &v.cache.rows.as_ref().unwrap().values;
+                for (a, &i) in out.iter_mut().zip(&v.indices) {
+                    *a = rows[i];
+                }
+                epcsaft_props::workspace::trace_diagnostic("row_values", rows);
+                Ok(())
+            })
         })
     }
     fn jac_g(&mut self, x: &[f64], out: &mut [f64]) -> Trial {

@@ -83,6 +83,26 @@ impl HelmholtzModel {
         Ok((f.lanes()[5], f.mixed()))
     }
 
+    /// T² d²B/dT² for the thermal characteristic gradient at zero density.
+    pub fn second_virial_thermal_curvature(&self, t: f64, x: &[f64]) -> Result<f64, Failure> {
+        require(positive(t), "temperature")?;
+        self.validate_composition(x)?;
+        self.require_neutral_virial()?;
+        let constants = |v: &[f64]| {
+            v.iter()
+                .copied()
+                .map(Jet::<f64, 8>::from_f64)
+                .collect::<Vec<_>>()
+        };
+        let f = self.vacuum(
+            Jet::seed(t, &[0., t, t]),
+            Jet::seed(0., &[1., 0., 0.]),
+            &constants(x),
+            &constants(&self.active_parameter_values()),
+        )?;
+        Ok(f.mixed())
+    }
+
     pub fn virial_coefficient_actions(
         &self,
         t: f64,
@@ -114,6 +134,17 @@ impl HelmholtzModel {
         })
     }
 
+    pub fn require_neutral_virial(&self) -> Result<(), Failure> {
+        require(
+            self.parameters()
+                .fixed
+                .charge_number
+                .iter()
+                .all(|&z| z == 0),
+            "virial coefficients: charged declaration is nonanalytic at zero density",
+        )
+    }
+
     pub fn virial_coefficients(
         &self,
         t: f64,
@@ -123,14 +154,7 @@ impl HelmholtzModel {
     ) -> Result<VirialCoefficients, Failure> {
         require(positive(t), "temperature")?;
         self.validate_composition(x)?;
-        require(
-            self.parameters()
-                .fixed
-                .charge_number
-                .iter()
-                .all(|&z| z == 0),
-            "virial coefficients: charged declaration is nonanalytic at zero density",
-        )?;
+        self.require_neutral_virial()?;
         let mut result = if fourth {
             self.virial_series::<4>(t, x)?
         } else {

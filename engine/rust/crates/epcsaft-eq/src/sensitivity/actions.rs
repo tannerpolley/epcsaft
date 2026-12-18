@@ -505,7 +505,7 @@ impl<'a> Center<'a> {
             }
             path
         } else {
-            rows::evaluate_row_series(c, &self.at, state, d).map_err(row_status)?
+            rows::series::row_series(c, &self.at, state, d, true).map_err(row_status)?
         };
         if let Some((_, e)) = path.unavailable.take() {
             return Err(row_status(e));
@@ -831,6 +831,20 @@ impl<'a> Center<'a> {
         }
         for (item, s) in batch.results.iter_mut().zip(sum) {
             if item.status != Status::Available {
+                continue;
+            }
+            // An unreactive trace with a single carrier equals its feed exactly.
+            // Differentiating n*x after normalization loses this affine identity.
+            let o = item.observable;
+            if failure.is_none()
+                && o.kind == Kind::PhaseComponentAmount
+                && c.conserved_traces().contains(&(o.component, o.phase))
+            {
+                item.action = Some(if order == 1 {
+                    ds[0][2 + o.component]
+                } else {
+                    0.
+                });
                 continue;
             }
             // Driven intensives have known actions even when the implicit path is unavailable.

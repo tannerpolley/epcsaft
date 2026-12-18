@@ -265,7 +265,7 @@ impl Equilibrium {
                 outlet.row.value = v
                     .value
                     .filter(|x| x.is_finite())
-                    .ok_or_else(|| action_failure(&s, record, o, v.status))?;
+                    .ok_or_else(|| action_failure(&s, record, o, v.status, v.diagnostic_message))?;
             }
             return outlet.row.read(0);
         }
@@ -337,7 +337,13 @@ fn family_rows(o: Observable, r: &Record) -> Vec<Outlet> {
     rows
 }
 
-fn action_failure(s: &QualifiedState<'_>, record: &Record, o: Observable, cause: Status) -> String {
+fn action_failure(
+    s: &QualifiedState<'_>,
+    record: &Record,
+    o: Observable,
+    cause: Status,
+    detail: Option<&str>,
+) -> String {
     if cause == Status::MissingThermochemistry {
         for (i, solid) in record.solids.iter().enumerate() {
             if (o.kind == Kind::SystemEnthalpy || (o.kind == Kind::SolidEnthalpy && o.phase == i))
@@ -360,7 +366,7 @@ fn action_failure(s: &QualifiedState<'_>, record: &Record, o: Observable, cause:
             return failure(o, cause, "reference calorics need record anchors");
         }
     }
-    failure(o, cause, "")
+    failure(o, cause, detail.unwrap_or_default())
 }
 
 fn read_actions(
@@ -424,7 +430,7 @@ fn read_actions(
                     };
                     return Err(format!(
                         "{}; rank={:?}, condition={:?}, backward error={}",
-                        action_failure(s, record, v.observable, cause),
+                        action_failure(s, record, v.observable, cause, v.diagnostic_message),
                         batch.rank,
                         batch.condition,
                         batch.maximum_backward_error

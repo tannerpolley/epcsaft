@@ -130,7 +130,10 @@ impl DensityPathologyCriticalCandidate {
         let c = critical_system(m, t, p, eta / k)?;
         let r = self
             .result
-            .insert(correct(&mut PounceBackend, &c, &boundary_start(&c)?, w)?);
+            .insert(match crate::driver::structural_refusal(&c) {
+                Some(r) => r,
+                None => correct(&mut PounceBackend, &c, &boundary_start(&c)?, w)?,
+            });
         if !r.success || !r.requested_tolerance_met || !r.converged {
             self.cause = r
                 .failure

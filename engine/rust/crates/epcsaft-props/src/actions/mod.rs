@@ -702,6 +702,12 @@ impl HelmholtzModel {
             .collect::<Vec<_>>();
         self.validate_actions(t, rho, x, obs, &dirs, false)?;
         self.validate_point(t, 1. / rho, x)?;
+        if !self.parameters().fixed.ideal_gas {
+            require(
+                rho < self.molar_density_upper_bound(t, x)?,
+                "density outside the fluid domain",
+            )?;
+        }
         let mut path = Path::new(self, t, rho, x, &dirs, None);
         if !self.parameters().fixed.ideal_gas
             && obs

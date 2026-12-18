@@ -681,8 +681,9 @@ fn salt_solute_molalities(
     salts: Salts,
 ) -> PyResult<Vec<f64>> {
     let salts = salts
-        .into_values()
-        .map(|(formula, molality_mol_per_kg)| act::SaltMolality {
+        .into_iter()
+        .map(|(name, (formula, molality_mol_per_kg))| act::SaltMolality {
+            name,
             formula: formula.into_iter().collect(),
             molality_mol_per_kg,
         })

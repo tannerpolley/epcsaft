@@ -39,6 +39,16 @@ impl State {
         mass: bool,
     ) -> Result<f64, Failure> {
         use CaloricQuantity::*;
+        if let Some((i, cause)) = self.thermal_refusal {
+            let name = match quantity {
+                Enthalpy => "enthalpy",
+                Entropy => "entropy",
+                Gibbs => "Gibbs energy",
+            };
+            return Err(invalid(format!(
+                "species {i} {name} on {basis:?} basis: {cause}"
+            )));
+        }
         let read = |term| {
             let enthalpy = term == Enthalpy;
             let value = self
@@ -137,6 +147,24 @@ impl HelmholtzModel {
         let ideal = if let Some(record) = self.thermochemistry() {
             let thermal = evaluate_ideal_properties(record, t, rho, &out.composition)?;
             out.thermochemistry_status = thermal.status;
+            if thermal.value.is_none() {
+                out.thermal_refusal =
+                    record
+                        .component_intervals
+                        .iter()
+                        .enumerate()
+                        .find_map(|(i, intervals)| {
+                            (out.composition[i] != 0. && ideal::interval(intervals, t).is_none())
+                                .then_some((
+                                    i,
+                                    if intervals.is_empty() {
+                                        "missing thermal record"
+                                    } else {
+                                        "temperature outside thermal interval"
+                                    },
+                                ))
+                        });
+            }
             out.formation_references
                 .clone_from(&record.formation_references);
             thermal.value

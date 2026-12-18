@@ -102,14 +102,21 @@ fn branches(
             (policy.packing_floor..=policy.packing_ceiling).contains(&f.eta),
             "packing domain",
         )?;
-        if kind == PhaseKind::Liquid {
-            require(
-                at.phases
-                    .iter()
-                    .zip(c.phases())
-                    .all(|(other, spec)| spec.kind != PhaseKind::Vapor || f.eta > other.eta),
-                "swapped phase labels",
-            )?
+        if kind == PhaseKind::Liquid
+            && let Some((v, spec)) = at
+                .phases
+                .iter()
+                .zip(c.phases())
+                .find(|(other, spec)| spec.kind == PhaseKind::Vapor && f.eta <= other.eta)
+        {
+            use epcsaft_core::convergence::optional_number;
+            return Err(DeclaredError::InvalidInput(format!(
+                "declared liquid {} (packing fraction {}) is not more densely packed than declared vapor {} ({}): swapped phase labels",
+                c.phases()[i].name,
+                optional_number(Some(f.eta)),
+                spec.name,
+                optional_number(Some(v.eta))
+            )));
         }
         let sum = f.composition.iter().sum::<f64>();
         let x = f.composition.iter().map(|v| v / sum).collect::<Vec<_>>();
@@ -151,15 +158,19 @@ fn branches(
                 && (root.molar_density / reference).ln().abs() <= window,
             "density outside anchored branch",
         )?;
-        if anchor.is_none() {
-            require(
-                !matches!(
-                    (kind, root.density_side()),
-                    (PhaseKind::Liquid, DensitySide::Vapor)
-                        | (PhaseKind::Vapor, DensitySide::Liquid)
-                ),
-                "density side mismatch",
-            )?;
+        let homogeneous = c.phases().len() == 1
+            && kind == PhaseKind::Liquid
+            && c.inputs().species.iter().all(|s| s.charge == 0)
+            && root.density_side() == DensitySide::BetweenLoops;
+        if anchor.is_none()
+            && !homogeneous
+            && let Some(detail) = root.density_loop.density_reference_refusal(
+                root.branch,
+                root.molar_density,
+                attempt::branch(kind),
+            )
+        {
+            return Err(DeclaredError::InvalidInput(detail));
         }
         if has(c, TargetKind::InternalEnergy) {
             let state = m

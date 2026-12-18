@@ -373,6 +373,9 @@ impl<'a, 's> Projection<'a, 's> {
                 {
                     self.detail.set(Some("supplied records inconsistent with solid caloric reference: residual exceeds the consistency criterion"));
                 }
+                if matches!(&e, crate::problem::DeclaredError::InvalidInput(msg) if msg == "undetermined neutral caloric reference") {
+                    self.detail.set(Some("undetermined neutral calorics: record-less freedom exceeds full charge gauge"));
+                }
                 super::admission::row_status(e)
             })?
             .map(Poly::constant),

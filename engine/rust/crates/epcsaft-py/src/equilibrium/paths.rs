@@ -33,7 +33,7 @@ fn pure_critical_temperature(py: Python<'_>, model: &HelmholtzModel) -> PyResult
 fn saturation(py: Python<'_>, m: &HelmholtzModel, v: f64, order: usize, inverse: bool) -> Output {
     if order > 2 {
         return Err(ParameterError::new_err(
-            "derivative_order must be 0, 1 or 2",
+            "saturation derivative order must be 0, 1 or 2",
         ));
     }
     let name = if inverse {

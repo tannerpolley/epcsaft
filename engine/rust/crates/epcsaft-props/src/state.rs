@@ -23,6 +23,7 @@ type Components = Vec<Option<f64>>;
 #[derive(Clone, Debug, Default)]
 pub struct State {
     identity: Weak<()>,
+    pub(crate) thermal_refusal: Option<(usize, &'static str)>,
     pub(crate) formation_references: Vec<Option<crate::FormationReference>>,
     pub temperature: f64,
     pub requested_pressure: Option<f64>,
