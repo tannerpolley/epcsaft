@@ -867,3 +867,36 @@ fn warm_continue_restores_unbounded_shared_iteration_limit() {
     );
     assert!(fresh.consumed.iterations > 0);
 }
+
+#[test]
+fn associating_bubble_from_single_liquid_root() {
+    // Gross 2002 Fig. 6, butane/1-butanol, default-start row 327. Both density
+    // requests at the feed give the same liquid root at the pressure guess.
+    let mut params = mixture(&[0, 0], 0.015).parameters().clone();
+    params.segment_count = vec![2.3316, 2.7515];
+    params.sigma_constant = vec![3.7086, 3.6139];
+    params.dispersion_energy_over_k = vec![222.88, 259.59];
+    params.association_energy_over_k = vec![0., 2544.6, 2544.6, 0.];
+    params.association_volume = vec![0., 0.006692, 0.006692, 0.];
+    let fixed = std::sync::Arc::make_mut(&mut params.fixed);
+    fixed.molar_mass_kg_per_mol = vec![0.058123, 0.074123];
+    fixed.site_component = vec![1, 1];
+    fixed.site_multiplicity = vec![1, 1];
+    fixed.association_active = vec![0, 1, 1, 0];
+    let m = HelmholtzModel::new(params, vec![]).unwrap();
+    let mut a = inputs(&m, vec![0.42, 1. - 0.42]);
+    a.specification.temperature = Intensive::Fixed(433.15);
+    a.specification.pressure = Intensive::Free(Some(2.44e6));
+    a.policy.tolerances.row = 1e-8;
+    let c = compile(&m, vle(2, Pinned(0.)), a);
+    let r = solve_compiled(&c).unwrap();
+    assert!(
+        r.success && r.requested_tolerance_met,
+        "{:?}",
+        r.topology_event
+    );
+    let state = r.state.unwrap();
+    // C++ reference state at the ADR 0020 smooth parity criterion.
+    assert!((state.pressure / 2_449_539.446_615_603 - 1.).abs() <= 1e-12);
+    assert!((state.phases[1].composition[0] - 0.839_186_765_438_609_2).abs() <= 1e-12);
+}

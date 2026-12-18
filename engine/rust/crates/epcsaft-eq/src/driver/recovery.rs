@@ -498,7 +498,7 @@ fn local(
                 || (nested.is_none()
                     && c.phases().len() == 2
                     && !start.trial
-                    && !associating_pressure)
+                    && (!associating_pressure || crate::boundary::can_partition_boundary(c)))
                 || c.inputs().specification.temperature.is_free() && newton_eligible(c)
                 || c.phases().len() == 1
                     && !c.inputs().reactions.is_empty()
