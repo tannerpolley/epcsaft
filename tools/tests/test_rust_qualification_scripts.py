@@ -44,6 +44,7 @@ def test_manifest(tmp_path: Path) -> None:
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
         ).strip()
     )
+    assert pins["maturin"] == "1.16.0"
     assert pins["version"] == (ROOT / "engine/VERSION.txt").read_text().strip()
     assert (
         pins["lock_sha256"]
@@ -120,7 +121,7 @@ def test_actions_matrix(tmp_path: Path) -> None:
     )
     assert all(
         f"tools/qualify-rust/{script}.py" in workflow
-        for script in ("build", "matrix", "coverage", "replay")
+        for script in ("build", "audit", "matrix", "coverage", "replay")
     )
     rows = [
         dict(

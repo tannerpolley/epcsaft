@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -18,7 +19,7 @@ from matrix import MATRIX, valid_tag
 
 ROOT = Path(__file__).resolve().parents[2]
 RUST = ROOT / "engine/rust"
-MATURIN = "1.9.6"
+MATURIN = "1.16.0"
 
 
 def digest(path: Path) -> str:
@@ -66,7 +67,7 @@ def pins(strict: bool, features: list[str]) -> dict[str, Any]:
             "none",
             "--format",
             "{p} {f}",
-            *feature_args(features),
+            *feature_args(["extension-module", *features]),
         )
         if re.search(
             "migration|oracle|adapter", graph + " " + ",".join(features), re.IGNORECASE
@@ -98,25 +99,26 @@ def feature_args(features: list[str]) -> list[str]:
 
 def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
     archive = stage / "source.tar"
-    run("git", "archive", "--output", str(archive), pin["revision"], "engine", cwd=ROOT)
+    run(
+        "git",
+        "archive",
+        "--output",
+        str(archive),
+        pin["revision"],
+        "engine",
+        "data",
+        cwd=ROOT,
+    )
     with tarfile.open(archive) as source:
         source.extractall(stage, filter="data")
     engine = stage / "engine"
     rust = engine / "rust"
-    package = engine / "src/epcsaft"
     if digest(rust / "Cargo.lock") != pin["lock_sha256"]:
         raise ValueError("archive lock mismatch")
-    run(
-        sys.executable,
-        "engine/tools/stage_bundled_packets.py",
-        "stage",
-        str(package / "data"),
-        cwd=ROOT,
-    )
-    example = package / "examples/li_bicarbonate"
-    example.mkdir(parents=True)
-    for name in ("model.py", "parameters.json", "reactions.json", "README.md"):
-        shutil.copy2(engine / "tests/cases/li-bicarbonate" / name, example)
+    # Use the candidate's PyO3 constructor and descriptor adaptations on archived sources.
+    candidate = runpy.run_path(str(rust / "crates/epcsaft-py/candidate/build.py"))
+    package = candidate["stage_package"](engine / "candidate")
+    target = Path(os.environ.get("CARGO_TARGET_DIR", stage / "target")).resolve()
     run(
         "cargo",
         "build",
@@ -125,13 +127,13 @@ def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
         "-p",
         "epcsaft-asl",
         "--target-dir",
-        str(stage / "target"),
+        str(target),
         cwd=rust,
     )
     library = {"win32": "epcsaft_asl.dll", "darwin": "libepcsaft_asl.dylib"}.get(
         sys.platform, "libepcsaft_asl.so"
     )
-    shutil.copy2(stage / "target/release" / library, package / library)
+    shutil.copy2(target / "release" / library, package / library)
     project = engine / "pyproject.toml"
     metadata = project.read_text().split("[project]", 1)[1].split("[tool.", 1)[0]
     metadata = metadata.replace(
@@ -143,7 +145,8 @@ build-backend = "maturin"
 [project]{metadata}
 [tool.maturin]
 manifest-path = "rust/crates/epcsaft-py/Cargo.toml"
-python-source = "src"
+python-source = "candidate/src"
+features = {json.dumps(["extension-module", *pin["features"]])}
 module-name = "epcsaft._core"
 bindings = "pyo3"
 include = [{{path = "epcsaft/{library}", format = "wheel"}}]
@@ -172,7 +175,8 @@ include = [{{path = "epcsaft/{library}", format = "wheel"}}]
         "--out",
         str(stage / "dist"),
         *compat,
-        *feature_args(pin["features"]),
+        "--target-dir",
+        str(target),
         cwd=engine,
     )
     (artifact,) = (stage / "dist").glob("*.whl")
