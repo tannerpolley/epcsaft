@@ -10,11 +10,11 @@ mod inference;
 mod observations;
 mod regression;
 mod rows;
-pub use crate::equilibrium::compare_rows;
 use crate::{
     protocol::{RequestCase, encode_f64},
     stage2::{digest, rows::Rows},
 };
+pub use batch::compare_rows;
 
 const CASES: &[(&str, &str, f64)] = &[
     ("chart", "tied", 1.25),

@@ -152,9 +152,10 @@ pub fn ideal_speciation(
             let n = ln[j].exp();
             g[j] = standard[j] + ln[j] - total;
             for k in 0..=r {
-                let w = if k == r { n } else { b[(k, j)] * n };
+                let a_k = if k == r { 1. } else { b[(k, j)] };
+                let w = a_k * n;
                 for i in 0..r {
-                    a[(k, i)] += w * b[(i, j)]
+                    a[(k, i)] += a_k * b[(i, j)] * n
                 }
                 a[(k, r)] += w;
                 rhs[k] += w * (g[j] - 1.);
@@ -167,7 +168,7 @@ pub fn ideal_speciation(
         let mut major = 5. * change;
         let mut control = 1_f64;
         for j in 0..m {
-            let d = x[r] - g[j] + (0..r).map(|i| b[(i, j)] * x[i]).sum::<f64>();
+            let d = (0..r).fold(x[r] - g[j], |d, i| d + b[(i, j)] * x[i]);
             change = change.max(d.abs());
             if ln[j] - total > -trace {
                 major = major.max(d.abs())
@@ -417,6 +418,7 @@ fn speciate_phase(
     c: &CompiledSystem,
     y: &mut [f64],
     phase: usize,
+    first: &mut Option<epcsaft_core::convergence::Convergence>,
 ) -> Result<Option<(f64, Vec<f64>)>> {
     let m = c.model().helmholtz().unwrap();
     let layout = c.layout();
@@ -426,11 +428,20 @@ fn speciate_phase(
     let block = &layout.phases()[phase];
     let support = &c.phases()[phase].support;
     let b = Matrix::from_fn(c.rank(), support.len(), |i, k| c.b()[(i, support[k])]);
+    let guesses = &c.phases()[phase].composition_guess;
     let mut n = support
         .iter()
-        .map(|&i| c.n_feed()[i].max(c.feed_total() * p::EQUILIBRIUM_COMPOSITION_BOX.value))
+        .enumerate()
+        .map(|(j, &i)| {
+            c.feed_total()
+                * guesses
+                    .get(j)
+                    .copied()
+                    .unwrap_or(c.feed_composition()[i])
+                    .max(p::EQUILIBRIUM_COMPOSITION_BOX.value)
+        })
         .collect::<Vec<_>>();
-    for _ in 0..2 {
+    for sweep in 0..2 {
         let at = rows::prepare_point(c, y, Default::default())?;
         let terms = support
             .iter()
@@ -455,18 +466,36 @@ fn speciate_phase(
         } else {
             DensityBranch::Vapor
         };
-        let rho = m
-            .density_root(
-                t,
-                pressure,
-                &x,
-                DensityRequest {
-                    branch,
-                    ..Default::default()
-                },
-            )
-            .map_err(refused)?
-            .molar_density;
+        // The next sweep reuses the preceding density only as a local
+        // anchor. Preserve a refused anchor before the cold branch search.
+        let anchor = 1. / at.phases[phase].volume;
+        let rho = if sweep == 0 {
+            let solve = |start| {
+                m.density_root(
+                    t,
+                    pressure,
+                    &x,
+                    DensityRequest {
+                        branch,
+                        start,
+                        ..Default::default()
+                    },
+                )
+            };
+            let root = solve(DensityStart::Anchor(anchor))
+                .or_else(|e| {
+                    retain_density_failure(first, &e);
+                    solve(DensityStart::Automatic)
+                })
+                .map_err(refused)?;
+            if first.is_none() {
+                *first = root.first_numerical_failure;
+            }
+            root.molar_density
+        } else {
+            // Publish the density of the final sweep with the updated composition.
+            anchor
+        };
         let k = m.packing_fraction_coefficient(t, &x).map_err(refused)?;
         y[block.volume.unwrap()] = (rho * k).ln();
         result = Some((total, x));
@@ -476,7 +505,11 @@ fn speciate_phase(
 
 // The reacting flash starts from the speciated liquid parent. Nonvolatile
 // species have K = 0 and remain in the liquid inventory.
-pub(crate) fn reacting_split(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
+pub(crate) fn reacting_split(
+    c: &CompiledSystem,
+    y: &mut [f64],
+    first: &mut Option<epcsaft_core::convergence::Convergence>,
+) -> Result<()> {
     let a = c.inputs();
     if a.reactions.is_empty()
         || c.phases().len() != 2
@@ -502,7 +535,7 @@ pub(crate) fn reacting_split(c: &CompiledSystem, y: &mut [f64]) -> Result<()> {
         return Ok(());
     }
     let mut trial = y.to_vec();
-    let Some((total, x)) = speciate_phase(c, &mut trial, 1 - v)? else {
+    let Some((total, x)) = speciate_phase(c, &mut trial, 1 - v, first)? else {
         return Ok(());
     };
     let state = |x: &[f64], branch| {
@@ -577,7 +610,7 @@ pub(crate) fn boundary_start_with_failure(
     let layout = c.layout();
     let a = c.inputs();
     if c.phases().len() == 1 && !a.reactions.is_empty() && !a.model.is_ideal_solution() {
-        speciate_phase(c, &mut y, 0)?;
+        speciate_phase(c, &mut y, 0, first)?;
     }
     if let Some((TargetKind::Volume, TargetValue::Extensive(volume))) =
         a.specification.targets.first()

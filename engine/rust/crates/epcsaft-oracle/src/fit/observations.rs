@@ -95,8 +95,13 @@ fn chart(a: &mut Rows<'_>, op: &str, f: &str, x: f64) {
     if let Some(h) = r.holds.first() {
         a.val("diameter", h.diameter, "A");
         a.val("energy_error", h.energy_error, "J_per_mol");
+        // At a solved hold these are the residual of H-H_target and
+        // its Newton correction, with the corresponding energy and length scales.
+        a.zero_scale(q.holds[0].reference.observed.abs());
         a.val("correction", h.correction, "A");
+        a.zero_scale(h.diameter);
         a.val("uncertainty", h.uncertainty, "A");
+        a.zero_scale(h.diameter);
         a.val("derivative", h.derivative, "J_per_mol_A");
         a.vector(
             "parameter_derivative",
@@ -309,6 +314,11 @@ fn prediction(a: &mut Rows<'_>, k: &str, p: &Prediction, u: &str) {
         a.tag(&format!("{k}available"), v.available as usize);
         a.number(&format!("{k}minimum"), v.raw_minimum, "1");
         a.number(&format!("{k}uncertainty"), v.uncertainty, "1");
+        // Numerical uncertainty in the reduced tangent-plane distance.
+        // The minimum itself, the minimizing trials and events remain gated.
+        if v.available && !v.minima.is_empty() {
+            a.zero_scale(1.);
+        }
         a.tags(&format!("{k}minima"), &v.minima);
         a.chunks(&format!("{k}event"), &v.event);
         a.chunks(&format!("{k}cause"), &v.cause);

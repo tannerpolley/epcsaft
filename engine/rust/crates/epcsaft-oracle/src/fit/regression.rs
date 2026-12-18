@@ -119,8 +119,8 @@ pub(super) fn evaluate(a: &mut Rows<'_>, op: &str, f: &str, x: f64) {
                 "minimax" => {
                     if let Some(m) = &r.minimax {
                         a.chunks("availability", &m.availability);
-                        a.chunks("application_status", &m.application_status);
-                        a.chunks("solver_status", &m.solver_status);
+                        a.solver("application_status", &m.application_status);
+                        a.solver("solver_status", &m.solver_status);
                         a.tag("feasible", m.feasible as usize);
                         a.tag("stationary", m.stationary as usize);
                         for (k, v) in [
@@ -136,13 +136,27 @@ pub(super) fn evaluate(a: &mut Rows<'_>, op: &str, f: &str, x: f64) {
                             ("dual_sign", m.dual_sign),
                             ("complementarity", m.complementarity),
                         ] {
-                            a.number(k, v, "1")
+                            a.number(k, v, "1");
+                            // Reduced KKT equations vanish at a stationary solution.
+                            if m.stationary && m.feasible {
+                                a.zero_scale(1.);
+                            }
                         }
                         a.floats("point", &m.point);
                         a.floats("values", &m.values);
                         a.vector("physical_values", &m.physical_values, "decades");
                         a.floats("jacobian", &m.jacobian);
-                        a.floats("multipliers", &m.multipliers);
+                        a.tag("multipliers.size", m.multipliers.len());
+                        for (i, &lambda) in m.multipliers.iter().enumerate() {
+                            a.val(&format!("multipliers.{i}"), lambda, "1");
+                            // Strictly slack rows have zero KKT multiplier.
+                            if m.stationary
+                                && m.feasible
+                                && m.values[i] < -q.minimax.as_ref().unwrap().activity_distance
+                            {
+                                a.zero_scale(1.);
+                            }
+                        }
                         a.tags("active_lower", &m.active_lower);
                         a.tags("active_upper", &m.active_upper);
                     }
@@ -167,10 +181,12 @@ pub(super) fn evaluate(a: &mut Rows<'_>, op: &str, f: &str, x: f64) {
     }
 }
 pub(super) fn target(a: &mut Rows<'_>, k: &str, p: &Parameters, q: &Request, x: &[f64]) {
-    let r = NativeLogTargetEvaluator::new(p, q)
-        .unwrap()
-        .evaluate(x)
-        .unwrap();
+    target_at(a, k, p, q, x, false)
+}
+
+fn target_at(a: &mut Rows<'_>, k: &str, p: &Parameters, q: &Request, x: &[f64], stationary: bool) {
+    let mut e = NativeLogTargetEvaluator::new(p, q).unwrap();
+    let r = e.evaluate(x).unwrap();
     a.tag(&format!("{k}outcome"), r.outcome as usize);
     a.chunks(&format!("{k}kind"), &r.target_kind);
     if let Some(msg) = r.failure {
@@ -190,8 +206,29 @@ pub(super) fn target(a: &mut Rows<'_>, k: &str, p: &Parameters, q: &Request, x: 
             .map(|c| c as usize)
             .collect::<Vec<_>>(),
     );
-    a.floats(&format!("{k}gradient"), &r.gradient);
-    a.floats(&format!("{k}base_gradient"), &r.base_gradient)
+    // Interior settled fits target zero score in standardized optimizer
+    // coordinates. Convert that scale back to the input basis for base scores.
+    score(a, &format!("{k}gradient"), &r.gradient, stationary, &[]);
+    score(
+        a,
+        &format!("{k}base_gradient"),
+        &r.base_gradient,
+        stationary,
+        &e.0.scales(),
+    )
+}
+fn score(a: &mut Rows<'_>, k: &str, v: &[f64], stationary: bool, scales: &[f64]) {
+    a.tag(&format!("{k}.size"), v.len());
+    for (i, &x) in v.iter().enumerate() {
+        a.number(&format!("{k}.{i}"), x, "1");
+        if stationary {
+            a.zero_scale(if scales.is_empty() {
+                1.
+            } else {
+                1. / scales[i].abs()
+            });
+        }
+    }
 }
 fn statuses(a: &mut Rows<'_>, k: &str, s: &[ObservationStatus]) {
     a.tags(
@@ -273,8 +310,10 @@ fn information(a: &mut Rows<'_>, k: &str, i: &ProjectedInformation) {
     }
 }
 pub(super) fn endpoint(a: &mut Rows<'_>, k: &str, p: &Parameters, q: &Request, r: &Output) {
+    let stationary =
+        r.settled() && r.covariance.active_bounds.is_empty() && r.reconciliation.is_some();
     a.chunks(&format!("{k}status"), &r.status);
-    a.chunks(&format!("{k}termination"), &r.termination);
+    a.solver(&format!("{k}termination"), &r.termination);
     a.tag(&format!("{k}termination_kind"), r.termination_kind as usize);
     a.chunks(&format!("{k}acceptance"), &r.acceptance);
     a.chunks(&format!("{k}target_kind"), &r.target_kind);
@@ -304,7 +343,17 @@ pub(super) fn endpoint(a: &mut Rows<'_>, k: &str, p: &Parameters, q: &Request, r
         ("residuals", &r.residuals),
         ("weighted", &r.weighted_residuals),
         ("robust_weights", &r.robust_weights),
-        ("gradient", &r.objective_gradient),
+    ] {
+        a.floats(&format!("{k}{name}"), v)
+    }
+    score(
+        a,
+        &format!("{k}gradient"),
+        &r.objective_gradient,
+        stationary,
+        &[],
+    );
+    for (name, v) in [
         ("physical_J", &r.physical_jacobian),
         ("optimizer_J", &r.optimizer_jacobian),
         ("iteration_costs", &r.iteration_costs),
@@ -320,6 +369,9 @@ pub(super) fn endpoint(a: &mut Rows<'_>, k: &str, p: &Parameters, q: &Request, r
         c.projected_gradient_norm,
         "1",
     );
+    if stationary {
+        a.zero_scale(1.)
+    }
     for (name, v) in [
         ("initial_cost", r.initial_cost),
         ("final_cost", r.final_cost),
@@ -357,6 +409,6 @@ pub(super) fn endpoint(a: &mut Rows<'_>, k: &str, p: &Parameters, q: &Request, r
     if q.minimax.is_some() {
         point(a, &reevaluated, p, q, &x)
     } else {
-        target(a, &reevaluated, p, q, &x)
+        target_at(a, &reevaluated, p, q, &x, stationary)
     }
 }

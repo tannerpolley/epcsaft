@@ -75,8 +75,9 @@ bound_relax_factor {relax}
         if let Some(seconds) = self.seconds {
             settings.push_str(&format!("max_wall_time {seconds}\n"));
         }
+        // Ipopt enables multiplier re-estimation by default for limited-memory BFGS.
         if limited {
-            settings.push_str(&format!("hessian_approximation limited-memory\nlimited_memory_update_type bfgs\ncompl_inf_tol {t}\n"));
+            settings.push_str(&format!("hessian_approximation limited-memory\nlimited_memory_update_type bfgs\nrecalc_y yes\ncompl_inf_tol {t}\n"));
         } else {
             settings.push_str("hessian_approximation exact\n");
         }
@@ -313,6 +314,7 @@ mod tests {
                 (0, 71, 2.5)
             );
             if limited {
+                assert!(b.recalc_y);
                 assert_eq!(b.hessian_approximation, HessianApproxChoice::LimitedMemory);
                 assert_eq!(b.limited_memory_update_type, UpdateType::Bfgs);
                 assert_eq!(c.compl_inf_tol, opt.tol);

@@ -382,7 +382,7 @@ pub(super) fn frontier(a: &mut Rows<'_>, p: &Parameters, q: &Request) {
             },
         );
         a.chunks(&format!("{k}message"), t.message());
-        a.chunks(
+        a.solver(
             &format!("{k}solver"),
             s.and_then(|v| v.outcome.evidence.solver_return.as_deref())
                 .unwrap_or(""),
@@ -408,7 +408,10 @@ pub(super) fn frontier(a: &mut Rows<'_>, p: &Parameters, q: &Request) {
             ("dual_sign", d.map(|d| d.dual_sign)),
             ("complementarity", d.map(|d| d.complementarity)),
         ] {
-            a.number(&format!("{k}{name}"), v, "1")
+            a.number(&format!("{k}{name}"), v, "1");
+            if d.is_some_and(|d| d.stationary && d.feasible) {
+                a.zero_scale(1.);
+            }
         }
         for (name, v) in [
             ("usable", t.usable()),
