@@ -69,6 +69,30 @@ fn near(a: f64, b: f64, rel: f64) {
     assert!((a - b).abs() <= rel * a.abs().max(b.abs()), "{a} vs {b}")
 }
 #[test]
+fn charged_liquid_state_and_pressure_actions_share_density() {
+    let m = mixture();
+    let x = &[0.98, 0.01, 0.01, 0.];
+    let state = m
+        .state_at_pressure(
+            T,
+            P,
+            x,
+            Liquid,
+            None,
+            false,
+            false,
+            epcsaft_props::PartialHeatCapacities::Omit,
+        )
+        .unwrap();
+    let center = m.pressure_center(T, P, x, Liquid, None).unwrap();
+    assert!(center.pressure_replayed);
+    assert_eq!(
+        state.molar_density.to_bits(),
+        center.molar_density.to_bits()
+    );
+}
+
+#[test]
 fn branches_and_mixing() {
     let m = mixture();
     assert_eq!(
