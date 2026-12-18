@@ -346,48 +346,135 @@ def test_live_refusals():
         )
 
 
-# Cp and H are compatible to 1 microjoule/(mol K) and 0.02 J/mol.
-# The source S0 change violates integral(Cp/T) by > 17 J/(mol K).
-# A single Shomate law cannot also represent that G0 and S0.
-LIMITS = dict(Cp_J_mol_K=1e-6, H_J_mol=0.02, S_J_mol_K=0.001, G_J_mol=1.0)
+LIMITS = dict(Cp_J_mol_K=1e-6, H_J_mol=0.02, S_J_mol_K=1e-4, delta_G_J_mol=1e-3)
 
 
-def test_supcrt_caloric_consistency():
+@pytest.mark.parametrize(
+    "kind,name", [("SupcrtDatabase", "supcrtbl"), ("ThermoFunDatabase", "mines16")]
+)
+def test_live_calorics(tmp_path, kind, name):
     rkt = pytest.importorskip("reaktoro")
-    db = rkt.SupcrtDatabase("supcrtbl")
-    for equation in SOLIDS:
-        species = db.species(equation.split()[0])
-        start, end = [species.props(T, 100000) for T in WINDOW]
-        # Even maximum Cp over this monotone interval cannot explain Delta S.
-        excess = float(end.S0 - start.S0) - float(end.Cp0) * math.log(
-            WINDOW[1] / WINDOW[0]
+    db = getattr(rkt, kind)(name)
+    supcrt = name == "supcrtbl"
+    equations = SOLIDS if supcrt else SOLIDS[-1:]
+    packet = adapter.reaktoro_packet(
+        database=db,
+        database_name=name,
+        valid_K=WINDOW,
+        solids=equations,
+        reference_pressure_Pa=100000,
+        ln_k_tol=1e-6,
+        include_solid_calorics=True,
+        caloric_tolerances=LIMITS,
+    )
+    root = adapter.emit_packet(packet, tmp_path, "calorics", 1)
+    assert validate_packet(root / "packet.toml") == []
+    entropies = dict(Halite=72.10, Calcite=92.50, Sylvite=82.60, Anhydrite=106.90)
+    errors, sat = [], []
+    solids = _read(root)["solids"]
+    for solid, equation in zip(solids, equations, strict=True):
+        mineral, _, cation, _, anion = equation.split()
+        species = db.species(mineral)
+        d = packet["locators"]["records"][solid["solid_id"]]["diagnostics"]
+        print(name, mineral, d)
+        assert d["entropy_method"] == (
+            "autodiff-neg-dG0-dT" if supcrt else "gibbs-helmholtz-integral"
         )
-        assert excess > 16
-        with pytest.raises(adapter.FitError, match="S_J_mol_K residual") as caught:
-            adapter.reaktoro_packet(
-                database=db,
-                database_name="supcrtbl",
-                valid_K=WINDOW,
-                solids=[equation],
-                reference_pressure_Pa=100000,
-                ln_k_tol=1e-6,
-                include_solid_calorics=True,
-                caloric_tolerances=LIMITS,
+        assert d["entropy_convention"] == "third-law-molar-entropy"
+        assert d["anchor_temperature_K"] == 298.15
+        if supcrt:
+            assert adapter.solid_calorics(solid, 298.15, 1e5)[2] == pytest.approx(
+                entropies[mineral], abs=0.01
             )
-        errors = {k: caught.value.diagnostics[k]["max_abs_error"] for k in LIMITS}
-        print(equation, errors)
-        assert errors["Cp_J_mol_K"] <= LIMITS["Cp_J_mol_K"]
-        assert errors["H_J_mol"] <= LIMITS["H_J_mol"]
-        assert errors["S_J_mol_K"] > 16 and errors["G_J_mol"] > 5000
+        ref = species.props(298.15, 1e5)
+        for T in _temperatures():
+            p = species.props(T, 1e5)
+            expected = (
+                float(p.G0)
+                - sum(float(db.species(k).props(T, 1e5).G0) for k in (cation, anion))
+            ) / (R * T)
+            errors.append(abs(adapter.ln_k(solid["dissolution"], T) - expected))
+            sat.append(
+                abs(
+                    adapter.saturation_reference(solid, T, 5e6)
+                    - (expected + float(ref.V0) * 4.9e6 / (R * T))
+                )
+            )
+            cp, h, s, g = adapter.solid_calorics(solid, T, 1e5)
+            assert abs(cp - float(p.Cp0)) <= LIMITS["Cp_J_mol_K"]
+            assert abs(h - float(p.H0)) <= LIMITS["H_J_mol"]
+            assert (
+                abs(g + d["benson_helgeson_gibbs_offset_J_per_mol"] - float(p.G0))
+                <= LIMITS["delta_G_J_mol"]
+            )
+            if supcrt:
+                import autodiff
+
+                assert (
+                    abs(s + float(species.props(autodiff.real([T, 1.0]), 1e5).G0[1]))
+                    <= LIMITS["S_J_mol_K"]
+                )
+    print(name, max(errors), max(sat))
+    assert max(errors + sat) < 1e-6
+    eos = pytest.importorskip("epcsaft.eos")
+    for solid in solids:
+        assert (
+            len(eos.solid_calorics(solid["intervals"], solid["standard_pressure_Pa"]))
+            == 1
+        )
+
+
+def test_formula_and_blocks(dat):
+    dat.write_text(
+        DAT
+        + """PHASES
+Portlandite
+ Ca(OH)2 = Ca+2 + 2OH-
+ log_k -5
+ delta_h 0
+ -Vm 33
+Mirabilite
+ Na2SO4.10H2O = 2Na+ + SO4-2 + 10H2O
+ log_k -1
+ delta_h 0
+ -Vm 220
+END
+"""
+    )
+    packet = adapter.phreeqc(
+        dat, solids=["Halite", "Portlandite", "Mirabilite"], **COMMON
+    )
+    assert len(packet["solids"]) == 3
+    assert dict(adapter._atoms("CaMg(CO3)2")) == dict(Ca=1, Mg=1, C=2, O=6)
+    for formula in ("Ca(OH2", "CaOH)2", "Ca()2", "Na2SO4..10H2O"):
+        with pytest.raises(ValueError):
+            list(adapter._atoms(formula))
 
 
 class ReferenceSolid:
     """Integrable independent Cp = 50 + 0.01 T reference."""
 
     def props(self, T, P):
+        T = float(T)  # Scalar-only source without dual-number propagation.
         h = -410000 + 50 * (T - 298.15) + 0.005 * (T**2 - 298.15**2)
         s = 72 + 50 * math.log(T / 298.15) + 0.01 * (T - 298.15)
         return SimpleNamespace(Cp0=50 + 0.01 * T, H0=h, S0=s, G0=h - T * s)
+
+
+@pytest.mark.parametrize("field,key", [("G0", "delta_G_J_mol"), ("H0", "H_J_mol")])
+def test_corrupt_calorics(field, key):
+    class Corrupt(ReferenceSolid):
+        def props(self, T, P):
+            T = float(T)
+            p = super().props(T, P)
+            setattr(p, field, getattr(p, field) + (T - 298.15) ** 2)
+            return p
+
+    with pytest.raises(adapter.FitError) as caught:
+        adapter._calorics(Corrupt(), COMMON, {}, LIMITS)
+    d = caught.value.diagnostics
+    assert d[key]["max_abs_error"] > 100
+    assert d["Cp_J_mol_K"]["max_abs_error"] <= LIMITS["Cp_J_mol_K"]
 
 
 def _reference_record(dat):

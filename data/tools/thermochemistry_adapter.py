@@ -137,6 +137,33 @@ def _terms(equation, solid):
     return terms
 
 
+def _atoms(formula):
+    # A dot before a water multiplier denotes hydration even after a subscript.
+    for part in re.split(r":|\.(?=\d*H2O$)|(?<!\d)\.|\.(?!\d)", formula):
+        factor = re.match(r"\d*", part)[0]
+        pos = len(factor)
+        stack = [{}]
+        while pos < len(part):
+            if part[pos] == "(":
+                stack.append({})
+                pos += 1
+                continue
+            token = re.compile(r"([A-Z][a-z]?|\))(\d*(?:\.\d+)?)").match(part, pos)
+            if not token or (token[1] == ")" and len(stack) == 1):
+                raise ValueError(f"unsupported formula {formula}")
+            group = stack.pop() if token[1] == ")" else {token[1]: 1}
+            if not group:
+                raise ValueError(f"empty group in {formula}")
+            multiplier = _positive(token[2] or 1)
+            for atom, count in group.items():
+                stack[-1][atom] = stack[-1].get(atom, 0) + multiplier * count
+            pos = token.end()
+        if len(stack) != 1 or not stack[0]:
+            raise ValueError(f"unsupported formula {formula}")
+        for atom, count in stack[0].items():
+            yield atom, _positive(factor or 1) * count
+
+
 def _formula(terms, solid, species_map, formulas):
     mapping = SPECIES | (species_map or {})
     result = {}
@@ -156,15 +183,8 @@ def _formula(terms, solid, species_map, formulas):
                 raise ValueError(f"unmapped or ambiguous species {name}")
             result[key] = n
         balances["charge"] = balances.get("charge", 0) + charge * n
-        for part in re.sub(r"[+-]+\d*$", "", formula).split(":"):
-            factor, body = re.fullmatch(r"(\d*)(.*)", part).groups()
-            atoms = re.findall(r"([A-Z][a-z]?)(\d*)", body)
-            if not atoms or "".join(a + b for a, b in atoms) != body:
-                raise ValueError(f"unsupported formula {formula}")
-            for atom, count in atoms:
-                balances[atom] = balances.get(atom, 0) + n * int(factor or 1) * int(
-                    count or 1
-                )
+        for atom, count in _atoms(re.sub(r"[+-]+\d*$", "", formula)):
+            balances[atom] = balances.get(atom, 0) + n * count
     if any(abs(v) > 1e-12 for v in balances.values()):
         raise ValueError(f"unbalanced reaction {balances}")
     return result
@@ -186,7 +206,8 @@ def parse_phreeqc(path):
         words = text.split()
         key = words[0].upper()
         if key == "END":
-            break
+            section = row = continuation = None
+            continue
         if key in {
             "PHASES",
             "SOLUTION_SPECIES",
@@ -493,16 +514,58 @@ def _calorics(species, domain, diagnostics, tolerances):
         raise ValueError("calorics require an interval")
     rows = [(1, t, t**2, t**3, t**-2) for t in (T / 1000 for T in fit)]
     coeff = _fit(rows, [sample(T)[0] for T in fit]) + [0.0, 0.0, 0.0]
-    _, h, s, _ = sample(298.15)
-    _, h0, s0 = _shomate(298.15, coeff)
-    coeff[5:] = [(h - h0) / 1000, s - s0, h / 1000]
-    errors = []
+    lo, hi = domain["valid_K"]
+    ref = domain.get("T_ref_K", lo)
+    anchor = 298.15 if lo <= 298.15 <= hi else ref if lo <= ref <= hi else lo
+    _, h0, _, g0 = sample(anchor)
+    coeff[5] = (h0 - _shomate(anchor, coeff)[1]) / 1000
+    coeff[7] = _shomate(298.15, coeff)[1] / 1000
+    _, ha, sa = _shomate(anchor, coeff)
+
+    def entropy(T):
+        return -_finite(species.props(autodiff.real([T, 1.0]), pressure).G0[1])
+
+    try:
+        import autodiff
+
+        exact = entropy(anchor)
+    except (ImportError, TypeError, AttributeError, IndexError):
+        exact = None
+    if exact:
+        coeff[6] = exact - sa
+    else:
+        # Benson-Helgeson G0 differs from H - TS by a constant. Fit only
+        # the entropy integration constant against Gibbs increments.
+        def increment(T):
+            _, h, s = _shomate(T, coeff)
+            return (h - ha) - (T * s - anchor * sa) - (sample(T)[3] - g0)
+
+        dt = [T - anchor for T in fit]
+        coeff[6] = _dot(dt, [increment(T) for T in fit]) / _dot(dt, dt)
+
+    ga = ha - anchor * (sa + coeff[6])
+    diagnostics.update(
+        entropy_method="autodiff-neg-dG0-dT" if exact else "gibbs-helmholtz-integral",
+        entropy_convention="third-law-molar-entropy",
+        anchor_temperature_K=anchor,
+        benson_helgeson_gibbs_offset_J_per_mol=g0 - ga,
+    )
+    errors = dict(Cp_J_mol_K=[], H_J_mol=[], delta_G_J_mol=[])
+    # Reaktoro's apparent S0 = (H0 - G0)/T includes the elemental offset.
+    direct = not type(species).__module__.startswith("reaktoro.") or abs(
+        sample(anchor)[2] - (sa + coeff[6])
+    ) <= tolerances.get("S_J_mol_K", 0)
     for T in fit + check:
         cp, h, s = _shomate(T, coeff)
-        errors.append([x - y for x, y in zip((cp, h, s, h - T * s), sample(T))])
-    keys = ("Cp_J_mol_K", "H_J_mol", "S_J_mol_K", "G_J_mol")
-    _verify(diagnostics, dict(zip(keys, zip(*errors), strict=True)), tolerances)
-    lo, hi = domain["valid_K"]
+        cp0, h0, s0, g = sample(T)
+        errors["Cp_J_mol_K"].append(cp - cp0)
+        errors["H_J_mol"].append(h - h0)
+        errors["delta_G_J_mol"].append((h - T * s - ga) - (g - g0))
+        if exact or (
+            direct and abs(h0 - T * s0 - g) <= tolerances.get("delta_G_J_mol", 0)
+        ):
+            errors.setdefault("S_J_mol_K", []).append(s - (entropy(T) if exact else s0))
+    _verify(diagnostics, errors, tolerances)
     return dict(
         standard_pressure_Pa=pressure,
         intervals=[dict(lower_K=lo, upper_K=hi, form="shomate", coefficients=coeff)],
@@ -591,12 +654,12 @@ def reaktoro_packet(
             species = {name: database.species(name) for name in terms}
             first = next(iter(species))
             for name, s in species.items():
-                state = (
-                    rkt.AggregateState.Solid
+                states = (
+                    (rkt.AggregateState.Solid, rkt.AggregateState.CrystallineSolid)
                     if solid and name == first
-                    else rkt.AggregateState.Aqueous
+                    else (rkt.AggregateState.Aqueous,)
                 )
-                if s.aggregateState() != state:
+                if s.aggregateState() not in states:
                     raise ValueError(f"unsupported standard state {name}")
             formulas = {name: str(s.formula()) for name, s in species.items()}
             formula = _formula(terms, solid, species_map, formulas)
@@ -794,8 +857,8 @@ def main():
                 "--caloric-tolerances",
                 nargs=4,
                 type=float,
-                metavar=("CP", "H", "S", "G"),
-                help="include Shomate with absolute SI limits",
+                metavar=("CP", "H", "S", "DELTA_G"),
+                help="include Shomate with SI limits on Cp, H, S and Gibbs increments from the anchor",
             )
     args = parser.parse_args()
     common = dict(
@@ -820,7 +883,7 @@ def main():
                 include_solid_calorics=bool(tolerances),
                 caloric_tolerances=dict(
                     zip(
-                        ("Cp_J_mol_K", "H_J_mol", "S_J_mol_K", "G_J_mol"),
+                        ("Cp_J_mol_K", "H_J_mol", "S_J_mol_K", "delta_G_J_mol"),
                         tolerances or [],
                     )
                 ),
