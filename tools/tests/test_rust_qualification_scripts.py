@@ -6,6 +6,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -66,6 +67,40 @@ def test_manifest(tmp_path: Path) -> None:
         tmp_path / "bad",
         success=False,
     )
+
+
+def test_pinned_build_tools(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(TOOLS))
+    build = runpy.run_path(str(TOOLS / "build.py"))
+    run = build["run"]
+    pin_file = ROOT / "engine/rust/rust-toolchain.toml"
+    channel = tomllib.loads(pin_file.read_text())["toolchain"]["channel"]
+    calls = []
+    target = tmp_path / "target"
+    monkeypatch.setenv("CARGO_TARGET_DIR", str(target))
+    monkeypatch.setattr(sys, "platform", "darwin")
+
+    def capture(*cmd: str, cwd: Path = ROOT) -> str:
+        if cmd[0] == "git":
+            return run(*cmd, cwd=cwd)
+        calls.append(cmd)
+        if "rustc" in cmd and "cargo" in cmd:
+            (target / "release").mkdir(parents=True)
+            (target / "release/libepcsaft_asl.dylib").touch()
+        if "uvx" in cmd:
+            assert (cwd / "rust-toolchain.toml").read_bytes() == pin_file.read_bytes()
+            raise RuntimeError("reached maturin")
+        return ""
+
+    pin = build["pins"](False, [])
+    monkeypatch.setitem(run.__globals__, "run", capture)
+    runner = build["install_toolchain"]()
+    with pytest.raises(RuntimeError, match="reached maturin"):
+        build["wheel"](tmp_path, pin, "macosx_x86_64", runner)
+    assert calls[0] == ("rustup", "toolchain", "install", channel, "--profile", "minimal")
+    assert [cmd[:4] for cmd in calls[1:]] == [
+        ("rustup", "run", channel, tool) for tool in ("cargo", "uvx")
+    ]
 
 
 def test_invalid_inputs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
