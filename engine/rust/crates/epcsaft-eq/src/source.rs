@@ -76,7 +76,11 @@ pub fn recover_from_source(
             )?;
             let mut start = boundary_start(&c)?;
             start.origin = SolveOrigin::Recovery;
-            correct(b, &c, &start, w)
+            if two_density::eligible(&c) {
+                two_density::run(&c, &start, false, w)
+            } else {
+                correct(b, &c, &start, w)
+            }
         })();
         let mut r = match candidate {
             Ok(v) => v,
@@ -125,12 +129,12 @@ pub fn recover_from_source(
             r = mapped;
         }
         if target.n_feed().len() == 1 {
-            let mut endpoint = correct(
-                b,
-                target,
-                &StartPoint::coordinates(r.coordinates().to_vec()),
-                w,
-            )?;
+            let start = StartPoint::coordinates(r.coordinates().to_vec());
+            let mut endpoint = if two_density::eligible(target) {
+                two_density::run(target, &start, false, w)?
+            } else {
+                continue_compiled(target, &start, b, w)?
+            };
             attempts.append(&mut endpoint.attempts);
             let success = endpoint.success;
             last = Some(endpoint);

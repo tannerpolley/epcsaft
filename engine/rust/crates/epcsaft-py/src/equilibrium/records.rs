@@ -127,7 +127,36 @@ pub fn estimates(
     prescribed: &[f64],
 ) -> Output {
     let c = s.system;
-    let e = match py.detach(|| sens::equilibrium_numerical_estimates(s)) {
+    let unresolved = |cause: &str| -> Output {
+        output!(
+            py,
+            EquilibriumNumericalEstimates,
+            cause = cause,
+            dimension = s.point.len(),
+            pressure = NumericalEstimate::new(),
+            temperature = NumericalEstimate::new()
+        )
+    };
+    if !pressure.is_finite() || pressure <= 0. {
+        return unresolved("nonpositive_or_nonfinite_pressure");
+    }
+    if !prescribed.is_empty() {
+        let x = c
+            .inputs()
+            .prescribed_liquid_composition
+            .as_ref()
+            .filter(|x| x.len() == prescribed.len())
+            .ok_or_else(|| ParameterError::new_err("prescribed composition uncertainty shape"))?;
+        for (&v, &d) in x.iter().zip(prescribed) {
+            if v == 0. && d != 0. {
+                return unresolved("prescribed composition uncertainty changes support");
+            }
+            if !(d >= 0.) || d > 0. && d >= v {
+                return unresolved("prescribed composition uncertainty reaches support boundary");
+            }
+        }
+    }
+    let mut e = match py.detach(|| sens::equilibrium_numerical_estimates(s)) {
         Ok(e) => e,
         Err(status) => {
             return output!(
@@ -138,6 +167,18 @@ pub fn estimates(
             );
         }
     };
+    if !prescribed.is_empty() {
+        let x = c.inputs().prescribed_liquid_composition.as_ref().unwrap();
+        for (r, row) in c.layout().rows().iter().enumerate() {
+            if row.kind == layout::RowKind::PrescribedComposition {
+                let i = c.phases()[0].support[row.index];
+                e.row_floor[r] -= (-prescribed[i] / x[i]).ln_1p();
+            }
+        }
+        e.coordinates =
+            sens::project_numerical_estimate(&e, &eq::math::Matrix::identity(s.point.len()))
+                .map_err(|status| EosError::new_err(q::solved_state_status_name(status)))?;
+    }
     let radii = &e.coordinates.radius;
     let n = c.inputs().species.len();
     let at = rows::prepare_point(
@@ -222,6 +263,11 @@ pub fn estimates(
         py,
         EquilibriumNumericalEstimates,
         basis = "equilibrated",
+        source_reference_method = if c.reference_diagnostics().is_empty() && c.solids().is_empty() {
+            ""
+        } else {
+            "local source-reference error projected by the defining Jacobian"
+        },
         cause = "",
         rank = f.rank,
         dimension = s.point.len(),

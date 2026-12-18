@@ -215,6 +215,13 @@ pub(super) fn seed_with_limits(
         })
         .sum::<f64>();
     let ratios = reactive_split_seed(c, first)?;
+    let declared_pair = present.is_none()
+        && !c.inputs().reactions.is_empty()
+        && !c.layout().feasibility()
+        && matches!(c.phases(), [a, b] if a.kind != b.kind)
+        && c.phases()
+            .iter()
+            .all(|p| p.amount == AmountKind::Free && !p.composition_guess.is_empty());
     let mut compositions = Vec::new();
     let mut source_index = 0;
     for (p, (spec, b)) in c.phases().iter().zip(c.layout().phases()).enumerate() {
@@ -266,13 +273,38 @@ pub(super) fn seed_with_limits(
                 policy::EQUILIBRIUM_COMPOSITION_BOX.value
             };
         }
+        // The declared reactive pair starts each phase at the feed amount.
+        // Lift traces into the interior without exceeding trace inventories.
+        let trace = policy::EQUILIBRIUM_TRACE_MOIETY_FRACTION.value;
+        if declared_pair {
+            for &i in &spec.support {
+                x[i] = x[i].max(trace);
+            }
+        }
         let sum = x.iter().sum::<f64>();
-        for (j, &i) in b.composition.clone().zip(&spec.support) {
+        let mut clipped = 0.;
+        let mut recipients = 0.;
+        for &i in &spec.support {
             x[i] /= sum;
+            if !declared_pair {
+                continue;
+            }
+            let cap = c.inventory_upper_bounds()[i];
+            if cap > 0. && cap < trace {
+                clipped += x[i] - x[i].min(cap);
+                x[i] = x[i].min(cap);
+            } else {
+                recipients += x[i];
+            }
+        }
+        for (j, &i) in b.composition.clone().zip(&spec.support) {
+            if clipped > 0. && recipients > 0. && c.inventory_upper_bounds()[i] >= trace {
+                x[i] *= 1. + clipped / recipients;
+            }
             y[j] = x[i].ln()
         }
         if let Some(j) = b.amount {
-            y[j] = if split.is_some() || supplied_liquid_split(c) {
+            y[j] = if declared_pair || split.is_some() || supplied_liquid_split(c) {
                 c.feed_total()
             } else {
                 c.feed_total() * (1. - pinned) / free as f64
@@ -543,13 +575,19 @@ pub(super) fn run(
         // Coordinate correctors follow a supplied branch. Preserve the labelled
         // summation used by the continuation and saturation searches.
         view.contract_phases = start.origin != SolveOrigin::Coordinate;
-        let bounds = view.physical_bounds();
+        let mut bounds = view.physical_bounds();
+        if let Some((phase, lower)) = start.log_packing_lower_bound {
+            let col = view.restrict_packing(phase, lower)?;
+            bounds[col].0 = bounds[col].0.max(lower);
+        }
         let newton = kind == AttemptKind::Newton;
         let mut can_correct = true;
         if !newton {
             let warm = start.warm.as_ref().filter(|_| kind == AttemptKind::Warm);
             let initial = view.start(seed, warm)?;
             let mut options = view.options();
+            options.positive_liquid_restart =
+                start.positive_liquid_restart && kind != AttemptKind::PhysicalAmounts;
             if let Some(cap) = limits.attempt_iterations {
                 let requested = c
                     .inputs()
@@ -679,15 +717,56 @@ pub(super) fn run(
         limits.evaluate()?;
         let mut point = polish::Point::new(c, full, PrepareOptions::default())?;
         if can_correct && !vanished {
-            let corrected = polish::correct(c, &mut point, kind, &bounds, &mut result, limits);
+            let corrected = polish::correct(
+                c,
+                &mut point,
+                kind,
+                start.trial,
+                &bounds,
+                &mut result,
+                limits,
+            );
             if let Err(error) = corrected {
                 endpoint::retain(c, &point, &mut result);
+                if matches!(error, DeclaredError::Budget(_)) && newton {
+                    // An interrupted Newton step has no endpoint residual.
+                    // Retain the intermediate rows for diagnostics.
+                    result.residual_norm = f64::NAN;
+                }
                 return Err(error);
             }
         }
-        endpoint::qualify(c, point, start, can_correct, limits, &mut result)
+        let qualified = endpoint::qualify(c, point, start, can_correct, limits, &mut result);
+        if !result.success
+            && kind == AttemptKind::Warm
+            && result
+                .optimizer_outcome
+                .as_ref()
+                .is_some_and(|o| o.status == Status::MaximumIterationsExceeded)
+            && !spec.temperature.is_free()
+            && !spec.pressure.is_free()
+            && let Some(at) = &result.state
+        {
+            for (i, f) in at.phases.iter().enumerate() {
+                if crate::stability::reservoir_applicable(c, i)
+                    && f.amount <= c.feed_total() * result.residual_norm
+                {
+                    result.vanished_phase = Some((i, f.amount, f.composition.clone()));
+                }
+            }
+        }
+        qualified
     })();
     let timed_out = limits.expired();
+    if result.state.is_none()
+        && (timed_out
+            || result
+                .optimizer_outcome
+                .as_ref()
+                .is_some_and(|o| o.stop == Some(Stop::WorkLimit) && o.evidence.endpoint.is_none()))
+    {
+        result.residual_norm = f64::NAN;
+    }
     limits.deadline = deadline;
     if let Err(error) = outcome {
         if matches!(error, DeclaredError::DriverDefect(_)) {

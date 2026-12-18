@@ -7,6 +7,7 @@ pub use tpd::{TangentPlane, TpdPoint, TpdSearch};
 
 mod addition;
 mod discovery;
+pub(crate) use discovery::{reservoir_applicable, vanished_phase_stability_from};
 mod measure;
 mod split;
 mod trials;

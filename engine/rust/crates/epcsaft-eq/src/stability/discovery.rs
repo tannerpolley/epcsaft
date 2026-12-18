@@ -83,42 +83,8 @@ impl DiscoveryResult {
 // compiled declaration for diagnostics without manufacturing a solve.
 fn unavailable(c: &CompiledSystem, message: &str) -> EquilibriumResult {
     EquilibriumResult {
-        compiled: c.clone(),
-        success: false,
-        branch_refused: false,
-        converged: false,
-        converged_to_floor: false,
-        requested_tolerance_met: false,
-        raw_point: vec![],
-        state: None,
-        raw_residuals: vec![],
-        numerical_residuals: vec![],
-        classified_residuals: vec![],
-        residual_norm: f64::INFINITY,
-        objective: f64::NAN,
-        floor: 0.,
-        correction: vec![],
-        correction_floor: vec![],
-        estimate_failure: None,
-        active_solids: vec![],
-        solid_candidate: None,
-        clamped_species: vec![],
-        reduced_hessian_ok: false,
-        reduced_hessian_minimum: None,
-        reduced_hessian_equilibrated: None,
-        reduced_hessian_band: None,
-        mechanical_slope_ok: false,
-        unstable: false,
-        topology_event: TopologyEvent::None,
-        vanished_phase: None,
-        attempts: vec![],
-        solver_settings: None,
-        work_consumed: Default::default(),
-        optimizer_outcome: None,
-        dual: None,
-        first_numerical_failure: None,
-        first_failure: None,
         failure: Some(DeclaredError::InvalidInput(message.into())),
+        ..EquilibriumResult::empty(c)
     }
 }
 struct Controller<'a> {
@@ -346,37 +312,36 @@ pub fn discover_from(
                 .map(|v| v.saturating_sub(ctrl.record.trial_invocations)),
             ..o.clone()
         };
-        let mut search = search;
-        if !a.reactions.is_empty() && best.compiled.inputs().reactions.is_empty() {
-            let neutral: Vec<_> = supports(c, o)?
-                .into_iter()
-                .filter(|p| p.support.iter().all(|&i| a.species[i].charge == 0))
-                .collect();
-            if neutral.is_empty() {
-                ctrl.record.termination = DiscoveryTermination::Constrained;
-                return Ok(ctrl
-                    .record
-                    .finish(Some(best), "no remaining admitted neutral supports"));
-            }
-            search.trials = Some(neutral);
-        }
         let mut r = run(
             ctrl.backend,
             &best.compiled,
             &best,
             &search,
             ctrl.work,
-            &removed,
+            Some(&removed),
             None,
         )?;
         ctrl.record.trial_invocations += r.trial_invocations;
         let mut ids = Vec::<usize>::new();
         for (j, t) in r.trials.iter().enumerate() {
-            if t.resolved_descent
-                && !ids.iter().any(|&i| {
-                    coincident(&r.trials[i], t) && r.trials[i].phase.support == t.phase.support
-                })
-            {
+            if !t.resolved_descent {
+                continue;
+            }
+            if let Some(index) = ids.iter().position(|&i| {
+                coincident(&r.trials[i], t) && r.trials[i].phase.support == t.phase.support
+            }) {
+                // When both seed families converge to the same minimum,
+                // start the addition from its own density branch.
+                let on_branch = |trial: &StabilityTrial| {
+                    matches!(
+                        (trial.phase.kind, trial.quantities.get("density_side")),
+                        (PhaseKind::Liquid, Some(&1.)) | (PhaseKind::Vapor, Some(&-1.))
+                    )
+                };
+                if !on_branch(&r.trials[ids[index]]) && on_branch(t) {
+                    ids[index] = j;
+                }
+            } else {
                 ids.push(j);
             }
         }
@@ -503,21 +468,8 @@ pub fn discover_from(
                     && ctrl.calls < ctrl.cap
                 {
                     if let Some(j) = reservoir_liquid(&s) {
-                        let failed = ctrl.record.declarations.len() - 1;
-                        let round = ctrl.record.rounds.len();
-                        let outcome = ctrl.reservoir(&s, j, &mut removed, o);
-                        if ctrl.record.rounds.len() > round {
-                            ctrl.record.vanished_rounds.push((failed, round));
-                        }
-                        match outcome {
-                            Ok(v) => s = v,
-                            Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
-                            Err(e) => ctrl
-                                .record
-                                .failures
-                                .push(format!("reservoir refused: {e:?}")),
-                        }
-                        break;
+                        ctrl.record.rounds.push(r);
+                        return ctrl.finish_reservoir(best, &s, j, &mut removed, o, margin);
                     }
                     let (new, start) = match addition::remove(&s, &mut removed) {
                         Ok(v) => v,
@@ -572,18 +524,90 @@ fn reservoir_liquid(s: &EquilibriumResult) -> Option<usize> {
     let TopologyEvent::PhaseDisappearance(j) = s.topology_event else {
         return None;
     };
-    let c = &s.compiled;
+    reservoir_applicable(&s.compiled, j).then_some(j)
+}
+pub(crate) fn reservoir_applicable(c: &CompiledSystem, j: usize) -> bool {
     let charged = |p: &PhaseSpec| p.support.iter().any(|&i| c.inputs().species[i].charge != 0);
-    (!c.inputs().reactions.is_empty()
+    !c.inputs().reactions.is_empty()
         && c.phases().len() == 2
         && c.solids().is_empty()
         && c.phases()[j].kind == PhaseKind::Liquid
         && charged(&c.phases()[j])
         && c.phases()[1 - j].kind == PhaseKind::Vapor
-        && !charged(&c.phases()[1 - j]))
-    .then_some(j)
+        && !charged(&c.phases()[1 - j])
 }
 impl Controller<'_> {
+    // A surviving vapor is provisional until both the vanished support
+    // and the remaining trial families have excluded a descending split.
+    fn finish_reservoir(
+        mut self,
+        best: EquilibriumResult,
+        failed: &EquilibriumResult,
+        phase: usize,
+        removed: &mut Vec<Removed>,
+        options: &StabilityOptions,
+        margin: f64,
+    ) -> Result<DiscoveryResult> {
+        let declaration = self.record.declarations.len() - 1;
+        let round = self.record.rounds.len();
+        let outcome = self.reservoir(failed, phase, removed, options);
+        if self.record.rounds.len() > round {
+            self.record.vanished_rounds.push((declaration, round));
+        }
+        let vapor = match outcome {
+            Ok(v) if v.compiled.phases().len() == 1 => v,
+            Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+            other => {
+                let reason = if let Some(r) = self.record.rounds.get(round) {
+                    r.message.clone()
+                } else if let Err(e) = other {
+                    crate::driver::description(&e)
+                } else {
+                    "unresolved vapor reservoir liquid test".into()
+                };
+                return Ok(self.record.finish(Some(best), &reason));
+            }
+        };
+        let vanished = &failed.compiled.phases()[phase];
+        let mut families = supports(&best.compiled, options)?;
+        families.retain(|p| p.kind != vanished.kind || p.support != vanished.support);
+        if !families.is_empty() {
+            let remaining = StabilityOptions {
+                trials: Some(families),
+                trial_budget: options
+                    .trial_budget
+                    .map(|n| n.saturating_sub(self.record.trial_invocations)),
+                ..options.clone()
+            };
+            let checked = run(
+                self.backend,
+                &vapor.compiled,
+                &vapor,
+                &remaining,
+                self.work,
+                Some(removed),
+                None,
+            )?;
+            self.record.trial_invocations += checked.trial_invocations;
+            let clear = checked.no_descent_in_trial_set;
+            let reason = checked.message.clone();
+            self.record.rounds.push(checked);
+            if !clear {
+                return Ok(self.record.finish(Some(best), &reason));
+            }
+        }
+        if !lower(&vapor, &best, margin) {
+            return Ok(self.record.finish(
+                Some(best),
+                "vapor reservoir Gibbs decrease does not exceed the admission margin",
+            ));
+        }
+        self.record.termination = DiscoveryTermination::NoAdmittedSplit;
+        Ok(self
+            .record
+            .finish(Some(vapor), "no admitted split in the recorded trial set"))
+    }
+
     fn reservoir(
         &mut self,
         failed: &EquilibriumResult,
@@ -620,11 +644,14 @@ impl Controller<'_> {
             .solve(&vapor, &StartPoint::default(), "vapor-reservoir")?
             .filter(|s| s.success && s.requested_tolerance_met)
             .ok_or_else(|| invalid("vapor reservoir declaration unresolved"))?;
-        if let Some(at) = &failed.state {
+        if removed.is_empty()
+            && let Some(at) = &failed.state
+        {
             removed.push((liquid.clone(), at.phases[j].composition.clone()));
         }
         if let Some((_, _, x)) = &failed.vanished_phase
             && x.len() == c.b().cols()
+            && !removed.iter().any(|(_, v)| v == x)
         {
             removed.push((liquid.clone(), x.clone()));
         }
@@ -641,7 +668,11 @@ impl Controller<'_> {
                 seed.rotate_right(liquid.support.len() + 2);
             }
             seed.resize(c.layout().unknown_count(), 0.);
-            let Some(s) = self.solve(c, &StartPoint::coordinates(seed), "liquid-restart")? else {
+            let start = StartPoint {
+                positive_liquid_restart: true,
+                ..StartPoint::coordinates(seed)
+            };
+            let Some(s) = self.solve(c, &start, "liquid-restart")? else {
                 test.completed = false;
                 break;
             };
@@ -667,9 +698,17 @@ impl Controller<'_> {
                     .quantities
                     .insert("restart_error_over_rt_mol".into(), error);
                 let f = &at.at.phases[j];
+                // The published amount belongs to the solved endpoint.
+                // Only the plane comparison uses repaired inventories.
+                let amount = s
+                    .state
+                    .as_ref()
+                    .ok_or_else(|| invalid("missing restart endpoint"))?
+                    .phases[j]
+                    .amount;
                 trial
                     .quantities
-                    .insert("restart_liquid_amount_mol".into(), f.amount);
+                    .insert("restart_liquid_amount_mol".into(), amount);
                 trial.quantities.insert(
                     "restart_liquid_tpd_over_rt".into(),
                     end.present_phases[j]["g_over_rt"] - dot(&f.composition, &test.plane_over_rt),
@@ -755,6 +794,15 @@ pub fn vanished_phase_stability(
     phase_index: usize,
     work: &mut DriverLimits,
 ) -> Result<(StabilityReport, Option<EquilibriumResult>)> {
+    vanished_phase_stability_from(backend, failed, phase_index, None, work)
+}
+pub(crate) fn vanished_phase_stability_from(
+    backend: &mut dyn NlpBackend,
+    failed: &EquilibriumResult,
+    phase_index: usize,
+    first_vanished: Option<&[f64]>,
+    work: &mut DriverLimits,
+) -> Result<(StabilityReport, Option<EquilibriumResult>)> {
     let c = &failed.compiled;
     require(
         c.phases().len() > 1 && phase_index < c.phases().len(),
@@ -767,16 +815,24 @@ pub fn vanished_phase_stability(
         cap: usize::MAX,
         record: DiscoveryResult::default(),
     };
-    if reservoir_liquid(failed) == Some(phase_index) {
-        let outcome = ctrl.reservoir(failed, phase_index, &mut vec![], &Default::default());
+    if reservoir_applicable(c, phase_index) {
+        let mut removed = first_vanished
+            .into_iter()
+            .map(|x| (c.phases()[phase_index].clone(), x.to_vec()))
+            .collect();
+        let outcome = ctrl.reservoir(failed, phase_index, &mut removed, &Default::default());
         if let Err(e @ DeclaredError::DriverDefect(_)) = outcome {
             return Err(e);
         }
-        let Some(mut report) = ctrl.record.rounds.pop() else {
-            return Err(outcome
-                .err()
-                .unwrap_or_else(|| invalid("missing vanished-phase report")));
-        };
+        let mut report = ctrl.record.rounds.pop().unwrap_or_default();
+        if let Err(err) = &outcome {
+            let prefix = if report.trials.is_empty() {
+                "surviving declaration unresolved"
+            } else {
+                "liquid trial search unresolved"
+            };
+            report.message = format!("{prefix}: {}", crate::driver::description(err));
+        }
         report.record_parents(&ctrl.record.declarations);
         return Ok((
             report,

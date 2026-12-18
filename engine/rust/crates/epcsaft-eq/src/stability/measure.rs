@@ -69,7 +69,7 @@ pub fn supplied_trial_measure(
         result,
         &o,
         &mut DriverLimits::default(),
-        &[],
+        None,
         Some(trials),
     )?;
     let available = r.supplied_available(trials.len());

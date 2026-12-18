@@ -94,7 +94,7 @@ fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
     Retry::None
 }
 fn source_eligible(c: &CompiledSystem) -> bool {
-    if !c.inputs().reactions.is_empty() {
+    if two_density::eligible(c) || !c.inputs().reactions.is_empty() {
         return true;
     }
     c.n_feed().len() > 1
@@ -113,6 +113,9 @@ pub(super) fn combine(
     mut first: EquilibriumResult,
     mut selected: EquilibriumResult,
 ) -> EquilibriumResult {
+    if selected.recovery_stability.is_none() {
+        selected.recovery_stability = first.recovery_stability.take();
+    }
     selected.first_numerical_failure = first
         .first_numerical_failure
         .or(selected.first_numerical_failure);
@@ -127,9 +130,30 @@ pub(super) fn combine(
     }
     selected
 }
+fn recovery_limits(global: &DriverLimits) -> DriverLimits {
+    let cap = policy::EQUILIBRIUM_RECOVERY_WORK.value as usize;
+    let remaining = Work {
+        attempts: global.remaining.attempts.min(cap),
+        iterations: global.remaining.iterations.min(cap),
+        evaluations: global
+            .remaining
+            .evaluations
+            .min(policy::EQUILIBRIUM_RECOVERY_EVALUATIONS.value as usize),
+        hessian_calls: global
+            .remaining
+            .hessian_calls
+            .min(policy::EQUILIBRIUM_RECOVERY_HESSIAN_CALLS.value as usize),
+    };
+    DriverLimits {
+        recovering: true,
+        deadline: global.deadline,
+        remaining,
+        ..Default::default()
+    }
+}
 fn recover(
     c: &CompiledSystem,
-    primary: EquilibriumResult,
+    mut primary: EquilibriumResult,
     backend: &mut dyn NlpBackend,
     limits: &mut DriverLimits,
     hook: &mut SourceRecovery<'_>,
@@ -148,7 +172,18 @@ fn recover(
             .min(policy::EQUILIBRIUM_RECOVERY_HESSIAN_CALLS.value as usize),
     };
     limits.recovering = true;
-    let outcome = hook(c, &primary, backend, limits);
+    let outcome = (|| {
+        if matches!(primary.topology_event, TopologyEvent::Coalescence(..)) && fixed_tp(c) {
+            let report = crate::stability::recovery_stability(backend, c, limits)?;
+            let clear = report.no_descent_in_trial_set;
+            primary.recovery_stability = Some(Arc::new(report));
+            if clear {
+                primary.message_suffix.push_str("; recovery not run");
+                return Ok(None);
+            }
+        }
+        hook(c, &primary, backend, limits)
+    })();
     limits.recovering = false;
     let delta = limits.consumed.since(before);
     limits.remaining = saved;
@@ -173,6 +208,13 @@ fn recover(
         None => Ok(primary),
     }
 }
+fn fixed_tp(c: &CompiledSystem) -> bool {
+    let spec = &c.inputs().specification;
+    !spec.temperature.is_free()
+        && !spec.pressure.is_free()
+        && c.solids().is_empty()
+        && c.model().kind() == ModelKind::Helmholtz
+}
 pub fn solve_compiled_with_recovery(
     c: &CompiledSystem,
     start: &StartPoint,
@@ -180,12 +222,113 @@ pub fn solve_compiled_with_recovery(
     limits: &mut DriverLimits,
     source: Option<&mut SourceRecovery<'_>>,
 ) -> Result<EquilibriumResult> {
+    let recover = !start.trial && start.origin != SolveOrigin::Discovery;
+    // An injected optimizer owns this cold solve, including its defect
+    // propagation. A free-amount vapor-liquid flash needs optimizer duals
+    // for warm continuation. Keep Newton for distinct liquid split seeds.
+    let injected;
+    let start = if start.origin == SolveOrigin::Declaration
+        && start.coordinates.is_empty()
+        && newton_eligible(c)
+        && !two_density::eligible(c)
+        && (!backend.is_default()
+            || (!c.layout().feasibility() && matches!(c.phases(), [a, b] if a.kind != b.kind)))
+    {
+        injected = StartPoint {
+            origin: SolveOrigin::Backend,
+            ..start.clone()
+        };
+        &injected
+    } else {
+        start
+    };
+    solve_policy(c, start, backend, limits, source, recover, true)
+}
+pub fn solve_policy(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+    source: Option<&mut SourceRecovery<'_>>,
+    recover_sources: bool,
+    select_endpoint: bool,
+) -> Result<EquilibriumResult> {
     let before = limits.consumed;
-    let mut result = continue_compiled(c, start, backend, limits)?;
+    if c.condition().is_none()
+        && !start.trial
+        && !limits.recovering
+        && c.problem().is_some()
+        && let Ok(point) = c.generic_point()
+        && let Ok(at) = rows::prepare_point(c, &point, Default::default())
+        && let Ok(jac) = rows::jacobian_at(c, &at, false)
+        && let Ok(mut j) = Matrix::new(c.layout().rows().len(), point.len(), jac)
+    {
+        for col in 0..j.cols() {
+            let scale = (0..j.rows())
+                .map(|row| j[(row, col)].abs())
+                .fold(0., f64::max);
+            if scale > 0. {
+                for row in 0..j.rows() {
+                    j[(row, col)] /= scale;
+                }
+            }
+        }
+        if let Ok(lu) = FullPivLU::factor(&j, lu_controls(&j))
+            && lu.rank() < point.len()
+        {
+            let mut r = EquilibriumResult::empty(c);
+            r.generic_rank = Some(lu.rank());
+            r.failure = Some(DeclaredError::InvalidInput(
+                "rank-deficient declared equations; nonlinear solve not run".into(),
+            ));
+            return Ok(r);
+        }
+    }
+    if c.layout().column(Coordinate::Mode(0)).is_some() {
+        let initial = (|| {
+            let seed = if start.coordinates.is_empty() {
+                crate::boundary::boundary_start(c)?
+            } else {
+                start.clone()
+            };
+            crate::boundary::correct(backend, c, &seed, limits)
+        })();
+        let original = match initial {
+            Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+            Err(e) => {
+                let mut r = EquilibriumResult::empty(c);
+                r.failure = Some(e);
+                r
+            }
+            Ok(r) => r,
+        };
+        if !original.success
+            && recover_sources
+            && start.coordinates.is_empty()
+            && c.n_feed().len() == 1
+            && let Some(crate::layout::Condition::Critical { density_guess, .. }) = c.condition()
+        {
+            return recover_critical(c, *density_guess, original, backend, limits);
+        }
+        return Ok(original);
+    }
+    let mut result = local(
+        c,
+        start,
+        backend,
+        limits,
+        recover_sources && !limits.recovering,
+        select_endpoint,
+    )?;
+    if result.vanished_phase_stability.is_some() {
+        return Ok(result);
+    }
     if let Some(source) = source
         && !limits.exhausted()
         && !limits.recovering
-        && retry(c, &result) == Retry::Source
+        && recover_sources
+        && !result.success
+        && (retry(c, &result) == Retry::Source || two_density::eligible(c))
         && source_eligible(c)
     {
         result = recover(c, result, backend, limits, source)?;
@@ -244,6 +387,16 @@ pub fn continue_compiled(
     start: &StartPoint,
     backend: &mut dyn NlpBackend,
     limits: &mut DriverLimits,
+) -> Result<EquilibriumResult> {
+    local(c, start, backend, limits, false, false)
+}
+fn local(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+    recover_sources: bool,
+    select_endpoint: bool,
 ) -> Result<EquilibriumResult> {
     if let Some(error) = &limits.first_defect {
         return Err(DeclaredError::DriverDefect(error.clone()));
@@ -315,8 +468,18 @@ pub fn continue_compiled(
             return Ok(result);
         }
         let mut seed_failure = None;
-        let seed = if start.coordinates.is_empty()
+        let seed = if start.coordinates.is_empty() && !c.inputs().specification.targets.is_empty() {
+            crate::boundary::caloric_start(backend, c, limits)?.coordinates
+        } else if start.coordinates.is_empty()
             && (initial_only
+                || (nested.is_none()
+                    && c.phases().len() == 2
+                    && !start.trial
+                    && !(c.inputs().specification.pressure.is_free()
+                        && c.n_feed().len() > 1
+                        && c.model()
+                            .helmholtz()
+                            .is_some_and(|m| !m.parameters().fixed.site_component.is_empty())))
                 || c.inputs().specification.temperature.is_free() && newton_eligible(c)
                 || c.phases().len() == 1
                     && !c.inputs().reactions.is_empty()
@@ -325,7 +488,20 @@ pub fn continue_compiled(
                     && !c.inputs().specification.temperature.is_free()
                     && !c.inputs().specification.pressure.is_free())
         {
-            crate::boundary::boundary_start(c)?.coordinates
+            match crate::boundary::boundary_start_with_failure(c, &mut seed_failure) {
+                Ok(s) => s.coordinates,
+                Err(e) if seed_failure.is_some() => {
+                    let mut result = EquilibriumResult::empty(c);
+                    result.failure = Some(e);
+                    result.first_numerical_failure = seed_failure;
+                    if let Some(previous) = nested {
+                        result = combine(previous, result);
+                    }
+                    result.work_consumed = limits.consumed.since(before);
+                    return Ok(result);
+                }
+                Err(e) => return Err(e),
+            }
         } else if start.coordinates.is_empty() {
             match attempt::seed_with_limits(
                 c,
@@ -362,6 +538,8 @@ pub fn continue_compiled(
         }
         let warm = start.warm.is_some();
         let fast = if !warm
+            && select_endpoint
+            && recover_sources
             && start.origin == SolveOrigin::Declaration
             && start.coordinates.is_empty()
             && !limits.recovering
@@ -441,18 +619,121 @@ pub fn continue_compiled(
                 attempt::run(c, &seed, &cold, AttemptKind::Cold, backend, limits)?,
             )
         }
-        if !limits.exhausted() && retry(c, &result) == Retry::Physical {
+        // The implicit warm/cold allowance ends with this pair. Physical
+        // amount recovery draws from the caller's remaining work.
+        if let Some(prior) = prior_iterations {
+            limits.remaining.iterations =
+                prior.saturating_sub(limits.consumed.iterations - before.iterations);
+        }
+        let physical = !limits.exhausted() && retry(c, &result) == Retry::Physical;
+        let disappeared = |r: &EquilibriumResult| match r.topology_event {
+            TopologyEvent::PhaseDisappearance(i) => Some(i),
+            _ => None,
+        };
+        let initial = disappeared(&result);
+        let primary = (physical && initial.is_some()).then(|| result.clone());
+        let mut vanished = result.vanished_phase.as_ref().map(|(_, _, x)| x.clone());
+        let supplied = !start.coordinates.is_empty() && select_endpoint;
+        let warm_disappearance = result.success && supplied && vanished.is_some();
+        if physical {
+            let retry_seed = if warm {
+                crate::boundary::boundary_start_with_failure(
+                    c,
+                    &mut result.first_numerical_failure,
+                )?
+                .coordinates
+            } else {
+                seed
+            };
             result = combine(
                 result,
                 attempt::run(
                     c,
-                    &seed,
+                    &retry_seed,
                     start,
                     AttemptKind::PhysicalAmounts,
                     backend,
                     limits,
                 )?,
             )
+        }
+        // Preserve an observed disappearance even when the physical-mol
+        // retry itself finds a positive split. Verify it against the vapor
+        // using the same independent transfer as a warm fallback.
+        let recovered_liquid = physical
+            && select_endpoint
+            && recover_sources
+            && initial.is_some_and(|i| crate::stability::reservoir_applicable(c, i));
+        if (!result.success || warm_disappearance || recovered_liquid)
+            && fixed_tp(c)
+            && c.phases().len() > 1
+            && !limits.recovering
+        {
+            let retry_phase = disappeared(&result);
+            let can_test = |i| {
+                recover_sources
+                    || physical && supplied && crate::stability::reservoir_applicable(c, i)
+            };
+            let mut phase = initial.filter(|&i| can_test(i)).or(retry_phase);
+            let unresolved = physical
+                && recover_sources
+                && !result.success
+                && matches!(result.failure, Some(DeclaredError::Budget(_)));
+            if phase.is_none()
+                && (unresolved || warm_disappearance)
+                && let Some(at) = &result.state
+            {
+                for (i, f) in at.phases.iter().enumerate() {
+                    if crate::stability::reservoir_applicable(c, i)
+                        && (!unresolved || f.amount <= c.feed_total() * result.residual_norm)
+                    {
+                        phase = Some(i);
+                        if unresolved {
+                            vanished = Some(f.composition.clone());
+                        }
+                        break;
+                    }
+                }
+            }
+            while let Some(i) = phase.filter(|&i| can_test(i) || result.success) {
+                let mut probe = recovery_limits(limits);
+                let first = vanished
+                    .as_deref()
+                    .filter(|_| initial.is_none_or(|p| p == i));
+                let outcome = crate::stability::vanished_phase_stability_from(
+                    backend, &result, i, first, &mut probe,
+                );
+                limits.charge(probe.consumed);
+                let (report, restart) = outcome?;
+                if let Some(next) = restart {
+                    result = combine(result, next);
+                }
+                let restore = !result.success
+                    && primary.is_some()
+                    && initial == Some(i)
+                    && retry_phase != Some(i)
+                    && report.no_descent_in_trial_set;
+                if restore {
+                    let mut original = primary.clone().unwrap();
+                    original.attempts = result.attempts;
+                    original.first_numerical_failure = result.first_numerical_failure;
+                    if let Some(err) = result.failure {
+                        original.message_suffix =
+                            format!("; physical-mol retry: {}", description(&err));
+                    }
+                    result = original;
+                }
+                if result.success || restore || retry_phase.is_none_or(|j| j == i) {
+                    result.vanished_phase_stability = Some(Arc::new(report));
+                    break;
+                }
+                result.message_suffix.push_str(&format!(
+                    "; trial search for {}: {}",
+                    c.phases()[i].name,
+                    report.message
+                ));
+                phase = retry_phase;
+            }
         }
         result.work_consumed = limits.consumed.since(before);
         Ok(result)
@@ -462,4 +743,193 @@ pub fn continue_compiled(
         limits.remaining.iterations = prior.saturating_sub(used);
     }
     outcome
+}
+
+fn critical_seed_scales(m: &epcsaft_props::HelmholtzModel) -> Vec<[f64; 2]> {
+    let p = m.parameters();
+    let theta = p.dispersion_energy_over_k[0];
+    let base = theta * (1. + 0.35 * p.segment_count[0]);
+    let energy = p
+        .fixed
+        .association_active
+        .iter()
+        .zip(&p.association_volume)
+        .zip(&p.association_energy_over_k)
+        .filter_map(|((&active, &volume), &e)| (active != 0 && volume > 0.).then_some(e))
+        .fold(0., f64::max);
+    let mut seeds = vec![
+        [4. * theta, 0.025],
+        [3. * theta, 0.04],
+        [base, 0.12],
+        [1.5 * base, 0.072],
+    ];
+    if energy > 0. {
+        let associated = base.max(energy / 4.);
+        seeds.extend([[associated, 0.025], [associated, 0.12]]);
+    }
+    seeds
+}
+fn critical_estimates(r: &EquilibriumResult) -> Option<[(f64, crate::NumericalEstimate); 3]> {
+    let a = r.state.as_ref()?;
+    let e = sensitivity::equilibrium_numerical_estimates(&r.action_state()).ok()?;
+    let c = &r.compiled;
+    let mut gradient = Matrix::from_fn(1, a.point.len(), |_, _| 0.);
+    let mut y = [a.point.clone(), vec![0.; a.point.len()]];
+    let control = vec![0.; rows::extended_control_width(c)];
+    for j in 0..a.point.len() {
+        y[1][j] = 1.;
+        let series = rows::evaluate_row_series(c, a, &y, &control).ok()?;
+        let d = &series.phase.get(1)?[0];
+        gradient[(0, j)] = d[2] / a.phases[0].composition[0] - d[1] / a.phases[0].volume;
+        y[1][j] = 0.;
+    }
+    let density = crate::boundary::densities(a)[0];
+    let radius = sensitivity::project_numerical_estimate(&e, &gradient)
+        .ok()?
+        .radius[0];
+    let linear = |col, value: f64| {
+        let radius = e.coordinates.radius[c.layout().column(col)?] + f64::EPSILON * value.abs();
+        Some((
+            value,
+            crate::NumericalEstimate {
+                absolute: radius,
+                chart: radius,
+                available: true,
+                resolved: radius.is_finite(),
+                cause: String::new(),
+            },
+        ))
+    };
+    let chart = radius + f64::EPSILON;
+    let absolute = density * chart.exp_m1();
+    Some([
+        linear(Coordinate::Temperature, a.temperature)?,
+        linear(Coordinate::Pressure, a.pressure)?,
+        (
+            density,
+            crate::NumericalEstimate {
+                absolute,
+                chart,
+                available: true,
+                resolved: absolute.is_finite(),
+                cause: String::new(),
+            },
+        ),
+    ])
+}
+fn recover_critical(
+    c: &CompiledSystem,
+    rho: f64,
+    original: EquilibriumResult,
+    backend: &mut dyn NlpBackend,
+    global: &mut DriverLimits,
+) -> Result<EquilibriumResult> {
+    use crate::{ComparisonMode, Quantity, compare_equilibrium_quantity};
+    let m = c.model().helmholtz().unwrap();
+    let seeds = critical_seed_scales(m);
+    let mut search = CriticalSearch {
+        seeds: vec![[c.seed_temperature(), rho]],
+        results: vec![original.clone()],
+        added_work: vec![(0, 0, 0)],
+        scheduled: seeds.len(),
+        ..Default::default()
+    };
+    let mut w = recovery_limits(global);
+    let mut reference: Option<[(f64, crate::NumericalEstimate); 3]> = None;
+    for [t, eta] in seeds {
+        if w.exhausted() {
+            break;
+        }
+        let mut density_guess = f64::NAN;
+        let attempt = (|| {
+            density_guess = eta
+                / m.packing_fraction_coefficient(t, c.feed_composition())
+                    .map_err(refusal)?;
+            let mut inputs = c.inputs().clone();
+            inputs.specification.temperature = Intensive::Free(Some(t));
+            let condition = crate::layout::Condition::Critical {
+                density_guess,
+                mode_guess: vec![],
+            };
+            let cell =
+                crate::compile::compile_special(c.model(), c.topology(), &inputs, &condition)?;
+            let seed = crate::boundary::boundary_start(&cell)?;
+            crate::boundary::correct(backend, &cell, &seed, &mut w)
+        })();
+        let r = match attempt {
+            Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+            Err(e) => {
+                let mut r = EquilibriumResult::empty(c);
+                r.failure = Some(e);
+                r
+            }
+            Ok(r) => r,
+        };
+        let success = r.success;
+        let estimates = if success && w.evaluate().is_ok() {
+            critical_estimates(&r)
+        } else {
+            None
+        };
+        search.results.push(r);
+        search.seeds.push([t, density_guess]);
+        search.added_work.push((
+            w.consumed.iterations,
+            w.consumed.evaluations,
+            w.consumed.hessian_calls,
+        ));
+        if !success {
+            continue;
+        }
+        let Some(values) = estimates.filter(|v| v.iter().all(|(_, e)| e.resolved)) else {
+            search.selected = None;
+            break;
+        };
+        if let Some(first) = &reference {
+            if first
+                .iter()
+                .zip(&values)
+                .enumerate()
+                .any(|(i, ((a, ea), (b, eb)))| {
+                    compare_equilibrium_quantity(
+                        if i == 2 {
+                            Quantity::Positive
+                        } else {
+                            Quantity::Linear
+                        },
+                        *a,
+                        *b,
+                        0.,
+                        ea,
+                        eb,
+                        Default::default(),
+                        ComparisonMode::EstimatedError,
+                    )
+                    .judgment
+                        == "failed"
+                })
+            {
+                search.selected = None;
+                break;
+            }
+        } else {
+            search.selected = Some(search.results.len() - 1);
+            reference = Some(values);
+        }
+    }
+    search.budget_exhausted = w.exhausted();
+    global.charge(w.consumed);
+    let mut selected = if let Some(index) = search.selected {
+        let mut r = combine(original, search.results[index].clone());
+        r.message_suffix.push_str("; finite critical start search");
+        r
+    } else {
+        let mut r = original;
+        r.message_suffix
+            .push_str("; critical starts unresolved or no admitted candidate");
+        r
+    };
+    selected.critical_search = Some(search);
+    selected.work_consumed = global.consumed;
+    Ok(selected)
 }

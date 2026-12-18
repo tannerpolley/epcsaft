@@ -723,17 +723,16 @@ class PropertyPackage:
                 self._model, fraction=fraction, phase=phase, solids=tuple(solids.values()),
                 **self._chemistry, **guesses, **{name: values[0] for name, values in targets.items()},
             )
-        except _core.ParameterError as error:
-            raise ECapeFailedInitialisation(f"{method}: {error}") from error
         except _core.EosError as error:
             raise ECapeSolvingError(f"{method}: {error}") from error
         except StatePointError as error:
             raise ECapeLimitedImpl(f"{method}: {error}") from error
         except ValueError as error:
-            # shortcut: nanobind exposes this domain error as ValueError, use its type when the binding provides one.
-            if str(error) != "caloric target outside declared coexistence interval":
-                raise
-            raise ECapeSolvingError(f"{method}: {error}") from error
+            if str(error) == "caloric target outside declared coexistence interval":
+                raise ECapeSolvingError(f"{method}: {error}") from error
+            if isinstance(error, _core.ParameterError):
+                raise ECapeFailedInitialisation(f"{method}: {error}") from error
+            raise
         if not point.success:
             message = point.result.message if point.result is not None else "no solved phases"
             raise ECapeSolvingError(f"{method}: {message}")

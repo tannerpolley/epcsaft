@@ -261,6 +261,9 @@ pub fn objective_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f
     if c.layout().feasibility() {
         return Ok(vec![0.; at.point.len().pow(2)]);
     }
+    thermodynamic_hessian_at(c, at)
+}
+pub(crate) fn thermodynamic_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f64>> {
     if gibbs_blocks(c) {
         return gibbs_derivative(c, at, true);
     }

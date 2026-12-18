@@ -51,7 +51,20 @@ fn physical_bounds(c: &CompiledSystem) -> Vec<(f64, f64)> {
         .iter()
         .map(|col| match *col {
             Coordinate::LogRelativeAmount(i) => {
-                (f64::MIN_POSITIVE.ln(), c.inventory_upper_bounds()[i].ln())
+                // A nonparticipating species is fixed exactly by its material
+                // balance. Duplicating that equality as an active upper bound
+                // leaves no strictly interior feasible point for the barrier.
+                let upper = if c
+                    .inputs()
+                    .reactions
+                    .iter()
+                    .all(|r| r.stoichiometry[i] == 0.)
+                {
+                    inf
+                } else {
+                    c.inventory_upper_bounds()[i].ln()
+                };
+                (f64::MIN_POSITIVE.ln(), upper)
             }
             Coordinate::LogMoleFraction { phase, species: i } => {
                 let lower = if l.feasibility() {
@@ -152,6 +165,17 @@ impl EquilibriumNlpView {
         self.chart = chart;
         self.cache = Cache::default();
         Ok(())
+    }
+    pub(crate) fn restrict_packing(&mut self, phase: usize, lower: f64) -> Result<usize> {
+        let i = self
+            .system
+            .layout()
+            .column(Coordinate::LogPacking(phase))
+            .ok_or_else(|| DeclaredError::InvalidInput("missing packing coordinate".into()))?;
+        let bound = &mut self.layout.x_bounds[i];
+        bound.0 = bound.0.max(lower / self.chart[i]);
+        require(bound.0 <= bound.1, "condensed packing bound outside domain")?;
+        Ok(i)
     }
     pub fn chart(&self) -> &[f64] {
         &self.chart

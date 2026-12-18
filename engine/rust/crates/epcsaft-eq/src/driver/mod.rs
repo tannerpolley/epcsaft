@@ -5,6 +5,7 @@ mod endpoint;
 mod polish;
 mod recovery;
 
+use crate::stability::StabilityReport;
 use crate::{
     compile::{CompiledSystem, lu_controls},
     layout::{Coordinate, RowKind},
@@ -16,13 +17,15 @@ use crate::{
     sensitivity::{self, SensitivityPolicy},
     solids,
 };
+use epcsaft_core::convergence::{ConditioningObservation, NumericalRank, observe_conditioning};
 use epcsaft_core::numerical_policy as policy;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub use attempt::{cold_start, newton_eligible};
 pub use endpoint::{NullMode, TopologyEvent, admit_null_mode, check_topology};
 pub use epcsaft_core::convergence::WorkLimit;
-pub use recovery::{SourceRecovery, continue_compiled, solve_compiled_with_recovery};
+pub use recovery::{SourceRecovery, continue_compiled, solve_compiled_with_recovery, solve_policy};
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Work {
@@ -138,6 +141,8 @@ impl DriverLimits {
 pub enum SolveOrigin {
     #[default]
     Declaration,
+    /// A compiled solve through a caller-supplied optimizer.
+    Backend,
     OrderedStart,
     Coordinate,
     Nested,
@@ -152,6 +157,10 @@ pub struct StartPoint {
     pub origin: SolveOrigin,
     /// Previous densities (mol/m³) when correcting an anchored branch.
     pub anchors: Vec<f64>,
+    pub log_packing_lower_bound: Option<(usize, f64)>,
+    pub trial: bool,
+    /// Restart from a certified finite liquid transfer out of a vapor reservoir.
+    pub positive_liquid_restart: bool,
 }
 impl StartPoint {
     pub fn coordinates(coordinates: Vec<f64>) -> Self {
@@ -196,6 +205,15 @@ pub struct ClampedSpecies {
     pub affinity: f64,
     pub violation: f64,
 }
+#[derive(Clone, Default)]
+pub struct CriticalSearch {
+    pub seeds: Vec<[f64; 2]>,
+    pub results: Vec<EquilibriumResult>,
+    pub added_work: Vec<(usize, usize, usize)>,
+    pub scheduled: usize,
+    pub selected: Option<usize>,
+    pub budget_exhausted: bool,
+}
 #[derive(Clone)]
 pub struct EquilibriumResult {
     pub compiled: CompiledSystem,
@@ -219,6 +237,7 @@ pub struct EquilibriumResult {
     pub active_solids: Vec<bool>,
     pub solid_candidate: Option<solids::SolidCandidate>,
     pub clamped_species: Vec<ClampedSpecies>,
+    pub(crate) trial_bound_species: Vec<usize>,
     pub reduced_hessian_ok: bool,
     pub reduced_hessian_minimum: Option<f64>,
     pub reduced_hessian_equilibrated: Option<f64>,
@@ -227,6 +246,12 @@ pub struct EquilibriumResult {
     pub unstable: bool,
     pub topology_event: TopologyEvent,
     pub vanished_phase: Option<(usize, f64, Vec<f64>)>,
+    pub vanished_phase_stability: Option<Arc<StabilityReport>>,
+    pub recovery_stability: Option<Arc<StabilityReport>>,
+    pub critical_search: Option<CriticalSearch>,
+    pub rank_records: Vec<Arc<NumericalRank>>,
+    pub message_suffix: String,
+    pub generic_rank: Option<usize>,
     pub attempts: Vec<Attempt>,
     pub solver_settings: Option<SolverSettings>,
     pub work_consumed: Work,
@@ -237,7 +262,7 @@ pub struct EquilibriumResult {
     pub failure: Option<DeclaredError>,
 }
 impl EquilibriumResult {
-    fn empty(c: &CompiledSystem) -> Self {
+    pub(crate) fn empty(c: &CompiledSystem) -> Self {
         Self {
             compiled: c.clone(),
             success: false,
@@ -250,7 +275,7 @@ impl EquilibriumResult {
             raw_residuals: vec![],
             numerical_residuals: vec![],
             classified_residuals: vec![],
-            residual_norm: f64::INFINITY,
+            residual_norm: f64::NAN,
             objective: f64::NAN,
             floor: 0.,
             correction: vec![],
@@ -259,6 +284,7 @@ impl EquilibriumResult {
             active_solids: vec![],
             solid_candidate: None,
             clamped_species: vec![],
+            trial_bound_species: vec![],
             reduced_hessian_ok: false,
             reduced_hessian_minimum: None,
             reduced_hessian_equilibrated: None,
@@ -267,6 +293,12 @@ impl EquilibriumResult {
             unstable: false,
             topology_event: TopologyEvent::None,
             vanished_phase: None,
+            vanished_phase_stability: None,
+            recovery_stability: None,
+            critical_search: None,
+            rank_records: vec![],
+            message_suffix: String::new(),
+            generic_rank: None,
             attempts: vec![],
             solver_settings: None,
             work_consumed: Work::default(),
@@ -303,7 +335,7 @@ impl EquilibriumResult {
                     })
             }),
             origin: SolveOrigin::Coordinate,
-            anchors: vec![],
+            ..Default::default()
         }
     }
 }
@@ -333,11 +365,14 @@ fn sensitivity_policy(j: &Matrix) -> SensitivityPolicy {
     }
 }
 pub fn solve_compiled(c: &CompiledSystem) -> Result<EquilibriumResult> {
-    try_solve_compiled(
+    solve_policy(
         c,
         &StartPoint::default(),
         &mut PounceBackend,
         &mut DriverLimits::new(&c.inputs().limits),
+        None,
+        false,
+        false,
     )
 }
 pub fn try_solve_compiled(

@@ -199,7 +199,12 @@ impl DeclaredProblem {
     pub fn new(mut topology: DeclaredTopology, mut inputs: DeclaredInputs) -> Result<Self> {
         // Supplied trials may also be declared as parents. A model-width
         // guess must vanish outside its declared support.
-        for phase in &mut topology.phases {
+        for (i, phase) in topology.phases.iter_mut().enumerate() {
+            if i == 0
+                && let Some(x) = &inputs.prescribed_liquid_composition
+            {
+                phase.composition_guess = x.clone();
+            }
             let n = inputs.species.len();
             if phase.composition_guess.len() == n && phase.support.len() < n {
                 require(
@@ -372,7 +377,8 @@ pub(crate) fn validate_common(
             guess.is_empty()
                 || ((guess.len() == p.support.len()
                     || (a.prescribed_liquid_composition.is_some() && guess.len() == n))
-                    && (guess.iter().sum::<f64>() - 1.0).abs() <= tol.composition_sum),
+                    && guess.iter().copied().all(nonnegative)
+                    && positive(guess.iter().sum::<f64>())),
             "invalid composition guess",
         )?;
     }
@@ -504,7 +510,7 @@ pub(crate) fn validate_common(
             x.iter()
                 .zip(&covered)
                 .all(|(&v, &present)| present || v == 0.0),
-            "fed species has no phase support",
+            "infeasible_inventory: fed species has no phase support",
         )?;
         (x, total)
     };

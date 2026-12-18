@@ -28,7 +28,17 @@ pub fn matrix(c: &compile::CompiledSystem, a: &rows::PhasePoint) -> PyResult<Mat
 }
 fn rank(c: &compile::CompiledSystem, point: &[f64]) -> PyResult<usize> {
     let a = rows::prepare_point(c, point, Default::default()).map_err(error)?;
-    let j = matrix(c, &a)?;
+    let mut j = matrix(c, &a)?;
+    for col in 0..j.cols() {
+        let scale = (0..j.rows())
+            .map(|row| j[(row, col)].abs())
+            .fold(0., f64::max);
+        if scale > 0. {
+            for row in 0..j.rows() {
+                j[(row, col)] /= scale;
+            }
+        }
+    }
     FullPivLU::factor(&j, lu(&j))
         .map(|f| f.rank())
         .map_err(|e| EosError::new_err(format!("{e:?}")))
@@ -44,7 +54,7 @@ impl CompiledSystem {
     }
     #[getter]
     fn flash_pair(&self) -> bool {
-        self.0.phases().len() == 2 && self.pinned_count() == 0 && self.free_intensive_count() == 0
+        self.0.inputs().specification.flash_pair()
     }
     #[getter]
     fn pinned_count(&self) -> usize {
@@ -277,7 +287,7 @@ impl CompiledSystem {
 }
 impl CompiledSystem {
     fn solve_inner(&self, py: Python<'_>, name: &'static str) -> Output {
-        let r = run(py, name, || solve(&self.0, None, None))?;
+        let r = run(py, name, || solve_inner(&self.0, None, None, false))?;
         let result = wrap(py, r, Some(self.1.clone_ref(py)))?;
         report_phases(py, self.2.bind(py), result)
     }
@@ -287,38 +297,85 @@ pub fn solve(
     start: Option<&driver::EquilibriumResult>,
     limit: Option<usize>,
 ) -> Native<driver::EquilibriumResult> {
-    // The ordered driver admits a critical or spinodal root by its null mode.
-    // A regular density-branch test is insufficient at these endpoints.
-    if c.layout().column(layout::Coordinate::Mode(0)).is_some() && limit.is_none() {
-        let seed = driver::EquilibriumStart {
-            previous: start.cloned(),
-            ..Default::default()
-        };
-        let mut batch =
-            driver::solve_equilibrium_starts(&mut PounceBackend, c, &[seed], &c.inputs().limits)?;
-        return batch.results.pop().flatten().ok_or_else(|| {
-            q::DeclaredError::InvalidInput(
-                batch
-                    .causes
-                    .pop()
-                    .unwrap_or_else(|| "mode initialization failed".to_owned()),
-            )
-        });
+    solve_inner(c, start, limit, true)
+}
+fn previous_start(
+    c: &compile::CompiledSystem,
+    r: &driver::EquilibriumResult,
+) -> Native<driver::StartPoint> {
+    let prescribed = c.inputs().prescribed_liquid_composition.as_ref();
+    if prescribed.is_none()
+        && r.compiled.inputs().prescribed_liquid_composition.is_none()
+        && c.layout().columns() == r.compiled.layout().columns()
+    {
+        return Ok(r.warm_start());
     }
+    let mut y = driver::cold_start(c)?;
+    if let Some(a) = &r.state
+        && a.phases.len() == c.phases().len()
+    {
+        for (i, (block, phase)) in c.layout().phases().iter().zip(&a.phases).enumerate() {
+            let x = prescribed.filter(|_| i == 0).unwrap_or(&phase.composition);
+            for (j, &k) in block.composition.clone().zip(&c.phases()[i].support) {
+                if x.get(k).is_some_and(|v| *v > 0.) {
+                    y[j] = x[k].ln();
+                }
+            }
+            if let Some(j) = block.amount {
+                y[j] = if r.compiled.inputs().prescribed_liquid_composition.is_some() {
+                    c.feed_total()
+                } else if phase.amount > 0. {
+                    phase.amount
+                } else {
+                    y[j]
+                };
+            }
+            if let Some(j) = block.volume
+                && let Some(m) = c.model().helmholtz()
+            {
+                let t = if prescribed.is_some() {
+                    c.seed_temperature()
+                } else {
+                    a.temperature
+                };
+                let coefficient = if m.parameters().fixed.ideal_gas {
+                    1.
+                } else {
+                    m.packing_fraction_coefficient(t, x)
+                        .map_err(|e| q::DeclaredError::InvalidInput(format!("{e:?}")))?
+                };
+                y[j] = (coefficient * density(phase)).ln();
+            }
+        }
+        for (coord, value) in [
+            (layout::Coordinate::Temperature, a.temperature),
+            (layout::Coordinate::Pressure, a.pressure),
+        ] {
+            if let Some(j) = c.layout().column(coord) {
+                y[j] = value;
+            }
+        }
+    }
+    Ok(driver::StartPoint::coordinates(y))
+}
+fn solve_inner(
+    c: &compile::CompiledSystem,
+    start: Option<&driver::EquilibriumResult>,
+    limit: Option<usize>,
+    select_endpoint: bool,
+) -> Native<driver::EquilibriumResult> {
     let mut limits = DriverLimits::new(&c.inputs().limits);
     if let Some(n) = limit {
         limits.remaining.evaluations = n
     }
     let seed = if let Some(r) = start {
-        r.warm_start()
-    } else if c.condition().is_some()
-        || c.inputs().specification.pressure.is_free() && c.phases().len() == 2
-    {
+        previous_start(c, r)?
+    } else if c.condition().is_some() && c.layout().column(layout::Coordinate::Mode(0)).is_none() {
         eq::boundary::boundary_start(c)?
     } else {
         Default::default()
     };
-    driver::try_solve_compiled(c, &seed, &mut PounceBackend, &mut limits).map_err(|error| {
+    driver::solve_policy(c,&seed,&mut PounceBackend,&mut limits,Some(&mut eq::source::source_recovery),select_endpoint && start.is_none(),select_endpoint).map_err(|error| {
         // A finite public row tolerance can underflow in the inner target or
         // overflow when the dual target is scaled to the declared feed.
         if let q::DeclaredError::DriverDefect(defect) = &error
@@ -409,6 +466,30 @@ fn solve_equilibrium(
     report_phases(py, model, answer)
 }
 fn report_phases(py: Python<'_>, model: &Any<'_>, answer: Object) -> Output {
+    {
+        let r = answer.bind(py).extract::<PyRef<EquilibriumResult>>()?;
+        for (name, report) in [
+            ("_vanished_phase_stability", &r.0.vanished_phase_stability),
+            ("_recovery_stability", &r.0.recovery_stability),
+        ] {
+            if let Some(v) = report {
+                answer.setattr(py, name, stability::report_view(py, v.clone())?)?;
+            }
+        }
+        if let Some(search) = &r.0.critical_search {
+            let record = output!(
+                py,
+                CriticalSearch,
+                seeds = search.seeds.clone(),
+                results = search.results.view(py)?,
+                added_work = search.added_work.clone(),
+                scheduled = search.scheduled,
+                selected = search.selected,
+                budget_exhausted = search.budget_exhausted
+            )?;
+            answer.setattr(py, "_critical_search", record)?;
+        }
+    }
     if let Ok(h) = model.extract::<PyRef<HelmholtzModel>>() {
         let r = answer.bind(py).extract::<PyRef<EquilibriumResult>>()?;
         report_states(py, &h, &answer, [(0, &r.0)])?;
@@ -604,6 +685,16 @@ impl EquilibriumResult {
         let (stop, reason) = match r.topology_event {
             Event::PhaseDisappearance(_) => (cv::Stop::Infeasible, "phase_disappeared"),
             Event::Coalescence(..) => (cv::Stop::Infeasible, "phases_coalesced"),
+            _ if r.generic_rank.is_some() => {
+                if r.compiled.inputs().specification.flash_pair() {
+                    (cv::Stop::Singular, "flash_pair_rank")
+                } else {
+                    (
+                        cv::Stop::Infeasible,
+                        "rank-deficient declared equations; nonlinear solve not run",
+                    )
+                }
+            }
             _ if !r.success
                 && r.reduced_hessian_equilibrated.is_some()
                 && !r.reduced_hessian_ok =>
@@ -620,8 +711,8 @@ impl EquilibriumResult {
             _ if matches!(r.failure, Some(q::DeclaredError::Budget(_))) => {
                 (cv::Stop::BudgetExhausted, "")
             }
-            _ if !r.success && (r.converged || r.converged_to_floor) => (cv::Stop::Infeasible, ""),
             _ if r.converged_to_floor => (cv::Stop::ConvergedToFloor, ""),
+            _ if !r.success && r.converged => (cv::Stop::Infeasible, ""),
             _ if r.converged => (cv::Stop::Converged, ""),
             _ => (cv::Stop::Stalled, ""),
         };
@@ -831,6 +922,18 @@ impl EquilibriumResult {
     }
     #[getter]
     fn message(&self) -> String {
+        let mut message = self.base_message();
+        for report in [&self.0.vanished_phase_stability, &self.0.recovery_stability]
+            .into_iter()
+            .flatten()
+        {
+            message.push_str("; ");
+            message.push_str(&report.message);
+        }
+        message.push_str(&self.0.message_suffix);
+        message
+    }
+    fn base_message(&self) -> String {
         if self.0.success && self.0.converged {
             return "converged".into();
         }
@@ -1041,16 +1144,18 @@ impl EquilibriumResult {
     }
     #[getter]
     fn rank_records(&self, py: Python<'_>) -> Output {
-        self.0
-            .state
-            .as_ref()
-            .map(ranks)
-            .unwrap_or_default()
-            .view(py)
+        let mut records = self.0.state.as_ref().map(ranks).unwrap_or_default();
+        records.extend(self.0.rank_records.iter().cloned());
+        records.view(py)
     }
     #[getter]
     fn last_rank(&self, py: Python<'_>) -> Output {
-        self.0.state.as_ref().and_then(|a| ranks(a).pop()).view(py)
+        self.0
+            .rank_records
+            .last()
+            .cloned()
+            .or_else(|| self.0.state.as_ref().and_then(|a| ranks(a).pop()))
+            .view(py)
     }
     #[getter]
     fn coordinates(&self) -> Vec<f64> {
@@ -1071,7 +1176,7 @@ impl EquilibriumResult {
     #[getter]
     fn jacobian_rank(&self) -> PyResult<usize> {
         if self.0.state.is_none() {
-            return Ok(0);
+            return Ok(self.0.generic_rank.unwrap_or(0));
         }
         rank(&self.0.compiled, self.0.coordinates())
     }
@@ -1233,6 +1338,9 @@ impl EquilibriumResult {
         };
         (0..r.compiled.solids().len())
             .map(|i| {
+                if r.tie_groups().iter().any(|t| t.solid == i) {
+                    return Ok(0.);
+                }
                 rows::solid_affinity(&r.compiled, a, i)
                     .map(|v| v / std::f64::consts::LN_10)
                     .map_err(error)
