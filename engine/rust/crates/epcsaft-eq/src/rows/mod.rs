@@ -64,10 +64,22 @@ fn kernel<S: Lanes<Real = f64>>(
     curvature: bool,
     calorics: bool,
 ) -> Result<Kernel<S>> {
-    let k = S::from_f64;
     let geo = Geometry::new(c, y, control)?;
+    kernel_at(c, at, y, control, &geo, curvature, calorics)
+}
+
+fn kernel_at<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    y: &[S],
+    control: &[S],
+    geo: &Geometry<S>,
+    curvature: bool,
+    calorics: bool,
+) -> Result<Kernel<S>> {
+    let k = S::from_f64;
     let rt = k(R) * geo.t;
-    let standards = reaction::standards(c, at, &geo, control)?;
+    let standards = reaction::standards(c, at, geo, control)?;
     let plane = standards
         .iter()
         .enumerate()
@@ -96,7 +108,7 @@ fn kernel<S: Lanes<Real = f64>>(
         if c.inputs().model.is_ideal_solution() {
             continue;
         }
-        let (a, g) = series::energy(c, at, &geo, p, curvature, thermal)?;
+        let (a, g) = series::energy(c, at, geo, p, curvature, thermal)?;
         // Row forcing at an absent conserved species does not consume the
         // singular ideal insertion derivative of the objective.
         if control.is_empty() {
@@ -108,11 +120,11 @@ fn kernel<S: Lanes<Real = f64>>(
         }
         out.volume += f.amount * f.v;
         if thermal {
-            targets::caloric(c, &geo, p, a, &g, control, &mut out)?;
+            targets::caloric(c, geo, p, a, &g, control, &mut out)?;
         }
         gradients.push(g);
     }
-    reaction::solids(c, &geo, y, &standards, control, &mut out)?;
+    reaction::solids(c, geo, y, &standards, control, &mut out)?;
     if isochoric
         && c.inputs()
             .specification
@@ -169,7 +181,7 @@ fn kernel<S: Lanes<Real = f64>>(
                 RowKind::ReactionMassAction | RowKind::ReactionMolarity => {
                     reaction::mass_action(c, i, y)?
                 }
-                _ => targets::row(c, row, y, control, &geo, &out)?,
+                _ => targets::row(c, row, y, control, geo, &out)?,
             }
         };
         require(v.is_finite(), "nonfinite equilibrium row")?;
