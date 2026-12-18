@@ -108,6 +108,7 @@ def test_actions_matrix(tmp_path: Path) -> None:
         and "matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}" in workflow
     )
     assert "runs-on: ${{ matrix.host }}" in workflow
+    assert "tools/verify-installed-wheel.py --wheel" in workflow
     assert {j["host"] for j in jobs} == {
         "ubuntu-24.04",
         "ubuntu-24.04-arm",
@@ -304,6 +305,7 @@ def test_strict_lock_and_graph(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
             return "host: example"
         if cmd[0] == "git":
             return " M engine/rust/Cargo.lock" if dirty else ""
+        assert cmd[cmd.index("--features") + 1] == "extension-module,extra"
         return "epcsaft-oracle v0.0.0"
 
     monkeypatch.setitem(pins.__globals__, "run", run)
@@ -314,7 +316,7 @@ def test_strict_lock_and_graph(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) 
         pins(True, [])
     lock.write_text(lock.read_text() + '\nchecksum="' + "a" * 64 + '"')
     with pytest.raises(ValueError, match="oracle"):
-        pins(True, [])
+        pins(True, ["extra"])
 
 
 def test_evidence_must_match_job(tmp_path: Path) -> None:

@@ -20,6 +20,8 @@ from matrix import MATRIX, valid_tag
 ROOT = Path(__file__).resolve().parents[2]
 RUST = ROOT / "engine/rust"
 MATURIN = "1.16.0"
+ZIG = "ziglang==0.14.1"
+CARGO_ZIGBUILD = "cargo-zigbuild==0.20.1"
 
 
 def digest(path: Path) -> str:
@@ -119,9 +121,25 @@ def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
     candidate = runpy.run_path(str(rust / "crates/epcsaft-py/candidate/build.py"))
     package = candidate["stage_package"](engine / "candidate")
     target = Path(os.environ.get("CARGO_TARGET_DIR", stage / "target")).resolve()
+    # Both images must link against the policy floor, including the Linux Conda input.
+    linux = platform.startswith("manylinux") or platform == "linux-64"
+    cargo = ["cargo", "build"]
+    release = target / "release"
+    if linux:
+        cargo = [
+            "uvx",
+            "--from",
+            CARGO_ZIGBUILD,
+            "--with",
+            ZIG,
+            "cargo-zigbuild",
+            "zigbuild",
+            "--target",
+            pin["target"] + ".2.28",
+        ]
+        release = target / pin["target"] / "release"
     run(
-        "cargo",
-        "build",
+        *cargo,
         "--release",
         "--locked",
         "-p",
@@ -133,7 +151,7 @@ def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
     library = {"win32": "epcsaft_asl.dll", "darwin": "libepcsaft_asl.dylib"}.get(
         sys.platform, "libepcsaft_asl.so"
     )
-    shutil.copy2(target / "release" / library, package / library)
+    shutil.copy2(release / library, package / library)
     project = engine / "pyproject.toml"
     metadata = project.read_text().split("[project]", 1)[1].split("[tool.", 1)[0]
     metadata = metadata.replace(
@@ -151,11 +169,7 @@ module-name = "epcsaft._core"
 bindings = "pyo3"
 include = [{{path = "epcsaft/{library}", format = "wheel"}}]
 """)
-    compat = (
-        ["--compatibility", "manylinux_2_28"]
-        if platform.startswith("manylinux")
-        else []
-    )
+    compat = ["--zig", "--compatibility", "manylinux_2_28"] if linux else []
     toolchain = tomllib.loads((rust / "rust-toolchain.toml").read_text())["toolchain"][
         "channel"
     ]
@@ -166,6 +180,7 @@ include = [{{path = "epcsaft/{library}", format = "wheel"}}]
         "uvx",
         "--from",
         f"maturin=={MATURIN}",
+        *(["--with", ZIG] if linux else []),
         "maturin",
         "build",
         "--release",

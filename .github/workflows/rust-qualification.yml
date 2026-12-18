@@ -28,6 +28,7 @@ jobs:
       run:
         shell: bash
     env:
+      PYTHONUTF8: "1"
       ARTIFACT: ${{ matrix.artifact }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -53,7 +54,16 @@ jobs:
       - name: Stage candidate
         run: uv run --no-project --python "${{ matrix.python }}" python tools/qualify-rust/build.py --strict --artifact "$ARTIFACT" --stage "$STAGE"
       - name: Audit native wheel
-        run: python tools/qualify-rust/audit.py "$STAGE/dist/"*.whl
+        run: |
+          case "$RUNNER_OS" in
+            Windows) inspector=pefile==2024.8.26 ;;
+            macOS) inspector=macholib==1.16.4 ;;
+            Linux) inspector=pyelftools==0.33 ;;
+          esac
+          wheel=("$STAGE/dist/"*.whl)
+          runner=(uv run --no-project --isolated --python "${{ matrix.python }}" --with "$inspector")
+          "${runner[@]}" python tools/qualify-rust/audit.py "${wheel[@]}"
+          "${runner[@]}" --with "${wheel[0]}" python tools/verify-installed-wheel.py --wheel "${wheel[0]}"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         if: inputs.evidence_run != ''
         with:
