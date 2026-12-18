@@ -751,8 +751,7 @@ impl NlpBackend for StopAtStart {
         })
     }
 }
-#[test]
-fn reactive_retry_table_and_nested_source_defect() {
+fn reactive_flash() -> CompiledSystem {
     let m = model(&[0, 1, -1, 0]);
     let mut a = inputs(&m, vec![2., 0.1, 0.1, 1.]);
     a.reactions.push(reaction(&[0., 1., 1., -1.], 2.));
@@ -761,7 +760,95 @@ fn reactive_retry_table_and_nested_source_defect() {
         vec![phase(Vapor, Free, &[0, 3])],
     )
     .unwrap();
-    let c = compile(&m, topology, a);
+    compile(&m, topology, a)
+}
+
+#[test]
+fn seeded_divergence_suppresses_vanished_liquid_stability() {
+    let c = reactive_flash();
+    let mut y = c.generic_point().unwrap();
+    y[c.layout().phases()[0].amount.unwrap()] = 0.;
+    let seed = StartPoint::coordinates(y);
+    let solve = |status| {
+        let mut backend = StopAtStart { calls: 0, status };
+        // Match solve_inner with a previous state: select an endpoint without cold source searches.
+        let result = solve_policy(
+            &c,
+            &seed,
+            &mut backend,
+            &mut DriverLimits::default(),
+            Some(&mut epcsaft_eq::source::source_recovery),
+            false,
+            true,
+        )
+        .unwrap();
+        (result, backend.calls)
+    };
+    let (failed, calls) = solve(Status::DivergingIterates);
+    assert_eq!(calls, 1);
+    assert_eq!(failed.attempts[0].origin, SolveOrigin::Coordinate);
+    assert_eq!(failed.attempts[0].status, Some(Status::DivergingIterates));
+    assert_eq!(
+        failed.optimizer_outcome.unwrap().status,
+        Status::DivergingIterates
+    );
+    assert_eq!(failed.topology_event, TopologyEvent::PhaseDisappearance(0));
+    assert!(!failed.success && !failed.converged && !failed.converged_to_floor);
+    assert!(failed.vanished_phase_stability.is_none());
+
+    // The same vanished liquid is eligible after a physical-amount retry.
+    let (eligible, _) = solve(Status::ErrorInStepComputation);
+    assert!(eligible.vanished_phase_stability.is_some());
+}
+
+#[test]
+fn initialization_or_fatal_return_cannot_publish_an_admissible_start() {
+    struct Fail(Cause);
+    impl NlpBackend for Fail {
+        fn solve(
+            &mut self,
+            _: Rc<RefCell<dyn NlpProblem>>,
+            _: &Start,
+            _: &Options,
+        ) -> Result<SolveOutcome, DriverDefect> {
+            Err(DriverDefect {
+                cause: self.0.clone(),
+                evidence: Box::default(),
+            })
+        }
+    }
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(300.);
+    a.specification.pressure = Intensive::Fixed(1e5);
+    a.policy.tolerances.row = 2.;
+    let c = compile(&m, one(2), a);
+    let seed = StartPoint::coordinates(cold_start(&c).unwrap());
+    let solve = |backend: &mut dyn NlpBackend| {
+        try_solve_compiled(&c, &seed, backend, &mut DriverLimits::default())
+    };
+    let mut limited = StopAtStart {
+        calls: 0,
+        status: Status::MaximumIterationsExceeded,
+    };
+    let admitted = solve(&mut limited).unwrap();
+    assert_eq!(limited.calls, 1);
+    assert!(admitted.success && admitted.state.is_some());
+
+    for cause in [
+        Cause::Initialization("invalid option".into()),
+        Cause::Fatal(-12),
+    ] {
+        assert!(matches!(
+            solve(&mut Fail(cause.clone())),
+            Err(DeclaredError::DriverDefect(defect)) if defect.cause == cause
+        ));
+    }
+}
+
+#[test]
+fn reactive_retry_table_and_nested_source_defect() {
+    let c = reactive_flash();
     let mut seed = StartPoint::coordinates(c.generic_point().unwrap());
     for (origin, expected) in [
         (SolveOrigin::Declaration, 2),
