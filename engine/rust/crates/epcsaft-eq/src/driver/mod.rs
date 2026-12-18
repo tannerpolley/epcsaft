@@ -48,7 +48,9 @@ impl Work {
 pub struct DriverLimits {
     pub remaining: Work,
     pub attempt_iterations: Option<usize>,
+    /// Solver work counts each corrector point once.
     pub consumed: Work,
+    publication_replays: usize,
     pub deadline: Option<Instant>,
     pub first_defect: Option<nlp::DriverDefect>,
     recovering: bool,
@@ -73,6 +75,7 @@ impl DriverLimits {
                 .and_then(|x| Duration::try_from_secs_f64(x).ok())
                 .and_then(|d| Instant::now().checked_add(d)),
             consumed: Work::default(),
+            publication_replays: 0,
             first_defect: None,
             recovering: false,
         }
@@ -124,6 +127,17 @@ impl DriverLimits {
             *left = left.saturating_sub(count);
             *used = used.saturating_add(count);
         }
+    }
+    /// The shared evaluation cap also pays for rematerializing accepted points.
+    pub fn budget_spent(&self) -> Work {
+        Work {
+            evaluations: self.consumed.evaluations + self.publication_replays,
+            ..self.consumed
+        }
+    }
+    fn charge_publications(&mut self, count: usize) {
+        self.remaining.evaluations = self.remaining.evaluations.saturating_sub(count);
+        self.publication_replays += count;
     }
     fn evaluate(&mut self) -> Result<()> {
         if self.expired() || self.remaining.evaluations == 0 {

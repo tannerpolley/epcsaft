@@ -643,7 +643,28 @@ fn warm_fallback_shared_work_and_defect() {
 #[test]
 fn declaration_newton() {
     let (c, _) = binary(1.);
-    let r = solve_compiled(&c).unwrap();
+    let mut limits = DriverLimits::default();
+    let r = solve_policy(
+        &c,
+        &StartPoint::default(),
+        &mut PounceBackend,
+        &mut limits,
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+    // One initial evaluation and one per full Newton step. Publication
+    // rematerializes the endpoint against the budget only.
+    assert_eq!(r.work_consumed.evaluations, r.work_consumed.iterations + 1);
+    assert_eq!(
+        limits.budget_spent().evaluations,
+        r.work_consumed.evaluations + 1
+    );
+    assert_eq!(
+        usize::MAX - limits.remaining.evaluations,
+        limits.budget_spent().evaluations
+    );
     assert_eq!(r.attempts[0].kind, AttemptKind::Newton);
     assert!(r.attempts.last().unwrap().residual_norm <= c.inputs().policy.tolerances.row);
     eprintln!(

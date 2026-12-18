@@ -167,7 +167,8 @@ impl HelmholtzModel {
                 .ok_or(Nonfinite)
         })
     }
-    pub(super) fn pressure_center(
+    /// Shared density center for native pressure actions and the ASL chart.
+    pub fn pressure_center(
         &self,
         t: f64,
         p: f64,
@@ -181,6 +182,9 @@ impl HelmholtzModel {
             x,
             DensityRequest {
                 branch,
+                // A binary64 crossing can be several density ulps from the
+                // liquid root, enough to lose closure after ASL scaling.
+                replay_pressure: branch == DensityBranch::Liquid,
                 start: anchor.map_or(DensityStart::Automatic, DensityStart::Anchor),
                 ..Default::default()
             },

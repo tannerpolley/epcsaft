@@ -159,6 +159,7 @@ fn recover(
     hook: &mut SourceRecovery<'_>,
 ) -> Result<EquilibriumResult> {
     let saved = limits.remaining;
+    let prior_replays = limits.publication_replays;
     let before = limits.consumed;
     let work = policy::EQUILIBRIUM_RECOVERY_WORK.value as usize;
     limits.remaining = Work {
@@ -189,6 +190,10 @@ fn recover(
     limits.remaining = saved;
     limits.consumed = before;
     limits.charge(delta);
+    limits.remaining.evaluations = limits
+        .remaining
+        .evaluations
+        .saturating_sub(limits.publication_replays - prior_replays);
     if let Some(d) = &limits.first_defect {
         return Err(DeclaredError::DriverDefect(d.clone()));
     }
@@ -769,6 +774,7 @@ fn local(
                     backend, &result, i, first, &mut probe,
                 );
                 limits.charge(probe.consumed);
+                limits.charge_publications(probe.publication_replays);
                 let (report, restart) = outcome?;
                 if let Some(next) = restart {
                     result = combine(result, next);
@@ -984,6 +990,7 @@ fn recover_critical(
     }
     search.budget_exhausted = w.exhausted();
     global.charge(w.consumed);
+    global.charge_publications(w.publication_replays);
     let mut selected = if let Some(index) = search.selected {
         let mut r = combine(original, search.results[index].clone());
         r.message_suffix.push_str("; finite critical start search");
