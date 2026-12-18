@@ -212,7 +212,7 @@ fn retain_density_failure(
         };
     }
 }
-fn feed_partition(
+pub(crate) fn feed_partition(
     c: &CompiledSystem,
     y: &mut [f64],
     first: &mut Option<epcsaft_core::convergence::Convergence>,
