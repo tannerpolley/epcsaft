@@ -4,6 +4,7 @@ import importlib.util
 from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
 loader = importlib.machinery.SourceFileLoader('time_key_solves', str(Path(__file__).resolve().parents[1] / 'time-key-solves'))
@@ -79,6 +80,27 @@ assert tool.ceilings(tool.F1, {'A': evaluation, 'B': other})
 assert not tool.ceilings(tool.CP, {'A': other, 'B': other}, control=True)
 assert tool.gate(*rows(skip_b=[tool.F1]), expect_change=True)
 print('F1 A=A, planted work increases, fixed ceilings and missing evidence: ok')
+
+# Native defaults can select fewer workers than the host CPU count.
+with TemporaryDirectory() as tmp:
+    directory = Path(tmp)
+    first = directory / '123-0.csv'
+    second = directory / '123-1.csv'
+    first.write_text('1,0,1,3\n2,0,0,1\n')
+    second.write_text('1,1,1,2\n2,1,0,4\n')
+    result = dict(residual_evaluations=1, jacobian_evaluations=1)
+    tool.fit_cpu(directory, result)
+    assert result['workers'] == 2
+    assert result['critical_cpu_seconds'] == 7 and result['total_compute_cpu_seconds'] == 10
+    for invalid in ('', '1,1,1,2\n', '1,1,1,2\n2,1,0,4\n2,1,0,4\n', '1,2,1,2\n2,2,0,4\n'):
+        second.write_text(invalid)
+        try:
+            tool.fit_cpu(directory, result)
+        except RuntimeError as error:
+            assert 'missing or duplicated' in str(error)
+        else:
+            raise AssertionError(f'accepted invalid worker profile {invalid!r}')
+print('F1 native pool size, critical path, missing and duplicate records: ok')
 
 # A failed attempt followed by a successful attempt can share one trace span.
 trace = SimpleNamespace(

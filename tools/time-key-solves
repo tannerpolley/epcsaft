@@ -138,7 +138,7 @@ def frozen_result(case, operation):
         reply['fit_rank'] = [{"basis": r.basis, "rank": r.rank, "dimension": r.dimension, "threshold": r.threshold,
             "condition": (r.observation.condition if hasattr(r, 'observation') and math.isfinite(r.observation.condition) else None)}
             for r in result.rank_records]
-        reply.update(seconds=seconds, cpu_seconds=cpu_seconds, workers=os.cpu_count(),
+        reply.update(seconds=seconds, cpu_seconds=cpu_seconds,
                      rows=[dict(point=F1, **{k: getattr(result, k) for k in FIT_VALUES})])
         return reply
     chart = _core.CoordinateSet()
@@ -413,14 +413,18 @@ def ceilings(case, evaluations, fits=(), control=False):
 
 
 def fit_cpu(directory, result):
+    # Both native profilers write one file per worker. Their default pool sizes can differ.
+    profiles = list(directory.glob('*.csv'))
+    workers = len(profiles)
     rows = [dict(zip(('evaluation', 'worker', 'jacobian', 'cpu_seconds'), row, strict=True))
-            for path in directory.glob('*.csv') for row in csv.reader(path.open())]
+            for path in profiles for row in csv.reader(path.open())]
     expected = result['residual_evaluations'] + result['jacobian_evaluations']
     seen = {(int(r['evaluation']), int(r['worker'])) for r in rows}
-    if len(seen) != len(rows) or seen != {(e, w) for e in range(1, expected + 1) for w in range(result['workers'])}:
+    if not rows or len(seen) != len(rows) or seen != {(e, w) for e in range(1, expected + 1) for w in range(workers)}:
         raise RuntimeError('F1 fit CPU records missing or duplicated')
     if any(not math.isfinite(float(r['cpu_seconds'])) or float(r['cpu_seconds']) <= 0 for r in rows):
         raise RuntimeError('F1 fit CPU record invalid')
+    result['workers'] = workers
     result['critical_cpu_seconds'] = sum(max(float(r['cpu_seconds']) for r in rows if int(r['evaluation']) == e)
                                          for e in range(1, expected + 1))
     result['total_compute_cpu_seconds'] = sum(float(r['cpu_seconds']) for r in rows)
@@ -699,9 +703,11 @@ def main():
                     path.rename(out / f'timer-{label}-{path.name}')
                 fits[label] = call(label, F1, operation='fit')
                 fit_cpu(directory, fits[label])
-            if control and any(control['cases'][F1]['fits'][label]['workers'] != fits[label]['workers'] for label in 'AB'):
-                raise RuntimeError('A=A control worker count differs')
             f1['fits'] = fits
+            if same_image and fits['A']['workers'] != fits['B']['workers']:
+                raise RuntimeError('Same-image F1 worker counts differ')
+            if control and any(control['cases'][F1]['fits'][label]['workers'] != fits['A']['workers'] for label in 'AB'):
+                raise RuntimeError('A=A control worker count differs')
             f1['control_wall_seconds'] = ([control['cases'][F1]['fits'][label]['seconds'] for label in 'AB']
                                          if control else [fits[label]['seconds'] for label in 'AB'])
             print(f'F1 A=A control wall range: {min(f1["control_wall_seconds"]):.6f}–'

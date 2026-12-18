@@ -123,7 +123,7 @@ count order; serial CPU **1.978993 s** (ceiling **2.473741 s**) on the reference
 
 **Full fit.** `--fit` uses the same prepared environments and worker protocol
 for one complete fit per arm, with 40 iterations maximum, a 120 s time budget,
-and native default workers (32 on the reference host). The ordinary samples
+and each image’s native default worker pool. The ordinary samples
 and F1 work measurement run with the timer off. Fresh workers then enable
 `EPCSAFT_FIT_CPU_PROFILE` and repeat F1 once to check identical work and numerical
 values before fitting. Each fit must converge and return usable, finite numerical arrays
@@ -132,13 +132,17 @@ wall. The numerical comparison and wall ceiling cannot be waived.
 
 For A=A, invoke `--fit` without a control to retain two same-image fits. For
 A/B, supply that passing summary as `--control <summary.json>`; its host, A
-images, packet and worker count must match. The observed A=A wall range is
+images and packet must match. Both control fits must use the same worker count
+as the current A fit. A different B image may choose a different pool size,
+for example when its native default respects a CPU quota. The A=A wall range is
 printed alongside the two absolute-ceiling decisions. A control that itself
 breaks the ceiling, lacks either serial or fit arm, has nonfinite required
 times, or reports a failed fit is not eligible; host contention never waives
 the limit.
 
-`fit-cpu-A/` and `fit-cpu-B/` contain native per-worker rows:
+`fit-cpu-A/` and `fit-cpu-B/` each contain one CSV per native worker.
+The file count sets the expected worker IDs from zero through count minus one
+for every reported evaluation. Each row has the form
 `evaluation,worker,jacobian,cpu_seconds`. The timer is off by default, with
 one branch in `compute` before its unchanged calculation. When enabled, it
 uses the native worker's thread CPU clock (`CLOCK_THREAD_CPUTIME_ID` or
