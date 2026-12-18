@@ -740,11 +740,8 @@ impl EquilibriumResult {
         } else {
             ""
         };
-        if let Event::PhaseDisappearance(i) = self.0.topology_event {
-            return Some(format!(
-                "{prefix}phase {} vanished: its amount reached at most PHASE_DISAPPEARANCE_AMOUNT of the feed; the declared split was rejected",
-                phases[i].name
-            ));
+        if let Some(message) = self.0.phase_disappearance_message() {
+            return Some(format!("{prefix}{message}"));
         }
         let Event::Coalescence(i, j) = self.0.topology_event else {
             return None;

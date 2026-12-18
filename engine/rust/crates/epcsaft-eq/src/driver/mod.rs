@@ -262,6 +262,17 @@ pub struct EquilibriumResult {
     pub failure: Option<DeclaredError>,
 }
 impl EquilibriumResult {
+    /// Common diagnostic for a rejected declared split in API and ASL results.
+    pub fn phase_disappearance_message(&self) -> Option<String> {
+        let TopologyEvent::PhaseDisappearance(i) = self.topology_event else {
+            return None;
+        };
+        Some(format!(
+            "phase {} vanished: its amount reached at most PHASE_DISAPPEARANCE_AMOUNT of the feed; the declared split was rejected",
+            self.compiled.phases()[i].name
+        ))
+    }
+
     pub(crate) fn empty(c: &CompiledSystem) -> Self {
         Self {
             compiled: c.clone(),

@@ -93,7 +93,13 @@ fn admit(r: &Record, s: Solution, o: Observable) -> Result<Solution, String> {
             return Err(failure(o, Status::NonuniqueCoalescedPhases, ""));
         }
         TopologyEvent::None => {}
-        _ => return Err(failure(o, Status::PhaseBoundaryNotDifferentiable, "")),
+        _ => {
+            return Err(failure(
+                o,
+                Status::PhaseBoundaryNotDifferentiable,
+                &s.phase_disappearance_message().unwrap_or_default(),
+            ));
+        }
     }
     let Some(at) = s.state.as_ref().filter(|_| s.success) else {
         return Err(failure(
@@ -503,6 +509,11 @@ fn solve(
     let moved =
         q[0] != r.temperature || q[1] != r.pressure || !bitwise_equal(&q[2..end], &r.map.anchor);
     if !shifted && !moved && !r.map.candidate_solids {
+        // Wire validation admits roundoff, but a cached central solution
+        // must belong to the exact feed compiled from the callback controls.
+        if r.map.amounts(&q[2..end], false)? != r.feed_amounts {
+            return Err("central result does not match the compiled system".into());
+        }
         return Ok(anchor.clone());
     }
     let model = if shifted {
@@ -578,7 +589,9 @@ fn solve(
         Ok(s) => return Ok(s),
         Err(e) => e,
     };
-    if !r.solids.is_empty() || (!shifted && !moved) {
+    // The default ASL record has no continuation budget. Return the
+    // direct refusal unchanged when no continuation leg can be taken.
+    if !r.solids.is_empty() || (!shifted && !moved) || r.options.max_steps == 0 {
         return Err(direct);
     }
     let leg = |from: &CompiledSystem, to: &CompiledSystem, parameters: &[f64], name: &str| {

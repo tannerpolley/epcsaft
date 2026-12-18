@@ -93,6 +93,20 @@ fn phase_partition() {
     assert_eq!(c.call(12, 0, 2).unwrap(), left);
     assert_eq!((c.g[2], c.h[5]), (9., 9.));
 }
+
+#[test]
+fn no_continuation_budget_preserves_the_direct_phase_refusal() {
+    let raw = include_str!("../../../../tests/fixtures/asl/equilibrium.v9.txt");
+    let mut r = Record::decode(raw).unwrap();
+    r.options = Default::default();
+    let mut q = vec![r.temperature, r.pressure, 0.995, 0.005];
+    q.extend(r.model.build_model().unwrap().active_parameter_values());
+    let mut c = Call::new(r.encode().unwrap(), q, 0);
+    let message = c.call(0, 0, 0).unwrap_err();
+    assert!(message.starts_with("epcsaft_equilibrium:phase_boundary_not_differentiable"));
+    assert!(message.contains("phase L1 vanished"));
+}
+
 fn salt(log_k: f64) -> Record {
     let mut model = fixture().model;
     // Isolate the solid complementarity chart from site-association refinement.
@@ -167,6 +181,23 @@ fn candidate(k: f64) -> Call {
     c.fixed = vec![1, 1, 1, 0];
     c
 }
+#[test]
+fn cached_solid_anchor_requires_the_exact_mapped_feed() {
+    let mut record = salt(-4.);
+    record.map.candidate_solids = false;
+    let q = vec![300., 1e5, 1., 0.05];
+    let mut exact = Call::new(record.clone().encode().unwrap(), q.clone(), 1);
+    assert!(exact.call(2, 0, 0).unwrap() > 0.);
+    record.feed_amounts[0] = record.feed_amounts[0].next_up();
+    let mut rounded = Call::new(record.encode().unwrap(), q, 1);
+    assert!(
+        rounded
+            .call(2, 0, 0)
+            .unwrap_err()
+            .contains("central result does not match the compiled system")
+    );
+}
+
 #[test]
 fn candidates() {
     let mut c = candidate(10.);
