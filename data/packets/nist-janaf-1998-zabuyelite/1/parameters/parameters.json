@@ -1,0 +1,65 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "zabuyelite",
+      "formula": {
+        "lithium-cation": 2,
+        "carbonate-anion": 1
+      },
+      "molar_volume_m3_per_mol": 3.5196045480201195e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 100000.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          283.15,
+          368.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": -13.910246173201973,
+          "b": 2055.8035,
+          "c": -0.0794774,
+          "d": 0.00012054,
+          "e": 0.0,
+          "f": 0.0
+        }
+      },
+      "standard_pressure_Pa": 100000.0,
+      "intervals": [
+        {
+          "lower_K": 298.0,
+          "upper_K": 683.0,
+          "form": "shomate",
+          "coefficients": [
+            68.3323,
+            146.639,
+            -162.573,
+            248.026,
+            -0.702297,
+            -1244.29,
+            130.362,
+            -1216.04
+          ]
+        },
+        {
+          "lower_K": 683.0,
+          "upper_K": 993.0,
+          "form": "shomate",
+          "coefficients": [
+            -6.39474,
+            261.466,
+            -102.005,
+            42.4723,
+            -0.168328,
+            -1211.74,
+            35.6569,
+            -1216.04
+          ]
+        }
+      ]
+    }
+  ]
+}

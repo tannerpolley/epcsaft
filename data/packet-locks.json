@@ -291,6 +291,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nist-janaf-1998-brucite",
+      "packet_version": "1",
+      "packet_path": "data/packets/nist-janaf-1998-brucite/1",
+      "packet_fingerprint": "5db77270c8d90f5ac4c77cdefaabf89864a6d7b984fc3880a36f03955f97cc4b",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "nist-janaf-1998-halite",
       "packet_version": "1",
       "packet_path": "data/packets/nist-janaf-1998-halite/1",
@@ -302,6 +309,13 @@
       "packet_version": "2",
       "packet_path": "data/packets/nist-janaf-1998-halite/2",
       "packet_fingerprint": "aeff0135d39c7b27aaf35995800ae07116fd4b1ef0e88f29086e0f93d08f27e3",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "nist-janaf-1998-zabuyelite",
+      "packet_version": "1",
+      "packet_path": "data/packets/nist-janaf-1998-zabuyelite/1",
+      "packet_fingerprint": "15003c386b7626e22ddc5c343334c16a66bfbe95d9294d9013e7bcf5aab6d900",
       "materialization": "byte-for-byte"
     },
     {
@@ -452,10 +466,24 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "phreeqc-barite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-barite/1",
+      "packet_fingerprint": "5409ed5e51cea3e60d6ebbc2173e5551548a25810f0843a86940ba7a34805c69",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "phreeqc-bischofite",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-bischofite/1",
       "packet_fingerprint": "a8cfefbdeb485a94a79a407fdd0b23e2c609a0173feb561d418e775348221f9d",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-brucite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-brucite/1",
+      "packet_fingerprint": "84c438341c17f7c27c21e24e26eb29b7dc4a6aaa8865ed52074cf95330f86559",
       "materialization": "byte-for-byte"
     },
     {
@@ -473,6 +501,34 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "phreeqc-celestite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-celestite/1",
+      "packet_fingerprint": "85c1cf98c9210d232699061093ff6ae3b79a579f243fdfb3c1536ff6fb699871",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-gaylussite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-gaylussite/1",
+      "packet_fingerprint": "868be32c95b7967557c5af8d92fd23d4ca8cc524753a58e7b8e82f1181eb8d1b",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-pirssonite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-pirssonite/1",
+      "packet_fingerprint": "dc6dad5d27eec91f9432674df2f8f9a6929352bcbdba3d9a197b7d3a78ca3b42",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-portlandite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-portlandite/1",
+      "packet_fingerprint": "595b190a63627dd11d90c6b1ddff81bc342f9c9943dbd93afc992c5932bd9fad",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "phreeqc-sodium-sulfates",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-sodium-sulfates/1",
@@ -480,10 +536,24 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "phreeqc-strontianite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-strontianite/1",
+      "packet_fingerprint": "04b3ecb745ce61eae704ef0b8388324200f70dc902d51f02f953c90f02a41c39",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "phreeqc-sylvite",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-sylvite/1",
       "packet_fingerprint": "525252d31b238056b8f0e556c1ea9a5c80893ffac6fe2abd1e037671262c4bfd",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-witherite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-witherite/1",
+      "packet_fingerprint": "c170160d33debc57b4072dbdc3a6a0e0fe57b7e53fdf4a7c06ee0167ac03328f",
       "materialization": "byte-for-byte"
     },
     {

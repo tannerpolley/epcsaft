@@ -1,0 +1,52 @@
+schema_version = 2
+packet_id = "phreeqc-brucite"
+packet_version = "1"
+title = "Brucite dissolution"
+description = "Brucite Mg(OH)₂ dissolution on the common molality standard using the pinned PHREEQC temperature law. Liquid parameters are separate."
+license_or_use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/pitzer.dat (not the original distribution); USGS PHREEQC User Rights Notice retained verbatim in sources/NOTICE.txt. Modifications by epcsaft maintainers on 2026-12-17: selected PHASES rows extracted, log_k and constant delta_H converted to natural-log ln K at T_ref = 298.15 K, and molar volumes converted from cm³/mol to m³/mol."
+tolerance_rationale = "The pinned phase rows supply no coefficient uncertainties. Verification against PHREEQC and its van 't Hoff expression uses floating-point roundoff. No experimental acceptance tolerance is implied. The 298.15 K log_k and constant van 't Hoff delta_H = +4.85 kcal/mol in pitzer.dat give a prograde ln K(T) trend that differs from the retrograde experimental solubility of brucite above 298 K."
+
+[[sources]]
+source_id = "phreeqc-pitzer"
+citation = "USGS PHREEQC Version 3, database/pitzer.dat, PHASES."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat"
+retrieved_on = "2026-12-17"
+file_sha256 = "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "USGS PHREEQC Version 3 public-domain release (https://www.usgs.gov/software/phreeqc-version-3; User Rights Notice verbatim in sources/NOTICE.txt). Modified extract by epcsaft maintainers on 2026-12-17 (not the original distribution): selected PHASES rows extracted, log_k and constant delta_H converted to natural-log ln K at T_ref = 298.15 K, and Vm converted from cm³/mol to m³/mol."
+
+[[domains]]
+domain_id = "brucite-dissolution"
+kind = "source-interval"
+temperature_min = 273.15
+temperature_max = 373.15
+temperature_unit = "kelvin"
+description = "The packet uses 0–100 °C. The 298.15 K log_k and constant van 't Hoff delta_H = +4.85 kcal/mol in pitzer.dat give a prograde ln K(T) trend that differs from the retrograde experimental solubility of brucite above 298 K. The dissolution law is referenced to 101325 Pa. Crystal stability and aqueous-model applicability require separate evidence."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "43b3d9b263bd151b9fce51ffd44205ceb6cd1a1a601a6057eeb3bb4cc7c80d70"
+source_refs = ["phreeqc-pitzer"]
+domain_refs = ["brucite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "2b174ce7211967d8ac194034ed2aef3ffb281eb5e47ceb6798e9f4ade0697abf"
+source_refs = ["phreeqc-pitzer"]
+domain_refs = ["brucite-dissolution"]
+units_basis = "PHREEQC reaction products in source order, base-10 log_k at 298.15 K and delta_H in kcal/mol, and source molar volume in cm³/mol."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+source_refs = ["phreeqc-pitzer"]
+domain_refs = ["brucite-dissolution"]
+units_basis = "Verbatim USGS PHREEQC Version 3 User Rights Notice (doc/NOTICE.TXT at pinned commit 5c2475cadd37ec1e1b7124a86bc33366597b9b6e)."
