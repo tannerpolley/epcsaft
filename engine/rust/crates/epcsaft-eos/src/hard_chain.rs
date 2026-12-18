@@ -7,9 +7,9 @@ pub struct HardChainTerms<S> {
     pub chain: S,
 }
 pub fn contact_departure<S: Scalar>(h: S, zeta2: S, eta: S) -> S {
-    let inv_w = (S::ONE - eta).recip();
-    let u = h * zeta2 * inv_w;
-    (eta + u * (S::from_f64(3.) + S::from_f64(2.) * u)) * inv_w
+    let w = S::ONE - eta;
+    let w2 = w * w;
+    eta / w + S::from_f64(3.) * h * zeta2 / w2 + S::from_f64(2.) * h * h * zeta2 * zeta2 / (w2 * w)
 }
 pub fn evaluate<S: Scalar>(
     x: &[S],
@@ -54,7 +54,7 @@ fn contact_actions_at_density_limits() {
             + J::constant(2.) * h * h * z * z / (w * w * w);
         let actual = contact_departure(h, z, eta);
         for (&v, &r) in actual.lanes().iter().zip(reference.lanes()) {
-            assert!((v - r).abs() <= 1e-12 * r.abs().max(v.abs()), "{v} vs {r}");
+            assert_eq!(v.to_bits(), r.to_bits(), "{v} vs {r}");
         }
     }
 }

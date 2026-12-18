@@ -131,27 +131,14 @@ pub fn moments<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<[S; 2], Failure> {
-    let [first, second] = pair_sums::<S, false>(t, x, p, g)?;
-    if first.is_finite() && second.is_finite() {
-        Ok([first / t, second / (t * t)])
-    } else {
-        // Individually scaled terms can still sum to a finite result.
-        pair_sums::<S, true>(t, x, p, g)
-    }
-}
-
-fn pair_sums<S: Lanes, const SCALE_EACH: bool>(
-    t: S,
-    x: &[S],
-    p: &Parameters<S>,
-    g: &Geometry<S>,
-) -> Result<[S; 2], Failure> {
+    let t2 = t * t;
     let rows = segment_view(p);
     let c = S::from_f64;
     let (mut first, mut second) = (S::ZERO, S::ZERO);
     for i in 0..rows.size() {
         let a = rows.owner(i);
-        let xi = x[a] * rows.count(i);
+        let xi = x[a];
+        let mi = rows.count(i);
         // Fallback corrections (including parameter seeds) are ordered.
         for j in 0..rows.size() {
             let b = rows.owner(j);
@@ -195,14 +182,10 @@ fn pair_sums<S: Lanes, const SCALE_EACH: bool>(
             if live(l) {
                 s *= S::ONE - l;
             }
-            let weighted = xi * x[b] * rows.count(j) * s * s * s * energy;
-            if SCALE_EACH {
-                first += weighted / t;
-                second += weighted * energy / (t * t);
-            } else {
-                first += weighted;
-                second += weighted * energy;
-            }
+            let weighted = xi * x[b] * mi * rows.count(j) * s * s * s * energy;
+            // Scale each pair before summation to preserve cancellation and range.
+            first += weighted / t;
+            second += weighted * energy / t2;
         }
     }
     Ok([first, second])
@@ -399,7 +382,7 @@ mod tests {
         let t = J::seed(310., &[1., 0., 0.]);
         let seed = J::seed(0., &[0., 1., 0.]);
         let mut p = Parameters {
-            segment_count: vec![c(1.), c(2.), c(1.2)],
+            segment_count: vec![c(1.37), c(2.), c(1.2)],
             dispersion_energy_over_k: vec![c(150.) + seed, c(220.), c(180.)],
             k_ij: vec![c(0.05); 9],
             l_ij: vec![J::ZERO; 9],
@@ -415,13 +398,13 @@ mod tests {
             ..Default::default()
         };
         let check = |p: &Parameters<J>, g: &Geometry<J>| {
-            for fraction in [1e-14, 0.3] {
+            for fraction in [1e-14, 0.3, 0.43] {
                 let y = J::seed(fraction, &[0., 0., 1.]);
                 let x = [c(0.8) - y, y, c(0.2)];
                 let actual = moments(t, &x, p, g).unwrap();
                 for (a, b) in actual.into_iter().zip(ordered(t, &x, p, g)) {
                     for (&v, &r) in a.lanes().iter().zip(b.lanes()) {
-                        assert!((v - r).abs() <= 1e-12 * r.abs().max(v.abs()), "{v} vs {r}");
+                        assert_eq!(v.to_bits(), r.to_bits(), "{v} vs {r}");
                     }
                 }
             }
