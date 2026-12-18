@@ -357,8 +357,9 @@ fn _observations_at(py: Python<'_>, o: &Any<'_>) -> Output {
         driver::observations_at_with_interrupt(&p, &r, &x, &errors, poll)
     })?;
     let out = PyList::empty(py);
+    let snapshot = class(py, "_snapshot")?;
     for (source, row) in get!(o, observations, Vec<Any>).iter().zip(rows) {
-        let item = class(py, "_snapshot")?.call1((source,))?;
+        let item = snapshot.call1((source,))?;
         update_observation(&item, &row)?;
         out.append(item)?;
     }
@@ -410,21 +411,36 @@ fn evaluate(
         }) {
             return Err(FitError::Invalid("observation selected ion"));
         }
-        let v = ev.evaluate_with(&x, columns, poll).cloned().map_err(|e| {
-            ev.failures.last().map_or(e, |f| {
+        if let Err(e) = ev.evaluate_with(&x, columns, poll) {
+            return Err(ev.failures.last().map_or(e, |f| {
                 if f.message.contains("outside optimizer box") {
                     FitError::Invalid("optimizer point outside bounds")
                 } else {
                     FitError::Defect(f.message.clone())
                 }
-            })
-        })?;
+            }));
+        }
+        // The one-shot Python request owns the evaluator and its accepted point.
+        let v = ev
+            .accepted
+            .expect("successful evaluation retained its point");
         Ok((v, r.controls.solver_options))
     })
 }
 #[pyfunction]
 fn _evaluate_coordinates(py: Python<'_>, o: &Any<'_>) -> Output {
     evaluate(py, o, false)?.0.chart.view(py)
+}
+// Resolve each run of identical statuses once, keeping the enum mapping in View.
+fn status_list(py: Python<'_>, statuses: &[api::ObservationStatus]) -> Output {
+    let list = PyList::empty(py);
+    for run in statuses.chunk_by(|a, b| a == b) {
+        let value = run[0].view(py)?;
+        for _ in run {
+            list.append(&value)?;
+        }
+    }
+    Ok(list.into_any().unbind())
 }
 #[pyfunction]
 fn _evaluate_observations(py: Python<'_>, o: &Any<'_>) -> Output {
@@ -465,7 +481,6 @@ fn _evaluate_observations(py: Python<'_>, o: &Any<'_>) -> Output {
         v,
         [
             predictions,
-            statuses,
             gradient,
             optimizer_gradient,
             residual_optimizer_gradient,
@@ -474,6 +489,7 @@ fn _evaluate_observations(py: Python<'_>, o: &Any<'_>) -> Output {
             data_cost,
             stability_cost
         ],
+        statuses = status_list(py, &v.statuses)?,
         stability_predictions = out.stability_predictions.view(py)?,
         saturation_predictions = out.saturation_predictions.view(py)?,
         first_numerical_failure = out.first_numerical_failure.view(py)?,
@@ -641,4 +657,50 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         _score_design
     );
     Ok(())
+}
+
+#[test]
+fn packet_order_jacobian_and_validation_follow_each_call() {
+    crate::equilibrium::binding_test(cr#"
+doc = ParameterDocument()
+doc.component_ids = ["a"]
+doc.base_choice = "pc-saft"
+doc.association_choice = doc.polar_choice = doc.electrolyte_choice = doc.permittivity_choice = "none"
+entries = []
+for field, value, unit in [("charge_number", 0., "elementary-charge"),
+                           ("segment_count", 1., "dimensionless"),
+                           ("sigma_constant", 3.7039, "angstrom"),
+                           ("dispersion_energy_over_k", 150.03, "kelvin"),
+                           ("molar_mass", 16.043, "gram / mole")]:
+    e = ParameterEntry()
+    e.field, e.identity, e.index, e.magnitude, e.unit = field, field, [0], value, unit
+    entries.append(e)
+doc.entries = entries
+parameters = build_parameters(doc)
+target = CoordinateTarget()
+target.indices = [0]
+coord = Coordinate()
+coord.targets, coord.origin, coord.lower, coord.upper = [target], 1., .5, 1.5
+def density_row(t):
+    row = Observation()
+    row.temperature, row.pressure, row.composition, row.branch = t, 1e5, [1.], DensityBranch.Vapor
+    return row
+def evaluate(rows):
+    result = evaluate_observations(parameters, [coord], [0.], [], rows)
+    assert result.statuses == [ObservationStatus.Available] * len(rows)
+    return list(zip(result.predictions, result.optimizer_gradient, strict=True))
+a, b = density_row(300.), density_row(320.)
+x, y = evaluate([a, b])
+assert x != y and x[1] != 0 and evaluate([b, a, b]) == [y, x, y]
+a.temperature = b.temperature
+assert evaluate([a, b]) == [y, y]
+a.form = ResidualForm.LogRatio
+a.observed = -1.
+try:
+    evaluate([b, a])
+except ParameterError as error:
+    assert "positive LogRatio observation" in str(error)
+else:
+    raise AssertionError("mutated invalid observation accepted")
+"#);
 }
