@@ -212,7 +212,7 @@ fn retain_density_failure(
         };
     }
 }
-fn feed_partition(
+pub(crate) fn feed_partition(
     c: &CompiledSystem,
     y: &mut [f64],
     first: &mut Option<epcsaft_core::convergence::Convergence>,
@@ -596,6 +596,14 @@ pub(crate) fn reacting_split(
     partition_densities(c, y, c.seed_pressure(), first)
 }
 
+pub(crate) fn can_partition_boundary(c: &CompiledSystem) -> bool {
+    c.phases()
+        .iter()
+        .all(|f| f.composition_guess.is_empty() && f.support.len() == c.n_feed().len())
+        && c.feed_composition().iter().copied().all(positive)
+        && driver::newton_eligible(c)
+}
+
 pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
     boundary_start_with_failure(c, &mut None)
 }
@@ -689,13 +697,7 @@ pub(crate) fn boundary_start_with_failure(
     let pure = c.n_feed().len() == 1;
     let iterate = m.parameters().fixed.site_component.is_empty()
         && (pure || a.specification.pressure.seed().is_none());
-    if !iterate
-        && c.phases()
-            .iter()
-            .all(|f| f.composition_guess.is_empty() && f.support.len() == c.n_feed().len())
-        && c.feed_composition().iter().copied().all(positive)
-        && driver::newton_eligible(c)
-    {
+    if !iterate && can_partition_boundary(c) {
         feed_partition(c, &mut y, first)?;
         return Ok(StartPoint {
             coordinates: y,
