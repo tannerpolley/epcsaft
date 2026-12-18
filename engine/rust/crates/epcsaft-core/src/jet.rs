@@ -1,7 +1,7 @@
 //! Labelled mixed derivatives in the algebra of square-zero directions.
 
 use crate::implicit::{Lanes, sealed};
-use crate::scalar::Convolution;
+use crate::scalar::{Coefficients, Convolution};
 use crate::{Base, Failure, Scalar};
 use core::ops::Div;
 
@@ -197,10 +197,10 @@ impl<B: Base, const N: usize> Lanes for StateJet<B, N> {
     }
 }
 
-// Keep the full triangular kernels out of the EOS expression tree. Separate
+// Allow inlining for constant factors in products. Separate
 // formal increments so the inner loop never multiplies by their zero center.
 impl<B: Base, const N: usize> StateJet<B, N> {
-    #[inline(never)]
+    #[inline]
     fn full_product<const INCREMENT: bool>(&self, rhs: &Self) -> Self {
         self.multiply(rhs, INCREMENT)
     }
@@ -244,6 +244,26 @@ impl<B: Base, const N: usize> Convolution for StateJet<B, N> {
             self.full_product::<false>(&rhs)
         }
     }
+
+    fn compose_increment(mut self, h: Coefficients<B>, scale: B) -> Self {
+        if scale != B::ONE {
+            for lane in &mut self.0[1..] {
+                *lane /= scale;
+            }
+        }
+        // Expand the two Horner steps in labelled order. Each diagonal
+        // receives both cross terms since h[2] already includes 1/2!.
+        let x = &self.0;
+        let mut out = [B::ZERO; N];
+        out[0] = h[0];
+        for i in 1..=Self::WIDTH {
+            out[i] = h[1] * x[i];
+        }
+        Self::pairs(|k, i, j| {
+            out[k] = (h[2] * x[j + 1]) * x[i + 1] + (h[2] * x[i + 1]) * x[j + 1] + h[1] * x[k];
+        });
+        Self(out)
+    }
 }
 
 impl<B: Base, const N: usize> Div for StateJet<B, N> {
@@ -283,37 +303,68 @@ impl<B: Base, const N: usize> StateJet<B, N> {
 mod tests {
     use super::*;
 
-    // Compare every packed column with its independently labelled contraction.
-    // Distinct seeds exercise both repeated labels and off-diagonal terms.
-    fn compare<const N: usize>() {
-        fn expression<S: Scalar>(a: S, b: S) -> S {
-            (a * b).log1p() / (a + b.sqrt())
+    // Walk the chart independently of pairs(), including both copies of a
+    // repeated label and a nonzero input Hessian.
+    fn compare<B: Base, const N: usize>() {
+        fn expressions<S: Scalar>(a: S, b: S) -> [S; 5] {
+            let mut sum = a;
+            sum += b;
+            let product = sum * b;
+            sum -= product;
+            [
+                a.log(),
+                b.sqrt(),
+                (a * b).log1p() / (a + b.sqrt()),
+                sum,
+                a / b,
+            ]
         }
-        let mut a = StateJet::<f64, N>::constant(0.75);
-        let mut b = StateJet::<f64, N>::constant(2.);
-        let width = StateJet::<f64, N>::WIDTH;
-        for i in 1..=width {
-            a.set(i, i as f64);
-            b.set(i, -(i as f64).powi(2));
-        }
-        let packed = expression(a, b);
-        let mut k = width + 1;
-        for i in 1..=width {
-            for j in 1..=i.min(2) {
-                let project =
-                    |v: StateJet<f64, N>| Jet::<f64, 4>::seed(v.center(), &[v.get(i), v.get(j)]);
-                let pair = expression(project(a), project(b));
-                assert_eq!(packed.get(i), pair.get(1));
-                assert_eq!(packed.get(k), pair.mixed());
-                k += 1;
+        let width = StateJet::<B, N>::WIDTH;
+        let varying = StateJet::<B, N>::from_lanes(core::array::from_fn(|i| {
+            B::from_f64((i as f64 + 2.25) / 3.)
+        }));
+        let mut stationary = varying;
+        stationary.0[1..=width].fill(B::ZERO);
+        let small = StateJet::from_lanes(varying.0.map(|x| x * B::from_f64(1e-150)));
+        for (a, b) in [
+            (varying, stationary),
+            (stationary, StateJet::constant(B::from_f64(2.))),
+            (varying, small),
+        ] {
+            let packed = expressions(a, b);
+            let mut k = width + 1;
+            for i in 1..=width {
+                let columns = if matches!(N, 9 | 12 | 15) {
+                    i.min(2)
+                } else {
+                    i
+                };
+                for j in 1..=columns {
+                    let project =
+                        |v: StateJet<B, N>| Jet::from_lanes([v.0[0], v.0[i], v.0[j], v.0[k]]);
+                    for (state, pair) in packed.iter().zip(expressions(project(a), project(b))) {
+                        assert_eq!(project(*state).lanes(), pair.lanes(), "N={N}, ({i},{j})");
+                    }
+                    k += 1;
+                }
             }
+            assert_eq!(k, N);
         }
     }
 
     #[test]
     fn packed_state_columns_match_labelled_jets() {
-        compare::<9>();
-        compare::<12>();
-        compare::<15>();
+        fn charts<B: Base>() {
+            compare::<B, 9>();
+            compare::<B, 10>();
+            compare::<B, 12>();
+            compare::<B, 15>();
+            compare::<B, 21>();
+            compare::<B, 28>();
+            compare::<B, 36>();
+            compare::<B, 66>();
+        }
+        charts::<f64>();
+        charts::<crate::WiderFloat>();
     }
 }
