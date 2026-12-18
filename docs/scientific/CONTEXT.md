@@ -186,7 +186,13 @@ are in `benchmarks/2026-reactive-caloric-actions/README.md`.
 Contributions owns the ideal-gas Helmholtz formulation and the individual residual
 formulations for hard chains, dispersion, multipoles, association and
 electrolytes. [ADR 0015](decisions/0015-wertheim-ion-pair-edges.md) admits
-optional ion-pair edges on a fully dissociated reference.
+optional ion-pair edges on a fully dissociated reference. Its D7 amendment
+admits symmetric variational Binding-MSA, which failed the retained four-cell
+MgSO₄ comparison in `benchmarks/2026-variational-bimsa/README.md`: on six
+withheld 323.15 K Zhang points, own-fit osmotic MAE rose from 0.02804 (IP1)
+to 0.04485, and the sign of the benefit reversed between calibrations. It
+carries no predictive qualification for aqueous MgSO₄ or mixed brines, and
+asymmetric two-field BiMSA remains deferred.
 [ADR 0016](decisions/0016-segment-indexed-chain-kernel.md) assigns grouped
 and ungrouped chains to one segment kernel.
 Residual thermodynamics remains the scientific priority. Ideal thermal correlations
