@@ -4,7 +4,7 @@ mod energy;
 mod pressure;
 use crate::{
     ActiveParameter, HelmholtzModel,
-    density::{DensityBranch, DensityRequest, DensityRoot},
+    density::{DensityBranch, DensityRoot},
     parameters::{positive, require},
 };
 pub use dense::*;

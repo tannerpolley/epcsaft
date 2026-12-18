@@ -1,7 +1,7 @@
 //! Pressure is an independent coordinate. At each mask degree only the
 //! linear term of the density correction is missing from the EOS pressure.
 use super::*;
-use crate::density::{DensityError, DensityStart};
+use crate::density::DensityError;
 use epcsaft_core::convergence::{DifferenceCheck, admit_difference_parameters, difference_check};
 
 type ReferenceValue = Result<(f64, f64), PropertyActionStatus>;
@@ -176,20 +176,7 @@ impl HelmholtzModel {
         branch: DensityBranch,
         anchor: Option<f64>,
     ) -> Result<DensityRoot, DensityError> {
-        self.density_root(
-            t,
-            p,
-            x,
-            DensityRequest {
-                branch,
-                // In liquid brines a binary64 crossing can shift the density
-                // by several ulps, enough to lose closure after ASL scaling.
-                replay_pressure: branch == DensityBranch::Liquid
-                    && self.parameters().fixed.electrolyte_form.declared(),
-                start: anchor.map_or(DensityStart::Automatic, DensityStart::Anchor),
-                ..Default::default()
-            },
-        )
+        self.density_root(t, p, x, self.pressure_request(x, branch, anchor))
     }
     pub(super) fn resolved(
         &self,

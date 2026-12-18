@@ -260,6 +260,24 @@ impl HelmholtzModel {
         }
         Ok(out)
     }
+    pub(crate) fn pressure_request(
+        &self,
+        x: &[f64],
+        branch: DensityBranch,
+        anchor: Option<f64>,
+    ) -> DensityRequest {
+        DensityRequest {
+            branch,
+            start: anchor.map_or(DensityStart::Automatic, DensityStart::Anchor),
+            // In liquid brines a binary64 crossing can shift the density
+            // by several ulps, enough to lose closure after ASL scaling.
+            replay_pressure: branch == DensityBranch::Liquid
+                && self.parameters().fixed.electrolyte_form.declared()
+                && epcsaft_eos::helmholtz::has_ions(&self.parameters().fixed.charge_number, x),
+            ..Default::default()
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn closed_state(
         &self,
@@ -274,11 +292,7 @@ impl HelmholtzModel {
         capacities: PartialHeatCapacities,
     ) -> Result<(State, DensityRoot), DensityError> {
         self.validate_composition(x)?;
-        let mut request = DensityRequest {
-            branch,
-            start: anchor_density.map_or(DensityStart::Automatic, DensityStart::Anchor),
-            ..Default::default()
-        };
+        let mut request = self.pressure_request(x, branch, anchor_density);
         let mut root = self.density_root_with_workspace(t, p, x, request, ws)?;
         let rt = R * t;
         let tol = self.solver_options().value(SolverOption::Density);
