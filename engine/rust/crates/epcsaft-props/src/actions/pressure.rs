@@ -182,9 +182,10 @@ impl HelmholtzModel {
             x,
             DensityRequest {
                 branch,
-                // A binary64 crossing can be several density ulps from the
-                // liquid root, enough to lose closure after ASL scaling.
-                replay_pressure: branch == DensityBranch::Liquid,
+                // In liquid brines a binary64 crossing can shift the density
+                // by several ulps, enough to lose closure after ASL scaling.
+                replay_pressure: branch == DensityBranch::Liquid
+                    && self.parameters().fixed.electrolyte_form.declared(),
                 start: anchor.map_or(DensityStart::Automatic, DensityStart::Anchor),
                 ..Default::default()
             },
