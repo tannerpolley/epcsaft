@@ -297,6 +297,10 @@ impl Point {
                 x,
                 DensityRequest {
                     branch: self.branch,
+                    // A binary64 pressure crossing can leave the liquid
+                    // density several ulps off its nearest root. Publish
+                    // the wider pressure replay for the scaled ASL chart.
+                    replay_pressure: self.branch == Branch::Liquid,
                     ..Default::default()
                 },
             )

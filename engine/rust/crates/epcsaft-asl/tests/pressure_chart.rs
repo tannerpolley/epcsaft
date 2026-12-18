@@ -140,6 +140,27 @@ fn check_compressibility_identity(z: f64, rho: f64) {
 }
 
 #[test]
+fn brine_density_and_neutral_salt_direction_match_cpp() {
+    // Held et al. packet, 3 and 4 molal NaCl, 298.15 K and 1 bar.
+    let mut call = Call::new(
+        fixture().encode().unwrap(),
+        vec![298.15, 1e5, 1. / 0.01801528, 3., 3.],
+        0,
+    );
+    let feed = call.read(0, 0);
+    close(feed, 57180.45879676215);
+    call.q[2] = 41.631326296343985;
+    let concentrate = call.read(0, 1);
+    close(concentrate, 57712.19543887573);
+    // MCAS scales the external density variable by the inverse feed
+    // density. One ulp lost on unscaling exceeds its 1e-12 mol/m³ budget.
+    let scale = feed.recip();
+    assert_eq!((concentrate * scale) / scale, concentrate);
+    close(call.g[2], -49.267272981746366);
+    close(call.g[3] + call.g[4], 683.6873057447097);
+}
+
+#[test]
 fn pressure_chart() {
     for msa in [false, true] {
         let mut call = Call::new(
