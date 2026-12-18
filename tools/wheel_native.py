@@ -26,7 +26,7 @@ ELF_SYSTEM = {
 MSVC_CPP_RUNTIME = ("msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll")
 PE_SYSTEM = {
     "kernel32.dll", "kernelbase.dll", "advapi32.dll", "user32.dll", "shell32.dll", "ole32.dll",
-    "oleaut32.dll", "ws2_32.dll", "bcrypt.dll", "ntdll.dll", "ucrtbase.dll", "msvcrt.dll",
+    "oleaut32.dll", "ws2_32.dll", "bcrypt.dll", "bcryptprimitives.dll", "ntdll.dll", "ucrtbase.dll", "msvcrt.dll",
     "vcruntime140.dll", "vcruntime140_1.dll", *MSVC_CPP_RUNTIME, "rpcrt4.dll", "shlwapi.dll",
     "version.dll", "gdi32.dll", "crypt32.dll", "psapi.dll", "python3.dll",
 }
