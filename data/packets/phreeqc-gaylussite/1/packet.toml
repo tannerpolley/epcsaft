@@ -1,0 +1,58 @@
+schema_version = 2
+packet_id = "phreeqc-gaylussite"
+packet_version = "1"
+title = "Gaylussite dissolution"
+description = "Gaylussite CaNa2(CO3)2:5H2O dissolution on the infinite-dilution molality standard at 298.15 K only. Includes 5 solvent waters per formula unit."
+license_or_use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/pitzer.dat (not the original distribution). On 2026-12-17 epcsaft maintainers extracted the PHASES reaction and converted log_k to ln K. The User Rights Notice is retained verbatim in sources/NOTICE.txt. Dickens and Brown (1969) are cited only for the factual crystallographic molar volume. No article content is redistributed."
+tolerance_rationale = "Check the log-base conversion at floating-point roundoff. The single log_k supplies no temperature dependence or experimental tolerance."
+
+[[sources]]
+source_id = "phreeqc-pitzer"
+citation = "USGS PHREEQC Version 3, database/pitzer.dat, PHASES."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat"
+retrieved_on = "2026-12-17"
+file_sha256 = "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/pitzer.dat (not the original distribution). On 2026-12-17 epcsaft maintainers extracted the PHASES reaction and converted log_k to ln K. The User Rights Notice is retained verbatim in sources/NOTICE.txt."
+
+[[sources]]
+source_id = "dickens-brown-1969"
+citation = "Dickens, B. and Brown, W. E. (1969), Inorg. Chem. 8(10), 2093–2103."
+url = "https://doi.org/10.1021/ic50080a012"
+use_basis = "Dickens and Brown (1969) are cited only for the factual crystallographic molar volume. No article content is redistributed."
+
+[[domains]]
+domain_id = "gaylussite-dissolution"
+kind = "source-interval"
+temperature_min = 298.15
+temperature_max = 298.15
+temperature_unit = "kelvin"
+description = "Isothermal at 298.15 K and referenced to 101325 Pa. No dissolution enthalpy or temperature extrapolation is supported."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "38d3d63343e062b3bc0111d209dc96196bd77ead2f4c425fb7d40beccbc45401"
+source_refs = ["phreeqc-pitzer", "dickens-brown-1969"]
+domain_refs = ["gaylussite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "d17861607556c2e1ce19aecf43a501270882476098b9b9281812df051f1d66c3"
+source_refs = ["phreeqc-pitzer", "dickens-brown-1969"]
+domain_refs = ["gaylussite-dissolution"]
+units_basis = "Source locations, original units and conversions for the dissolution law and molar volume."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+source_refs = ["phreeqc-pitzer"]
+domain_refs = ["gaylussite-dissolution"]
+units_basis = "Verbatim USGS PHREEQC Version 3 User Rights Notice (doc/NOTICE.TXT at pinned commit 5c2475cadd37ec1e1b7124a86bc33366597b9b6e)."

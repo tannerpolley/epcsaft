@@ -1,0 +1,61 @@
+schema_version = 2
+packet_id = "nist-janaf-1998-zabuyelite"
+packet_version = "1"
+title = "Zabuyelite standard-state calorics and dissolution"
+description = "Zabuyelite Li₂CO₃ with NIST Shomate calorics at 298–993 K and Wang et al. molality-based dissolution at 283.15–368.15 K."
+license_or_use_basis = "Scientific use of individual factual NIST SRD 69 Shomate coefficients. Published numerical dissolution and unit-cell data only. No article content is redistributed."
+tolerance_rationale = "Check Shomate coefficients at printed precision. The change of logarithm reference must reproduce Wang Eq. (18) within 1e-13 in ln K for floating-point roundoff. This is not an experimental tolerance."
+
+[[sources]]
+source_id = "chase-1998"
+citation = "Chase, M. W., Jr. NIST-JANAF Thermochemical Tables, 4th ed., JPCRD Monograph 9 (1998)."
+url = "https://webbook.nist.gov/cgi/cbook.cgi?ID=C554132&Mask=2&Units=SI"
+retrieved_on = "2026-12-17"
+file_sha256 = "3001400222bbe1b31c4315cf8035d92be19319dc144cb0dfd8e3c7dfc67bb79d"
+use_basis = "NIST Standard Reference Data Program, SRD 69. Factual coefficients from the solid-phase Shomate table."
+
+[[sources]]
+source_id = "wang-2018"
+citation = "Wang, H., Wang, Q., Li, D. and Zeng, D. (2018), J. Chem. Thermodyn. 123, 62–73, Eq. (18) and Table 4."
+url = "https://doi.org/10.1016/j.jct.2018.03.027"
+use_basis = "Factual Li₂CO₃(s) dissolution coefficients."
+
+[[sources]]
+source_id = "idemoto-1998"
+citation = "Idemoto, Richardson, Koura, Kohara and Loong (1998), J. Phys. Chem. Solids 59(3), 363–376."
+url = "https://doi.org/10.1016/S0022-3697(97)00209-6"
+use_basis = "Factual unit-cell parameters for crystalline Li₂CO₃."
+
+[[domains]]
+domain_id = "zabuyelite-shomate"
+kind = "source-interval"
+temperature_min = 298.0
+temperature_max = 993.0
+temperature_unit = "kelvin"
+description = "Crystalline zabuyelite Shomate calorics at 1 bar."
+
+[[domains]]
+domain_id = "zabuyelite-dissolution"
+kind = "source-interval"
+temperature_min = 283.15
+temperature_max = 368.15
+temperature_unit = "kelvin"
+description = "Wang et al. Eq. (18) on the infinite-dilution molality scale at 0.1 MPa."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "10bf2c9dc9e6565561b9c15cfc58ddd90a4fdb18e1833a6ef6fdec7abca01f87"
+source_refs = ["chase-1998", "wang-2018", "idemoto-1998"]
+domain_refs = ["zabuyelite-shomate", "zabuyelite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units. Shomate coefficients in NIST units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "466826df99439b62b5c035d7d29464ffd3cc056650a3fcb52e493ddeab719da9"
+source_refs = ["chase-1998", "wang-2018", "idemoto-1998"]
+domain_refs = ["zabuyelite-shomate", "zabuyelite-dissolution"]
+units_basis = "Source locations, original units and conversions for the dissolution law and molar volume. Shomate A–H in NIST units."

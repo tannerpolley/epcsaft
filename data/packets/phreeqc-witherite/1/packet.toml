@@ -1,0 +1,52 @@
+schema_version = 2
+packet_id = "phreeqc-witherite"
+packet_version = "1"
+title = "Witherite dissolution"
+description = "Witherite BaCO₃ dissolution on the common molality standard using the pinned PHREEQC temperature law. Liquid parameters are separate."
+license_or_use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/phreeqc.dat (not the original distribution); USGS PHREEQC User Rights Notice retained verbatim in sources/NOTICE.txt. Modifications by epcsaft maintainers on 2026-12-17: selected PHASES rows extracted, base-10 log10(K) analytical coefficients converted to natural-log ln K at T_ref = 298.15 K, and molar volumes converted from cm³/mol to m³/mol."
+tolerance_rationale = "The pinned phase rows supply no coefficient uncertainties. Verification against PHREEQC and its analytical expression uses floating-point roundoff. No experimental acceptance tolerance is implied."
+
+[[sources]]
+source_id = "phreeqc-phreeqc"
+citation = "USGS PHREEQC Version 3, database/phreeqc.dat, PHASES."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/phreeqc.dat"
+retrieved_on = "2026-12-17"
+file_sha256 = "55aaf30f63935e5d506004a8d856a4148e873bc78c8b0f2daeebcf222f5bb46f"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "USGS PHREEQC Version 3 public-domain release (https://www.usgs.gov/software/phreeqc-version-3; User Rights Notice verbatim in sources/NOTICE.txt). Modified extract by epcsaft maintainers on 2026-12-17 (not the original distribution): selected PHASES rows extracted, base-10 log10(K) coefficients converted to natural-log ln K at T_ref = 298.15 K, and Vm converted from cm³/mol to m³/mol."
+
+[[domains]]
+domain_id = "witherite-dissolution"
+kind = "source-interval"
+temperature_min = 273.15
+temperature_max = 373.15
+temperature_unit = "kelvin"
+description = "The packet uses the 0–100 °C low-pressure interval for the Busenberg and Plummer (1986) expression in phreeqc.dat. The dissolution law is referenced to 101325 Pa. Crystal stability and aqueous-model applicability require separate evidence."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "68fe5556c2d386e0dd78ecdeefb6bb0ee625bfb1a7267dfee9ac11e66019940a"
+source_refs = ["phreeqc-phreeqc"]
+domain_refs = ["witherite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "8e02837cdf9a2fe7a8d0400b0f0208c09c52eee08b4bc54212bc07356b1ade3f"
+source_refs = ["phreeqc-phreeqc"]
+domain_refs = ["witherite-dissolution"]
+units_basis = "PHREEQC reaction products in source order, base-10 temperature coefficients for T in kelvin, and source molar volume in cm³/mol."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+source_refs = ["phreeqc-phreeqc"]
+domain_refs = ["witherite-dissolution"]
+units_basis = "Verbatim USGS PHREEQC Version 3 User Rights Notice (doc/NOTICE.TXT at pinned commit 5c2475cadd37ec1e1b7124a86bc33366597b9b6e)."

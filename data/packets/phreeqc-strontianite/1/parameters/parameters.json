@@ -1,0 +1,32 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "strontianite",
+      "formula": {
+        "strontium-cation": 1,
+        "carbonate-anion": 1
+      },
+      "molar_volume_m3_per_mol": 3.969e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          273.15,
+          373.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": 34.56454542546755,
+          "b": -16669.781223729136,
+          "c": -56.58638,
+          "d": 0.0,
+          "e": 0.0,
+          "f": 0.0
+        }
+      }
+    }
+  ]
+}

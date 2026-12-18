@@ -1,7 +1,7 @@
 {
   "metadata_sha256": {
-    "packet-index.json": "aeb0f76f910fd255a030257d5fc45b5883daf19f3c6e28f2896ee793d055f708",
-    "packet-locks.json": "2d16f06ca74d867f1da04f06d2c0d27ea2ec940ce40d583c18da8399dc6265c7"
+    "packet-index.json": "db8f0c50157585f0e90d95b51b791bc47c357b292562c1d0ab22b8e3889349f3",
+    "packet-locks.json": "7dbabe43d0f6a4d03d7898836ed19e3cba888d4f9bbb3963195924ae8890ee32"
   },
   "packets": {
     "feos-gross-sadowski-2001/1": {
@@ -63,10 +63,28 @@
         "sources/NOTICE.txt"
       ]
     },
+    "phreeqc-barite/1": {
+      "packet_fingerprint": "5409ed5e51cea3e60d6ebbc2173e5551548a25810f0843a86940ba7a34805c69",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified public-domain USGS PHREEQC Version 3 pitzer.dat extract with dated modifications and verbatim User Rights Notice.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
     "phreeqc-bischofite/1": {
       "packet_fingerprint": "a8cfefbdeb485a94a79a407fdd0b23e2c609a0173feb561d418e775348221f9d",
       "license": "LicenseRef-USGS-PHREEQC",
       "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-brucite/1": {
+      "packet_fingerprint": "84c438341c17f7c27c21e24e26eb29b7dc4a6aaa8865ed52074cf95330f86559",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified public-domain USGS PHREEQC Version 3 pitzer.dat extract with dated modifications and verbatim User Rights Notice.",
       "notices": [
         "packet.toml",
         "sources/NOTICE.txt"
@@ -85,6 +103,42 @@
       "packet_fingerprint": "8c79499e3faae297a73d7cfeced373f5ee3efd8214c45527c95f27a14ef9e374",
       "license": "LicenseRef-USGS-PHREEQC",
       "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-celestite/1": {
+      "packet_fingerprint": "85c1cf98c9210d232699061093ff6ae3b79a579f243fdfb3c1536ff6fb699871",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified public-domain USGS PHREEQC Version 3 pitzer.dat extract with dated modifications and verbatim User Rights Notice.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-gaylussite/1": {
+      "packet_fingerprint": "868be32c95b7967557c5af8d92fd23d4ca8cc524753a58e7b8e82f1181eb8d1b",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified public-domain USGS PHREEQC Version 3 pitzer.dat extract with dated modifications and verbatim User Rights Notice. Dickens and Brown (1969) are cited only for crystallographic molar volume. No article content is redistributed.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-pirssonite/1": {
+      "packet_fingerprint": "dc6dad5d27eec91f9432674df2f8f9a6929352bcbdba3d9a197b7d3a78ca3b42",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified public-domain USGS PHREEQC Version 3 pitzer.dat extract with dated modifications and verbatim User Rights Notice. Dickens and Brown (1969) are cited only for crystallographic molar volume. No article content is redistributed.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-portlandite/1": {
+      "packet_fingerprint": "595b190a63627dd11d90c6b1ddff81bc342f9c9943dbd93afc992c5932bd9fad",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified public-domain USGS PHREEQC Version 3 pitzer.dat extract with dated modifications and verbatim User Rights Notice. Molar volume from public-domain PHREEQC sit.dat and USGS Bulletin 2131.",
       "notices": [
         "packet.toml",
         "sources/NOTICE.txt"

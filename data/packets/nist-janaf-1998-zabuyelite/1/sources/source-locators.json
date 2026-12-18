@@ -1,0 +1,38 @@
+{
+  "chase-1998": {
+    "url": "https://webbook.nist.gov/cgi/cbook.cgi?ID=C554132&Mask=2&Units=SI",
+    "file_sha256": "3001400222bbe1b31c4315cf8035d92be19319dc144cb0dfd8e3c7dfc67bb79d",
+    "table": "Solid Phase Heat Capacity (Shomate Equation), A–H in printed order, t = T / 1000 K.",
+    "intervals_K": [
+      [
+        298.0,
+        683.0
+      ],
+      [
+        683.0,
+        993.0
+      ]
+    ],
+    "standard_pressure_Pa": 100000.0
+  },
+  "idemoto-1998": {
+    "space_group": "C2/c",
+    "a_angstrom": 8.35884,
+    "b_angstrom": 4.97375,
+    "c_angstrom": 6.19377,
+    "beta_degrees": 114.789,
+    "Z": 4,
+    "volume_mapping": "Vm = a b c sin(β) × 10^-30 × 6.02214076 × 10^23 / Z in m³/mol of formula units."
+  },
+  "wang-2018": {
+    "row": "Table 4, Li2CO3(s)",
+    "source_expression": "Eq. (18): ln K = k1 + k2/T + k3 ln(T) + k4 T, T in kelvin.",
+    "k1": -13.457416,
+    "k2": 2055.8035,
+    "k3": -0.0794774,
+    "k4": 0.00012054,
+    "coefficient_mapping": "a = k1 + k3 ln(298.15), b = k2, c = k3, d = k4, e = f = 0 for ln(T/T_ref).",
+    "reference_pressure_Pa": 100000.0,
+    "source_basis": "molality-infinite-dilution"
+  }
+}

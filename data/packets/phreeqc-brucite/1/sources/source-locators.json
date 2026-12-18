@@ -1,0 +1,46 @@
+{
+  "phreeqc-pitzer": {
+    "url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat",
+    "revision": "5c2475cadd37ec1e1b7124a86bc33366597b9b6e",
+    "sha256": "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba",
+    "retrieved_on": "2026-12-17",
+    "section": "PHASES",
+    "phase_reference": "pitzer.dat, PHASES, Brucite log_k and delta_H.",
+    "activity_basis": "Unit activity for the pure solid, ions on the infinite-dilution molality scale (standard molality 1 mol/kg water), and solvent water relative to pure liquid water at the same temperature and pressure.",
+    "reference_pressure_Pa": 101325.0,
+    "source_expression": "ln K(T) = ln(10)*log_k - (delta_H/R)*(1/T - 1/T_ref), with T in kelvin and constant dissolution enthalpy.",
+    "coefficient_mapping": "At T_ref = 298.15 K, a = ln(10)*log_k + delta_H/(R*T_ref), b = -delta_H/R and c = d = e = f = 0. R = 8.31446261815324 J/(mol K) and 1 kcal = 4184 J.",
+    "volume_mapping": "Multiply PHREEQC Vm in cm³/mol by 1e-6 to obtain m³/mol of solid formula units.",
+    "phases": {
+      "brucite": {
+        "phase_name": "Brucite",
+        "phase_line": 252,
+        "reaction_line": 253,
+        "formula_unit": "Mg(OH)2",
+        "aqueous_products": [
+          {
+            "source_species": "Mg+2",
+            "component_id": "magnesium-cation",
+            "coefficient": 1
+          },
+          {
+            "source_species": "OH-",
+            "component_id": "hydroxide-anion",
+            "coefficient": 2
+          }
+        ],
+        "log_k_line": 254,
+        "log_k": "-10.88",
+        "delta_h_line": 255,
+        "delta_h_kcal_per_mol": "4.85",
+        "molar_volume_line": 256,
+        "molar_volume_cm3_per_mol": "24.6"
+      }
+    },
+    "pressure_convention": "The van 't Hoff temperature law is referenced to 1 atm (101325 Pa). Pure-solid volume is retained separately for the Engine pressure term.",
+    "notice_file": "sources/NOTICE.txt",
+    "notice_url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT",
+    "notice_sha256": "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34",
+    "modification_notice": "Modified extract of USGS PHREEQC Version 3 database/pitzer.dat (recipients do not have the original distribution). Modified by epcsaft maintainers on 2026-12-17: selected PHASES rows extracted, log_k and constant delta_H converted to natural-log ln K at T_ref = 298.15 K, and molar volumes Vm converted from cm^3/mol to m^3/mol."
+  }
+}
