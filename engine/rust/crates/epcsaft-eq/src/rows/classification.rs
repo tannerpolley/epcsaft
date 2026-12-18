@@ -66,8 +66,9 @@ pub fn jacobian_at(
         (0..c.layout().rows().len()).collect()
     };
     let mut jac = vec![0.; n * rows.len()];
+    let mut y = Vec::with_capacity(n);
     for j in 0..n {
-        let y = first(at, j);
+        seed_first(at, j, &mut y);
         let a = targets::row_kernel(c, at, &y, &[], false)?;
         for (i, &r) in rows.iter().enumerate() {
             jac[i * n + j] = a.rows[r].mixed();
@@ -76,11 +77,18 @@ pub fn jacobian_at(
     Ok(jac)
 }
 fn first(at: &PhasePoint, j: usize) -> Vec<Jet<f64, 2>> {
-    at.point
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| Jet::seed(v, &[f64::from(i == j)]))
-        .collect()
+    let mut y = Vec::with_capacity(at.point.len());
+    seed_first(at, j, &mut y);
+    y
+}
+fn seed_first(at: &PhasePoint, j: usize, y: &mut Vec<Jet<f64, 2>>) {
+    y.clear();
+    y.extend(
+        at.point
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| Jet::seed(v, &[f64::from(i == j)])),
+    );
 }
 // Fixed-T,P Gibbs cells use log x, N, log eta. The packing coefficient is
 // linear in x, so dV/d(log x_i) is the component's contribution to V.
@@ -241,14 +249,16 @@ fn second(
 ) -> Result<Vec<f64>> {
     let n = at.point.len();
     let mut h = vec![0.; n * n];
+    let mut y = Vec::with_capacity(n);
     for i in 0..n {
         for j in 0..=i {
-            let y = at
-                .point
-                .iter()
-                .enumerate()
-                .map(|(l, &v)| Jet::seed(v, &[f64::from(l == i), f64::from(l == j)]))
-                .collect::<Vec<_>>();
+            y.clear();
+            y.extend(
+                at.point
+                    .iter()
+                    .enumerate()
+                    .map(|(l, &v)| Jet::seed(v, &[f64::from(l == i), f64::from(l == j)])),
+            );
             let v = value(&y)?.mixed();
             require(v.is_finite(), "nonfinite curvature")?;
             h[i * n + j] = v;
@@ -365,9 +375,11 @@ fn add_phase_curvature(
             .clone()
             .chain(block.volume)
             .collect::<Vec<_>>();
-        let mut axes = Vec::new();
+        let mut axes = Vec::with_capacity(columns.len());
+        let mut y = Vec::with_capacity(n);
         for &j in &columns {
-            let g = Geometry::new(c, &first(at, j), &[])?;
+            seed_first(at, j, &mut y);
+            let g = Geometry::new(c, &y, &[])?;
             let phase = &g.phases[p];
             let mut axis = vec![0.; fixed.len()];
             axis[1] = phase.v.mixed();
@@ -926,6 +938,43 @@ mod tests {
         include!("../../tests/common/gibbs.rs");
     }
     use fixture::*;
+
+    #[test]
+    fn reused_seeds_match_fresh_columns_and_mixed_partials_bitwise() {
+        let m = model(&[0, 0]);
+        let c = compile(&m, one(2), inputs(&m, vec![2., 3.]));
+        assert!(!gibbs_blocks(&c));
+        let at = prepare_point(&c, &c.generic_point().unwrap(), Default::default()).unwrap();
+        let n = at.point.len();
+        let jac = jacobian_at(&c, &at, false).unwrap();
+        let h = objective_hessian_at(&c, &at).unwrap();
+        for i in 0..n {
+            let y = at
+                .point
+                .iter()
+                .enumerate()
+                .map(|(k, &v)| Jet::<f64, 2>::seed(v, &[f64::from(k == i)]))
+                .collect::<Vec<_>>();
+            let rows = targets::row_kernel(&c, &at, &y, &[], false).unwrap().rows;
+            for (r, row) in rows.iter().enumerate() {
+                assert_eq!(jac[r * n + i].to_bits(), row.mixed().to_bits());
+            }
+            for j in 0..=i {
+                let y = at
+                    .point
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &v)| Jet::<f64, 4>::seed(v, &[f64::from(k == i), f64::from(k == j)]))
+                    .collect::<Vec<_>>();
+                let expected = kernel(&c, &at, &y, &[], false, false)
+                    .unwrap()
+                    .objective
+                    .mixed();
+                assert_eq!(h[i * n + j].to_bits(), expected.to_bits());
+                assert_eq!(h[j * n + i].to_bits(), expected.to_bits());
+            }
+        }
+    }
 
     #[test]
     fn bubble_curvature_matches_labelled_jets() {
