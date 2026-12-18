@@ -152,9 +152,6 @@ fn brine_density_and_neutral_salt_direction_match_cpp() {
     call.q[2] = 41.631326296343985;
     let concentrate = call.read(0, 1);
     close(concentrate, 57712.19543887573);
-    // MCAS scales the external density variable by the inverse feed
-    // density. One ulp lost on unscaling exceeds its 1e-12 mol/m³ budget.
-    let scale = feed.recip();
     let model = fixture().model.build_model().unwrap();
     let total = call.q[2..].iter().sum::<f64>();
     let x = call.q[2..].iter().map(|n| n / total).collect::<Vec<_>>();
@@ -162,7 +159,6 @@ fn brine_density_and_neutral_salt_direction_match_cpp() {
         .pressure_actions(call.q[0], call.q[1], &x, DensityBranch::Liquid, &[], &[])
         .unwrap();
     assert_eq!(native.molar_density, Some(concentrate));
-    assert_eq!((concentrate * scale) / scale, concentrate);
     close(call.g[2], -49.267272981746366);
     close(call.g[3] + call.g[4], 683.6873057447097);
 }

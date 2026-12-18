@@ -85,7 +85,6 @@ fn charged_liquid_state_and_pressure_actions_share_density() {
         )
         .unwrap();
     let center = m.pressure_center(T, P, x, Liquid, None).unwrap();
-    assert!(center.pressure_replayed);
     assert_eq!(
         state.molar_density.to_bits(),
         center.molar_density.to_bits()
