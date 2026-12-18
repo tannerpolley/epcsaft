@@ -9,9 +9,7 @@ use epcsaft_props::{
         ParameterActionDirection, PressureActionDirection as Axis, PropertyActionBatch,
         PropertyActionStatus as Status, PropertyObservable as Observable,
     },
-    density::{
-        DensityBranch as Branch, DensityError, DensityRequest, DensityRoot, reported_density_branch,
-    },
+    density::{DensityBranch as Branch, DensityError, DensityRoot, reported_density_branch},
     evaluate_reaction_properties,
     reference::{
         NeutralReferenceDeclaration, OsmoticPressure, OsmoticRequest, ReactionReference,
@@ -291,19 +289,7 @@ impl Property {
 impl Point {
     fn solve(&self, x: &[f64]) -> Result<DensityRoot, String> {
         self.model
-            .density_root(
-                self.q[0],
-                self.q[1],
-                x,
-                DensityRequest {
-                    branch: self.branch,
-                    // A binary64 pressure crossing can leave the liquid
-                    // density several ulps off its nearest root. Publish
-                    // the wider pressure replay for the scaled ASL chart.
-                    replay_pressure: self.branch == Branch::Liquid,
-                    ..Default::default()
-                },
-            )
+            .pressure_center(self.q[0], self.q[1], x, self.branch, None)
             .map_err(|e| {
                 let message = e.to_string();
                 let cause = if message.contains("ambiguous") {

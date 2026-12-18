@@ -1091,7 +1091,7 @@ impl ObservationEvaluator {
                     values,
                     actions,
                     indices,
-                    limits.consumed,
+                    limits.budget_spent(),
                     limits.first_defect,
                 ))
             },

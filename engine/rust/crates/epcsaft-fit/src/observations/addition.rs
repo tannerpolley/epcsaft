@@ -227,7 +227,7 @@ pub(super) fn predict(
                         limit: work.work_limit(),
                         cause: p.message.clone(),
                         iterations: work.consumed.iterations,
-                        evaluations: work.consumed.evaluations,
+                        evaluations: work.budget_spent().evaluations,
                         ..Default::default()
                     });
                     p.first_numerical_failure = p

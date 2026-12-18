@@ -896,7 +896,7 @@ pub fn search_loading(
     search: &SaturationSearch,
     work: &mut DriverLimits,
 ) -> Result<LoadingReport> {
-    let entry = work.consumed;
+    let entry = work.budget_spent();
     let r = loading::search_loading(b, &c.inner, search, work)?;
     let wrap = |inner| DeclaredResult {
         inner,
@@ -917,7 +917,7 @@ pub fn search_loading(
         work_at_entry: entry,
         work: Work {
             iterations: work.consumed.iterations - entry.iterations,
-            evaluations: work.consumed.evaluations - entry.evaluations,
+            evaluations: work.budget_spent().evaluations - entry.evaluations,
             attempts: work.consumed.attempts - entry.attempts,
             hessian_calls: work.consumed.hessian_calls - entry.hessian_calls,
         },
