@@ -1,7 +1,7 @@
 //! Finite affine-feed bubble search. Only the declared augmented loading
 //! cell corrects a crossing. Unexamined gaps preclude a unique selection.
 use crate::{
-    boundary::{boundary_start, correct, refused},
+    boundary::{correct, refused},
     compile::CompiledSystem,
     continuation::{declared, rebuild},
     driver::{DriverLimits, EquilibriumResult, StartPoint},
@@ -276,7 +276,9 @@ pub fn search_loading(
                 y[next.layout().primal_size()..].fill(0.);
                 StartPoint::coordinates(y)
             } else {
-                boundary_start(&next)?
+                // Let the declared driver initialize the present phases,
+                // including reactive speciation, on the shared ledger.
+                StartPoint::default()
             };
             let attempts = w.consumed.attempts;
             let mut prior_start = if i == 0 {

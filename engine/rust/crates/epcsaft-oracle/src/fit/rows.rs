@@ -3,6 +3,20 @@ use epcsaft_core::convergence::Convergence;
 use epcsaft_fit::api::NativeTrialFailure;
 
 impl Rows<'_> {
+    /// Physical scale for a declared zero (never inferred from the discrepancy).
+    pub(super) fn zero_scale(&mut self, scale: f64) {
+        self.1.last_mut().unwrap().natural_scale = Some(scale);
+    }
+    pub(super) fn solver(&mut self, k: &str, value: &str) {
+        self.chunks(
+            k,
+            match value {
+                "Success" => "SUCCESS",
+                "SolveSucceeded" => "Solve_Succeeded",
+                other => other,
+            },
+        )
+    }
     pub(super) fn number(&mut self, k: &str, x: impl Into<Option<f64>>, unit: &str) {
         self.scalar(k, x.into(), unit, "not_evaluated", 0)
     }
@@ -34,6 +48,10 @@ impl Rows<'_> {
         self.tag(&format!("{k}.limit"), c.limit as usize);
         self.chunks(&format!("{k}.cause"), &c.cause);
         self.number(&format!("{k}.residual"), c.residual, unit);
+        // Each link closes a one-mole fixed feed.
+        if c.stop == epcsaft_core::convergence::Stop::Converged && unit == "mol" {
+            self.zero_scale(1.);
+        }
         if let Some(t) = &c.criterion {
             self.number(&format!("{k}.tolerance"), t.value, unit)
         }

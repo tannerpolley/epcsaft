@@ -481,6 +481,8 @@ pub(super) fn qualify(
             r.optimizer_outcome.clone().map(Box::new),
         ));
     }
+    // Publication replays the complete geometry on the shared budget.
+    limits.evaluate()?;
     let p = Point::new(c, p.at.point.clone(), p.options())?;
     retain(c, &p, r);
     r.converged = correct && r.requested_tolerance_met;

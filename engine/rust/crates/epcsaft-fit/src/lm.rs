@@ -396,6 +396,7 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
         let mut pinned = vec![false; self.current.x.len()];
         let mut converged = false;
         let mut roundoff_stop = false;
+        let mut cost_only = false;
         loop {
             let next = bounds.pinned(&self.current.x, &self.current.gradient);
             if next.iter().all(|&v| v) {
@@ -406,6 +407,15 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                     && (!self.objective.priors.is_empty()
                         || self.objective.rows.iter().any(|r| r.loss != Loss::None))
                 {
+                    // A cost-only stopping trial can displace the accepted
+                    // linearization in the evaluator. Restore it before
+                    // taking stationarity steps, as at an active-set restart.
+                    if cost_only {
+                        self.current = match self.trial(self.current.x.clone()) {
+                            Ok(Some(point)) => point,
+                            _ => return Termination::Failure,
+                        };
+                    }
                     return self.refine();
                 }
                 return Termination::Settled;
@@ -523,6 +533,7 @@ impl<P: LeastSquaresProblem, F: FnMut() -> Duration> Run<'_, P, F> {
                     {
                         converged = true;
                         roundoff_stop = change.abs() <= roundoff;
+                        cost_only = point.is_none();
                         break;
                     }
                     // Outside the cost floor a quadratic reduction can still

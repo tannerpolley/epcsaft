@@ -602,10 +602,14 @@ impl<'a, 's> Projection<'a, 's> {
                 } else {
                     &self.rows.phase[1][p][2 + x.len()..rows::control_width(c)]
                 };
+                // The EOS state takes independent amounts and volume. Its
+                // dielectric response uses normalized fractions and sum(n)/V
+                // even when the composition row has a small closure residual.
+                let total = self.poly(|k| self.rows.phase[k][p][2..2 + x.len()].iter().sum());
                 let a = model
                     .bulk_relative_permittivity_series(
                         &self.rows.temperature[..=self.order],
-                        &self.density(p).coefficients()[..=self.order],
+                        &(total / self.volume(p)).coefficients()[..=self.order],
                         &x,
                         d,
                     )

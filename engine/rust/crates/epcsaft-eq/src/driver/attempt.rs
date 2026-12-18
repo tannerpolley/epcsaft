@@ -267,7 +267,14 @@ pub(super) fn seed_with_limits(
             } else {
                 c.feed_composition().get(i).copied().unwrap_or_default()
             };
-            x[i] = if guess > 0. {
+            // The first ideal-speciation sweep starts from the same
+            // floored fractions for density and chemical potentials.
+            x[i] = if c.phases().len() == 1
+                && !c.inputs().reactions.is_empty()
+                && b.amount.is_some()
+            {
+                guess.max(policy::EQUILIBRIUM_COMPOSITION_BOX.value)
+            } else if guess > 0. {
                 guess
             } else {
                 policy::EQUILIBRIUM_COMPOSITION_BOX.value
@@ -364,7 +371,7 @@ pub(super) fn seed_with_limits(
         }
     }
     if present.is_none() {
-        crate::boundary::reacting_split(c, &mut y)?;
+        crate::boundary::reacting_split(c, &mut y, first)?;
     }
     Ok(y)
 }
