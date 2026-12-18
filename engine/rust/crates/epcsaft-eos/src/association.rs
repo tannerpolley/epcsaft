@@ -343,13 +343,27 @@ pub fn products<S: Scalar>(
     let n = sites.len();
     out.q.resize(n, S::ZERO);
     out.residuals.resize(n, S::ZERO);
-    for (a, &s) in sites.iter().enumerate() {
+    // Residuals are not needed until every bonded sum is complete.
+    let weighted = &mut out.residuals;
+    for (b, (&site, value)) in sites.iter().zip(&mut *weighted).enumerate() {
+        *value = weight(x, p, b) * site;
+    }
+    // Direct mass-action callers can supply strengths without a topology.
+    // An active strength with zero center may still carry derivatives.
+    let mask = &p.association_active;
+    let masked = mask.len() == n * n;
+    for (a, q) in out.q.iter_mut().enumerate() {
         let mut bonded = S::ZERO;
-        for (b, &y) in sites.iter().enumerate() {
-            bonded += weight(x, p, b) * y * delta[a * n + b];
+        for (b, &y) in weighted.iter().enumerate() {
+            let slot = a * n + b;
+            if !masked || mask[slot] != 0 {
+                bonded += y * delta[slot];
+            }
         }
-        out.q[a] = bonded * r;
-        out.residuals[a] = s * (S::ONE + out.q[a]) - S::ONE;
+        *q = bonded * r;
+    }
+    for ((f, &s), &q) in out.residuals.iter_mut().zip(sites).zip(&out.q) {
+        *f = s * (S::ONE + q) - S::ONE;
     }
 }
 fn beta<S: Scalar>(p: &FixedParameters, a: usize, weights: [S; 2]) -> S {
@@ -436,28 +450,37 @@ impl Lu {
         // Eigen's full pivot search breaks ties in column-major order.
         for k in 0..n {
             let (mut i, mut j) = (k, k);
+            let mut pivot = values[k * n + k].abs();
             for col in k..if full { n } else { k + 1 } {
                 for row in k..n {
-                    if values[row * n + col].abs() > values[i * n + j].abs() {
+                    let candidate = values[row * n + col].abs();
+                    if candidate > pivot {
+                        pivot = candidate;
                         (i, j) = (row, col);
                     }
                 }
             }
-            if values[i * n + j] == 0. {
+            if pivot == 0. {
                 break;
             }
-            rows.swap(k, i);
-            cols.swap(k, j);
-            for a in 0..n {
-                values.swap(k * n + a, i * n + a);
+            if i != k {
+                rows.swap(k, i);
+                let (top, bottom) = values.split_at_mut(i * n);
+                top[k * n..(k + 1) * n].swap_with_slice(&mut bottom[..n]);
             }
-            for a in 0..n {
-                values.swap(a * n + k, a * n + j);
+            if j != k {
+                cols.swap(k, j);
+                for row in values.chunks_exact_mut(n) {
+                    row.swap(k, j);
+                }
             }
-            for a in k + 1..n {
-                values[a * n + k] /= values[k * n + k];
-                for b in k + 1..n {
-                    values[a * n + b] -= values[a * n + k] * values[k * n + b];
+            let (top, bottom) = values.split_at_mut((k + 1) * n);
+            let pivot_row = &top[k * n..];
+            for row in bottom.chunks_exact_mut(n) {
+                row[k] /= pivot_row[k];
+                let factor = row[k];
+                for (entry, &u) in row[k + 1..].iter_mut().zip(&pivot_row[k + 1..]) {
+                    *entry -= factor * u;
                 }
             }
         }
@@ -488,36 +511,64 @@ impl Lu {
             && pivots().all(|v| v > ASSOCIATION_JACOBIAN_CONDITION.value * max)
     }
     fn solve_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], y: &mut [f64]) {
-        let n = self.rows.len();
+        let y = &mut y[..self.rows.len()];
+        if y.is_empty() {
+            return;
+        }
         let (src, dst) = if transpose {
             (&self.cols, &self.rows)
         } else {
             (&self.rows, &self.cols)
         };
-        let at = |i: usize, j: usize| self.values[if transpose { j * n + i } else { i * n + j }];
         for (v, &a) in y.iter_mut().zip(src) {
             *v = rhs[a];
         }
-        for i in 0..n {
-            for j in 0..i {
-                let delta = at(i, j) * y[j];
-                y[i] -= delta;
+        if transpose {
+            self.solve_transpose(y);
+        } else {
+            self.solve_normal(y);
+        }
+        for (&v, &a) in y.iter().zip(dst) {
+            out[a] = v;
+        }
+    }
+
+    fn solve_normal(&self, y: &mut [f64]) {
+        let rows = self.values.chunks_exact(y.len()).enumerate();
+        for (i, row) in rows.clone() {
+            let mut value = y[i];
+            for (&l, &x) in row[..i].iter().zip(y.iter()) {
+                value -= l * x;
             }
-            if transpose {
-                y[i] /= at(i, i);
+            y[i] = value;
+        }
+        for (i, row) in rows.rev() {
+            let mut value = y[i];
+            for (&u, &x) in row[i + 1..].iter().zip(&y[i + 1..]) {
+                value -= u * x;
+            }
+            y[i] = value / row[i];
+        }
+    }
+
+    fn solve_transpose(&self, y: &mut [f64]) {
+        let n = y.len();
+        for (i, row) in self.values.chunks_exact(n).enumerate() {
+            y[i] /= row[i];
+            let value = y[i];
+            for (v, &u) in y[i + 1..].iter_mut().zip(&row[i + 1..]) {
+                *v -= u * value;
             }
         }
+        // Gather Lᵀ in ascending order. Scattering rows backwards would
+        // reverse the subtractions and change rounding.
         for i in (0..n).rev() {
-            for j in i + 1..n {
-                let delta = at(i, j) * y[j];
-                y[i] -= delta;
+            let mut value = y[i];
+            let lower = self.values[(i + 1) * n..].chunks_exact(n);
+            for (row, &x) in lower.zip(&y[i + 1..]) {
+                value -= row[i] * x;
             }
-            if !transpose {
-                y[i] /= at(i, i);
-            }
-        }
-        for (i, &a) in dst.iter().enumerate() {
-            out[a] = y[i];
+            y[i] = value;
         }
     }
 }
@@ -1460,4 +1511,174 @@ where
         return Err(Failure::Arithmetic("nonfinite association energy"));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use epcsaft_core::{Jet, jet::StateJet};
+
+    #[test]
+    fn pivoted_normal_and_transpose_residuals() {
+        // Equal largest magnitudes in different columns exercise the
+        // column-major tie break. Partial pivoting takes a different path.
+        let a = [1., -2., 8., 3., 2., 1., 5., 8., -3.];
+        let b = [1., -2., 3.];
+        for full in [false, true] {
+            let lu = Lu::default().refactor(&a, 3, full, f64::EPSILON * 3.);
+            assert!(lu.admitted());
+            assert_eq!((lu.rows[0], lu.cols[0]), (2, usize::from(full)));
+            for transpose in [false, true] {
+                let mut y = [0.; 3];
+                lu.solve_into(&b, transpose, &mut y, &mut [0.; 3]);
+                for i in 0..3 {
+                    let mut residual = -b[i];
+                    let mut scale = b[i].abs();
+                    for j in 0..3 {
+                        let term = a[if transpose { 3 * j + i } else { 3 * i + j }] * y[j];
+                        residual += term;
+                        scale += term.abs();
+                    }
+                    // Backward error for a three-row elimination and solve.
+                    assert!(residual.abs() <= 16. * f64::EPSILON * scale);
+                }
+            }
+        }
+        let singular = Lu::default().refactor(&[1., 2., 2., 4.], 2, true, f64::EPSILON * 2.);
+        assert_eq!(singular.rank, 1);
+        assert!(!singular.admitted());
+    }
+
+    #[test]
+    fn transpose_preserves_subtraction_order() {
+        // In the first row of Lᵀ, (1 - 1) - tiny retains the last term.
+        // A reverse scatter would round 1 - tiny to 1 before cancellation.
+        let lu = Lu::default().refactor(&[1., 0., 0., 0.5, 1., 0., 0.5, 0., 1.], 3, true, 0.);
+        let tiny = f64::EPSILON / 8.;
+        let rhs = [1., 2., 2. * tiny];
+        let mut y = [0.; 3];
+        lu.solve_into(&rhs, true, &mut y, &mut [0.; 3]);
+        assert_eq!(y, [-tiny, 2., 2. * tiny]);
+    }
+
+    fn balanced_lift<S: Lanes<Real = f64>>(z: S) {
+        let p = FixedParameters {
+            site_component: vec![0, 0, 1, 1],
+            site_multiplicity: vec![1; 4],
+            charge_number: vec![0; 2],
+            association_active: vec![0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0],
+            ..Default::default()
+        };
+        let plan = association_plan::classify(&p, &[]);
+        assert_eq!(plan.strategy, association_plan::Strategy::BalancedBinary);
+        // Only cross-component strengths vary. Poison the forbidden slots
+        // with a tangent so using them or skipping a zero center both fail.
+        let mut delta = [z + z; 16];
+        for i in [1, 4, 11, 14] {
+            delta[i] = S::ZERO;
+        }
+        for i in [3, 6, 9, 12] {
+            delta[i] = z;
+        }
+        let mut w = Work::default();
+        for x in [0., 2f64.powi(-40), 0.5] {
+            let center = Center {
+                t: 300.,
+                rho: 1.,
+                r: 1.,
+                eta: 0.,
+                mode: Mode::Physical,
+                x: &[x, 1. - x],
+                p: &p,
+                delta: &[0.; 16],
+            };
+            let y = solve_sites(
+                &center,
+                &plan,
+                &SolverOptions::default(),
+                None,
+                false,
+                &mut w,
+            )
+            .unwrap();
+            assert_eq!(w.diagnostics.accepted.unwrap().strategy, plan.strategy);
+            factor(&center, &y, &mut w).unwrap();
+            assert_eq!(
+                w.jacobian.as_ref().unwrap().absent.len(),
+                if x == 0. { 2 } else { 0 }
+            );
+            let a = S::from_f64(x);
+            let b = S::ONE - a;
+            let inputs = Inputs {
+                t: S::from_f64(300.),
+                rho: S::ONE,
+                r: S::ONE,
+                eta: S::ZERO,
+                mode: Mode::Physical,
+                x: &[a, b],
+                p: &p,
+                delta: &delta,
+            };
+            lift_sites(&inputs, &y, &mut w).unwrap();
+            // u = 1 - b z uv, v = 1 - a z uv. Expanding uv at z=0
+            // gives 1 - z + (1 + ab) z² through the required degree.
+            let uv = S::ONE - z + (S::ONE + a * b) * z * z;
+            for (&site, other) in w.sites.iter().zip([b, b, a, a]) {
+                let expected = S::ONE - other * z * uv;
+                for lane in 0..S::COUNT {
+                    assert_eq!(site.get(lane), expected.get(lane), "x={x}, lane={lane}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn zero_center_bonds_in_absent_trace_and_balanced_lifts() {
+        balanced_lift(Jet::<f64, 8>::seed(0., &[1., -0.5, 2.]));
+        balanced_lift(StateJet::<f64, 10>::from_lanes([
+            0., 1., -0.5, 2., 0., 0., 0., 0., 0., 0.,
+        ]));
+    }
+
+    #[test]
+    fn wider_refines_absent_site_and_tangent() {
+        type J = Jet<WiderFloat, 2>;
+        let p = FixedParameters {
+            site_component: vec![0, 1],
+            site_multiplicity: vec![1, 1],
+            association_active: vec![0, 1, 1, 0],
+            ..Default::default()
+        };
+        let center = Center {
+            t: 300.,
+            rho: 1.,
+            r: 1.,
+            eta: 0.,
+            mode: Mode::Physical,
+            x: &[0., 1.],
+            p: &p,
+            delta: &[0., 2., 2., 0.],
+        };
+        let mut w = Work::default();
+        let y = [1. / 3., 1.];
+        factor(&center, &y, &mut w).unwrap();
+        let d = J::seed(WiderFloat::from_f64(2.), &[WiderFloat::ONE]);
+        let inputs = Inputs {
+            t: J::from_f64(300.),
+            rho: J::ONE,
+            r: J::ONE,
+            eta: J::ZERO,
+            mode: Mode::Physical,
+            x: &[J::ZERO, J::ONE],
+            p: &p,
+            delta: &[J::ZERO, d, d, J::ZERO],
+        };
+        lift_sites(&inputs, &y, &mut w).unwrap();
+        // The supported site is unbonded and X_absent = 1/(1 + d).
+        let one = WiderFloat::ONE;
+        let third = one / WiderFloat::from_f64(3.);
+        assert_eq!(w.sites[0].center(), third);
+        assert!((w.sites[0].mixed() + third * third).abs() <= WiderFloat::EPSILON);
+        assert_eq!(w.sites[1].lanes(), &[one, WiderFloat::ZERO]);
+    }
 }

@@ -158,13 +158,29 @@ impl Base for f64 {
 // Ordinary derivatives divided by j!, including the native function value.
 // For logarithms and powers use delta/z as the argument so that z^(-j)
 // need never be represented separately from the input directions.
-type Coefficients<B> = [B; 6];
+pub(crate) type Coefficients<B> = [B; 6];
 
 pub(crate) trait Convolution: Lanes {
     // During composition the right operand is a formal increment. Omit its
     // structural zero so an overflowing, unused term cannot enter a lower
     // derivative through infinity times zero.
     fn product(self, rhs: Self, increment: bool) -> Self;
+
+    fn compose_increment(mut self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
+        self.set(0, Self::Real::ZERO);
+        if scale != Self::Real::ONE {
+            for i in 1..Self::COUNT {
+                self.set(i, self.get(i) / scale);
+            }
+        }
+
+        let mut result = Self::constant(h[Self::DEGREE]);
+        for j in (0..Self::DEGREE).rev() {
+            result = result.product(self, true);
+            result.set(0, h[j]);
+        }
+        result
+    }
 }
 
 fn is_constant<L: Lanes>(x: L) -> bool {
@@ -179,22 +195,11 @@ fn singular<L: Lanes>(center: L::Real) -> L {
     result
 }
 
-fn compose<L: Convolution>(mut x: L, h: Coefficients<L::Real>, scale: L::Real) -> L {
+fn compose<L: Convolution>(x: L, h: Coefficients<L::Real>, scale: L::Real) -> L {
     if is_constant(x) {
         return L::constant(h[0]);
     }
-    x.set(0, L::Real::ZERO);
-    if scale != L::Real::ONE {
-        for i in 1..L::COUNT {
-            x.set(i, x.get(i) / scale);
-        }
-    }
-    let mut result = L::constant(h[L::DEGREE]);
-    for j in (0..L::DEGREE).rev() {
-        result = result.product(x, true);
-        result.set(0, h[j]);
-    }
-    result
+    x.compose_increment(h, scale)
 }
 
 fn exponential<L: Convolution>(x: L, amplitude: L::Real, center: L::Real) -> L {
@@ -351,13 +356,17 @@ macro_rules! impl_scalar {
 
         impl<B: Base, const N: usize> AddAssign for $ty<B, N> {
             fn add_assign(&mut self, rhs: Self) {
-                *self = *self + rhs;
+                for i in 0..N {
+                    self.set(i, self.$values()[i] + rhs.$values()[i]);
+                }
             }
         }
 
         impl<B: Base, const N: usize> SubAssign for $ty<B, N> {
             fn sub_assign(&mut self, rhs: Self) {
-                *self = *self - rhs;
+                for i in 0..N {
+                    self.set(i, self.$values()[i] - rhs.$values()[i]);
+                }
             }
         }
 

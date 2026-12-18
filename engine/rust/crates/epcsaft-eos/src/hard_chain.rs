@@ -8,9 +8,8 @@ pub struct HardChainTerms<S> {
 }
 pub fn contact_departure<S: Scalar>(h: S, zeta2: S, eta: S) -> S {
     let w = S::ONE - eta;
-    eta / w
-        + S::from_f64(3.) * h * zeta2 / (w * w)
-        + S::from_f64(2.) * h * h * zeta2 * zeta2 / (w * w * w)
+    let w2 = w * w;
+    eta / w + S::from_f64(3.) * h * zeta2 / w2 + S::from_f64(2.) * h * h * zeta2 * zeta2 / (w2 * w)
 }
 pub fn evaluate<S: Scalar>(
     x: &[S],
@@ -39,4 +38,23 @@ pub fn evaluate<S: Scalar>(
         return Err(Failure::Arithmetic("nonfinite hard chain"));
     }
     Ok(HardChainTerms { sphere, chain })
+}
+
+#[test]
+fn contact_actions_at_density_limits() {
+    use epcsaft_core::{Jet, numerical_policy::CLOSE_PACKING_FRACTION};
+    type J = Jet<f64, 32>;
+    let h = J::seed(1.7, &[0.1, 0., 0., 0., 0.]);
+    for density in [0., 1e-14, CLOSE_PACKING_FRACTION.value.next_down()] {
+        let eta = J::seed(density, &[0., 1., 1., 1., 1.]);
+        let z = eta / J::constant(3.);
+        let w = J::ONE - eta;
+        let reference = eta / w
+            + J::constant(3.) * h * z / (w * w)
+            + J::constant(2.) * h * h * z * z / (w * w * w);
+        let actual = contact_departure(h, z, eta);
+        for (&v, &r) in actual.lanes().iter().zip(reference.lanes()) {
+            assert_eq!(v.to_bits(), r.to_bits(), "{v} vs {r}");
+        }
+    }
 }
