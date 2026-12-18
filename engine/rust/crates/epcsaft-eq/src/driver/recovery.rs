@@ -530,7 +530,19 @@ fn local(
                     .and_then(|s| s.state.as_ref()),
                 &mut seed_failure,
                 Some(limits),
-            ) {
+            )
+            .and_then(|mut y| {
+                // At a single feed root, both phases can start on the same
+                // density. Partition before Newton rejects the initial topology.
+                if associating_pressure
+                    && !start.trial
+                    && crate::boundary::can_partition_boundary(c)
+                    && matches!(check_topology(c, &y)?, TopologyEvent::Coalescence(..))
+                {
+                    crate::boundary::feed_partition(c, &mut y, &mut seed_failure)?;
+                }
+                Ok(y)
+            }) {
                 Ok(y) => y,
                 Err(e) if seed_failure.is_some() => {
                     let mut result = EquilibriumResult::empty(c);
