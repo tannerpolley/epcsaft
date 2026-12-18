@@ -13,6 +13,7 @@ import tarfile
 import tomllib
 from pathlib import Path
 from typing import Any
+from urllib.request import urlretrieve
 from zipfile import ZipFile
 
 from matrix import MATRIX, valid_tag
@@ -20,8 +21,36 @@ from matrix import MATRIX, valid_tag
 ROOT = Path(__file__).resolve().parents[2]
 RUST = ROOT / "engine/rust"
 MATURIN = "1.16.0"
-ZIG = "ziglang==0.14.1"
-CARGO_ZIGBUILD = "cargo-zigbuild==0.20.1"
+SYSROOTS = {
+    "x86_64": (
+        "sysroot_linux-64-2.28-he3f20f0_9.conda",
+        "e2c4c08188bc543756ce2cf596b9547a241398b0ddce1cef77aa93847f22a97e",
+    ),
+    "aarch64": (
+        "sysroot_linux-aarch64-2.28-h585391f_9.conda",
+        "1bd2db6b2e451247bab103e4a0128cf6c7595dd72cb26d70f7fadd9edd1d1bc3",
+    ),
+}
+
+
+def linux_link_args(stage: Path, target: str) -> list[str]:
+    """Link both cdylibs against glibc 2.28 without changing host build tools."""
+    arch = target.split("-")[0]
+    name, checksum = SYSROOTS[arch]
+    path = stage / name
+    urlretrieve(f"https://conda.anaconda.org/conda-forge/noarch/{name}", path)
+    if digest(path) != checksum:
+        raise ValueError("Linux sysroot checksum mismatch")
+    with ZipFile(path) as archive:
+        (payload,) = (
+            n
+            for n in archive.namelist()
+            if n.startswith("pkg-") and n.endswith(".tar.zst")
+        )
+        archive.extract(payload, stage)
+    run("tar", "--zstd", "-xf", payload, cwd=stage)
+    root = stage / f"{arch}-conda-linux-gnu/sysroot"
+    return ["--", f"-Lnative={root}/usr/lib64", f"-Clink-arg=--sysroot={root}"]
 
 
 def digest(path: Path) -> str:
@@ -123,35 +152,23 @@ def wheel(stage: Path, pin: dict[str, Any], platform: str) -> Path:
     target = Path(os.environ.get("CARGO_TARGET_DIR", stage / "target")).resolve()
     # Both images must link against the policy floor, including the Linux Conda input.
     linux = platform.startswith("manylinux") or platform == "linux-64"
-    cargo = ["cargo", "build"]
-    release = target / "release"
-    if linux:
-        cargo = [
-            "uvx",
-            "--from",
-            CARGO_ZIGBUILD,
-            "--with",
-            ZIG,
-            "cargo-zigbuild",
-            "zigbuild",
-            "--target",
-            pin["target"] + ".2.28",
-        ]
-        release = target / pin["target"] / "release"
+    link_args = linux_link_args(stage, pin["target"]) if linux else []
     run(
-        *cargo,
+        "cargo",
+        "rustc",
         "--release",
         "--locked",
         "-p",
         "epcsaft-asl",
         "--target-dir",
         str(target),
+        *link_args,
         cwd=rust,
     )
     library = {"win32": "epcsaft_asl.dll", "darwin": "libepcsaft_asl.dylib"}.get(
         sys.platform, "libepcsaft_asl.so"
     )
-    shutil.copy2(release / library, package / library)
+    shutil.copy2(target / "release" / library, package / library)
     project = engine / "pyproject.toml"
     metadata = project.read_text().split("[project]", 1)[1].split("[tool.", 1)[0]
     metadata = metadata.replace(
@@ -169,7 +186,7 @@ module-name = "epcsaft._core"
 bindings = "pyo3"
 include = [{{path = "epcsaft/{library}", format = "wheel"}}]
 """)
-    compat = ["--zig", "--compatibility", "manylinux_2_28"] if linux else []
+    compat = ["--compatibility", "manylinux_2_28"] if linux else []
     toolchain = tomllib.loads((rust / "rust-toolchain.toml").read_text())["toolchain"][
         "channel"
     ]
@@ -180,7 +197,6 @@ include = [{{path = "epcsaft/{library}", format = "wheel"}}]
         "uvx",
         "--from",
         f"maturin=={MATURIN}",
-        *(["--with", ZIG] if linux else []),
         "maturin",
         "build",
         "--release",
@@ -192,6 +208,7 @@ include = [{{path = "epcsaft/{library}", format = "wheel"}}]
         *compat,
         "--target-dir",
         str(target),
+        *link_args,
         cwd=engine,
     )
     (artifact,) = (stage / "dist").glob("*.whl")
