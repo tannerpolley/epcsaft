@@ -234,30 +234,36 @@ include = [{{path = "epcsaft/{library}", format = "wheel"}}]
 def conda(stage: Path, artifact: Path, job: dict[str, str], version: str) -> Path:
     recipe = stage / "recipe"
     recipe.mkdir()
-    (recipe / "input").mkdir()
-    shutil.copy2(artifact, recipe / "input")
+    (stage / "input").mkdir()
+    shutil.copy2(artifact, stage / "input")
     python = job["python"]
     metadata = tomllib.loads((ROOT / "engine/pyproject.toml").read_text())["project"]
     (recipe / "recipe.yaml").write_text(f"""package:
   name: epcsaft
   version: "{version}"
 source:
-  path: input
+  path: ../input
 build:
   number: 0
+  string: py{python.replace(".", "")}_0
   script: python -m pip install --no-index --no-deps --no-build-isolation {artifact.name}
 requirements:
+  build:
+    - if: linux
+      then: patchelf
   host:
     - python {python}.*
     - pip
   run:
     - python {python}.*
+    - if: linux
+      then: [libgcc, __glibc >=2.28]
 about:
   license: {metadata["license"]}
   license_file: [LICENSE, NOTICE]
 """)
     for name in ("LICENSE", "NOTICE"):
-        shutil.copy2(ROOT / "engine" / name, recipe / "input")
+        shutil.copy2(ROOT / "engine" / name, stage / "input")
     run(
         "rattler-build",
         "build",
