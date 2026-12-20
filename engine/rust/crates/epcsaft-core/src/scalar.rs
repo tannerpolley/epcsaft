@@ -176,15 +176,6 @@ pub(crate) trait Convolution: Lanes {
         *self = Div::div(*self, *rhs);
     }
 
-    #[inline]
-    fn compose_increment_ref(&self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
-        if is_constant(*self) {
-            Self::constant(h[0])
-        } else {
-            self.compose_increment(h, scale)
-        }
-    }
-
     fn compose_increment(mut self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
         self.set(0, Self::Real::ZERO);
         if scale != Self::Real::ONE {
@@ -202,7 +193,6 @@ pub(crate) trait Convolution: Lanes {
     }
 }
 
-#[inline]
 fn is_constant<L: Lanes>(x: L) -> bool {
     (1..L::COUNT).all(|i| x.get(i) == L::Real::ZERO)
 }
@@ -215,12 +205,13 @@ fn singular<L: Lanes>(center: L::Real) -> L {
     result
 }
 
-#[inline(always)]
 fn compose<L: Convolution>(x: L, h: Coefficients<L::Real>, scale: L::Real) -> L {
-    x.compose_increment_ref(h, scale)
+    if is_constant(x) {
+        return L::constant(h[0]);
+    }
+    x.compose_increment(h, scale)
 }
 
-#[inline(always)]
 fn exponential<L: Convolution>(x: L, amplitude: L::Real, center: L::Real) -> L {
     let mut h = [amplitude; 6];
     for j in 1..=L::DEGREE {
@@ -230,7 +221,6 @@ fn exponential<L: Convolution>(x: L, amplitude: L::Real, center: L::Real) -> L {
     compose(x, h, L::Real::ONE)
 }
 
-#[inline(always)]
 fn logarithm<L: Convolution>(x: L, z: L::Real, center: L::Real) -> L {
     let mut h = [L::Real::ONE; 6];
     h[0] = center;
@@ -240,7 +230,6 @@ fn logarithm<L: Convolution>(x: L, z: L::Real, center: L::Real) -> L {
     compose(x, h, z)
 }
 
-#[inline]
 fn binomial<L: Convolution>(x: L, p: L::Real, center: L::Real) -> L {
     if x.center() == L::Real::ZERO && !is_constant(x) {
         return singular(center);
@@ -428,7 +417,6 @@ macro_rules! impl_scalar {
                 Self::constant(B::from_f64(x))
             }
 
-            #[inline]
             fn center(self) -> B {
                 self.get(0)
             }
@@ -437,33 +425,27 @@ macro_rules! impl_scalar {
                 self.$values().iter().all(|v| v.is_finite())
             }
 
-            #[inline]
             fn recip(self) -> Self {
                 Self::ONE / self
             }
 
-            #[inline]
             fn sqrt(self) -> Self {
                 binomial(self, B::from_f64(0.5), self.center().sqrt())
             }
 
-            #[inline]
             fn exp(self) -> Self {
                 let center = self.center().exp();
                 exponential(self, center, center)
             }
 
-            #[inline]
             fn expm1(self) -> Self {
                 exponential(self, self.center().exp(), self.center().expm1())
             }
 
-            #[inline]
             fn log(self) -> Self {
                 logarithm(self, self.center(), self.center().log())
             }
 
-            #[inline]
             fn log1p(self) -> Self {
                 logarithm(self, B::ONE + self.center(), self.center().log1p())
             }
@@ -472,7 +454,6 @@ macro_rules! impl_scalar {
                 power(self, exponent)
             }
 
-            #[inline]
             fn powi(self, exponent: i32) -> Self {
                 integer_power(
                     self,
