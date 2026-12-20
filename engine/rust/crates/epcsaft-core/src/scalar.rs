@@ -26,6 +26,10 @@ pub trait Scalar:
     fn constant(x: Self::Real) -> Self;
     fn from_f64(x: f64) -> Self;
     fn center(self) -> Self::Real;
+    /// A known stationary value, when the representation can certify it.
+    fn constant_value(&self) -> Option<Self::Real> {
+        None
+    }
     fn is_finite(self) -> bool;
     fn recip(self) -> Self;
     fn sqrt(self) -> Self;
@@ -75,6 +79,10 @@ impl Scalar for f64 {
 
     fn center(self) -> Self::Real {
         self
+    }
+
+    fn constant_value(&self) -> Option<Self> {
+        Some(*self)
     }
 
     fn is_finite(self) -> bool {
@@ -425,6 +433,11 @@ macro_rules! impl_scalar {
 
             fn center(self) -> B {
                 self.get(0)
+            }
+
+            #[inline]
+            fn constant_value(&self) -> Option<B> {
+                self.$values()[1..].iter().all(|&v| v == B::ZERO).then_some(self.get(0))
             }
 
             fn is_finite(self) -> bool {

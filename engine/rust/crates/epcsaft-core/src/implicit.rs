@@ -25,6 +25,8 @@ pub trait Lanes: Scalar + sealed::Sealed {
     const CHART: ChartKind = ChartKind::GeneralJet;
     /// Number of packed physical axes, zero for scalars and general jets.
     const AXES: usize = 0;
+    /// Nonzero for square-zero label masks, never for factorial Taylor lanes.
+    const LABELS: usize = 0;
 
     fn first_lane(axis: usize) -> usize {
         assert!(axis < Self::AXES);

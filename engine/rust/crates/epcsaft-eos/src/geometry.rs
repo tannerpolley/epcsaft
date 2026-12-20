@@ -104,6 +104,15 @@ impl<S: Scalar> SegmentView<'_, S> {
     }
 }
 
+// Regrouping perturbs trace equilibrium and osmotic pressure cancellation.
+// Retain transverse actions at zero amounts and bitwise labelled Hessians
+// for ordinary neutral mixtures on the direct path.
+pub(crate) fn local_support<S: Scalar>(x: &[S], p: &Parameters<S>) -> bool {
+    x.len() > 3
+        && x.iter().all(|v| v.center() != S::Real::ZERO)
+        && (p.fixed.groups.is_some() || p.fixed.charge_number.iter().any(|&z| z != 0))
+}
+
 /// Packed state sweeps may omit T altogether or place it in a block.
 /// A local temperature jet is valid only when all variation fits one axis.
 #[derive(Clone, Copy)]
@@ -119,14 +128,7 @@ impl ThermalAxis {
         ) {
             return None;
         }
-        // Preserve direct summation on reduced support: regrouping
-        // perturbs trace equilibrium and osmotic pressure cancellation.
-        // Retain all transverse derivatives at zero amounts in the direct path.
-        // Ordinary neutral mixtures require bitwise labelled Hessians.
-        if x.len() <= 3
-            || x.iter().any(|v| v.center() == S::Real::ZERO)
-            || (p.fixed.groups.is_none() && p.fixed.charge_number.iter().all(|&z| z == 0))
-        {
+        if !local_support(x, p) {
             return None;
         }
         let i = (0..S::AXES)

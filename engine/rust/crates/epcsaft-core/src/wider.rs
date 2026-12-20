@@ -380,6 +380,9 @@ impl Scalar for WiderFloat {
     fn center(self) -> Self {
         self
     }
+    fn constant_value(&self) -> Option<Self> {
+        Some(*self)
+    }
     fn from_f64(x: f64) -> Self {
         let bits = x.to_bits();
         let sign = bits >> 63 != 0;

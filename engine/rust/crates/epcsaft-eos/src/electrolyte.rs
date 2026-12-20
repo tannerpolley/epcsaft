@@ -127,7 +127,9 @@ pub fn prepare_screening<S: Lanes>(
     regular: bool,
     work: &mut ScreeningWork<S>,
 ) -> Result<Screening<S>, Failure> {
-    prepare_on_path(g, p, reference_x, regular, work, None)
+    let mut out = Screening::default();
+    prepare_on_path(g, p, reference_x, regular, work, None, &mut out)?;
+    Ok(out)
 }
 
 pub(crate) struct Fixed<S> {
@@ -143,12 +145,13 @@ pub(crate) fn prepare_on_path<S: Lanes>(
     regular: bool,
     work: &mut ScreeningWork<S>,
     fixed: Option<&mut Option<Fixed<S>>>,
-) -> Result<Screening<S>, Failure> {
+    out: &mut Screening<S>,
+) -> Result<(), Failure> {
     let f = &p.fixed;
-    let mut out = Screening::default();
+    *out = Screening::default();
     let local = local_field_permittivity(f.permittivity_form);
     if !local && f.charge_number.iter().all(|&z| z == 0) {
-        return Ok(out);
+        return Ok(());
     }
     if reference_x.len() != g.x.len() {
         return Err(Failure::Shape("screening reference composition"));
@@ -164,7 +167,7 @@ pub(crate) fn prepare_on_path<S: Lanes>(
         .as_ref()
         .map_or_else(|| composition_sums(reference_x, f), |v| v.reference);
     if !local && reference_mass == 0. && reference_charge == 0. {
-        return Ok(out);
+        return Ok(());
     }
     let (mass, square) = prepared
         .as_ref()
@@ -200,7 +203,7 @@ pub(crate) fn prepare_on_path<S: Lanes>(
         if pairing {
             out.length = length();
         }
-        return Ok(out);
+        return Ok(());
     }
     let c = S::from_f64;
     if primitive || reference_charge == 0. {
@@ -244,7 +247,7 @@ pub(crate) fn prepare_on_path<S: Lanes>(
                 out.coupling = field.coupling;
             }
         }
-        return Ok(out);
+        return Ok(());
     }
     let e = c(ELEMENTARY_CHARGE_C);
     let eps = c(VACUUM_PERMITTIVITY_F_PER_M);
@@ -264,7 +267,7 @@ pub(crate) fn prepare_on_path<S: Lanes>(
         out.length = length();
         out.inverse = kappa * c(ANGSTROM_M);
     }
-    Ok(out)
+    Ok(())
 }
 
 pub fn pair_volume<S: Scalar>(b: S, a: S) -> Result<S, Failure> {
