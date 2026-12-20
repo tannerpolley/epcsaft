@@ -1134,3 +1134,42 @@ fn wider_bubble_near_coalescence() {
     assert!((1. / s.phases[1].volume / 8_645.221_936_948_51 - 1.).abs() <= 1e-10);
     assert!((s.phases[1].composition[0] / 0.501_529_158_096_705_6 - 1.).abs() <= 1e-10);
 }
+
+#[test]
+fn bubble_path_stops_at_identity_swap() {
+    let m = fluid(2);
+    // Follow the equimolar methane/ethane bubble through the critical region.
+    let path = continue_equilibrium(
+        &mut PounceBackend,
+        &bubble(&m, 220.),
+        &bubble(&m, 266.5),
+        &[],
+        ContinuationOptions {
+            initial_step: 0.05,
+            ..options()
+        },
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(path.stop, ContinuationStop::PhasesCoalesced);
+    assert_eq!(path.cause, Some(path.stop));
+    let before = path.states.last().unwrap().state.as_ref().unwrap();
+    let candidate = path.rejected.last().unwrap();
+    let after = candidate.state.as_ref().unwrap();
+    assert!(before.phases[0].eta > before.phases[1].eta);
+    assert!(after.phases[0].eta < after.phases[1].eta);
+    assert_eq!(candidate.topology_event, TopologyEvent::Coalescence(0, 1));
+
+    // Without the previous density anchors, the same state has invalid labels.
+    let standalone = continue_compiled(
+        &candidate.compiled,
+        &StartPoint::coordinates(candidate.coordinates().to_vec()),
+        &mut PounceBackend,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(!standalone.success);
+    assert!(
+        matches!(standalone.failure, Some(DeclaredError::InvalidInput(s)) if s.ends_with("swapped phase labels"))
+    );
+}

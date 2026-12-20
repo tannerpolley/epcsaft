@@ -142,6 +142,9 @@ pub(crate) fn solve_linear(jac: Vec<f64>, rhs: &[f64]) -> Result<Vec<f64>> {
         .value)
 }
 pub(crate) fn swapped(a: &PhasePoint, b: &PhasePoint) -> bool {
+    swapped_pair(a, b).is_some()
+}
+fn swapped_pair(a: &PhasePoint, b: &PhasePoint) -> Option<(usize, usize)> {
     for i in 0..a.phases.len() {
         for j in i + 1..a.phases.len() {
             let differences = |at: &PhasePoint| {
@@ -167,11 +170,11 @@ pub(crate) fn swapped(a: &PhasePoint, b: &PhasePoint) -> bool {
             if signs.peek().is_some()
                 && signs.all(|(x, y)| x.is_sign_positive() != y.is_sign_positive())
             {
-                return true;
+                return Some((i, j));
             }
         }
     }
-    false
+    None
 }
 pub(crate) fn declared(c: &CompiledSystem) -> &DeclaredInputs {
     c.problem().map_or(c.inputs(), DeclaredProblem::inputs)
@@ -446,10 +449,15 @@ pub(crate) fn trace(
                 && r.success
                 && r.clamped_species.is_empty()
             {
-                if swapped(at, r.state.as_ref().unwrap()) {
-                    out.reject(next, result)?;
-                    out.stop = Stop::PhasesCoalesced;
-                    out.cause = Some(out.stop);
+                if let Some((i, j)) = swapped_pair(at, r.state.as_ref().unwrap()) {
+                    let mut candidate = result.unwrap();
+                    candidate.topology_event = TopologyEvent::Coalescence(i, j);
+                    out.stop = out.reject(next, Ok(candidate))?;
+                    out.failure = Some(DeclaredError::RefusedOperation {
+                        operation: RefusedOperation::CentralSolve,
+                        detail: "phases_coalesced: phases swapped identity between accepted states"
+                            .into(),
+                    });
                     return Ok(out);
                 }
                 carried = search;

@@ -537,14 +537,23 @@ fn local(
                 Some(limits),
             )
             .and_then(|mut y| {
-                // At a single feed root, both phases can start on the same
-                // density. Partition before Newton rejects the initial topology.
                 if associating_pressure
                     && !start.trial
                     && crate::boundary::can_partition_boundary(c)
-                    && matches!(check_topology(c, &y)?, TopologyEvent::Coalescence(..))
                 {
-                    crate::boundary::feed_partition(c, &mut y, &mut seed_failure)?;
+                    // As in phase_start, partition an automatic bubble seed even
+                    // with distinct feed roots. Preserve a seed that encountered
+                    // a numerical failure unless coincidence precludes Newton.
+                    let automatic_bubble = seed_failure.is_none()
+                        && c.phases().iter().all(|f| f.packing_guess.is_none())
+                        && c.phases().iter().any(|f| {
+                            f.kind == PhaseKind::Vapor && f.amount == AmountKind::Pinned(0.)
+                        });
+                    if automatic_bubble
+                        || matches!(check_topology(c, &y)?, TopologyEvent::Coalescence(..))
+                    {
+                        crate::boundary::feed_partition(c, &mut y, &mut seed_failure)?;
+                    }
                 }
                 Ok(y)
             }) {
