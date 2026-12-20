@@ -152,11 +152,12 @@ pub(crate) struct Scratch<S: Scalar> {
     first: Option<Box<Local<S::Real, 2>>>,
     second: Option<Box<Local<S::Real, 4>>>,
     pub(crate) integrals: [S; 3],
-    centers: Vec<[S::Real; 2]>,
-    reverse: Vec<[S; 2]>,
+    centers: Vec<Option<[S::Real; 2]>>,
+    reverse: Vec<Option<[S; 2]>>,
 }
+type LocalPair<B, const N: usize> = ([Jet<B, N>; 2], [B; 2]);
 struct Local<B: Base, const N: usize> {
-    reverse: Vec<[Jet<B, N>; 2]>,
+    reverse: Vec<Option<LocalPair<B, N>>>,
     grad: Vec<[Jet<B, N>; 2]>,
     hessian: Vec<[B; 2]>,
     row: Vec<[B; 2]>,
@@ -231,17 +232,20 @@ fn moments_into<S: Lanes>(
             true,
             |v| v.get(0),
             &mut scratch.centers,
-            |a, b, pair, reverse| {
-                let xx = x[a].get(0) * x[b].get(0);
-                let forward = pair.scaled(xx);
-                if let Some(other) = reverse {
-                    *other = if pair.counts[0] == pair.counts[1] {
-                        forward
-                    } else {
-                        pair.reversed().scaled(xx)
-                    };
+            |a, b, step| match step {
+                Step::Replay(value) => (*value, None),
+                Step::New(pair, save) => {
+                    let xx = x[a].get(0) * x[b].get(0);
+                    let forward = pair.scaled(xx);
+                    let reverse = save.then(|| {
+                        if pair.counts[0] == pair.counts[1] {
+                            forward
+                        } else {
+                            pair.reversed().scaled(xx)
+                        }
+                    });
+                    (forward, reverse)
                 }
-                forward
             },
         )?;
         if sums.iter().all(|v| v.is_finite()) {
@@ -279,7 +283,7 @@ fn general_moments<S: Lanes>(
     x: &[S],
     p: &Parameters<S>,
     g: &Geometry<S>,
-    reverse: &mut Vec<[S; 2]>,
+    reverse: &mut Vec<Option<[S; 2]>>,
 ) -> Result<[S; 2], Failure> {
     let fixed_counts = fixed(&p.segment_count);
     // Parameter sweeps leave both the composition and the temperature
@@ -341,12 +345,12 @@ fn general_moments<S: Lanes>(
         fixed_energy,
         identity,
         reverse,
-        |a, b, pair, other| {
-            let forward = scale(a, b, pair);
-            if let Some(other) = other {
-                *other = scale(b, a, &pair.reversed());
-            }
-            forward
+        |a, b, step| match step {
+            Step::Replay(value) => (*value, None),
+            Step::New(pair, save) => (
+                scale(a, b, pair),
+                save.then(|| scale(b, a, &pair.reversed())),
+            ),
         },
     )
 }
@@ -424,17 +428,22 @@ fn symmetric<P: Lanes>(p: &Parameters<P>) -> bool {
     true
 }
 
+enum Step<'a, S, R> {
+    New(&'a Pair<'a, S>, bool),
+    Replay(&'a R),
+}
+
 // A symmetric pair contributes twice, but adding 2*term changes the pressure
 // rounding. Save the second contribution for its original position in the
 // row-major sum. The count factors also need their original order.
-fn visit_pairs<P: Lanes, S: Scalar<Real = P::Real>>(
+fn visit_pairs<P: Lanes, S: Scalar<Real = P::Real>, R>(
     input_t: &P,
     p: &Parameters<P>,
     g: &Geometry<P>,
     fixed_energy: bool,
     project: impl Fn(&P) -> S + Copy,
-    reverse: &mut Vec<[S; 2]>,
-    mut visit: impl FnMut(usize, usize, &Pair<S>, Option<&mut [S; 2]>) -> [S; 2],
+    reverse: &mut Vec<Option<R>>,
+    mut visit: impl FnMut(usize, usize, Step<'_, S, R>) -> ([S; 2], Option<R>),
 ) -> Result<[S; 2], Failure> {
     let t = project(input_t);
     let t2 = t * t;
@@ -466,18 +475,18 @@ fn visit_pairs<P: Lanes, S: Scalar<Real = P::Real>>(
         let mi = count(i);
         let start = if triangular { i } else { 0 };
         for j in 0..start {
-            add(&reverse[j * n - j * (j + 1) / 2 + i - j - 1]);
+            if let Some(saved) = &reverse[j * n - j * (j + 1) / 2 + i - j - 1] {
+                add(&visit(a, rows.owner(j), Step::Replay(saved)).0);
+            }
         }
         for j in start..n {
-            let other = if triangular && i != j {
-                reverse.push([S::ZERO; 2]);
-                reverse.last_mut()
-            } else {
-                None
-            };
+            let save = triangular && i != j;
             let b = rows.owner(j);
             let (l, energy) = if let Some(groups) = &p.fixed.groups {
                 if excluded(p, a, b) {
+                    if save {
+                        reverse.push(None);
+                    }
                     continue;
                 }
                 let pair = groups.pair(i, j);
@@ -527,18 +536,24 @@ fn visit_pairs<P: Lanes, S: Scalar<Real = P::Real>>(
                 s *= S::ONE - l;
             }
 
-            add(&visit(
+            let (value, saved) = visit(
                 a,
                 b,
-                &Pair {
-                    counts: [mi, count(j)],
-                    sigma: s,
-                    energy,
-                    t: &t,
-                    t2: &t2,
-                },
-                other,
-            ));
+                Step::New(
+                    &Pair {
+                        counts: [mi, count(j)],
+                        sigma: s,
+                        energy,
+                        t: &t,
+                        t2: &t2,
+                    },
+                    save,
+                ),
+            );
+            add(&value);
+            if save {
+                reverse.push(saved);
+            }
         }
     }
     Ok(sums)
@@ -573,65 +588,51 @@ fn local_moments<S: Lanes, const N: usize>(
     let project = |v: &S| axis.project::<S, N>(v);
     let thermal = project(t);
     let isothermal = fixed(std::slice::from_ref(&thermal));
-    let value = visit_pairs(
-        t,
-        input,
-        geometry,
-        true,
-        project,
-        reverse,
-        |a, b, pair, other| {
-            let xa = x[a].center();
-            let xb = x[b].center();
-            let xx = xa * xb;
-            let fixed_pair = fixed(std::slice::from_ref(&pair.sigma))
-                && fixed(std::slice::from_ref(&pair.energy));
-            let c = pair.scaled_center(S::Real::ONE, fixed_pair, isothermal);
-            // Pressure must agree bitwise with labelled sweeps. Keep the
-            // original scalar multiplication order at the center only.
-            let e = pair.energy.center();
-            let w = weighted(xx, pair.counts.map(Scalar::center), pair.sigma.center(), e);
-            let centers = [w / thermal.center(), w * e / pair.t2.center()];
-            // Separating x from the coefficient changes where gradual
-            // underflow occurs. Keep trace products on the ordered path.
-            let tiny = S::Real::from_f64(f64::MIN_POSITIVE);
-            if xa != S::Real::ZERO && xb != S::Real::ZERO && pair.energy.center() != S::Real::ZERO {
-                lost_range |= xx.abs() < tiny || centers.iter().any(|v| v.abs() < tiny);
+    let value = visit_pairs(t, input, geometry, true, project, reverse, |a, b, step| {
+        let xa = x[a].center();
+        let xb = x[b].center();
+        let xx = xa * xb;
+        // Replay the reverse gradient in row order. Doubling it in
+        // place changes cancellation in trace composition solves.
+        let ((c, centers), saved) = match step {
+            Step::Replay(saved) => (*saved, None),
+            Step::New(pair, save) => {
+                let fixed_pair = fixed(std::slice::from_ref(&pair.sigma))
+                    && fixed(std::slice::from_ref(&pair.energy));
+                let c = pair.scaled_center(S::Real::ONE, fixed_pair, isothermal);
+                let e = pair.energy.center();
+                let mut center = |counts| {
+                    let w = weighted(xx, counts, pair.sigma.center(), e);
+                    let centers = [w / thermal.center(), w * e / pair.t2.center()];
+                    // Separating x from the coefficient changes where gradual
+                    // underflow occurs. Keep trace products on the ordered path.
+                    let tiny = S::Real::from_f64(f64::MIN_POSITIVE);
+                    if xa != S::Real::ZERO && xb != S::Real::ZERO && e != S::Real::ZERO {
+                        lost_range |= xx.abs() < tiny || centers.iter().any(|v| v.abs() < tiny);
+                    }
+                    centers
+                };
+                let [mi, mj] = pair.counts.map(Scalar::center);
+                ((c, center([mi, mj])), save.then(|| (c, center([mj, mi]))))
             }
-            let mut value = [Jet::ZERO; 2];
-            let weight = if other.is_some() {
-                S::Real::from_f64(2.)
-            } else {
-                S::Real::ONE
-            };
-            for k in 0..2 {
-                value[k].set(0, centers[k]);
-                for lane in 1..N {
-                    value[k].set(lane, c[k].get(lane) * xx);
-                }
-                // Multiplication by the center composition scales each
-                // thermal lane independently, including the mixed lane.
-                grad[a][k] += Jet::from_lanes(c[k].lanes().map(|v| v * xb * weight));
-                grad[b][k] += Jet::from_lanes(c[k].lanes().map(|v| v * xa * weight));
-                if N == 4 {
-                    hessian[a * n + b][k] += c[k].center() * weight;
-                    hessian[b * n + a][k] += c[k].center() * weight;
-                }
+        };
+        let mut value = [Jet::ZERO; 2];
+        for k in 0..2 {
+            value[k].set(0, centers[k]);
+            for lane in 1..N {
+                value[k].set(lane, c[k].get(lane) * xx);
             }
-            if let Some(other) = other {
-                *other = value;
-                let w = weighted(
-                    xx,
-                    pair.reversed().counts.map(Scalar::center),
-                    pair.sigma.center(),
-                    e,
-                );
-                other[0].set(0, w / thermal.center());
-                other[1].set(0, w * e / pair.t2.center());
+            // Multiplication by the center composition scales each
+            // thermal lane independently, including the mixed lane.
+            grad[a][k] += Jet::from_lanes(c[k].lanes().map(|v| v * xb));
+            grad[b][k] += Jet::from_lanes(c[k].lanes().map(|v| v * xa));
+            if N == 4 {
+                hessian[a * n + b][k] += c[k].center();
+                hessian[b * n + a][k] += c[k].center();
             }
-            value
-        },
-    )?;
+        }
+        (value, saved)
+    })?;
     if lost_range {
         return Err(Failure::Arithmetic("dispersion pair underflow"));
     }
@@ -1106,6 +1107,34 @@ mod tests {
             ..Default::default()
         }));
         check(&p, &g);
+    }
+
+    #[test]
+    fn symmetric_composition_gradient_retains_ordered_rounding() {
+        // Unit pair coefficients make dM/dx1 the ordered sum of the
+        // other factor in each product. Doubling first loses one ulp.
+        type S = FirstJet<f64, 2>;
+        let mut p = Parameters {
+            segment_count: vec![S::ONE; 4],
+            dispersion_energy_over_k: vec![S::constant(300.); 4],
+            k_ij: vec![S::ZERO; 16],
+            l_ij: vec![S::ZERO; 16],
+            ..Default::default()
+        };
+        Arc::make_mut(&mut p.fixed).charge_number = vec![0, 0, 1, -1];
+        let g = Geometry {
+            sigma: vec![S::ONE; 4],
+            ..Default::default()
+        };
+        let mut x = [0.1, 0.2, 0.3, 0.4].map(S::constant);
+        x[1].set(1, 1.);
+        let expected: f64 = [0, 0, 1, 1, 2, 3, 2, 3]
+            .iter()
+            .map(|&i| x[i].center())
+            .sum();
+        for m in moments(S::constant(300.), &x, &p, &g).unwrap() {
+            assert_eq!(m.get(1).to_bits(), expected.to_bits());
+        }
     }
 
     #[test]
