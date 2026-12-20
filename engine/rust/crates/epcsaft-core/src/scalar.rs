@@ -166,6 +166,16 @@ pub(crate) trait Convolution: Lanes {
     // derivative through infinity times zero.
     fn product(self, rhs: Self, increment: bool) -> Self;
 
+    #[inline]
+    fn product_assign(&mut self, rhs: &Self) {
+        *self = self.product(*rhs, false);
+    }
+
+    #[inline]
+    fn quotient_assign(&mut self, rhs: &Self) {
+        *self = Div::div(*self, *rhs);
+    }
+
     fn compose_increment(mut self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
         self.set(0, Self::Real::ZERO);
         if scale != Self::Real::ONE {
@@ -327,6 +337,7 @@ macro_rules! impl_scalar {
     ($ty:ident, $new:ident, $values:ident $(, $inline:meta)?) => {
         impl<B: Base, const N: usize> Add for $ty<B, N> {
             type Output = Self;
+            #[inline]
             fn add(self, rhs: Self) -> Self {
                 Self::$new(core::array::from_fn(|i| self.get(i) + rhs.get(i)))
             }
@@ -334,6 +345,7 @@ macro_rules! impl_scalar {
 
         impl<B: Base, const N: usize> Sub for $ty<B, N> {
             type Output = Self;
+            #[inline]
             fn sub(self, rhs: Self) -> Self {
                 Self::$new(core::array::from_fn(|i| self.get(i) - rhs.get(i)))
             }
@@ -355,6 +367,7 @@ macro_rules! impl_scalar {
         }
 
         impl<B: Base, const N: usize> AddAssign for $ty<B, N> {
+            #[inline]
             fn add_assign(&mut self, rhs: Self) {
                 for i in 0..N {
                     self.set(i, self.$values()[i] + rhs.$values()[i]);
@@ -363,6 +376,7 @@ macro_rules! impl_scalar {
         }
 
         impl<B: Base, const N: usize> SubAssign for $ty<B, N> {
+            #[inline]
             fn sub_assign(&mut self, rhs: Self) {
                 for i in 0..N {
                     self.set(i, self.$values()[i] - rhs.$values()[i]);
@@ -371,14 +385,16 @@ macro_rules! impl_scalar {
         }
 
         impl<B: Base, const N: usize> MulAssign for $ty<B, N> {
+            #[inline]
             fn mul_assign(&mut self, rhs: Self) {
-                *self = *self * rhs;
+                self.product_assign(&rhs);
             }
         }
 
         impl<B: Base, const N: usize> DivAssign for $ty<B, N> {
+            #[inline]
             fn div_assign(&mut self, rhs: Self) {
-                *self = *self / rhs;
+                self.quotient_assign(&rhs);
             }
         }
 

@@ -69,6 +69,13 @@ pub(super) fn standards<S: Lanes<Real = f64>>(
     let k = S::from_f64;
     let dt = g.t - k(at.temperature);
     let dp = g.p - k(at.pressure);
+    // A state-only seed at fixed T and P needs just the prepared center.
+    // Source-law and parameter actions still go through the full lift.
+    if control.is_empty() && dt.center() == 0. && dp.center() == 0. && !varies(dt) && !varies(dp) {
+        v.clear();
+        v.extend(at.standard.derivative[0].iter().copied().map(k));
+        return Ok(());
+    }
     let requested;
     let st = if (varies(dt)
         || varies(dp) && (!c.inputs().specification.pressure.is_free() || S::DEGREE > 2))

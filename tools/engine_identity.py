@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import os
+import stat
 import subprocess
 import sys
 from email.parser import Parser
@@ -224,10 +225,57 @@ def _file_key(path):
     return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
 
 
+# Keep successful comparisons beside trusted Python bytecode, never in the
+# installation or beside the wheel. A caller able to replace verifier code
+# (including its bytecode) is outside the artifact verification boundary.
+_IMAGE_CACHE = Path(__file__).resolve().parent / "__pycache__" / "engine-identity" / "images-v1"
+
+
+def _trusted_cache_dir():
+    if _IMAGE_CACHE.parent.parent.is_symlink():
+        return False
+    info = _IMAGE_CACHE.parent.lstat()
+    return stat.S_ISDIR(info.st_mode) and info.st_uid == os.geteuid() and not info.st_mode & 0o022
+
+
+def _cached_comparison(token):
+    if os.name != "posix" or sys.dont_write_bytecode:
+        return False
+    try:
+        if not _trusted_cache_dir():
+            return False
+        info = _IMAGE_CACHE.lstat()
+        return (info.st_uid == os.geteuid() and info.st_mode == (stat.S_IFREG | 0o600)
+                and info.st_size == len(token) and _IMAGE_CACHE.read_bytes() == token)
+    except OSError:
+        return False
+
+
+def _save_comparison(token):
+    if os.name != "posix" or sys.dont_write_bytecode:
+        return
+    from tempfile import TemporaryDirectory
+
+    try:
+        _IMAGE_CACHE.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if not _trusted_cache_dir():
+            return
+        with TemporaryDirectory(dir=_IMAGE_CACHE.parent) as tmp:
+            pending = Path(tmp) / "comparison"
+            pending.write_bytes(token)
+            pending.chmod(0o600)
+            os.replace(pending, _IMAGE_CACHE)
+    except OSError:
+        pass  # A read-only checkout always uses the full comparison.
+
+
 @lru_cache(maxsize=1)
 def _verify_wheel_images(wheel, wheel_sha256, key, images):
     # Only reuse a successful byte-level check for the same freshly hashed
     # archive and installed images. ZIP metadata alone cannot prove equality.
+    token = hashlib.sha256(json.dumps([wheel_sha256, key, images]).encode()).digest()
+    if _cached_comparison(token):
+        return
     with ZipFile(wheel) as archive:
         for name, expected in images:
             if archive.namelist().count(name) != 1:
@@ -237,9 +285,10 @@ def _verify_wheel_images(wheel, wheel_sha256, key, images):
                     raise RuntimeError(f"Rust wheel image mismatch: {name}")
     if _file_key(wheel) != key:
         raise RuntimeError("Rust wheel changed during verification")
+    _save_comparison(token)
 
 
-def _verify_rust_install(distribution, package, core, asl, wheel, direct, digest):
+def _verify_rust_install(distribution, package, core, asl, wheel, direct, digest, verified):
     if not distribution or not package or package.parent != core.parent or asl.parent != core.parent:
         raise RuntimeError("Rust Engine requires one installed package with adjacent _core and ASL")
     files = distribution.files or []
@@ -260,10 +309,17 @@ def _verify_rust_install(distribution, package, core, asl, wheel, direct, digest
         key = _file_key(wheel)
         if expected_hash != digest(wheel):
             raise RuntimeError("Rust wheel does not match direct_url SHA256")
-        _verify_wheel_images(wheel, expected_hash, key, tuple(images))
+        # The installation audit already hashed every unique ZIP member.
+        if verified and verified[:3] == (wheel, key, expected_hash):
+            for name, sha256 in images:
+                encoded = base64.urlsafe_b64encode(bytes.fromhex(sha256)).decode().rstrip("=")
+                if verified[3].get(name) != "sha256=" + encoded:
+                    raise RuntimeError(f"Rust wheel image mismatch: {name}")
+        else:
+            _verify_wheel_images(wheel, expected_hash, key, tuple(images))
 
 
-def loaded_identity():
+def loaded_identity(*, _verified_wheel=None):
     hashes = {}
 
     def capture(path):
@@ -325,7 +381,7 @@ def loaded_identity():
     url = urlparse(direct.get("url", ""))
     wheel = Path(url2pathname(url.path)) if url.scheme == "file" and url.path.endswith(".whl") else None
     if backend == "rust":
-        _verify_rust_install(distribution, package, core, asl, wheel, direct, capture)
+        _verify_rust_install(distribution, package, core, asl, wheel, direct, capture, _verified_wheel)
     return {"backend": backend, "prepared_stage": "editable" if direct.get("dir_info", {}).get("editable") else "prepared",
             "linear_solver": _core.linear_solver() if backend == "cpp" or hasattr(_core, "linear_solver") else None,
             "interpreter": sys.executable, "python": sys.version, "version": version, "direct_url": direct,

@@ -135,25 +135,31 @@ impl<'a, B: SiteBase> Point<'a, B> {
                 state.touched.push(i);
             }
         }
-        let lifted;
-        let p = if fixed {
-            &chart.parameters
+        // The chart already owns all immutable lifted parameters. Seed only
+        // active slots, then restore them even when the EOS refuses the sweep.
+        let p = &mut chart.parameters;
+        let active = if fixed {
+            &[][..]
         } else {
-            let theta = self
-                .theta
-                .iter()
-                .enumerate()
-                .map(|(i, &v)| seeded(i + 2 + self.n.len(), B::from_f64(v)))
-                .collect::<Vec<_>>();
-            lifted = lift(
-                self.model.parameters(),
-                self.model.active_parameters(),
-                &theta,
-            );
-            &lifted
+            self.model.active_parameters()
         };
+        for (i, a) in active.iter().enumerate() {
+            let value = seeded(i + 2 + self.n.len(), B::from_f64(self.theta[i]));
+            let slots = a.family.slots(p, 0);
+            for &k in &a.indices {
+                slots[k] = value;
+            }
+        }
         self.configure(&mut chart.work);
-        let terms = energy_ref(state, p, &mut chart.work)?;
+        let terms = energy_ref(state, p, &mut chart.work);
+        for a in active {
+            let slots = a.family.slots(p, 0);
+            let original = a.family.values(self.model.parameters());
+            for &k in &a.indices {
+                slots[k] = Jet::from_f64(original[k]);
+            }
+        }
+        let terms = terms?;
         if !terms.residual.is_finite() {
             return Err(Failure::Arithmetic(
                 "nonfinite residual Helmholtz derivative",
@@ -1158,6 +1164,38 @@ mod tests {
             PhaseParameterGradient,
             &(0..13).collect::<Vec<_>>(),
             3,
+        );
+    }
+
+    #[test]
+    fn labelled_parameter_seeds_do_not_leak_after_a_refusal() {
+        use crate::{ActiveParameter, ParameterFamily};
+        let model = document(3, false)
+            .model(
+                vec![ActiveParameter {
+                    family: ParameterFamily::SigmaConstant,
+                    indices: vec![0],
+                }],
+                None,
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        let mut chart = Chart::<Jet<f64, 2>>::new(model.parameters());
+        let n = [0.2, 0.3, 0.5];
+        let point = Point::new(&model, 315., 0.001, &n);
+        let seed = |axis, _| f64::from(axis == 5);
+        let expect = labelled_column(&point, 5).unwrap();
+        let result = point.sweep(seed, &mut chart, false).unwrap();
+        assert_eq!(result.residual.lanes(), expect.residual.lanes());
+        let refused = Point::new(&model, 315., 1e-12, &n);
+        assert!(refused.sweep(seed, &mut chart, false).is_err());
+        let state = point
+            .sweep(|axis, _| f64::from(axis == 1), &mut chart, true)
+            .unwrap();
+        assert_eq!(
+            state.residual.lanes(),
+            labelled_column(&point, 1).unwrap().residual.lanes()
         );
     }
 

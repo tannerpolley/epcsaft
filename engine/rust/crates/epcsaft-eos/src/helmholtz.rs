@@ -106,7 +106,6 @@ pub struct Workspace<S: Scalar> {
     pub contacts: Vec<charge_graph::ChargedContact<S>>,
     pub inputs: Option<bimsa::PairedInputs<S>>,
     pub paired: bimsa::PairedWork<S>,
-    active_edges: Vec<bool>,
     pub plan: association_plan::Plan,
     pub association: association::Work<S>,
     pub availability: Option<Availability>,
@@ -126,7 +125,6 @@ impl<S: Scalar> Default for Workspace<S> {
             contacts: vec![],
             inputs: None,
             paired: Default::default(),
-            active_edges: vec![],
             plan: Default::default(),
             association: Default::default(),
             availability: None,
@@ -522,7 +520,6 @@ where
         let w = &mut self.work;
         w.x.clear();
         w.reference.clear();
-        w.active_edges.clear();
         w.last = None;
         w.geometry = Default::default();
         clear_point(w, false);
@@ -594,9 +591,10 @@ where
     limits.status.clone()?;
     let result = assemble(s, p, w, &total, limits, fixed);
     match result {
-        Ok(t) => {
-            w.availability = Some(t.availability.clone());
-            Ok(w.last.insert(t))
+        Ok(()) => {
+            let terms = w.last.as_ref().expect("completed Helmholtz terms");
+            w.availability = Some(terms.availability.clone());
+            Ok(terms)
         }
         Err(e) => {
             if let Some(a) = &mut w.availability {
@@ -618,7 +616,7 @@ fn assemble<S: Lanes>(
     n: &S,
     mut limits: Availability,
     mut fixed: Option<&mut Fixed<S>>,
-) -> Result<Terms<S>, Failure>
+) -> Result<(), Failure>
 where
     S::Real: SiteBase,
 {
@@ -679,7 +677,8 @@ where
     };
     let f = &p.fixed;
     if f.ideal_gas {
-        return Ok(out);
+        w.last = Some(out);
+        return Ok(());
     }
     let t = s.temperature;
     let rho = *n / s.volume;
@@ -790,18 +789,17 @@ where
     if p.site_count() != 0 {
         let reuse = fixed.as_ref().is_some_and(|v| v.edges_ready);
         if !reuse {
-            w.active_edges.clear();
-            w.active_edges.resize(f.association_active.len(), false);
-            for slots in [
-                &p.association_energy_over_k,
-                &p.association_volume,
-                &p.contact_distance_angstrom,
-            ] {
-                for (flag, &value) in w.active_edges.iter_mut().zip(slots) {
-                    *flag |= (1..S::COUNT).any(|j| value.get(j) != S::Real::ZERO);
-                }
-            }
-            w.plan = association_plan::classify(f, &w.active_edges).checked(p);
+            w.plan = association_plan::classify_with(f, |slot| {
+                [
+                    &p.association_energy_over_k,
+                    &p.association_volume,
+                    &p.contact_distance_angstrom,
+                ]
+                .iter()
+                .filter_map(|values| values.get(slot))
+                .any(|v| (1..S::COUNT).any(|j| v.get(j) != S::Real::ZERO))
+            })
+            .checked(p);
         }
         out.association = association::evaluate_into(
             g,
@@ -855,5 +853,8 @@ where
         }
         out.site_fraction.clone_from(&w.association.sites);
     }
-    Ok(out)
+    // Commit only a completed evaluation, without returning the entire
+    // packed term table through another Result by value.
+    w.last = Some(out);
+    Ok(())
 }

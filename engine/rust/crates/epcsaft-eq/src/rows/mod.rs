@@ -50,6 +50,7 @@ struct Kernel<S> {
     calorics: bool,
     standards: Vec<S>,
     gradients: Vec<Vec<S>>,
+    geometry: Option<Geometry<S>>,
     rows: Vec<S>,
     objective: S,
     enthalpy: S,
@@ -67,6 +68,7 @@ impl<S: Lanes<Real = f64>> Kernel<S> {
             calorics,
             standards: vec![],
             gradients: vec![],
+            geometry: None,
             rows: vec![],
             objective: S::ZERO,
             enthalpy: S::ZERO,
@@ -86,8 +88,12 @@ impl<S: Lanes<Real = f64>> Kernel<S> {
         y: &[S],
         control: &[S],
     ) -> Result<()> {
-        let geo = Geometry::new(c, y, control)?;
-        kernel_at(c, at, y, control, &geo, self)
+        // Only the storage survives between seeds. Rebuild all coordinates,
+        // including zero-support entries, and discard scratch on failure.
+        let geo = Geometry::with_storage(c, y, control, self.geometry.take())?;
+        kernel_at(c, at, y, control, &geo, self)?;
+        self.geometry = Some(geo);
+        Ok(())
     }
 }
 
@@ -105,12 +111,10 @@ fn kernel_at<S: Lanes<Real = f64>>(
     let rt = k(R) * geo.t;
     reaction::standards(c, at, geo, control, &mut out.standards)?;
     out.plane.clear();
-    out.plane.extend(
-        out.standards
-            .iter()
-            .enumerate()
-            .map(|(i, &v)| v - reaction::species_plane(c, y, i)),
-    );
+    // Project the duals once per species. Chemical rows subtract the
+    // projection last, before forming the reported density-gauge offset.
+    out.plane
+        .extend((0..out.standards.len()).map(|i| reaction::species_plane(c, y, i)));
     out.rows.clear();
     out.rows.reserve(c.layout().rows().len());
     out.solid_gibbs.clear();
@@ -158,6 +162,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
     {
         out.objective = -out.entropy / k(R);
     }
+    let mut log_volume = None;
     for (r, row) in c.layout().rows().iter().enumerate() {
         let i = row.index;
         let p = row.phase;
@@ -175,10 +180,18 @@ fn kernel_at<S: Lanes<Real = f64>>(
                     let log_density = if S::DEGREE == 0 {
                         (f.x[i] / f.v).log()
                     } else {
-                        f.x[i].log() - f.v.log()
+                        let log_v = match log_volume {
+                            Some((phase, v)) if phase == p => v,
+                            _ => {
+                                let v = f.v.log();
+                                log_volume = Some((p, v));
+                                v
+                            }
+                        };
+                        f.x[i].log() - log_v
                     };
                     log_density + out.gradients[p][2 + i] + out.standards[i]
-                        - reaction::species_plane(c, y, i)
+                        - out.plane[i]
                         - k(c.inputs().species[i].charge as f64) * electric
                 }
                 RowKind::Pressure => {
@@ -210,6 +223,9 @@ fn kernel_at<S: Lanes<Real = f64>>(
         };
         require(v.is_finite(), "nonfinite equilibrium row")?;
         out.rows.push(v);
+    }
+    for (v, &standard) in out.plane.iter_mut().zip(&out.standards) {
+        *v = standard - *v;
     }
     require(
         out.objective.is_finite(),

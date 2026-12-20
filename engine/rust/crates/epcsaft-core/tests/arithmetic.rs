@@ -282,6 +282,31 @@ fn certify_nearest(name: &str, numerator: &[u64], denominator: &[u64]) {
 }
 
 #[test]
+fn exp2_grid_rounds_to_nearest() {
+    // Compare (2m ± 1)^64 with 2^(192*64 + j) in exact integers.
+    let grid = digits("EXP2");
+    assert_eq!(grid.len(), 3 * 64);
+    for (j, m) in grid.chunks_exact(3).enumerate() {
+        let exact = power(192 * 64 + j);
+        for lower in [true, false] {
+            let mut edge = times(m, &[2]);
+            adjust(&mut edge, &[1], lower);
+            for _ in 0..6 {
+                edge = times(&edge, &edge);
+            }
+            assert!(
+                if lower {
+                    less(&edge, &exact)
+                } else {
+                    less(&exact, &edge)
+                },
+                "cell {j}"
+            );
+        }
+    }
+}
+
+#[test]
 fn reduction_constant_intervals() {
     let unit = power(64 * FRACTION);
     let mut pi = times(&series(5, true), &[16]);

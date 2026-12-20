@@ -57,14 +57,17 @@ def verify(wheel: Path, *, public: bool = True) -> None:
     if wheel.suffix != ".whl" or not wheel.is_file():
         raise SystemExit(f"Engine wheel does not exist: {wheel}")
 
+    key = engine_identity._file_key(wheel)
     with ZipFile(wheel) as archive:
         rust = rust_wheel(archive)
         if rust:
             if not public:
                 raise ValueError("Rust candidate cannot use historical verification")
             target = identity(archive)
-            record = verify_record(archive)
-            native = native_inventory(archive, target["platform"], target["abi"])
+            native_data = {}
+            record = verify_record(archive, native_data=native_data)
+            native = native_inventory(archive, target["platform"], target["abi"], native_data=native_data)
+            del native_data
             members = engine_members(list(native), target["platform"], target["abi"], rust=True)
             asl = members["asl"]
         elif public:
@@ -102,9 +105,13 @@ def verify(wheel: Path, *, public: bool = True) -> None:
     if installed_from != wheel:
         raise SystemExit(f"unexpected Engine install source: {installed_from}")
 
-    if rust and (urlparse(direct_url["url"]).scheme != "file" or
-                 direct_url.get("archive_info", {}).get("hashes", {}).get("sha256") != engine_identity.digest(wheel)):
-        raise SystemExit("Rust wheel does not match direct_url SHA256")
+    if rust:
+        sha256 = engine_identity.digest(wheel)
+        if (urlparse(direct_url["url"]).scheme != "file" or
+                direct_url.get("archive_info", {}).get("hashes", {}).get("sha256") != sha256):
+            raise SystemExit("Rust wheel does not match direct_url SHA256")
+        if engine_identity._file_key(wheel) != key:
+            raise SystemExit("Rust wheel changed during verification")
 
     installed_root = Path(str(distribution.locate_file(""))).resolve()
     # Installers add rows (direct_url.json, pyc, etc.). Every original row must survive.
@@ -157,7 +164,7 @@ def verify(wheel: Path, *, public: bool = True) -> None:
     if rust:
         # Hold the adapter open through the module snapshot, including on Windows.
         adapter = ctypes.CDLL(str(installed_asl))
-        loaded = engine_identity.loaded_identity()
+        loaded = engine_identity.loaded_identity(_verified_wheel=(wheel, key, sha256, record))
         expected = {installed_root / name for name in native}
         images = set(engine_identity.loaded_images())
         audit = import_module("qualify-rust.audit")

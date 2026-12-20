@@ -214,11 +214,14 @@ fn general_moments<S: Lanes>(
 ) -> Result<[S; 2], Failure> {
     let mut sums = [S::ZERO; 2];
     let fixed_counts = fixed(&p.segment_count);
+    // Parameter sweeps leave both the composition and the temperature
+    // unchanged. Most pairs then have no action, even with an active k_ij.
+    let per_lane = (S::DEGREE == 1 || (S::AXES == 0 && S::DEGREE > 1)) && fixed_counts;
+    let constant_state = per_lane && fixed(std::slice::from_ref(&t)) && fixed(x);
     visit_pairs(t, p, g, |a, b, pair| {
         let xx = x[a] * x[b];
         // StateJet already specializes products with stationary factors.
-        let terms = if (S::DEGREE == 1 || (S::AXES == 0 && S::DEGREE > 1))
-            && fixed_counts
+        let terms = if per_lane
             && fixed(std::slice::from_ref(&pair.sigma))
             && fixed(std::slice::from_ref(&pair.energy))
         {
@@ -227,6 +230,16 @@ fn general_moments<S: Lanes>(
             let counts = pair.counts.map(Scalar::center);
             let s = pair.sigma.center();
             let e = pair.energy.center();
+            if constant_state {
+                let w = weighted(xx.center(), counts, s, e);
+                let a = w / t.center();
+                let b = w * e / pair.t2.center();
+                if a.is_finite() && b.is_finite() && pair.t2.center().is_finite() {
+                    sums[0].set(0, sums[0].center() + a);
+                    sums[1].set(0, sums[1].center() + b);
+                    return;
+                }
+            }
             let mut first = S::ZERO;
             let mut second = S::ZERO;
             for lane in 0..S::COUNT {
@@ -260,6 +273,25 @@ impl<S: Scalar> Pair<'_, S> {
     fn scaled(&self, xx: S) -> [S; 2] {
         let w = weighted(xx, self.counts, self.sigma, self.energy);
         [w / *self.t, w * self.energy / *self.t2]
+    }
+
+    // Called twice per local pair. Keep the compact thermal lanes in
+    // registers across both contractions.
+    #[inline(always)]
+    fn scaled_center(&self, xx: S::Real, fixed_pair: bool, isothermal: bool) -> [S; 2] {
+        if !fixed_pair {
+            return self.scaled(S::constant(xx));
+        }
+        let e = self.energy.center();
+        let w = weighted(xx, self.counts.map(Scalar::center), self.sigma.center(), e);
+        if isothermal {
+            [
+                S::constant(w / self.t.center()),
+                S::constant(w * e / self.t2.center()),
+            ]
+        } else {
+            [S::constant(w) / *self.t, S::constant(w * e) / *self.t2]
+        }
     }
 }
 // Keep one owner for ordered corrections, exclusions and per-pair scaling.
@@ -397,23 +429,16 @@ fn local_moments<S: Lanes, const N: usize>(
     if N == 4 {
         hessian.resize(n * n, [S::Real::ZERO; 2]);
     }
-    visit_pairs(axis.project(t), p, g, |a, b, pair| {
+    let t = axis.project::<S, N>(t);
+    let isothermal = fixed(std::slice::from_ref(&t));
+    visit_pairs(t, p, g, |a, b, pair| {
         let xa = x[a].center();
         let xb = x[b].center();
         let xx = xa * xb;
         let fixed_pair =
             fixed(std::slice::from_ref(&pair.sigma)) && fixed(std::slice::from_ref(&pair.energy));
-        let scale = |xx| {
-            if fixed_pair {
-                let e = pair.energy.center();
-                let w = weighted(xx, pair.counts.map(Scalar::center), pair.sigma.center(), e);
-                [Jet::constant(w) / *pair.t, Jet::constant(w * e) / *pair.t2]
-            } else {
-                pair.scaled(Jet::constant(xx))
-            }
-        };
-        let scaled = scale(xx);
-        let c = scale(S::Real::ONE);
+        let scaled = pair.scaled_center(xx, fixed_pair, isothermal);
+        let c = pair.scaled_center(S::Real::ONE, fixed_pair, isothermal);
         // Separating x from the coefficient changes where gradual
         // underflow occurs. Keep trace products on the ordered path.
         let tiny = S::Real::from_f64(f64::MIN_POSITIVE);
@@ -422,8 +447,10 @@ fn local_moments<S: Lanes, const N: usize>(
         }
         for k in 0..2 {
             value[k] += scaled[k];
-            grad[a][k] += c[k] * Jet::constant(xb);
-            grad[b][k] += c[k] * Jet::constant(xa);
+            // Multiplication by the center composition scales each
+            // thermal lane independently, including the mixed lane.
+            grad[a][k] += Jet::from_lanes(c[k].lanes().map(|v| v * xb));
+            grad[b][k] += Jet::from_lanes(c[k].lanes().map(|v| v * xa));
             if N == 4 {
                 hessian[a * n + b][k] += c[k].center();
                 hessian[b * n + a][k] += c[k].center();
@@ -489,8 +516,14 @@ impl<S: Lanes> Fixed<S> {
         g: &Geometry<S>,
         scratch: &mut Scratch<S::Real>,
     ) -> Result<Self, Failure> {
+        let coefficients = if S::DEGREE > 0 && fixed(std::slice::from_ref(&g.mean_count)) {
+            let (a, b) = coefficients(g.mean_count.center());
+            (a.map(S::constant), b.map(S::constant))
+        } else {
+            coefficients(g.mean_count)
+        };
         Ok(Self {
-            coefficients: coefficients(g.mean_count),
+            coefficients,
             moments: moments_into(t, x, p, g, scratch)?,
         })
     }
@@ -694,6 +727,17 @@ mod tests {
                 }
             }
         };
+        // With fixed T and x only pairs incident to the seeded energy
+        // contribute derivatives. Unseeded pairs must still contribute values.
+        let x = [c(0.5), c(0.3), c(0.2)];
+        let iso = c(310.);
+        for (a, b) in moments(iso, &x, &p, &g)
+            .unwrap()
+            .into_iter()
+            .zip(ordered(iso, &x, &p, &g))
+        {
+            assert_eq!(a.lanes(), b.lanes());
+        }
         p.l_ij[1] = seed;
         p.l_ij[3] = seed;
         check(&p, &g);

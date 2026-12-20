@@ -614,6 +614,17 @@ struct Lu {
 }
 impl Lu {
     fn refactor(self, matrix: &[f64], n: usize, full: bool, threshold: f64) -> Self {
+        // Common site counts let LLVM unroll the pivot and row updates.
+        match n {
+            2 => self.factor_rows(matrix, 2, full, threshold),
+            4 => self.factor_rows(matrix, 4, full, threshold),
+            6 => self.factor_rows(matrix, 6, full, threshold),
+            8 => self.factor_rows(matrix, 8, full, threshold),
+            _ => self.factor_rows(matrix, n, full, threshold),
+        }
+    }
+    #[inline(always)]
+    fn factor_rows(self, matrix: &[f64], n: usize, full: bool, threshold: f64) -> Self {
         let Self {
             mut values,
             mut rows,
@@ -704,15 +715,23 @@ impl Lu {
         if transpose {
             self.solve_transpose(y);
         } else {
-            self.solve_normal(y);
+            match y.len() {
+                2 => self.solve_normal(&mut y[..2]),
+                4 => self.solve_normal(&mut y[..4]),
+                6 => self.solve_normal(&mut y[..6]),
+                8 => self.solve_normal(&mut y[..8]),
+                _ => self.solve_normal(y),
+            }
         }
         for (&v, &a) in y.iter().zip(dst) {
             out[a] = v;
         }
     }
 
+    #[inline(always)]
     fn solve_normal(&self, y: &mut [f64]) {
-        let rows = self.values.chunks_exact(y.len()).enumerate();
+        let matrix = &self.values[..y.len() * y.len()];
+        let rows = matrix.chunks_exact(y.len()).enumerate();
         for (i, row) in rows.clone() {
             let mut value = y[i];
             for (&l, &x) in row[..i].iter().zip(y.iter()) {
@@ -1082,7 +1101,7 @@ fn quadratic(q: &[f64], k: &[f64], out: &mut [f64]) {
             t = q[a];
         }
         let c = 1. + (q[a] - t);
-        let d = c.hypot(2. * t.sqrt());
+        let d = association_plan::discriminant(c, t);
         *y = if c >= 0. {
             2. / (c + d)
         } else {

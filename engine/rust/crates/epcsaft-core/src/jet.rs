@@ -160,6 +160,7 @@ impl<B: Base, const N: usize> Lanes for FirstJet<B, N> {
 }
 
 impl<B: Base, const N: usize> AddAssign<&Self> for FirstJet<B, N> {
+    #[inline]
     fn add_assign(&mut self, rhs: &Self) {
         for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
             *a += b;
@@ -168,6 +169,7 @@ impl<B: Base, const N: usize> AddAssign<&Self> for FirstJet<B, N> {
 }
 
 impl<B: Base, const N: usize> SubAssign<&Self> for FirstJet<B, N> {
+    #[inline]
     fn sub_assign(&mut self, rhs: &Self) {
         for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
             *a -= b;
@@ -177,19 +179,26 @@ impl<B: Base, const N: usize> SubAssign<&Self> for FirstJet<B, N> {
 
 impl<B: Base, const N: usize> Convolution for FirstJet<B, N> {
     #[inline(always)]
-    fn product(self, rhs: Self, increment: bool) -> Self {
-        let (a, b) = (&self.0, &rhs.0);
-        let mut out = [B::ZERO; N];
-        if !increment {
-            out[0] = a[0] * b[0];
-        }
-        for i in 1..N {
-            let start = if increment { B::ZERO } else { a[i] * b[0] };
-            out[i] = start + a[0] * b[i];
-        }
-        Self(out)
+    fn product(mut self, rhs: Self, increment: bool) -> Self {
+        self.multiply(&rhs, increment);
+        self
     }
 
+    #[inline]
+    fn product_assign(&mut self, rhs: &Self) {
+        self.multiply(rhs, false);
+    }
+
+    #[inline]
+    fn quotient_assign(&mut self, rhs: &Self) {
+        self.0[0] /= rhs.0[0];
+        for i in 1..N {
+            let sum = B::ZERO + rhs.0[i] * self.0[0];
+            self.0[i] = (self.0[i] - sum) / rhs.0[0];
+        }
+    }
+
+    #[inline]
     fn compose_increment(mut self, h: Coefficients<B>, scale: B) -> Self {
         self.0[0] = h[0];
         for x in &mut self.0[1..] {
@@ -205,13 +214,22 @@ impl<B: Base, const N: usize> Convolution for FirstJet<B, N> {
 impl<B: Base, const N: usize> Div for FirstJet<B, N> {
     type Output = Self;
 
+    #[inline]
     fn div(mut self, rhs: Self) -> Self {
-        self.0[0] /= rhs.0[0];
-        for i in 1..N {
-            let sum = B::ZERO + rhs.0[i] * self.0[0];
-            self.0[i] = (self.0[i] - sum) / rhs.0[0];
-        }
+        self.quotient_assign(&rhs);
         self
+    }
+}
+
+impl<B: Base, const N: usize> FirstJet<B, N> {
+    #[inline]
+    fn multiply(&mut self, rhs: &Self, increment: bool) {
+        let (a, b) = (&mut self.0, &rhs.0);
+        let start = |x| if increment { B::ZERO } else { x * b[0] };
+        for i in 1..N {
+            a[i] = start(a[i]) + a[0] * b[i];
+        }
+        a[0] = start(a[0]);
     }
 }
 
@@ -372,6 +390,17 @@ impl<B: Base, const N: usize> Convolution for StateJet<B, N> {
         }
     }
 
+    #[inline]
+    fn product_assign(&mut self, rhs: &Self) {
+        *self = self.multiply(rhs, false);
+    }
+
+    #[inline]
+    fn quotient_assign(&mut self, rhs: &Self) {
+        *self = self.quotient(rhs);
+    }
+
+    #[inline]
     fn compose_increment(mut self, h: Coefficients<B>, scale: B) -> Self {
         if scale != B::ONE {
             for lane in &mut self.0[1..] {
@@ -467,6 +496,12 @@ mod tests {
             (a, FirstJet::ONE),
         ] {
             let packed = expressions(x, y);
+            let mut product = x;
+            product *= y;
+            assert_eq!(product.lanes().map(bits), packed[3].lanes().map(bits));
+            let mut quotient = x;
+            quotient /= y;
+            assert_eq!(quotient.lanes().map(bits), packed[4].lanes().map(bits));
             let mut sum = x;
             sum += &y;
             assert_eq!(sum.lanes(), packed[0].lanes());
@@ -513,17 +548,23 @@ mod tests {
     // Walk the chart independently of pairs(), including both copies of a
     // repeated label and a nonzero input Hessian.
     fn compare<B: Base, const N: usize>() {
-        fn expressions<S: Scalar>(a: S, b: S) -> [S; 5] {
+        fn expressions<S: Scalar>(a: S, b: S) -> [S; 7] {
             let mut sum = a;
             sum += b;
             let product = sum * b;
             sum -= product;
+            let mut in_place = a;
+            in_place *= b;
+            let mut quotient = a;
+            quotient /= b;
             [
                 a.log(),
                 b.sqrt(),
                 (a * b).log1p() / (a + b.sqrt()),
                 sum,
                 a / b,
+                in_place,
+                quotient,
             ]
         }
         let width = StateJet::<B, N>::WIDTH;

@@ -171,11 +171,22 @@ impl JacobiControls {
     }
 }
 
+// Scaled Jacobi blocks normally allow both squares to be formed directly.
+// Keep hypot's range protection for very small or large operands.
+fn rotation_norm(a: f64, b: f64) -> f64 {
+    let safe = |x: f64| x == 0. || (1e-150..=1e150).contains(&x.abs());
+    if safe(a) && safe(b) {
+        (a * a + b * b).sqrt()
+    } else {
+        a.hypot(b)
+    }
+}
+
 // Orthogonal rotation diagonalizing the local symmetric two-column block.
 fn rotation(delta: f64, off: f64) -> (f64, f64) {
     let twice = off + off;
-    let t = twice / (delta + delta.hypot(twice).copysign(delta));
-    let c = 1.0 / t.hypot(1.0);
+    let t = twice / (delta + rotation_norm(delta, twice).copysign(delta));
+    let c = 1.0 / rotation_norm(t, 1.0);
     (c, c * t)
 }
 
@@ -310,5 +321,20 @@ impl Svd {
             }
         }
         Err(MathError::IterationLimit)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rotation;
+
+    #[test]
+    fn jacobi_rotation_survives_underflow_and_overflow_of_squares() {
+        // delta:twice = 3:4 gives tan(theta) = 1/2 at every scale.
+        for scale in [1e-200, 1., 1e200] {
+            let (c, s) = rotation(3. * scale, 2. * scale);
+            assert!((s / c - 0.5).abs() <= f64::EPSILON);
+            assert!((c * c + s * s - 1.).abs() <= 2. * f64::EPSILON);
+        }
     }
 }

@@ -237,3 +237,18 @@ def test_pe_delayed_python(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(audit, "windows_tables", lambda path: ([], ["PyInit__core"], ""))
     with ZipFile(archive_at(tmp_path, files, "win_amd64")) as archive, pytest.raises(ValueError, match="references Python"):
         native.native_inventory(archive, "win_amd64", "cp313")
+
+
+def test_native_images_read_once(installed, monkeypatch):
+    wheel, _ = installed
+    opened = []
+    original = ZipFile.open
+
+    def track(archive, name, *args, **kwargs):
+        if name in (core, asl):
+            opened.append(name)
+        return original(archive, name, *args, **kwargs)
+
+    monkeypatch.setattr(ZipFile, "open", track)
+    verify.verify(wheel)
+    assert sorted(opened) == sorted([core, asl])
