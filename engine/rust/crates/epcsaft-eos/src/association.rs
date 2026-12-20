@@ -1065,7 +1065,7 @@ impl Center<'_> {
     }
 }
 impl<S> Work<S> {
-    /// Request a snapshot from the next binary64 center or FirstChart pass.
+    /// Request a snapshot from the next binary64 center, FirstChart or labelled pass.
     /// The first chart still solves and checks all site sensitivities.
     pub fn request_capture(&mut self, owner: Weak<()>, t: f64, volume: f64, amounts: &[f64]) {
         self.snapshot = None;
@@ -2035,21 +2035,27 @@ where
     let plan = plan.checked(p);
     let binary = S::Real::EPSILON == S::Real::from_f64(f64::EPSILON);
     let capture = binary
-        && matches!(S::CHART, ChartKind::Scalar | ChartKind::FirstChart)
+        && matches!(
+            S::CHART,
+            ChartKind::Scalar | ChartKind::FirstChart | ChartKind::GeneralJet
+        )
         && matches!(request, Request::Capture(_));
-    let energy_only = matches!(request, Request::EnergyOnly(_))
-        && ((binary && S::AXES != 0)
-            || (S::CHART == ChartKind::GeneralJet && (1..=3).contains(&S::DEGREE)));
-    let eligible = energy_only
+    let reusable = (matches!(request, Request::EnergyOnly(_))
+        || (capture && S::CHART == ChartKind::GeneralJet))
         // A volume path reuses only thermal edges. Its density-dependent
         // strengths, center and tangent forcing are rebuilt for every sample.
         && (!reuse_edges || S::CHART == ChartKind::GeneralJet)
         && !strength.is_empty()
         && center.mode == Mode::Physical
-        && x.iter().all(|&v| v > 0.)
         && g.pathway_weights.is_none()
         && plan.stationary(p);
-    let saved = if eligible
+    // Absent species and higher jet orders still need the complete implicit
+    // lift and its support checks. Only the primal solve and LU are shared.
+    let eligible = reusable
+        && x.iter().all(|&v| v > 0.)
+        && ((binary && S::AXES != 0)
+            || (S::CHART == ChartKind::GeneralJet && (1..=3).contains(&S::DEGREE)));
+    let saved = if reusable
         && binary
         && let Request::EnergyOnly(Some(token)) = &request
         && token.0.matches(
@@ -2105,6 +2111,38 @@ where
     work.center_x = x;
     work.center_delta = strength;
     result?;
+    if capture && let Request::Capture(point) = request {
+        let mut diagnostics = work.diagnostics.clone();
+        diagnostics.available_order = 0;
+        diagnostics.worst = Defect::default();
+        diagnostics.adjoint_residual = None;
+        work.snapshot = Some(AcceptedCenter(Arc::new(Endpoint {
+            point,
+            fixed: p.fixed.clone(),
+            plan,
+            state: bits,
+            mode: g.mode,
+            x: work.center_x.clone(),
+            delta: work.center_delta.clone(),
+            sites: work.next.clone(),
+            rows: work.current.clone(),
+            factor: work.jacobian.clone().expect("captured endpoint factor"),
+            first: (S::AXES != 0 && !work.sites.is_empty()).then(|| Tangents {
+                directions: first_directions(g, &work.delta).collect(),
+                sites: work
+                    .sites
+                    .iter()
+                    .flat_map(|site| {
+                        (0..S::AXES).map(move |i| {
+                            site.get(S::first_lane(i)).binary().expect("binary64 chart")
+                        })
+                    })
+                    .collect(),
+                scales: work.forcing_scales[1..S::COUNT].to_vec(),
+            }),
+            diagnostics,
+        })));
+    }
     if let Some(value) = contracted {
         return Ok(value);
     }
@@ -2133,37 +2171,6 @@ where
     );
     if !value.is_finite() {
         return Err(Failure::Arithmetic("nonfinite association energy"));
-    }
-    if capture && let Request::Capture(point) = request {
-        let mut diagnostics = work.diagnostics.clone();
-        diagnostics.available_order = 0;
-        diagnostics.worst = Defect::default();
-        work.snapshot = Some(AcceptedCenter(Arc::new(Endpoint {
-            point,
-            fixed: p.fixed.clone(),
-            plan,
-            state: bits,
-            mode: g.mode,
-            x: work.center_x.clone(),
-            delta: work.center_delta.clone(),
-            sites: work.next.clone(),
-            rows: work.current.clone(),
-            factor: work.jacobian.clone().expect("captured endpoint factor"),
-            first: (S::AXES != 0 && !work.sites.is_empty()).then(|| Tangents {
-                directions: first_directions(g, &work.delta).collect(),
-                sites: work
-                    .sites
-                    .iter()
-                    .flat_map(|site| {
-                        (0..S::AXES).map(move |i| {
-                            site.get(S::first_lane(i)).binary().expect("binary64 chart")
-                        })
-                    })
-                    .collect(),
-                scales: work.forcing_scales[1..S::COUNT].to_vec(),
-            }),
-            diagnostics,
-        })));
     }
     Ok(value)
 }

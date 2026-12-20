@@ -11,7 +11,7 @@ use epcsaft_props::{
     actions::{PressureActionDirection, PropertyActionBatch, PropertyObservable},
     density::{DensityBranch, DensityError, DensityRequest, DensityRoot, reported_density_branch},
     evaluate_ideal_properties, evaluate_reaction_properties,
-    reference::{Formula, InfiniteDilutionReference},
+    reference::{ActivityRequest, ElectrolyteActivity, Formula, InfiniteDilutionReference},
 };
 use std::rc::Rc;
 
@@ -100,6 +100,7 @@ impl PartialEq for DirectionKey<'_> {
 struct DirectionKey<'a>(&'a PressureActionDirection);
 
 type FormulaKey = ([usize; 2], [i32; 2]);
+type ActivityKey = (Key, FormulaKey, u64, Option<Vec<u64>>, ActivityRequest);
 type LawKey = (String, [u64; 10]);
 
 /// One immutable model and one evaluation per worker. Rc keeps centers local.
@@ -116,6 +117,8 @@ pub struct ReferenceCache<'a> {
     roots: Entries<Key, DensityCenter>,
     states: Entries<(Key, bool, bool), State>,
     references: Entries<(Key, Option<FormulaKey>), InfiniteDilutionReference>,
+    dilution: Entries<(Key, FormulaKey), InfiniteDilutionReference>,
+    activities: Entries<ActivityKey, ElectrolyteActivity>,
     ideal: Entries<(u64, u64, Vec<u64>), IdealPropertiesEvaluation>,
     reactions: Entries<LawKey, ReactionProperties>,
     columns: Entries<Columns, Vec<PropertyActionBatch>>,
@@ -133,6 +136,8 @@ impl<'a> ReferenceCache<'a> {
             roots: vec![],
             states: vec![],
             references: vec![],
+            dilution: vec![],
+            activities: vec![],
             ideal: vec![],
             reactions: vec![],
             columns: vec![],
@@ -260,6 +265,42 @@ impl<'a> ReferenceCache<'a> {
                 Some(f) => self.model.infinite_dilution_reference(t, p, x, f),
             },
         )
+    }
+
+    pub(super) fn activity(
+        &mut self,
+        row: &super::Observation,
+        formula: Formula,
+        request: ActivityRequest,
+    ) -> Result<(Rc<InfiniteDilutionReference>, Rc<ElectrolyteActivity>), Failure> {
+        let point = PressurePoint {
+            temperature: row.temperature,
+            pressure: row.pressure,
+            composition: &row.composition,
+            branch: DensityBranch::Liquid,
+        };
+        let salt = (formula.ions, formula.stoichiometry);
+        let pure = cached(&mut self.dilution, (point.key(), salt), || {
+            self.model.infinite_dilution_center(
+                point.temperature,
+                point.pressure,
+                point.composition,
+                formula,
+            )
+        })?;
+        let finite = row.finite_solute_molalities.as_deref();
+        let key = (
+            point.key(),
+            salt,
+            row.molality.to_bits(),
+            finite.map(bits),
+            request,
+        );
+        let activity = cached(&mut self.activities, key, || {
+            self.model
+                .electrolyte_center(&pure, row.molality, finite, request)
+        })?;
+        Ok((pure, activity))
     }
 
     pub(crate) fn ideal_properties(
@@ -592,6 +633,86 @@ mod tests {
                 foreign
                     .close_density(POINT, false, false, Some(&center))
                     .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn targeted_electrolyte_rows_share_centers_and_match_all_columns() {
+        use super::super::{
+            Observation,
+            ObservationKind::*,
+            direct::{self, Axis},
+        };
+        use epcsaft_props::{ActiveParameter, ParameterFamily::Kij};
+        let model = HelmholtzModel::new(
+            mixture().parameters().clone(),
+            [[1, 4], [6, 9]]
+                .map(|indices| ActiveParameter {
+                    family: Kij,
+                    indices: indices.to_vec(),
+                })
+                .to_vec(),
+        )
+        .unwrap();
+        let reference = model
+            .infinite_dilution_reference(T, P, &PURE, SALT)
+            .unwrap();
+        let full = model
+            .electrolyte_activity(T, P, &PURE, 0.2, &reference)
+            .unwrap();
+        let solvent = full.solvent.as_ref().unwrap();
+        let mut cache = ReferenceCache::new(&model);
+        for (kind, value, columns) in [
+            (
+                MeanIonicActivityCoefficient,
+                full.mean_ionic_molality_scale,
+                &full.mean_ionic_parameter_derivative,
+            ),
+            (
+                OsmoticCoefficient,
+                solvent.osmotic_coefficient.unwrap(),
+                &solvent.osmotic_parameter_derivative,
+            ),
+        ] {
+            let mut row = Observation {
+                kind,
+                temperature: T,
+                pressure: P,
+                composition: PURE.to_vec(),
+                ion_indices: SALT.ions,
+                stoichiometry: SALT.stoichiometry,
+                molality: 0.2,
+                ..Default::default()
+            };
+            let actual = direct::evaluate(&model, &row, None, &mut cache).unwrap();
+            assert!((actual - value).abs() <= 1e-12 * value.abs());
+            let before = model.counters();
+            assert_eq!(
+                direct::evaluate(&model, &row, None, &mut cache).unwrap(),
+                actual
+            );
+            assert_eq!(model.counters(), before);
+            let center = cache.activities.last().unwrap().1.clone();
+            assert_eq!(
+                center.solvent.is_none(),
+                kind == MeanIonicActivityCoefficient
+            );
+            assert!(center.mean_ionic_parameter_derivative.is_empty());
+            for j in [1, 0] {
+                let derivative =
+                    direct::evaluate(&model, &row, Some(Axis::Parameter(j)), &mut cache).unwrap();
+                let expected = columns[j].unwrap();
+                assert!(
+                    (derivative - expected).abs() <= 1e-12 * expected.abs(),
+                    "{derivative} vs {expected}"
+                );
+                assert!(Rc::ptr_eq(&center, &cache.activities.last().unwrap().1));
+            }
+            row.molality = 0.4;
+            assert_ne!(
+                direct::evaluate(&model, &row, None, &mut cache).unwrap(),
+                actual
             );
         }
     }

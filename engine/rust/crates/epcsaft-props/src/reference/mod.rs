@@ -3,7 +3,7 @@ mod ionic;
 mod osmotic;
 mod reaction;
 use crate::{
-    DerivativeOrder, HelmholtzModel,
+    HelmholtzModel,
     actions::{
         ParameterActionDirection, PressureActionDirection as Direction,
         PropertyActionStatus as Status, PropertyObservable::*,
@@ -19,7 +19,7 @@ use epcsaft_core::{
 pub use ionic::*;
 pub use osmotic::*;
 pub use reaction::*;
-use std::sync::Weak;
+use std::sync::{Arc, Weak};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MixingStatus {
@@ -35,6 +35,7 @@ pub enum MixingStatus {
 #[derive(Clone, Debug)]
 pub struct ReferenceState {
     owner: Weak<()>,
+    closed: Arc<crate::State>,
     pub temperature: f64,
     pub pressure: f64,
     pub composition: Vec<f64>,
@@ -153,7 +154,7 @@ impl HelmholtzModel {
         x: &[f64],
         side: Branch,
     ) -> Result<MixingReference, Failure> {
-        self.close_at(t, p, x, side, None)
+        self.close_at(t, p, x, side, None, true)
     }
     fn close_at(
         &self,
@@ -162,6 +163,7 @@ impl HelmholtzModel {
         x: &[f64],
         side: Branch,
         anchor: Option<f64>,
+        fixed: bool,
     ) -> Result<MixingReference, Failure> {
         use MixingStatus::*;
         self.validate_electroneutrality(x)?;
@@ -185,7 +187,7 @@ impl HelmholtzModel {
         }
         // Reference properties share State's publication replay, pressure
         // closure and slope, including on an anchored osmotic path.
-        let (state, root) = match crate::workspace::with_workspace_result(self, |ws| {
+        let (mut state, root) = match crate::workspace::with_workspace_result(self, |ws| {
             self.closed_state(
                 ws,
                 t,
@@ -194,7 +196,7 @@ impl HelmholtzModel {
                 side,
                 anchor,
                 false,
-                true,
+                fixed,
                 crate::PartialHeatCapacities::Omit,
             )
         }) {
@@ -239,8 +241,10 @@ impl HelmholtzModel {
         let residual_cp = state.caloric(crate::PropertyObservable::ResidualIsobaricHeatCapacity);
         let mut log_phi = state
             .log_fugacity_coefficient
+            .clone()
             .unwrap_or_else(|| vec![None; x.len()]);
-        let mut residual_mu = state.residual_chemical_potential_over_rt;
+        let mut residual_mu = state.residual_chemical_potential_over_rt.clone();
+        state.publish_density(root.clone());
         // An ion-free state may refuse a transverse State derivative while
         // the regular, single-insertion reference still exists.
         for (i, &xi) in x.iter().enumerate() {
@@ -254,6 +258,7 @@ impl HelmholtzModel {
         }
         out.state = Some(ReferenceState {
             owner: self.identity(),
+            closed: Arc::new(state),
             temperature: t,
             pressure: p,
             composition: x.to_vec(),

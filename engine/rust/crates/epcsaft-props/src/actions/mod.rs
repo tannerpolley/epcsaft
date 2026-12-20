@@ -15,7 +15,7 @@ use epcsaft_core::{
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 use epcsaft_eos::ideal;
-use std::collections::BTreeMap;
+
 use std::{
     cell::{Cell, OnceCell, RefCell},
     sync::Arc,
@@ -131,7 +131,40 @@ impl PropertyObservable {
 }
 type J = Jet<f64, 16>;
 type Value = Result<J, PropertyActionStatus>;
-#[derive(Clone)]
+// The energy kernel accepts at most five labels. The explicit length keeps
+// a short key distinct from a longer key ending in temperature labels.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct PartialKey {
+    axes: [usize; 5],
+    len: usize,
+}
+
+#[derive(Default)]
+struct Partials {
+    inline: [Option<(PartialKey, Value)>; 8],
+    overflow: Vec<(PartialKey, Value)>,
+}
+impl Partials {
+    fn clear(&mut self) {
+        self.inline.fill(None);
+        self.overflow.clear();
+    }
+    fn get(&self, key: PartialKey) -> Option<Value> {
+        self.inline
+            .iter()
+            .flatten()
+            .chain(&self.overflow)
+            .find(|(k, _)| *k == key)
+            .map(|&(_, v)| v)
+    }
+    fn insert(&mut self, key: PartialKey, value: Value) {
+        if let Some(slot) = self.inline.iter_mut().find(|v| v.is_none()) {
+            *slot = Some((key, value));
+        } else {
+            self.overflow.push((key, value));
+        }
+    }
+}
 struct Path<'a> {
     model: &'a HelmholtzModel,
     t: J,
@@ -142,7 +175,10 @@ struct Path<'a> {
     replay: Option<f64>,
     k: usize,
     regular: bool,
-    cache: RefCell<BTreeMap<Vec<usize>, Value>>,
+    cache: RefCell<Partials>,
+    workspace: Option<&'a RefCell<&'a mut crate::Workspace>>,
+    center: OnceCell<epcsaft_eos::association::AcceptedCenter>,
+    amounts: Vec<f64>,
     site_conditioning: OnceCell<Arc<NumericalRank>>,
     association_residual: Cell<Option<f64>>,
 }
@@ -192,16 +228,27 @@ impl<'a> Path<'a> {
             k: d.len(),
             regular,
             cache: Default::default(),
+            workspace: None,
+            center: Default::default(),
+            amounts: x.to_vec(),
             site_conditioning: Default::default(),
             association_residual: Default::default(),
         }
     }
     fn f(&self, axes: &[usize]) -> Value {
-        if let Some(a) = self.cache.borrow().get(axes) {
-            return *a;
+        if self.k + axes.len() > 5 {
+            return Err(EnergyOrderUnavailable);
+        }
+        let mut key = PartialKey {
+            len: axes.len(),
+            ..Default::default()
+        };
+        key.axes[..axes.len()].copy_from_slice(axes);
+        if let Some(a) = self.cache.borrow().get(key) {
+            return a;
         }
         let value = self.partial(axes);
-        self.cache.borrow_mut().insert(axes.to_vec(), value);
+        self.cache.borrow_mut().insert(key, value);
         value
     }
     fn ionic_motion(&self) -> usize {
@@ -475,19 +522,26 @@ impl<'a> Path<'a> {
         &self,
         obs: &[PropertyObservable],
         density_status: PropertyActionStatus,
+        components: Option<&[usize]>,
     ) -> PropertyActionBatch {
         let mut results = vec![];
         let mut center = Path::new(
             self.model,
             self.t.center(),
             self.rho.center(),
-            &self.x.iter().map(|a| a.center()).collect::<Vec<_>>(),
+            &self.amounts,
             &[],
             self.target.map(|a| a.center()),
         );
         center.replay = self.replay;
+        center.workspace = self.workspace;
         for &o in obs {
             for i in o.components(self.x.len()) {
+                if let (Some(indices), Some(j)) = (components, i)
+                    && !indices.contains(&j)
+                {
+                    continue;
+                }
                 let controlled = self.target.is_some() && o == Pressure;
                 let order = if controlled {
                     0
@@ -734,6 +788,6 @@ impl HelmholtzModel {
             .ok()
             .flatten();
         }
-        Ok(path.batch(obs, Available))
+        Ok(path.batch(obs, Available, None))
     }
 }
