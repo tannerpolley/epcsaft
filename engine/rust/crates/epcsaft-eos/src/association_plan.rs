@@ -70,6 +70,12 @@ fn signature(p: &FixedParameters, edge: usize) -> [i32; 8] {
 /// Classify the fixed topology and law dependencies. The numeric declarations
 /// live on Parameters, so complete the equality check with Plan::checked.
 pub fn classify(p: &FixedParameters, active_edge: &[bool]) -> Plan {
+    classify_with(p, |s| active_edge.get(s) == Some(&true))
+}
+
+// Only the two cross edges of a balanced binary can depend on these
+// flags. Inspect their directions lazily, even on wide packed charts.
+pub(crate) fn classify_with(p: &FixedParameters, active: impl Fn(usize) -> bool) -> Plan {
     let mut plan = Plan::default();
     let n = p.site_component.len();
     let mask = &p.association_active;
@@ -126,9 +132,8 @@ pub fn classify(p: &FixedParameters, active_edge: &[bool]) -> Plan {
     let (left, right) = (slot(a, jp), slot(ap, j));
     if mask[left] == 0
         || mask[left] != mask[right]
-        || [left, right]
-            .iter()
-            .any(|&s| active_edge.get(s) == Some(&true))
+        || active(left)
+        || active(right)
         || signature(p, a * n + jp) != signature(p, ap * n + j)
         || signature(p, jp * n + a) != signature(p, j * n + ap)
     {
@@ -223,6 +228,24 @@ impl Plan {
     }
 }
 
+// The positive quadratic discriminant needs only one root away from the
+// overflow and gradual-underflow tails. Keep scaled hypot in both tails.
+#[inline]
+pub(crate) fn discriminant(c: f64, t: f64) -> f64 {
+    // Leave exponent headroom for the sum (at most 5 times the
+    // upper bound) and require at least one normal squared term.
+    const MAX_TERM: f64 = 1e300;
+    const MIN_TERM: f64 = 1e-300;
+    if c.abs() <= MAX_TERM.sqrt()
+        && (0.0..=MAX_TERM).contains(&t)
+        && (c.abs() >= MIN_TERM.sqrt() || t >= MIN_TERM || (c == 0. && t == 0.))
+    {
+        (c * c + 4. * t).sqrt()
+    } else {
+        c.hypot(2. * t.sqrt())
+    }
+}
+
 pub fn candidate(plan: &Plan, k_matrix: &[f64], budget: usize, out: &mut [f64]) -> Option<Action> {
     let n = out.len();
     let k = |i: usize, j: usize| k_matrix[i * n + j];
@@ -237,6 +260,8 @@ pub fn candidate(plan: &Plan, k_matrix: &[f64], budget: usize, out: &mut [f64]) 
                 std::mem::swap(&mut q, &mut t);
             }
             let c = 1. + (q - t);
+            // This root is the accepted reciprocal solution. Its last bit
+            // affects cancellation in saturation indices at solid ties.
             let disc = c.hypot(2. * t.sqrt());
             out.fill(1.);
             out[i] = 1. / (0.5 * c + 0.5 * disc);
@@ -254,7 +279,7 @@ pub fn candidate(plan: &Plan, k_matrix: &[f64], budget: usize, out: &mut [f64]) 
     if ![a, b, c, d].iter().all(|v| v.is_finite() && *v >= 0.) {
         return None;
     }
-    let root = |s: f64, k: f64| 1. / (0.5 * s + 0.5 * s.hypot(2. * k.sqrt()));
+    let root = |s: f64, k: f64| 1. / (0.5 * s + 0.5 * discriminant(s, k));
     let (mut lo, mut hi, mut v) = (0., 1., root(1., d));
     for iterations in 0..budget {
         let s = 1. + b * v;
@@ -307,5 +332,28 @@ impl Action {
         out[j] = dv;
         out[jp] = dv;
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::discriminant;
+
+    #[test]
+    fn quadratic_roots_keep_the_range_of_scaled_hypot() {
+        for (c, t) in [
+            (0., 0.),
+            (-3., 4.),
+            (1e150, 1e300),
+            (1e-150, 1e-300),
+            (1e200, f64::MAX),
+            (1e-200, 0.),
+            (0., f64::from_bits(1)),
+        ] {
+            let d = discriminant(c, t);
+            let reference = c.hypot(2. * t.sqrt());
+            assert!(d.is_finite() && d.to_bits().abs_diff(reference.to_bits()) <= 2);
+        }
+        assert!(discriminant(1., -0.1).is_nan());
     }
 }
