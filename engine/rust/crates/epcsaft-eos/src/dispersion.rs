@@ -229,7 +229,7 @@ fn moments_into<S: Lanes>(
             t,
             p,
             g,
-            true,
+            PairInputs::Fixed,
             |v| v.get(0),
             &mut scratch.centers,
             |a, b, step| match step {
@@ -293,6 +293,15 @@ fn general_moments<S: Lanes>(
     let constant_state = isothermal && fixed(x);
     let identity = |v: &S| *v;
     let fixed_energy = fixed(&p.dispersion_energy_over_k);
+    // An absent component can still carry an insertion derivative. Only a
+    // wholly inactive input annihilates every product lane. Validate the
+    // pair first, and keep the ordered arithmetic for nonfinite factors or
+    // a squared temperature outside the representable range.
+    let sparse = S::AXES != 0
+        && x.iter().any(|v| v.get(0) == S::Real::ZERO)
+        && x.iter().all(|v| v.is_finite())
+        && t.is_finite()
+        && t.center() != S::Real::ZERO;
     let scale = |a: usize, b: usize, pair: &Pair<S>| {
         // StateJet already specializes products with stationary factors.
         if per_lane
@@ -342,15 +351,33 @@ fn general_moments<S: Lanes>(
         t,
         p,
         g,
-        fixed_energy,
+        PairInputs::General { fixed_energy },
         identity,
         reverse,
         |a, b, step| match step {
             Step::Replay(value) => (*value, None),
-            Step::New(pair, save) => (
-                scale(a, b, pair),
-                save.then(|| scale(b, a, &pair.reversed())),
-            ),
+            Step::New(pair, _)
+                if sparse
+                    && (!live(x[a]) || !live(x[b]))
+                    && pair.t2.center() != S::Real::ZERO
+                    && pair.t2.is_finite()
+                    && pair.sigma.is_finite()
+                    && pair.energy.is_finite()
+                    && pair.counts.iter().all(|v| v.is_finite()) =>
+            {
+                ([S::ZERO; 2], None)
+            }
+            Step::New(pair, save) => {
+                let value = scale(a, b, pair);
+                let reverse = save.then(|| {
+                    if constant_state && pair.counts[0].get(0) == pair.counts[1].get(0) {
+                        value
+                    } else {
+                        scale(b, a, &pair.reversed())
+                    }
+                });
+                (value, reverse)
+            }
         },
     )
 }
@@ -402,7 +429,7 @@ impl<S: Scalar> Pair<'_, S> {
 }
 // Law slots and group pairs are canonical. The fallback matrices, including
 // seeded parameter actions and reciprocal slopes, need not be symmetric.
-fn symmetric<P: Lanes>(p: &Parameters<P>) -> bool {
+fn symmetric<P: Lanes>(p: &Parameters<P>, lanes: usize) -> bool {
     if p.fixed.groups.is_some() {
         return true;
     }
@@ -412,7 +439,7 @@ fn symmetric<P: Lanes>(p: &Parameters<P>) -> bool {
         for j in i + 1..n {
             let (a, b) = (i * n + j, j * n + i);
             let same = |values: &[P]| match (values.get(a), values.get(b)) {
-                (Some(u), Some(v)) => (0..P::COUNT).all(|k| u.get(k) == v.get(k)),
+                (Some(u), Some(v)) => (0..lanes).all(|k| u.get(k) == v.get(k)),
                 _ => false,
             };
             if !same(&p.k_ij)
@@ -428,6 +455,13 @@ fn symmetric<P: Lanes>(p: &Parameters<P>) -> bool {
     true
 }
 
+enum PairInputs {
+    // Density and thermal projections have already checked all parameter
+    // actions. Symmetry then needs only the matrix centers.
+    Fixed,
+    General { fixed_energy: bool },
+}
+
 enum Step<'a, S, R> {
     New(&'a Pair<'a, S>, bool),
     Replay(&'a R),
@@ -440,7 +474,7 @@ fn visit_pairs<P: Lanes, S: Scalar<Real = P::Real>, R>(
     input_t: &P,
     p: &Parameters<P>,
     g: &Geometry<P>,
-    fixed_energy: bool,
+    inputs: PairInputs,
     project: impl Fn(&P) -> S + Copy,
     reverse: &mut Vec<Option<R>>,
     mut visit: impl FnMut(usize, usize, Step<'_, S, R>) -> ([S; 2], Option<R>),
@@ -460,7 +494,11 @@ fn visit_pairs<P: Lanes, S: Scalar<Real = P::Real>, R>(
     // An active geometric mean convolves its two energy jets in label order.
     // Keep the ordered path for it. All other pair inputs are additive
     // or are canonical functions of the unordered pair.
-    let triangular = fixed_energy && symmetric(p);
+    let (fixed_energy, lanes) = match inputs {
+        PairInputs::Fixed => (true, 1),
+        PairInputs::General { fixed_energy } => (fixed_energy, P::COUNT),
+    };
+    let triangular = fixed_energy && symmetric(p, lanes);
     reverse.clear();
     if triangular {
         reverse.reserve(n * n.saturating_sub(1) / 2);
@@ -588,7 +626,8 @@ fn local_moments<S: Lanes, const N: usize>(
     let project = |v: &S| axis.project::<S, N>(v);
     let thermal = project(t);
     let isothermal = fixed(std::slice::from_ref(&thermal));
-    let value = visit_pairs(t, input, geometry, true, project, reverse, |a, b, step| {
+    let mode = PairInputs::Fixed;
+    let value = visit_pairs(t, input, geometry, mode, project, reverse, |a, b, step| {
         let xa = x[a].center();
         let xb = x[b].center();
         let xx = xa * xb;
@@ -1025,6 +1064,32 @@ mod tests {
         };
         let [_, second] = moments(100., &[0.5; 2], &p, &g).unwrap();
         assert!((second / 2.197e304 - 1.).abs() < 1e-12);
+    }
+
+    #[test]
+    fn absent_species_keeps_curvature_and_nonfinite_pair_failures() {
+        type S = StateJet<f64, 21>;
+        let mut p = Parameters {
+            segment_count: vec![S::ONE; 2],
+            dispersion_energy_over_k: vec![S::constant(100.); 2],
+            k_ij: vec![S::ZERO; 4],
+            l_ij: vec![S::ZERO; 4],
+            ..Default::default()
+        };
+        Arc::make_mut(&mut p.fixed).charge_number = vec![0, 1];
+        let g = Geometry {
+            sigma: vec![S::ONE; 2],
+            ..Default::default()
+        };
+        let t = S::constant(200.);
+        let mut x = [S::ONE, S::ZERO];
+        let lane = S::pair_lane(2, 1).unwrap();
+        x[1].set(lane, 1.);
+        // Both ordered cross pairs contribute epsilon/T to this action.
+        assert_eq!(moments(t, &x, &p, &g).unwrap()[0].get(lane), 1.);
+        x[1] = S::ZERO;
+        p.k_ij[1] = S::constant(f64::MAX);
+        assert!(!moments(t, &x, &p, &g).unwrap()[0].is_finite());
     }
 
     #[test]

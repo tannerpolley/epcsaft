@@ -862,12 +862,24 @@ where
                 &mut out.dispersion,
             )?;
         }
-        let polar =
-            multipole::evaluate_path(*t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
-        out.dd = polar.dd.value;
-        out.qq = polar.qq.value;
-        out.dq = polar.dq.value;
-        out.dipolar = polar.total();
+        if p.dipole_moment_dipole_unit.is_empty()
+            && p.quadrupole_moment_dipole_unit_angstrom.is_empty()
+        {
+            // Keep the public support witness without materializing nine
+            // zero polar jets on nonpolar sweeps.
+            multipole::record_support(x, &mut w.polar);
+            out.dd = zero;
+            out.qq = zero;
+            out.dq = zero;
+            out.dipolar = zero;
+        } else {
+            let polar =
+                multipole::evaluate_path(*t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
+            out.dd = polar.dd.value;
+            out.qq = polar.qq.value;
+            out.dq = polar.dq.value;
+            out.dipolar = polar.total();
+        }
         out.residual = *n
             * (out.hard_chain
                 + out.dispersion

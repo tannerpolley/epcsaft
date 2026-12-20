@@ -441,7 +441,9 @@ macro_rules! impl_scalar {
             }
 
             fn is_finite(self) -> bool {
-                self.$values().iter().all(|v| v.is_finite())
+                // All lanes are normally finite. A branchless reduction lets
+                // wide packed charts check several lanes at a time.
+                self.$values().iter().fold(true, |ok, v| ok & v.is_finite())
             }
 
             fn recip(self) -> Self {

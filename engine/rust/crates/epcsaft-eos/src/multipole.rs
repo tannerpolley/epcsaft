@@ -572,6 +572,13 @@ pub fn evaluate<S: Lanes>(
     evaluate_path(t, x, p, g, w, None)
 }
 
+pub(crate) fn record_support<S: Scalar>(x: &[S], w: &mut PolarWork<S>) {
+    w.guards.clear();
+    w.support.clear();
+    w.support
+        .extend(x.iter().map(|v| v.center() > S::Real::ZERO));
+}
+
 pub(crate) fn evaluate_path<S: Lanes>(
     t: S,
     x: &[S],
@@ -580,10 +587,7 @@ pub(crate) fn evaluate_path<S: Lanes>(
     w: &mut PolarWork<S>,
     mut fixed: Option<&mut [Option<Like<S>>; 2]>,
 ) -> Result<PolarTerms<S>, Failure> {
-    w.guards.clear();
-    w.support.clear();
-    w.support
-        .extend(x.iter().map(|v| v.center() > S::Real::ZERO));
+    record_support(x, w);
     let sigma = if p.fixed.groups.is_some() {
         &p.sigma_constant
     } else {

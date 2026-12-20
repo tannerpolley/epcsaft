@@ -35,22 +35,23 @@ pub fn charging_work<S: Scalar>(
             return Err(Failure::Domain("invalid solvation-factor mixture".into()));
         }
         let mix = weighted / fraction;
+        let shell = c(f.charging_c_shell) * (mix - S::ONE);
+        let bulk = S::ONE - S::ONE / response.epsilon;
+        let inner =
+            p.charging_c_dielectric * (S::ONE - S::ONE / p.ionic_region_relative_permittivity);
         for (i, &z) in f.charge_number.iter().enumerate() {
             if z == 0 {
                 continue;
             }
             let z = c(z as f64);
             let d = p.charging_diameter_angstrom[i] * c(ANGSTROM_M);
-            let outer = d * (S::ONE + c(f.charging_c_shell) * (mix - S::ONE) / z.abs());
+            let outer = d * (S::ONE + shell / z.abs());
             if outer.center() <= S::Real::ZERO || !outer.is_finite() {
                 return Err(Failure::Domain(
                     "invalid charging outer-shell diameter".into(),
                 ));
             }
-            let radial = (S::ONE - S::ONE / response.epsilon) / outer
-                + p.charging_c_dielectric
-                    * (S::ONE - S::ONE / p.ionic_region_relative_permittivity)
-                    * (S::ONE / d - S::ONE / outer);
+            let radial = bulk / outer + inner * (S::ONE / d - S::ONE / outer);
             work += g.x[i] * (z * z * radial);
         }
     } else {
