@@ -135,7 +135,11 @@ impl<S: Scalar> Default for Workspace<S> {
 
 fn composition_total<S: Scalar>(amounts: &[S], p: &Parameters<S>) -> Result<S, Failure> {
     if !local_field_permittivity(p.fixed.permittivity_form) {
-        return Ok(amounts.iter().copied().fold(S::ZERO, |a, b| a + b));
+        let mut total = S::ZERO;
+        for &amount in amounts {
+            total += amount;
+        }
+        return Ok(total);
     }
     let order = &p.fixed.local_field_order;
     if order.len() != amounts.len() {
@@ -680,7 +684,7 @@ where
         w.last = Some(out);
         return Ok(());
     }
-    let t = s.temperature;
+    let t = &s.temperature;
     let rho = *n / s.volume;
     let slot = if f.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa) {
         Some(paired_slot(p)?)
@@ -690,7 +694,7 @@ where
     if fixed.as_ref().is_some_and(|v| v.total.is_some()) {
         geometry::update_density(rho, &mut w.geometry)?;
     } else {
-        geometry::prepare(t, rho, &w.x, p, geometry::Mode::Physical, &mut w.geometry)?;
+        geometry::prepare(*t, rho, &w.x, p, geometry::Mode::Physical, &mut w.geometry)?;
         if let Some(v) = &mut fixed {
             v.total = Some(*n);
         }
@@ -708,7 +712,7 @@ where
         // originating domain only on rejection, never by parsing text.
         if matches!(error, Failure::Domain(_)) && f.permittivity_form.declared() {
             w.dielectric_failure = dielectric::response(
-                t,
+                *t,
                 rho,
                 &w.x,
                 p,
@@ -747,7 +751,7 @@ where
     if !f.cation_mixing.is_empty() {
         let length_m = if f.local_mixing() {
             electrolyte::screening_length(
-                t,
+                *t,
                 if e.epsilon.center() > S::Real::ZERO {
                     e.epsilon
                 } else {
@@ -762,7 +766,7 @@ where
             ..Default::default()
         };
         let max = electrolyte::mixing_energy_order(
-            t.center().binary()?,
+            t.get(0).binary()?,
             rho.center().binary()?,
             &w.reference,
             &center,
@@ -778,7 +782,7 @@ where
         }
         let inputs = electrolyte::MixingInputs { g, p, length_m };
         out.cation_mixing = dispersion::cation_mixing(
-            t,
+            *t,
             x,
             p,
             g,
@@ -826,7 +830,7 @@ where
         dispersion::Fixed::new(t, x, p, g, &mut w.dispersion)?.evaluate(g)?
     }
     .energy;
-    let polar = multipole::evaluate_path(t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
+    let polar = multipole::evaluate_path(*t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
     out.dd = polar.dd.value;
     out.qq = polar.qq.value;
     out.dq = polar.dq.value;

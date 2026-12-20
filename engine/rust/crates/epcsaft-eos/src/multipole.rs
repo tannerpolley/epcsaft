@@ -167,7 +167,12 @@ fn coefficients<S: Scalar>(a: &Table, b: Option<&Table>, m: S, e: S) -> [S; 5] {
     })
 }
 fn polynomial<S: Scalar>(coeff: &[S; 5], eta: S) -> S {
-    coeff.iter().rev().fold(S::ZERO, |v, &k| v * eta + k)
+    let mut sum = S::ZERO;
+    for &k in coeff.iter().rev() {
+        sum *= eta;
+        sum += k;
+    }
+    sum
 }
 fn integral<S: Scalar>(a: &Table, b: Option<&Table>, m: S, e: S, eta: S) -> S {
     polynomial(&coefficients(a, b, m, e), eta)

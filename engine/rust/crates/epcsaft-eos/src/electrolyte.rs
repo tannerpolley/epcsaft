@@ -99,9 +99,13 @@ pub fn screening_length<S: Scalar>(t: S, epsilon: S) -> S {
 pub fn finite_size_chi<S: Scalar>(s: S) -> S {
     let c = S::from_f64;
     if s.center() < S::Real::from_f64(SCREENING_SERIES_SWITCH.value) {
-        (0..=24)
-            .rev()
-            .fold(S::ZERO, |sum, k| sum * (-s) + c(3. / f64::from(k + 3)))
+        let mut sum = S::ZERO;
+        let neg = -s;
+        for k in (0..=24).rev() {
+            sum *= neg;
+            sum += c(3. / f64::from(k + 3));
+        }
+        sum
     } else {
         c(3.) * ((S::ONE + s).log() - s + c(0.5) * s * s) / (s * s * s)
     }

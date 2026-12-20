@@ -34,13 +34,22 @@ fn unavailable(msg: impl Into<String>) -> DeclaredError {
         detail: msg.into(),
     }
 }
-fn dot<S: Scalar>(a: &[f64], x: &[S]) -> S {
-    a.iter()
-        .zip(x)
-        .fold(S::ZERO, |s, (&a, &x)| s + S::from_f64(a) * x)
+fn dot<S: Lanes>(a: &[f64], x: &[S]) -> S {
+    let mut out = S::ZERO;
+    for (&a, v) in a.iter().zip(x) {
+        let coefficient = S::Real::from_f64(a);
+        for j in 0..S::COUNT {
+            out.set(j, out.get(j) + coefficient * v.get(j));
+        }
+    }
+    out
 }
 fn sum<S: Scalar>(x: &[S]) -> S {
-    x.iter().fold(S::ZERO, |s, &x| s + x)
+    let mut total = S::ZERO;
+    for &v in x {
+        total += v;
+    }
+    total
 }
 
 /// One derivative sweep owns its storage. Every seed starts from zero,
@@ -50,6 +59,7 @@ struct Kernel<S> {
     calorics: bool,
     standards: Vec<S>,
     gradients: Vec<Vec<S>>,
+    delta: Vec<S>,
     geometry: Option<Geometry<S>>,
     rows: Vec<S>,
     objective: S,
@@ -68,6 +78,7 @@ impl<S: Lanes<Real = f64>> Kernel<S> {
             calorics,
             standards: vec![],
             gradients: vec![],
+            delta: vec![],
             geometry: None,
             rows: vec![],
             objective: S::ZERO,
@@ -119,7 +130,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
     out.rows.reserve(c.layout().rows().len());
     out.solid_gibbs.clear();
     out.affinity.clear();
-    out.gradients.clear();
+    out.gradients.resize_with(geo.phases.len(), Vec::new);
     out.objective = S::ZERO;
     out.enthalpy = S::ZERO;
     out.entropy = S::ZERO;
@@ -136,7 +147,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
         if c.inputs().model.is_ideal_solution() {
             continue;
         }
-        let (a, g) = series::energy(c, at, geo, p, out.curvature, thermal)?;
+        let a = series::energy(c, at, geo, p, thermal, out)?;
         // Row forcing at an absent conserved species does not consume the
         // singular ideal insertion derivative of the objective.
         if control.is_empty() {
@@ -148,9 +159,8 @@ fn kernel_at<S: Lanes<Real = f64>>(
         }
         out.volume += f.amount * f.v;
         if thermal {
-            targets::caloric(c, geo, p, a, &g, control, out)?;
+            targets::caloric(c, geo, p, a, control, out)?;
         }
-        out.gradients.push(g);
     }
     reaction::solids(c, geo, y, control, out)?;
     if isochoric
@@ -234,5 +244,9 @@ fn kernel_at<S: Lanes<Real = f64>>(
     Ok(())
 }
 fn dot_scalar<S: Scalar>(a: &[S], x: &[S]) -> S {
-    a.iter().zip(x).fold(S::ZERO, |s, (&a, &x)| s + a * x)
+    let mut total = S::ZERO;
+    for (&a, &x) in a.iter().zip(x) {
+        total += a * x;
+    }
+    total
 }

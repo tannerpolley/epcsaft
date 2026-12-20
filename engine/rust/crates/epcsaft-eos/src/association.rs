@@ -341,8 +341,8 @@ fn edges_into<S: Scalar>(
             let self_factor = |s: usize| -> Result<(S, S), Failure> {
                 let energy = e.get(&p.association_energy_over_k, s);
                 let volume = v.get(&p.association_volume, s);
-                if [energy, volume]
-                    .iter()
+                if [&energy, &volume]
+                    .into_iter()
                     .any(|z| !z.is_finite() || z.center() <= S::Real::ZERO)
                 {
                     return Err(domain(s));
@@ -356,12 +356,13 @@ fn edges_into<S: Scalar>(
             };
             let (h, l) = self_factor(a)?;
             let (h2, r) = self_factor(b)?;
+            let factor = l * r;
             for slot in [k, m] {
                 work.edges.push(Edge {
                     slot,
                     h,
                     second: Some(h2),
-                    factor: l * r,
+                    factor,
                     size: S::ONE,
                     volume: S::ONE,
                 });
@@ -544,7 +545,7 @@ fn products_with<S: Scalar>(
         *f = multiply(s, &(S::ONE + q)) - S::ONE;
     }
 }
-fn beta<S: Scalar>(p: &FixedParameters, a: usize, weights: [S; 2]) -> S {
+fn beta<S: Scalar>(p: &FixedParameters, a: usize, weights: &[S; 2]) -> S {
     match p.site_pathway.get(a) {
         None | Some(0) => S::ONE,
         Some(&k) => weights[k as usize - 1],
@@ -567,7 +568,7 @@ pub fn energy<S: Scalar>(
         if corrected(p, a) {
             term -= y * term;
         }
-        sum += term * beta(p, a, weights);
+        sum += term * beta(p, a, &weights);
     }
     sum
 }
@@ -585,7 +586,7 @@ pub fn site_gradient<S: Scalar>(
     let mut grad = vec![S::ZERO; sites.len()];
     for (a, &y) in sites.iter().enumerate() {
         let (q, f) = (rows.q[a], rows.residuals[a]);
-        let scale = beta(p, a, weights) * total * weight(x, p, a);
+        let scale = beta(p, a, &weights) * total * weight(x, p, a);
         grad[a] -= scale * f / y;
         if corrected(p, a) {
             grad[a] -= scale * (-q.log1p() + y * q + f.log1p() - S::from_f64(2.) * f);
@@ -613,7 +614,7 @@ struct Lu {
     threshold: f64,
 }
 impl Lu {
-    fn refactor(self, matrix: &[f64], n: usize, full: bool, threshold: f64) -> Self {
+    fn refactor(&mut self, matrix: &[f64], n: usize, full: bool, threshold: f64) {
         // Common site counts let LLVM unroll the pivot and row updates.
         match n {
             2 => self.factor_rows(matrix, 2, full, threshold),
@@ -624,18 +625,15 @@ impl Lu {
         }
     }
     #[inline(always)]
-    fn factor_rows(self, matrix: &[f64], n: usize, full: bool, threshold: f64) -> Self {
+    fn factor_rows(&mut self, matrix: &[f64], n: usize, full: bool, threshold: f64) {
         let Self {
-            mut values,
-            mut rows,
-            mut cols,
-            ..
+            values, rows, cols, ..
         } = self;
         values.clear();
         values.extend_from_slice(matrix);
         rows.clear();
         rows.extend(0..n);
-        cols.clone_from(&rows);
+        cols.clone_from(rows);
         // Eigen's full pivot search breaks ties in column-major order.
         for k in 0..n {
             let (mut i, mut j) = (k, k);
@@ -676,16 +674,9 @@ impl Lu {
         let pivots = || (0..n).map(|a| values[a * n + a].abs());
         let max = pivots().fold(0., f64::max);
         let min = pivots().fold(f64::INFINITY, f64::min);
-        let rank = pivots().filter(|&v| v > threshold * max).count();
-        let ratio = if n == 0 { 1. } else { max / min };
-        Self {
-            values,
-            rows,
-            cols,
-            rank,
-            ratio,
-            threshold,
-        }
+        self.rank = pivots().filter(|&v| v > threshold * max).count();
+        self.ratio = if n == 0 { 1. } else { max / min };
+        self.threshold = threshold;
     }
     fn admitted(&self) -> bool {
         let n = self.rows.len();
@@ -1020,12 +1011,11 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
     center.matrix(sites, &work.current.q, &mut work.matrix);
     let j = &work.matrix;
     let mut factor = work.spare.take().unwrap_or_default();
-    let full = factor
-        .supported
-        .refactor(j, n, true, ASSOCIATION_JACOBIAN_RANK.value * n as f64);
+    let full = &mut factor.supported;
+    full.refactor(j, n, true, ASSOCIATION_JACOBIAN_RANK.value * n as f64);
     if !full.admitted() {
         let refusal = center.refusal(
-            &full,
+            full,
             sites,
             work.diagnostics.record.iterations,
             norm(&work.current.residuals),
@@ -1055,17 +1045,15 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
     };
     factor.coupling.clear();
     factor.inverse.clear();
-    factor.supported = if factor.absent.is_empty() {
-        full
-    } else {
+    if !factor.absent.is_empty() {
         block(&factor.absent, &mut factor.coupling);
         factor
             .inverse
             .extend(factor.absent.iter().map(|&a| 1. / j[a * n + a]));
         // The center solve no longer needs the mass-action coefficients.
         block(present, &mut work.k);
-        full.refactor(&work.k, present.len(), true, 0.)
-    };
+        full.refactor(&work.k, present.len(), true, 0.);
+    }
     work.jacobian = Some(factor);
     Ok(())
 }
@@ -1128,7 +1116,7 @@ fn newton<S>(
     w.permutation.resize(n, 0.);
     if !full && partial_safe(&w.matrix, y) {
         w.diagnostics.partial_attempts += 1;
-        *lu = std::mem::take(lu).refactor(&w.matrix, n, false, 0.);
+        lu.refactor(&w.matrix, n, false, 0.);
         if lu.admitted() {
             lu.solve_into(&w.rhs, false, &mut w.step, &mut w.permutation);
             if y.iter()
@@ -1140,7 +1128,7 @@ fn newton<S>(
         }
     }
     w.diagnostics.full_attempts += 1;
-    *lu = std::mem::take(lu).refactor(&w.matrix, n, true, f64::EPSILON * n as f64);
+    lu.refactor(&w.matrix, n, true, f64::EPSILON * n as f64);
     if lu.admitted() {
         lu.solve_into(&w.rhs, false, &mut w.step, &mut w.permutation);
         return Some(lu.ratio);
@@ -1333,7 +1321,7 @@ pub fn check_action<S: Lanes>(
 where
     S::Real: SiteBase,
 {
-    for (row, &value) in rows.iter().enumerate() {
+    for (row, value) in rows.iter().enumerate() {
         let normalized = value.get(lane).binary()?.abs() / scale;
         if normalized > worst.normalized || !normalized.is_finite() || worst.scale == 0. {
             *worst = Defect {
@@ -1915,13 +1903,14 @@ where
     // The last implicit residual check has already populated the
     // products at the completed binary64 site jet.
     if S::DEGREE == 0 || S::Real::EPSILON < S::Real::from_f64(f64::EPSILON) {
-        products(
-            g.r,
+        products_with(
+            &g.r,
             &g.x,
             &p.fixed,
             &work.sites,
             &work.delta,
             &mut work.products,
+            |a, b| *a * *b,
         );
     }
     if g.pathway_weights.is_none() && p.fixed.site_pathway.iter().any(|&v| v != 0) {
@@ -2328,7 +2317,8 @@ mod tests {
         let a = [1., -2., 8., 3., 2., 1., 5., 8., -3.];
         let b = [1., -2., 3.];
         for full in [false, true] {
-            let lu = Lu::default().refactor(&a, 3, full, f64::EPSILON * 3.);
+            let mut lu = Lu::default();
+            lu.refactor(&a, 3, full, f64::EPSILON * 3.);
             assert!(lu.admitted());
             assert_eq!((lu.rows[0], lu.cols[0]), (2, usize::from(full)));
             for transpose in [false, true] {
@@ -2347,7 +2337,8 @@ mod tests {
                 }
             }
         }
-        let singular = Lu::default().refactor(&[1., 2., 2., 4.], 2, true, f64::EPSILON * 2.);
+        let mut singular = Lu::default();
+        singular.refactor(&[1., 2., 2., 4.], 2, true, f64::EPSILON * 2.);
         assert_eq!(singular.rank, 1);
         assert!(!singular.admitted());
     }
@@ -2356,7 +2347,8 @@ mod tests {
     fn transpose_preserves_subtraction_order() {
         // In the first row of Lᵀ, (1 - 1) - tiny retains the last term.
         // A reverse scatter would round 1 - tiny to 1 before cancellation.
-        let lu = Lu::default().refactor(&[1., 0., 0., 0.5, 1., 0., 0.5, 0., 1.], 3, true, 0.);
+        let mut lu = Lu::default();
+        lu.refactor(&[1., 0., 0., 0.5, 1., 0., 0.5, 0., 1.], 3, true, 0.);
         let tiny = f64::EPSILON / 8.;
         let rhs = [1., 2., 2. * tiny];
         let mut y = [0.; 3];

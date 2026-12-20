@@ -159,10 +159,9 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
         theta.clear();
         if let Some(m) = c.model().helmholtz() {
             theta.extend(
-                m.active_parameter_values()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| k(v) + delta(2 + n + i)),
+                m.active_parameters().iter().enumerate().map(|(i, a)| {
+                    k(a.family.values(m.parameters())[a.indices[0]]) + delta(2 + n + i)
+                }),
             );
         }
         phases.resize_with(c.phases().len(), || Fluid {

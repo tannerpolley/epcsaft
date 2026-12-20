@@ -50,9 +50,9 @@ pub fn evaluate<S: Lanes>(
 
     let initial = m0 * sphere;
     let chain = if S::DEGREE == 2
-        && let Some(axis) = ThermalAxis::of(g.t, x, p)
+        && let Some(axis) = ThermalAxis::of(&g.t, x, p)
         && fixed_segments(p)
-        && g.d.iter().all(|&d| axis.contains(d))
+        && g.d.iter().all(|d| axis.contains(d))
     {
         let result = local_chain(initial, x, p, g, axis);
         if result.is_finite() {
@@ -119,7 +119,7 @@ fn local_chain<S: Lanes>(
     let one = S::Real::ONE;
     let two = one + one;
     for (i, j, count) in rows.bonds() {
-        let h = bond_diameter(i, j, |k| axis.project::<S, 4>(g.d[k]));
+        let h = bond_diameter(i, j, |k| axis.project::<S, 4>(&g.d[k]));
         let h0 = h.center();
         let q = h0 * r0;
         let a = one / (one + q);
@@ -138,8 +138,8 @@ fn local_chain<S: Lanes>(
         // value and first variation of the slope contribute.
         let fr = Jet::from_lanes([u * h0, u * h.get(1) + v * dq * h0]);
         curvature += weight.center() * v * h0 * h0;
-        chain -= axis.product(weight, f);
-        slope += axis.product(weight, fr);
+        chain -= axis.product(&weight, &f);
+        slope += axis.product(&weight, &fr);
     }
     let dr = r - S::constant(r0);
     let log = (-eta).log1p();

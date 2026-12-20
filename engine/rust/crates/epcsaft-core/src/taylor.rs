@@ -50,7 +50,7 @@ impl<B: Base, const K: usize> Lanes for Taylor<B, K> {
         index
     }
 
-    fn get(self, index: usize) -> B {
+    fn get(&self, index: usize) -> B {
         self.coeff[index]
     }
 

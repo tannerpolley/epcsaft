@@ -311,6 +311,19 @@ assign!(MulAssign, mul_assign, *);
 assign!(DivAssign, div_assign, /);
 
 impl Base for WiderFloat {
+    #[inline]
+    fn accumulate_product(&mut self, a: Self, b: Self) {
+        if (a.zero() && b.is_finite()) || (b.zero() && a.is_finite()) {
+            // Only -0 + +0 changes the accumulator. Nonfinite factors
+            // still go through multiplication, including infinity * zero.
+            if self.zero() && a.negative == b.negative {
+                *self = Self::ZERO;
+            }
+        } else {
+            *self += a * b;
+        }
+    }
+
     const EPSILON: Self = Self::new(false, -63, HIGH);
     const INFINITY: Self = Self::new(false, SPECIAL, 0);
     fn mul_sub_residual(self, b: Self, p: Self) -> Result<Self, Failure> {

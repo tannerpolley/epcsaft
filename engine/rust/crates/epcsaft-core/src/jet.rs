@@ -64,7 +64,7 @@ impl<B: Base, const N: usize> Lanes for Jet<B, N> {
         index.count_ones() as usize
     }
 
-    fn get(self, index: usize) -> B {
+    fn get(&self, index: usize) -> B {
         self.lanes[index]
     }
 
@@ -86,7 +86,7 @@ impl<B: Base, const N: usize> Convolution for Jet<B, N> {
             let mut u = s;
             while u != 0 {
                 u = (u - 1) & s;
-                *lane += self.lanes[u] * rhs.lanes[s ^ u];
+                lane.accumulate_product(self.lanes[u], rhs.lanes[s ^ u]);
             }
         }
         product
@@ -151,7 +151,7 @@ impl<B: Base, const N: usize> Lanes for FirstJet<B, N> {
     fn degree(index: usize) -> usize {
         usize::from(index != 0)
     }
-    fn get(self, index: usize) -> B {
+    fn get(&self, index: usize) -> B {
         self.0[index]
     }
     fn set(&mut self, index: usize, value: B) {
@@ -334,7 +334,7 @@ impl<B: Base, const N: usize> Lanes for StateJet<B, N> {
     fn degree(index: usize) -> usize {
         usize::from(index != 0) + usize::from(index > Self::WIDTH)
     }
-    fn get(self, index: usize) -> B {
+    fn get(&self, index: usize) -> B {
         self.0[index]
     }
     fn set(&mut self, index: usize, value: B) {
@@ -458,6 +458,36 @@ impl<B: Base, const N: usize> StateJet<B, N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sparse_wider_products_keep_zero_signs_and_nonfinite_terms() {
+        use crate::WiderFloat as W;
+        let z = W::ZERO;
+        let inf = W::INFINITY;
+        let nan = W::from_f64(f64::NAN);
+        let a = Jet::from_lanes([W::ONE, -z, z, -z]);
+        for b in [W::ONE, -W::ONE, z, -z, inf, nan] {
+            for d in [z, -z, inf, nan] {
+                let rhs = Jet::from_lanes([b, d, -z, d]);
+                let [x, y, u, v] = *a.lanes();
+                let expected = [
+                    x * b,
+                    y * b + x * d,
+                    u * b + x * -z,
+                    v * b + u * d + y * -z + x * d,
+                ];
+                assert_eq!((a * rhs).lanes().map(W::parts), expected.map(W::parts));
+            }
+        }
+        // Formal increments omit the entire right-center term.
+        assert_eq!(
+            Jet::from_lanes([inf, W::ONE])
+                .product(Jet::from_lanes([z, W::ONE]), true)
+                .lanes()
+                .map(W::parts),
+            [z.parts(), inf.parts()]
+        );
+    }
 
     fn first_columns<B: Base, const N: usize, T: Eq + core::fmt::Debug>(bits: fn(B) -> T) {
         fn expressions<S: Scalar>(a: S, b: S) -> [S; 16] {
