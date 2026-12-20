@@ -47,78 +47,87 @@ impl Options {
             _ => 0.,
         };
         let t = self.tol;
-        let mut settings = format!(
-            "print_level 0
-sb yes
-nlp_scaling_method none
-obj_scaling_factor {}
-tol {t}
-acceptable_tol {t}
-constr_viol_tol {t}
-dual_inf_tol {dual}
-acceptable_iter 0
-primal_noise_floor_kappa 0
-max_iter {}
-mu_strategy_fallback no
-presolve no
-linear_solver feral
-linear_system_scaling none
-bound_relax_factor {relax}
-",
-            self.objective_factor, self.max_iter
-        );
-        // Pounce also imposes its absolute mu_min on the monotone path.
-        // Keep it below the scaled stopping error, as in Ipopt's dynamic
-        // floor min(tol, scaled_compl_inf_tol)/(barrier_tol_factor + 1).
-        let mu_min = (t / 11.).min(1e-11);
-        settings.push_str(&format!("mu_min {mu_min}\n"));
-        if let Some(seconds) = self.seconds {
-            settings.push_str(&format!("max_wall_time {seconds}\n"));
-        }
-        // Ipopt enables multiplier re-estimation by default for limited-memory BFGS.
-        if limited {
-            settings.push_str(&format!("hessian_approximation limited-memory\nlimited_memory_update_type bfgs\nrecalc_y yes\ncompl_inf_tol {t}\n"));
-        } else {
-            settings.push_str("hessian_approximation exact\n");
+        let mut app = IpoptApplication::new();
+        let opts = app.options_mut();
+        // Match initialize_with_options_str's clobber and print policy while
+        // avoiding a text round trip and a second registry lookup per option.
+        let installed =
+            |result: Result<bool, pounce_rs::pounce_common::exception::SolverException>| {
+                match result {
+                    Ok(true) => Ok(()),
+                    Ok(false) => Err(Cause::Initialization("solver option rejected".into())),
+                    Err(e) => Err(Cause::Initialization(e.to_string())),
+                }
+            };
+        for (name, value) in [
+            ("print_level", 0),
+            ("acceptable_iter", 0),
+            ("max_iter", self.max_iter),
+        ] {
+            installed(opts.set_integer_value(name, value, true, false))?;
         }
         if amounts {
-            settings.push_str("watchdog_shortened_iter_trigger 0\n");
+            // install_restoration checks this on the builder it installs.
+            installed(opts.set_integer_value("watchdog_shortened_iter_trigger", 0, true, false))?;
         }
-        if self.feasibility {
-            settings.push_str("recalc_y yes\n");
+        // Keep the monotone barrier floor below the scaled stopping error.
+        for (name, value) in [
+            ("obj_scaling_factor", self.objective_factor),
+            ("tol", t),
+            ("acceptable_tol", t),
+            ("constr_viol_tol", t),
+            ("dual_inf_tol", dual),
+            ("primal_noise_floor_kappa", 0.),
+            ("bound_relax_factor", relax),
+            ("mu_min", (t / 11.).min(1e-11)),
+        ] {
+            installed(opts.set_numeric_value(name, value, true, false))?;
+        }
+        if let Some(seconds) = self.seconds {
+            installed(opts.set_numeric_value("max_wall_time", seconds, true, false))?;
+        }
+        for (name, value) in [
+            ("sb", "yes"),
+            ("nlp_scaling_method", "none"),
+            ("mu_strategy_fallback", "no"),
+            ("presolve", "no"),
+            ("linear_solver", "feral"),
+            ("linear_system_scaling", "none"),
+            (
+                "hessian_approximation",
+                if limited { "limited-memory" } else { "exact" },
+            ),
+        ] {
+            installed(opts.set_string_value(name, value, true, false))?;
+        }
+        if limited {
+            installed(opts.set_string_value("limited_memory_update_type", "bfgs", true, false))?;
+            installed(opts.set_numeric_value("compl_inf_tol", t, true, false))?;
+        }
+        if limited || self.feasibility {
+            installed(opts.set_string_value("recalc_y", "yes", true, false))?;
         }
         if self.start_with_resto {
-            settings.push_str("start_with_resto yes\n");
+            installed(opts.set_string_value("start_with_resto", "yes", true, false))?;
         }
         if warm {
-            settings.push_str(
-                "warm_start_init_point yes
-warm_start_bound_push 1e-6
-warm_start_bound_frac 1e-6
-warm_start_mult_bound_push 1e-6
-warm_start_slack_bound_push 1e-6
-warm_start_slack_bound_frac 1e-6
-mu_strategy monotone
-mu_init 1e-6
-",
-            );
+            installed(opts.set_string_value("warm_start_init_point", "yes", true, false))?;
+            installed(opts.set_string_value("mu_strategy", "monotone", true, false))?;
+            for name in [
+                "warm_start_bound_push",
+                "warm_start_bound_frac",
+                "warm_start_mult_bound_push",
+                "warm_start_slack_bound_push",
+                "warm_start_slack_bound_frac",
+                "mu_init",
+            ] {
+                installed(opts.set_numeric_value(name, 1e-6, true, false))?;
+            }
         } else if self.positive_liquid_restart {
-            settings.push_str("mu_strategy adaptive\n");
+            installed(opts.set_string_value("mu_strategy", "adaptive", true, false))?;
         }
-        let mut app = IpoptApplication::new();
-        app.initialize_with_options_str(&settings)
+        app.initialize()
             .map_err(|e| Cause::Initialization(e.to_string()))?;
-        if amounts
-            && app
-                .algorithm_builder_from_options()
-                .line_search
-                .watchdog_shortened_iter_trigger
-                != 0
-        {
-            return Err(Cause::Initialization(
-                "amount watchdog remains enabled".into(),
-            ));
-        }
         Ok(app)
     }
 }
@@ -346,5 +355,99 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn interleaved_solves_keep_restoration_and_work_local() {
+        use crate::nlp::*;
+        use std::{cell::RefCell, rc::Rc};
+
+        // Minimize x² + y² subject to x + y = 1, x,y >= 0.
+        struct Balance(Curvature);
+        impl NlpProblem for Balance {
+            fn layout(&self) -> Layout {
+                Layout {
+                    purpose: Purpose::Estimation,
+                    curvature: self.0,
+                    x_bounds: vec![(0., f64::INFINITY); 2],
+                    g_bounds: vec![(1., 1.)],
+                    jac: vec![(0, 0), (0, 1)],
+                    hess: if self.0 == Curvature::Exact {
+                        vec![(0, 0), (1, 1)]
+                    } else {
+                        vec![]
+                    },
+                    free_amounts: vec![0, 1],
+                }
+            }
+            fn f(&mut self, x: &[f64]) -> Trial<f64> {
+                Ok(TrialOutcome::Accept(x[0] * x[0] + x[1] * x[1]))
+            }
+            fn grad_f(&mut self, x: &[f64], out: &mut [f64]) -> Trial {
+                out.copy_from_slice(&[2. * x[0], 2. * x[1]]);
+                Ok(TrialOutcome::Accept(()))
+            }
+            fn g(&mut self, x: &[f64], out: &mut [f64]) -> Trial {
+                out[0] = x[0] + x[1];
+                Ok(TrialOutcome::Accept(()))
+            }
+            fn jac_g(&mut self, _: &[f64], out: &mut [f64]) -> Trial {
+                out.fill(1.);
+                Ok(TrialOutcome::Accept(()))
+            }
+            fn h(&mut self, _: &[f64], factor: f64, _: &[f64], out: &mut [f64]) -> Trial {
+                out.fill(2. * factor);
+                Ok(TrialOutcome::Accept(()))
+            }
+            fn check_work(&mut self) -> Result<Option<Stop>, DriverDefect> {
+                Ok(None)
+            }
+            fn observe(
+                &mut self,
+                _: IterationObservation<'_>,
+            ) -> Result<Option<Stop>, DriverDefect> {
+                Ok(None)
+            }
+        }
+        let run = |mode, warm, opts: &Options| {
+            PounceBackend
+                .solve(
+                    Rc::new(RefCell::new(Balance(mode))),
+                    &Start {
+                        x: vec![0.9, 0.9],
+                        warm,
+                    },
+                    opts,
+                )
+                .unwrap()
+        };
+        let cold = Options {
+            max_iter: 100,
+            feasibility: true,
+            start_with_resto: true,
+            ..options()
+        };
+        let first = run(Curvature::Exact, None, &cold);
+        assert_eq!(first.status, Status::SolveSucceeded);
+        assert!(
+            first
+                .evidence
+                .iterations
+                .iter()
+                .any(|i| i.mode == Mode::Restoration)
+        );
+        assert!(first.evidence.evals[4] > 0);
+        let dual = first.evidence.endpoint.as_ref().unwrap().dual.clone();
+        let timed = Options {
+            seconds: Some(10.),
+            start_with_resto: false,
+            ..cold
+        };
+        let warm = run(Curvature::LimitedMemory, Some(dual), &timed);
+        assert_eq!(warm.status, Status::SolveSucceeded);
+        assert_eq!(warm.evidence.evals[4], 0);
+        let failed = run(Curvature::Exact, None, &options());
+        assert_eq!(failed.status, Status::MaximumIterationsExceeded);
+        assert_eq!(run(Curvature::Exact, None, &cold), first);
     }
 }
