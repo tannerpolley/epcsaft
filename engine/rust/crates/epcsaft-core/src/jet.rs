@@ -402,6 +402,11 @@ impl<B: Base, const N: usize> Convolution for StateJet<B, N> {
 
     #[inline]
     fn compose_increment_ref(&self, h: Coefficients<B>, scale: B) -> Self {
+        // Check the gradient first to avoid scanning the Hessian for
+        // varying charts. Stationary charts can still have curvature.
+        if Self::stationary(&self.0) && self.0[Self::WIDTH + 1..].iter().all(|&x| x == B::ZERO) {
+            return Self::constant(h[0]);
+        }
         // Unscaled compositions can read every lane directly. For log and
         // powers, divide once per input lane before the Horner steps.
         let normalized;
@@ -413,15 +418,15 @@ impl<B: Base, const N: usize> Convolution for StateJet<B, N> {
         };
         // Expand the two Horner steps in labelled order. Each diagonal
         // receives both cross terms since h[2] already includes 1/2!.
-        let mut out = [B::ZERO; N];
-        out[0] = h[0];
-        for i in 1..=Self::WIDTH {
-            out[i] = h[1] * x[i];
+        let mut out = Self::ZERO;
+        out.0[0] = h[0];
+        for (lane, &dx) in out.0[1..=Self::WIDTH].iter_mut().zip(&x[1..]) {
+            *lane = h[1] * dx;
         }
         Self::pairs(|k, i, j| {
-            out[k] = (h[2] * x[j + 1]) * x[i + 1] + (h[2] * x[i + 1]) * x[j + 1] + h[1] * x[k];
+            out.0[k] = (h[2] * x[j + 1]) * x[i + 1] + (h[2] * x[i + 1]) * x[j + 1] + h[1] * x[k];
         });
-        Self(out)
+        out
     }
 }
 

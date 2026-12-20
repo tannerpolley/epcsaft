@@ -178,7 +178,11 @@ pub(crate) trait Convolution: Lanes {
 
     #[inline]
     fn compose_increment_ref(&self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
-        self.compose_increment(h, scale)
+        if is_constant(*self) {
+            Self::constant(h[0])
+        } else {
+            self.compose_increment(h, scale)
+        }
     }
 
     fn compose_increment(mut self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
@@ -198,7 +202,7 @@ pub(crate) trait Convolution: Lanes {
     }
 }
 
-#[inline(always)]
+#[inline]
 fn is_constant<L: Lanes>(x: L) -> bool {
     (1..L::COUNT).all(|i| x.get(i) == L::Real::ZERO)
 }
@@ -213,9 +217,6 @@ fn singular<L: Lanes>(center: L::Real) -> L {
 
 #[inline(always)]
 fn compose<L: Convolution>(x: L, h: Coefficients<L::Real>, scale: L::Real) -> L {
-    if is_constant(x) {
-        return L::constant(h[0]);
-    }
     x.compose_increment_ref(h, scale)
 }
 
