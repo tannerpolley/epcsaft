@@ -73,14 +73,19 @@ pub struct DispersionTerms<S> {
     pub second: S,
     pub energy: S,
 }
-pub fn coefficients<S: Scalar>(m: S) -> ([S; 7], [S; 7]) {
-    let c = S::from_f64;
+fn factors<S: Scalar>(m: S) -> (S, S) {
     let f = (m - S::ONE) / m;
-    let h = f * (m - c(2.)) / m;
-    let table = |a: [f64; 7], b: [f64; 7], d: [f64; 7]| {
-        std::array::from_fn(|i| c(a[i]) + f * c(b[i]) + h * c(d[i]))
-    };
+    (f, f * (m - S::from_f64(2.)) / m)
+}
+fn tables<S>(entry: impl Fn(f64, f64, f64) -> S) -> ([S; 7], [S; 7]) {
+    let table =
+        |a: [f64; 7], b: [f64; 7], d: [f64; 7]| std::array::from_fn(|i| entry(a[i], b[i], d[i]));
     (table(A0, A1, A2), table(B0, B1, B2))
+}
+pub fn coefficients<S: Scalar>(m: S) -> ([S; 7], [S; 7]) {
+    let (f, h) = factors(m);
+    let c = S::from_f64;
+    tables(|a, b, d| c(a) + f * c(b) + h * c(d))
 }
 pub fn geometric_energy<S: Lanes>(a: S, b: S, like: bool) -> Result<S, Failure> {
     if a.center() == S::Real::ZERO || b.center() == S::Real::ZERO {
@@ -113,7 +118,17 @@ pub fn correction<S: Scalar>(
     i: usize,
     j: usize,
 ) -> Result<S, Failure> {
-    let k = pair_correction_ref(TemperatureLaw::Kij, i, j, &t, p, &g.laws)?;
+    correction_ref(&t, p, g, i, j)
+}
+#[inline]
+fn correction_ref<S: Scalar>(
+    t: &S,
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+    i: usize,
+    j: usize,
+) -> Result<S, Failure> {
+    let k = pair_correction_ref(TemperatureLaw::Kij, i, j, t, p, &g.laws)?;
     let n = p.component_count();
     if let Some([a, b]) = g.pathway_weights
         && let Some(other) = law_value_ref(
@@ -122,7 +137,7 @@ pub fn correction<S: Scalar>(
             n,
             &g.laws,
             p,
-            &t,
+            t,
         )?
     {
         return Ok(a * k + b * other);
@@ -170,11 +185,11 @@ pub fn moments<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<[S; 2], Failure> {
-    moments_into(t, x, p, g, &mut Scratch::default())
+    moments_into(&t, x, p, g, &mut Scratch::default())
 }
 
 fn moments_into<S: Lanes>(
-    t: S,
+    t: &S,
     x: &[S],
     p: &Parameters<S>,
     g: &Geometry<S>,
@@ -188,7 +203,7 @@ fn moments_into<S: Lanes>(
         && fixed(&p.temperature_law_coefficient)
         && g.pathway_weights.is_none()
         && p.pathway_weight.is_empty()
-        && g.sigma.iter().chain(&g.laws).all(|&v| axis.contains(v))
+        && g.sigma.iter().chain(&g.laws).all(|v| axis.contains(v))
     {
         let local = if S::DEGREE == 1 {
             local_moments(axis, t, x, p, g, scratch.first.get_or_insert_default())
@@ -207,7 +222,7 @@ fn moments_into<S: Lanes>(
 }
 
 fn general_moments<S: Lanes>(
-    t: S,
+    t: &S,
     x: &[S],
     p: &Parameters<S>,
     g: &Geometry<S>,
@@ -217,9 +232,9 @@ fn general_moments<S: Lanes>(
     // Parameter sweeps leave both the composition and the temperature
     // unchanged. Most pairs then have no action, even with an active k_ij.
     let per_lane = (S::DEGREE == 1 || (S::AXES == 0 && S::DEGREE > 1)) && fixed_counts;
-    let constant_state = per_lane && fixed(std::slice::from_ref(&t)) && fixed(x);
+    let isothermal = per_lane && fixed(std::slice::from_ref(t));
+    let constant_state = isothermal && fixed(x);
     visit_pairs(t, p, g, |a, b, pair| {
-        let xx = x[a] * x[b];
         // StateJet already specializes products with stationary factors.
         let terms = if per_lane
             && fixed(std::slice::from_ref(&pair.sigma))
@@ -231,7 +246,7 @@ fn general_moments<S: Lanes>(
             let s = pair.sigma.center();
             let e = pair.energy.center();
             if constant_state {
-                let w = weighted(xx.center(), counts, s, e);
+                let w = weighted(x[a].get(0) * x[b].get(0), counts, s, e);
                 let a = w / t.center();
                 let b = w * e / pair.t2.center();
                 if a.is_finite() && b.is_finite() && pair.t2.center().is_finite() {
@@ -240,6 +255,7 @@ fn general_moments<S: Lanes>(
                     return;
                 }
             }
+            let xx = x[a] * x[b];
             let mut first = S::ZERO;
             let mut second = S::ZERO;
             for lane in 0..S::COUNT {
@@ -247,9 +263,24 @@ fn general_moments<S: Lanes>(
                 first.set(lane, w);
                 second.set(lane, w * e);
             }
+            // Division by a constant has no lower-lane coupling unless
+            // a nonfinite quotient enters a zero product. Replay those cases.
+            if isothermal && pair.t2.center().is_finite() {
+                let mut a = S::ZERO;
+                let mut b = S::ZERO;
+                for k in 0..S::COUNT {
+                    a.set(k, first.get(k) / t.get(0));
+                    b.set(k, second.get(k) / pair.t2.get(0));
+                }
+                if a.is_finite() && b.is_finite() {
+                    sums[0] += a;
+                    sums[1] += b;
+                    return;
+                }
+            }
             [first / *pair.t, second / *pair.t2]
         } else {
-            pair.scaled(xx)
+            pair.scaled(x[a] * x[b])
         };
         sums[0] += terms[0];
         sums[1] += terms[1];
@@ -275,8 +306,6 @@ impl<S: Scalar> Pair<'_, S> {
         [w / *self.t, w * self.energy / *self.t2]
     }
 
-    // Called twice per local pair. Keep the compact thermal lanes in
-    // registers across both contractions.
     #[inline(always)]
     fn scaled_center(&self, xx: S::Real, fixed_pair: bool, isothermal: bool) -> [S; 2] {
         if !fixed_pair {
@@ -296,12 +325,12 @@ impl<S: Scalar> Pair<'_, S> {
 }
 // Keep one owner for ordered corrections, exclusions and per-pair scaling.
 fn visit_pairs<S: Lanes>(
-    t: S,
+    t: &S,
     p: &Parameters<S>,
     g: &Geometry<S>,
     mut visit: impl FnMut(usize, usize, &Pair<S>),
 ) -> Result<(), Failure> {
-    let t2 = t * t;
+    let t2 = *t * *t;
     let rows = segment_view(p);
     let fixed_energy = fixed(&p.dispersion_energy_over_k);
     let c = S::from_f64;
@@ -324,8 +353,8 @@ fn visit_pairs<S: Lanes>(
                 }
                 (c(pair.l), c(e))
             } else {
-                let l = pair_correction_ref(TemperatureLaw::Lij, i, j, &t, p, &g.laws)?;
-                let k = correction(t, p, g, i, j)?;
+                let l = pair_correction_ref(TemperatureLaw::Lij, i, j, t, p, &g.laws)?;
+                let k = correction_ref(t, p, g, i, j)?;
                 (
                     l,
                     if excluded(p, i, j) {
@@ -368,7 +397,7 @@ fn visit_pairs<S: Lanes>(
                     counts: [mi, rows.count(j)],
                     sigma: s,
                     energy,
-                    t: &t,
+                    t,
                     t2: &t2,
                 },
             );
@@ -382,7 +411,7 @@ fn visit_pairs<S: Lanes>(
 /// temperature laws evaluated upstream. x already carries normalization.
 fn local_moments<S: Lanes, const N: usize>(
     axis: ThermalAxis,
-    t: S,
+    t: &S,
     x: &[S],
     input: &Parameters<S>,
     geometry: &Geometry<S>,
@@ -418,7 +447,7 @@ fn local_moments<S: Lanes, const N: usize>(
         (&mut g.laws, &geometry.laws),
     ] {
         dest.clear();
-        dest.extend(src.iter().map(|&v| axis.project(v)));
+        dest.extend(src.iter().map(|v| axis.project(v)));
     }
     let n = x.len();
     let mut value = [Jet::ZERO; 2];
@@ -431,22 +460,29 @@ fn local_moments<S: Lanes, const N: usize>(
     }
     let t = axis.project::<S, N>(t);
     let isothermal = fixed(std::slice::from_ref(&t));
-    visit_pairs(t, p, g, |a, b, pair| {
+    visit_pairs(&t, p, g, |a, b, pair| {
         let xa = x[a].center();
         let xb = x[b].center();
         let xx = xa * xb;
         let fixed_pair =
             fixed(std::slice::from_ref(&pair.sigma)) && fixed(std::slice::from_ref(&pair.energy));
-        let scaled = pair.scaled_center(xx, fixed_pair, isothermal);
         let c = pair.scaled_center(S::Real::ONE, fixed_pair, isothermal);
+        // Pressure must agree bitwise with labelled sweeps. Keep the
+        // original scalar multiplication order at the center only.
+        let e = pair.energy.center();
+        let w = weighted(xx, pair.counts.map(Scalar::center), pair.sigma.center(), e);
+        let centers = [w / t.center(), w * e / pair.t2.center()];
         // Separating x from the coefficient changes where gradual
         // underflow occurs. Keep trace products on the ordered path.
         let tiny = S::Real::from_f64(f64::MIN_POSITIVE);
         if xa != S::Real::ZERO && xb != S::Real::ZERO && pair.energy.center() != S::Real::ZERO {
-            lost_range |= xx.abs() < tiny || scaled.iter().any(|v| v.center().abs() < tiny);
+            lost_range |= xx.abs() < tiny || centers.iter().any(|v| v.abs() < tiny);
         }
         for k in 0..2 {
-            value[k] += scaled[k];
+            value[k].set(0, value[k].get(0) + centers[k]);
+            for lane in 1..N {
+                value[k].set(lane, value[k].get(lane) + c[k].get(lane) * xx);
+            }
             // Multiplication by the center composition scales each
             // thermal lane independently, including the mixed lane.
             grad[a][k] += Jet::from_lanes(c[k].lanes().map(|v| v * xb));
@@ -463,8 +499,9 @@ fn local_moments<S: Lanes, const N: usize>(
     // J^T grad and sum grad_i H(x_i), including both T-x cross terms.
     let mut out = value.map(|v| axis.expand::<S, N>(v));
     for (a, &xa) in x.iter().enumerate() {
+        let dx = xa - S::constant(xa.center());
         for k in 0..2 {
-            out[k] += axis.product(xa - S::constant(xa.center()), grad[a][k]);
+            out[k] += axis.product(&dx, &grad[a][k]);
         }
     }
     if N == 4 {
@@ -501,7 +538,7 @@ pub fn evaluate<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<DispersionTerms<S>, Failure> {
-    Fixed::new(t, x, p, g, &mut Scratch::default())?.evaluate(g)
+    Fixed::new(&t, x, p, g, &mut Scratch::default())?.evaluate(g)
 }
 
 pub(crate) struct Fixed<S> {
@@ -510,17 +547,31 @@ pub(crate) struct Fixed<S> {
 }
 impl<S: Lanes> Fixed<S> {
     pub(crate) fn new(
-        t: S,
+        t: &S,
         x: &[S],
         p: &Parameters<S>,
         g: &Geometry<S>,
         scratch: &mut Scratch<S::Real>,
     ) -> Result<Self, Failure> {
-        let coefficients = if S::DEGREE > 0 && fixed(std::slice::from_ref(&g.mean_count)) {
+        let coefficients = if fixed(std::slice::from_ref(&g.mean_count)) {
             let (a, b) = coefficients(g.mean_count.center());
             (a.map(S::constant), b.map(S::constant))
         } else {
-            coefficients(g.mean_count)
+            let (f, h) = factors(g.mean_count);
+            if f.is_finite() && h.is_finite() {
+                // The table is affine in f and h. Its constant entries
+                // have no action, so no convolution is needed.
+                tables(|a, b, d| {
+                    let (b, d) = (S::Real::from_f64(b), S::Real::from_f64(d));
+                    let mut v = S::constant(S::Real::from_f64(a) + f.get(0) * b + h.get(0) * d);
+                    for k in 1..S::COUNT {
+                        v.set(k, S::Real::ZERO + f.get(k) * b + h.get(k) * d);
+                    }
+                    v
+                })
+            } else {
+                coefficients(g.mean_count)
+            }
         };
         Ok(Self {
             coefficients,
@@ -532,9 +583,11 @@ impl<S: Lanes> Fixed<S> {
         let e = g.eta;
         let m = g.mean_count;
         let (a, b) = &self.coefficients;
-        let horner = |a: &[S; 7]| a[..6].iter().rev().fold(a[6], |v, &k| v * e + k);
-        let i1 = horner(a);
-        let i2 = horner(b);
+        let (mut i1, mut i2) = (a[6], b[6]);
+        for k in (0..6).rev() {
+            i1 = i1 * e + a[k];
+            i2 = i2 * e + b[k];
+        }
         let e2 = e * e;
         let e3 = e2 * e;
         let e4 = e3 * e;
@@ -545,7 +598,7 @@ impl<S: Lanes> Fixed<S> {
                 + m * (c(8.) * e - c(2.) * e2) / (w * w * w * w)
                 + (S::ONE - m) * (c(20.) * e - c(27.) * e2 + c(12.) * e3 - c(2.) * e4) / (d * d));
         let [first, second] = self.moments;
-        let energy = c(-2.) * c(PI) * g.r * i1 * first - c(PI) * g.r * m * c1 * i2 * second;
+        let energy = c(-2. * PI) * g.r * i1 * first - c(PI) * g.r * m * c1 * i2 * second;
         if !energy.is_finite() {
             return Err(Failure::Arithmetic("nonfinite dispersion"));
         }
@@ -776,6 +829,42 @@ mod tests {
         check(&p, &g);
     }
 
+    #[test]
+    fn isothermal_mixed_actions_match_ordered_pairs_and_full_coefficients() {
+        let c = J::constant;
+        let mut p = Parameters {
+            segment_count: vec![c(1.37), c(2.)],
+            dispersion_energy_over_k: vec![c(150.), c(220.)],
+            k_ij: vec![c(0.05); 4],
+            l_ij: vec![J::ZERO; 4],
+            ..Default::default()
+        };
+        Arc::make_mut(&mut p.fixed).charge_number = vec![0; 2];
+        let t = c(310.);
+        let y = J::from_lanes([0.4, 0.1, -0.2, 0.03, 0.4, -0.1, 0.2, -0.]);
+        let x = [J::ONE - y, y];
+        let g = Geometry {
+            sigma: vec![c(3.), c(4.)],
+            mean_count: x[0] * p.segment_count[0] + x[1] * p.segment_count[1],
+            ..Default::default()
+        };
+        let fixed = Fixed::new(&t, &x, &p, &g, &mut Scratch::default()).unwrap();
+        let (a, b) = coefficients(g.mean_count);
+        let (fa, fb) = fixed.coefficients;
+        for (got, expected) in fixed
+            .moments
+            .into_iter()
+            .chain(fa)
+            .chain(fb)
+            .zip(ordered(t, &x, &p, &g).into_iter().chain(a).chain(b))
+        {
+            assert_eq!(
+                got.lanes().map(f64::to_bits),
+                expected.lanes().map(f64::to_bits)
+            );
+        }
+    }
+
     fn actions<S: Lanes>(
         [t, v, a, b, c, d, e]: [S; 7],
         grouped: bool,
@@ -828,7 +917,7 @@ mod tests {
         let x = [a / total, b / total, c / total, d / total, e / total];
         let mut g = Geometry::default();
         geometry::prepare(t, total / v, &x, &p, geometry::Mode::Physical, &mut g).unwrap();
-        let d = Fixed::new(t, &x, &p, &g, scratch)
+        let d = Fixed::new(&t, &x, &p, &g, scratch)
             .unwrap()
             .evaluate(&g)
             .unwrap();
@@ -983,7 +1072,7 @@ mod tests {
         let high = moments(t, &x, &p, &large).unwrap();
         for (a, b) in high
             .into_iter()
-            .zip(general_moments(t, &x, &p, &large).unwrap())
+            .zip(general_moments(&t, &x, &p, &large).unwrap())
         {
             assert!(a.is_finite());
             assert_eq!(a.lanes(), b.lanes());
@@ -1004,7 +1093,7 @@ mod tests {
                 _ => p.segment_count[1] += seed,
             }
             let actual = moments(t, &x, &p, &g).unwrap();
-            let reference = general_moments(t, &x, &p, &g).unwrap();
+            let reference = general_moments(&t, &x, &p, &g).unwrap();
             for (a, b) in actual.into_iter().zip(reference) {
                 assert_ne!(a.get(lane), 0.);
                 assert_eq!(a.lanes(), b.lanes());

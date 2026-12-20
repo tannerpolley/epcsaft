@@ -112,7 +112,7 @@ pub(crate) struct ThermalAxis {
     second: Option<usize>,
 }
 impl ThermalAxis {
-    pub(crate) fn of<S: Lanes>(t: S, x: &[S], p: &Parameters<S>) -> Option<Self> {
+    pub(crate) fn of<S: Lanes>(t: &S, x: &[S], p: &Parameters<S>) -> Option<Self> {
         if !matches!(
             S::CHART,
             ChartKind::FirstChart | ChartKind::PartialStateChart | ChartKind::FullStateChart
@@ -138,16 +138,12 @@ impl ThermalAxis {
         };
         axis.contains(t).then_some(axis)
     }
-    pub(crate) fn contains<S: Lanes>(self, v: S) -> bool {
-        let mut rest = v;
-        rest.set(self.first, S::Real::ZERO);
-        if let Some(k) = self.second {
-            rest.set(k, S::Real::ZERO);
-        }
-        fixed(std::slice::from_ref(&rest))
+    pub(crate) fn contains<S: Lanes>(self, v: &S) -> bool {
+        (1..S::COUNT)
+            .all(|k| k == self.first || Some(k) == self.second || v.get(k) == S::Real::ZERO)
     }
-    pub(crate) fn project<S: Lanes, const N: usize>(self, v: S) -> Jet<S::Real, N> {
-        let mut jet = Jet::constant(v.center());
+    pub(crate) fn project<S: Lanes, const N: usize>(self, v: &S) -> Jet<S::Real, N> {
+        let mut jet = Jet::constant(v.get(0));
         jet.set(1, v.get(self.first));
         if N == 4 {
             jet.set(2, v.get(self.first));
@@ -167,12 +163,12 @@ impl ThermalAxis {
     }
     /// x times a thermal coefficient. Include both cross terms on a raw
     /// diagonal, also when only the T,V columns are represented.
-    pub(crate) fn product<S: Lanes, const N: usize>(self, x: S, d: Jet<S::Real, N>) -> S {
-        let mut out = S::constant(x.center() * d.center());
+    pub(crate) fn product<S: Lanes, const N: usize>(self, x: &S, d: &Jet<S::Real, N>) -> S {
+        let mut out = S::constant(x.get(0) * d.center());
         for k in 1..S::COUNT {
             out.set(k, x.get(k) * d.center());
         }
-        out.set(self.first, out.get(self.first) + x.center() * d.get(1));
+        out.set(self.first, out.get(self.first) + x.get(0) * d.get(1));
         if N == 4 {
             S::pairs(|k, i, j| {
                 let a = S::first_lane(i);
@@ -185,7 +181,7 @@ impl ThermalAxis {
                     v += x.get(a) * d.get(1);
                 }
                 if Some(k) == self.second {
-                    v += x.center() * d.get(3);
+                    v += x.get(0) * d.get(3);
                 }
                 out.set(k, v);
             });
@@ -197,7 +193,7 @@ impl ThermalAxis {
 pub(crate) fn fixed<S: Lanes>(values: &[S]) -> bool {
     values
         .iter()
-        .all(|&v| (1..S::COUNT).fold(true, |zero, k| zero & (v.get(k) == S::Real::ZERO)))
+        .all(|v| (1..S::COUNT).fold(true, |zero, k| zero & (v.get(k) == S::Real::ZERO)))
 }
 
 pub(crate) fn fixed_segments<S: Lanes>(p: &Parameters<S>) -> bool {

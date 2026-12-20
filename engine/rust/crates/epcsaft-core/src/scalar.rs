@@ -51,6 +51,12 @@ pub trait Scalar:
 pub trait Base: Scalar<Real = Self> + PartialOrd {
     const EPSILON: Self;
     const INFINITY: Self;
+
+    /// Add a separately rounded convolution term (never a fused multiply-add).
+    #[inline]
+    fn accumulate_product(&mut self, a: Self, b: Self) {
+        *self += a * b;
+    }
     fn mul_sub_residual(self, b: Self, p: Self) -> Result<Self, Failure>;
 }
 

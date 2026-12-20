@@ -41,7 +41,7 @@ pub trait Lanes: Scalar + sealed::Sealed {
     fn pairs(_visit: impl FnMut(usize, usize, usize)) {}
 
     fn degree(index: usize) -> usize;
-    fn get(self, index: usize) -> Self::Real;
+    fn get(&self, index: usize) -> Self::Real;
     fn set(&mut self, index: usize, value: Self::Real);
 }
 
@@ -57,9 +57,9 @@ impl Lanes for f64 {
         0
     }
 
-    fn get(self, index: usize) -> Self {
+    fn get(&self, index: usize) -> Self {
         assert_eq!(index, 0);
-        self
+        *self
     }
 
     fn set(&mut self, index: usize, value: Self) {
@@ -80,9 +80,9 @@ impl Lanes for WiderFloat {
         0
     }
 
-    fn get(self, index: usize) -> Self {
+    fn get(&self, index: usize) -> Self {
         assert_eq!(index, 0);
-        self
+        *self
     }
 
     fn set(&mut self, index: usize, value: Self) {
