@@ -68,6 +68,19 @@ impl HelmholtzModel {
         d: &[PressureActionDirection],
         root: &DensityRoot,
     ) -> PropertyActionBatch {
+        self.selected_at_root(t, p, x, obs, d, root, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn selected_at_root(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[PressureActionDirection],
+        root: &DensityRoot,
+        components: Option<&[usize]>,
+    ) -> PropertyActionBatch {
         // Evaluate mixed parameter columns in the same order as the ASL
         // upper triangle, then restore the caller's first-action order.
         let reversed = if let [a, b] = d
@@ -83,37 +96,42 @@ impl HelmholtzModel {
             None
         };
         let directions = reversed.as_ref().map_or(d, |pair| pair.as_slice());
-        let mut a = Path::new(self, t, root.molar_density, x, directions, Some(p));
-        if root.pressure_replayed {
-            a.replay = Some(root.pressure_closure.achieved_pressure_pa)
-        }
-        let closure = a.close(root);
-        let mut out = a.batch(obs, closure.err().unwrap_or(Available));
-        if let Ok(residual) = closure {
-            out.pressure_coefficient_residual = residual;
-            out.density_action = (0..d.len()).map(|j| a.rho.lanes()[1 << j]).collect();
-            if reversed.is_some() {
-                out.density_action.swap(0, 1);
+        crate::with_workspace(self, |ws| {
+            let workspace = RefCell::new(&mut *ws);
+            let mut a = Path::new(self, t, root.molar_density, x, directions, Some(p));
+            a.workspace = Some(&workspace);
+            if root.pressure_replayed {
+                a.replay = Some(root.pressure_closure.achieved_pressure_pa)
             }
-            if d.len() >= 2 {
-                out.density_mixed_action = Some(a.rho.lanes()[(1 << d.len()) - 1])
+            let closure = a.close(root);
+            let mut out = a.batch(obs, closure.err().unwrap_or(Available), components);
+            if let Ok(residual) = closure {
+                out.pressure_coefficient_residual = residual;
+                out.density_action = (0..d.len()).map(|j| a.rho.lanes()[1 << j]).collect();
+                if reversed.is_some() {
+                    out.density_action.swap(0, 1);
+                }
+                if d.len() >= 2 {
+                    out.density_mixed_action = Some(a.rho.lanes()[(1 << d.len()) - 1])
+                }
             }
-        }
-        if out.density_status != Available {
-            out.density_message = if root.convergence.cause.is_empty() {
-                format!("pressure chart: {:?}", out.density_status)
-            } else {
-                root.convergence.cause.clone()
-            };
-        }
-        out.density_convergence =
-            (root.convergence.stop != Stop::Converged).then(|| root.convergence.clone());
-        out.first_numerical_failure = root
-            .first_numerical_failure
-            .clone()
-            .or_else(|| out.density_convergence.clone());
-        out.root = Some(root.clone());
-        out
+            if out.density_status != Available {
+                out.density_message = if root.convergence.cause.is_empty() {
+                    format!("pressure chart: {:?}", out.density_status)
+                } else {
+                    root.convergence.cause.clone()
+                };
+            }
+            out.density_convergence =
+                (root.convergence.stop != Stop::Converged).then(|| root.convergence.clone());
+            out.first_numerical_failure = root
+                .first_numerical_failure
+                .clone()
+                .or_else(|| out.density_convergence.clone());
+            out.root = Some(root.clone());
+            Ok(out)
+        })
+        .unwrap_or_else(|e| self.resolved(t, p, x, obs, d, &Err(e.into())))
     }
     pub(crate) fn reference_column(
         &self,

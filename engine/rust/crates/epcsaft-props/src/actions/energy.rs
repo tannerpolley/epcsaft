@@ -338,6 +338,7 @@ impl Path<'_> {
         &self,
         axes: &[usize],
         scratch: &mut epcsaft_eos::Workspace<Jet<f64, N>>,
+        buffer: &mut Option<epcsaft_core::Parameters<Jet<f64, N>>>,
     ) -> Result<J, Failure> {
         let size = 1 << self.k;
         let seed = |i: usize, a: J| {
@@ -365,15 +366,44 @@ impl Path<'_> {
             .theta
             .iter()
             .enumerate()
-            .map(|(i, &a)| seed(i + self.x.len() + 2, a))
-            .collect::<Vec<_>>();
-        let p = lift(
+            .map(|(i, &a)| seed(i + self.x.len() + 2, a));
+        let p = buffer.get_or_insert_with(|| crate::parameters::empty(self.model.parameters()));
+        crate::parameters::lift_into(
             self.model.parameters(),
             self.model.active_parameters(),
-            &theta,
+            theta,
+            p,
         );
-        scratch.association.request_sweep(&p.fixed, false);
-        let terms = energy(&s, &p, scratch)?;
+        let capture = !p.fixed.site_component.is_empty()
+            && p.fixed.site_pathway.is_empty()
+            && p.fixed.site_correction.is_empty();
+        if capture {
+            let owner = self.model.identity();
+            let v = 1. / self.rho.center();
+            if let Some(token) = self.center.get() {
+                scratch.association.request_energy_only(
+                    owner,
+                    self.t.center(),
+                    v,
+                    &self.amounts,
+                    Some(token),
+                );
+            } else {
+                scratch
+                    .association
+                    .request_capture(owner, self.t.center(), v, &self.amounts);
+            }
+        } else {
+            scratch.association.request_sweep(&p.fixed, false);
+        }
+        epcsaft_eos::helmholtz::energy_ref(&s, p, scratch)?;
+        let terms = scratch.last.as_deref().expect("completed energy sweep");
+        if capture
+            && self.center.get().is_none()
+            && let Some(token) = scratch.association.accepted_center()
+        {
+            let _ = self.center.set(token);
+        }
         let sites = &scratch.association;
         if !terms.site_fraction.is_empty()
             && let Some(factor) = &sites.jacobian
@@ -405,21 +435,22 @@ impl Path<'_> {
 
     pub(super) fn partial(&self, axes: &[usize]) -> Result<J, PropertyActionStatus> {
         let order = self.k + axes.len();
-        if order > 5 {
-            return Err(EnergyOrderUnavailable);
-        }
-        with_workspace(self.model, |w: &mut Workspace| {
+        let evaluate = |w: &mut Workspace| {
             w.counters.forward += 1;
             w.counters.directional_paths += 1;
             w.counters.maximum_energy_order = w.counters.maximum_energy_order.max(order);
             match order {
-                0 | 1 => self.sweep(axes, &mut w.first),
-                2 => self.sweep(axes, &mut w.second),
-                3 => self.sweep(axes, &mut w.third),
-                4 => self.sweep(axes, &mut w.fourth),
-                _ => self.sweep(axes, &mut w.fifth),
+                0 | 1 => self.sweep(axes, &mut w.first, &mut w.first_parameters),
+                2 => self.sweep(axes, &mut w.second, &mut w.second_parameters),
+                3 => self.sweep(axes, &mut w.third, &mut w.third_parameters),
+                4 => self.sweep(axes, &mut w.fourth, &mut w.fourth_parameters),
+                _ => self.sweep(axes, &mut w.fifth, &mut w.fifth_parameters),
             }
-        })
+        };
+        match self.workspace {
+            Some(ws) => evaluate(&mut ws.borrow_mut()),
+            None => with_workspace(self.model, evaluate),
+        }
         .map_err(classify)
     }
 }

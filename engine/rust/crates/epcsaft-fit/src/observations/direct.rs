@@ -602,36 +602,31 @@ fn electrolyte(
             _ => Err(NoAction),
         };
     }
-    let mut reference = |x: &[f64]| {
-        cache
-            .solvent_reference(t, p, x, Some(formula(r)))
-            .map_err(|_| NoReference)
-    };
-    let a = reference(x)?;
     if activity(r.kind) {
-        let v = if let Some(values) = &r.finite_solute_molalities {
-            m.electrolyte_activity_with_molalities(t, p, x, r.molality, &a, values)
-        } else {
-            m.electrolyte_activity(t, p, x, r.molality, &a)
-        }
-        .map_err(|_| NoReference)?;
+        use epcsaft_props::reference::ActivityRequest;
         let mean = r.kind == MeanIonicActivityCoefficient;
+        let request = if mean {
+            ActivityRequest::MeanIonic
+        } else {
+            ActivityRequest::Osmotic
+        };
+        let (a, v) = cache
+            .activity(r, formula(r), request)
+            .map_err(|_| NoReference)?;
         return match axis {
             None => {
                 if mean {
                     Ok(v.mean_ionic_molality_scale)
                 } else {
                     v.solvent
+                        .as_ref()
                         .and_then(|s| s.osmotic_coefficient)
                         .ok_or(NoReference)
                 }
             }
-            Some(Parameter(j)) => if mean {
-                v.mean_ionic_parameter_derivative[j]
-            } else {
-                v.solvent.and_then(|s| s.osmotic_parameter_derivative[j])
-            }
-            .ok_or(NoAction),
+            Some(Parameter(j)) => m
+                .electrolyte_parameter_action(&a, &v, j, request)
+                .ok_or(NoAction),
             Some(Input(i)) => {
                 if r.finite_solute_molalities.is_some() || d.composition.iter().any(|&a| a != 0.) {
                     return Err(NoAction);
@@ -656,6 +651,12 @@ fn electrolyte(
             }
         };
     }
+    let mut reference = |x: &[f64]| {
+        cache
+            .solvent_reference(t, p, x, Some(formula(r)))
+            .map_err(|_| NoReference)
+    };
+    let a = reference(x)?;
     let i = r.species[0];
     let slot = usize::from(i == r.ion_indices[1]);
     let endpoint =

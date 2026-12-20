@@ -218,7 +218,7 @@ impl HelmholtzModel {
                 }
                 *count += 1;
                 out.trial_pressure_pa = Some(next);
-                let point = self.close_at(t, next, &pure, Branch::Liquid, Some(rho))?;
+                let point = self.close_at(t, next, &pure, Branch::Liquid, Some(rho), true)?;
                 if point.status == MixingStatus::Available {
                     break point.into_state()?;
                 }

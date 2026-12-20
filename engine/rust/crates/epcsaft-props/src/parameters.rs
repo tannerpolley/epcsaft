@@ -27,6 +27,13 @@ use TemperatureLaw as Law;
 
 // The same table supplies scalar reads, writes, and lifts to every jet width.
 macro_rules! families {
+    (@empty scalar, $ty:ident) => { $ty::ZERO };
+    (@empty vector, $ty:ident) => { Vec::new() };
+    (@copy scalar, $dst:expr, $src:expr, $ty:ident) => { $dst = $ty::from_f64($src) };
+    (@copy vector, $dst:expr, $src:expr, $ty:ident) => {{
+        $dst.clear();
+        $dst.extend($src.iter().copied().map($ty::from_f64));
+    }};
     (@view scalar, $field:expr) => { std::slice::from_ref(&$field) };
     (@view vector, $field:expr) => { &$field };
     (@slots scalar, $field:expr, $size:ident) => { std::slice::from_mut(&mut $field) };
@@ -41,6 +48,14 @@ macro_rules! families {
         #[derive(Clone, Copy, Debug, Eq, PartialEq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
         pub enum ParameterFamily { $($variant,)* }
+
+        pub(crate) fn empty<S: Scalar>(p: &Parameters) -> Parameters<S> {
+            Parameters { fixed: p.fixed.clone(), $($field: families!(@empty $kind, S),)* }
+        }
+
+        fn copy_values<S: Scalar>(p: &Parameters, out: &mut Parameters<S>) {
+            $(families!(@copy $kind, out.$field, p.$field, S);)*
+        }
 
         impl ParameterFamily {
             pub const ALL: [Self; 28] = [$(Self::$variant,)*];
@@ -321,23 +336,27 @@ pub(crate) fn lift<S: Scalar>(
     active: &[ActiveParameter],
     values: &[S],
 ) -> Parameters<S> {
-    let mut result = Parameters {
-        fixed: p.fixed.clone(),
-        ..Default::default()
-    };
-    for family in ParameterFamily::ALL {
-        let src = family.values(p);
-        for (slot, &value) in family.slots(&mut result, src.len()).iter_mut().zip(src) {
-            *slot = S::from_f64(value)
-        }
+    let mut result = empty(p);
+    lift_into(p, active, values.iter().copied(), &mut result);
+    result
+}
+
+pub(crate) fn lift_into<S: Scalar>(
+    p: &Parameters,
+    active: &[ActiveParameter],
+    values: impl Iterator<Item = S>,
+    result: &mut Parameters<S>,
+) {
+    if !Arc::ptr_eq(&result.fixed, &p.fixed) {
+        result.fixed = p.fixed.clone();
     }
-    for (a, &value) in active.iter().zip(values) {
-        let slots = a.family.slots(&mut result, 0);
+    copy_values(p, result);
+    for (a, value) in active.iter().zip(values) {
+        let slots = a.family.slots(result, 0);
         for &i in &a.indices {
             slots[i] = value
         }
     }
-    result
 }
 pub(crate) fn verify_slots(name: &str, decoded: &[f64], fitted: &[f64]) -> Result<(), Failure> {
     if decoded.len() != fitted.len() {

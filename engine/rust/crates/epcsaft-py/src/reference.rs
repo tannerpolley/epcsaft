@@ -445,10 +445,7 @@ domain_record!(SolventActivity,AtPressure<Outcome<r::SolventActivity>>,[]
         self.solvent_activity_parameter_derivative().into_iter().map(|v|cause(availability(v))).collect()
     }
     #[getter]fn state(&self,py:Python<'_>)->Output{
-        let q=&self.0;
-        if q.value.is_err(){return Ok(py.None())}
-        q.model.state_at_pressure(q.temperature,q.pressure,&q.composition,Branch::Liquid,None,false,false,props::PartialHeatCapacities::Omit)
-            .map_err(errors::density)?.view(py)
+        self.0.value.as_ref().ok().map(|v|(*v.state).clone()).view(py)
     }
 );
 domain_record!(ElectrolyteActivity,AtPressure<r::ElectrolyteActivity>,[mean_ionic_mole_fraction_scale,mean_ionic_log_molality_scale,mean_ionic_molality_scale,mean_ionic_molarity_scale,ionic_strength_mol_per_kg,ionic_strength_mol_per_m3,solute_molalities,solute_molarities]
@@ -749,7 +746,7 @@ fn electrolyte_activity(
         ions: ion_indices,
         stoichiometry,
     };
-    let scaled;
+    let mut scaled;
     let reference = if reference
         .formula
         .is_some_and(|q| q.stoichiometry == stoichiometry)
@@ -757,10 +754,8 @@ fn electrolyte_activity(
         reference
     } else {
         formula.validate(&model.inner).map_err(native)?;
-        scaled = r::InfiniteDilutionReference {
-            formula: Some(formula),
-            ..reference.clone()
-        };
+        scaled = reference.clone();
+        scaled.formula = Some(formula);
         &scaled
     };
     let v = match solute_molalities {

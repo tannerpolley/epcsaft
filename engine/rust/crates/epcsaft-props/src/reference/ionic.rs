@@ -2,9 +2,9 @@
 //! Pair edges enter only through the EOS association energy.
 use super::*;
 use epcsaft_eos::ideal;
-use std::f64::consts::LN_10;
+use std::{f64::consts::LN_10, sync::OnceLock};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Formula {
     pub ions: [usize; 2],
     pub stoichiometry: [i32; 2],
@@ -35,13 +35,29 @@ impl Formula {
 }
 #[derive(Clone, Debug)]
 pub struct InfiniteDilutionReference {
+    pure_actions: Vec<PureActions>,
     pub solvent_state: ReferenceState,
     pub formula: Option<Formula>,
     pub log_fugacity: Option<[f64; 2]>,
     pub parameter_derivative: Vec<[Option<f64>; 2]>,
 }
+#[derive(Clone, Debug, Default)]
+struct PureActions {
+    ions: OnceLock<[Option<f64>; 2]>,
+    solvent: OnceLock<Option<f64>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ActivityRequest {
+    Full,
+    MeanIonic,
+    Osmotic,
+}
+
 #[derive(Clone, Debug)]
 pub struct SolventActivity {
+    ratio: f64,
+    pub state: Arc<crate::State>,
     pub solvent_activity: f64,
     pub log_activity: f64,
     pub osmotic_coefficient: Option<f64>,
@@ -49,8 +65,18 @@ pub struct SolventActivity {
     pub solvent_activity_parameter_derivative: Vec<Option<f64>>,
     pub osmotic_parameter_derivative: Vec<Option<f64>>,
 }
+impl SolventActivity {
+    fn push_column(&mut self, delta: Option<f64>) {
+        self.solvent_activity_parameter_derivative
+            .push(delta.map(|v| self.solvent_activity * v));
+        self.osmotic_parameter_derivative
+            .push(self.osmotic_coefficient.and(delta).map(|v| -v / self.ratio));
+    }
+}
 #[derive(Clone, Debug)]
 pub struct ElectrolyteActivity {
+    reference: Weak<crate::State>,
+    formula: Formula,
     pub state: ReferenceState,
     pub single_ion: [f64; 2],
     pub mean_ionic_mole_fraction_scale: f64,
@@ -175,20 +201,36 @@ impl HelmholtzModel {
         self.validate_electroneutrality(&result)?;
         Ok(result)
     }
-    fn phi_actions(&self, s: &ReferenceState, d: Direction) -> Vec<Option<f64>> {
-        self.at_root(
-            s.temperature,
-            s.pressure,
-            &s.composition,
-            &[LogFugacityCoefficient],
-            &[d],
-            &s.root,
-        )
-        .results
-        .into_iter()
-        .map(|r| r.action)
-        .collect()
+    fn phi_actions(&self, s: &ReferenceState, d: Direction, indices: &[usize]) -> Vec<Option<f64>> {
+        let mut values = vec![None; s.composition.len()];
+        for row in self
+            .selected_at_root(
+                s.temperature,
+                s.pressure,
+                &s.composition,
+                &[LogFugacityCoefficient],
+                &[d],
+                &s.root,
+                Some(indices),
+            )
+            .results
+        {
+            values[row.component.unwrap()] = row.action;
+        }
+        values
     }
+
+    fn pure_solvent_action(
+        &self,
+        reference: &InfiniteDilutionReference,
+        j: usize,
+        s: usize,
+    ) -> Option<f64> {
+        *reference.pure_actions[j].solvent.get_or_init(|| {
+            self.phi_actions(&reference.solvent_state, self.parameter_axis(j), &[s])[s]
+        })
+    }
+
     pub fn solvent_reference(
         &self,
         t: f64,
@@ -204,10 +246,11 @@ impl HelmholtzModel {
             });
         }
         let solvent_state = self
-            .close_reference(t, p, x, Branch::Liquid)?
+            .close_at(t, p, x, Branch::Liquid, None, false)?
             .into_state()?;
         Ok(InfiniteDilutionReference {
             solvent_state,
+            pure_actions: vec![PureActions::default(); self.active_parameters().len()],
             formula: None,
             log_fugacity: None,
             parameter_derivative: vec![],
@@ -219,6 +262,41 @@ impl HelmholtzModel {
         p: f64,
         x: &[f64],
         formula: Formula,
+    ) -> Result<InfiniteDilutionReference, Failure> {
+        let mut reference = self.ionic_reference(t, p, x, formula, false)?;
+        let [a, b] = formula.ions;
+        let solvent = single(x);
+        let mut indices = formula.ions.to_vec();
+        indices.extend(solvent);
+        for (j, cache) in reference.pure_actions.iter().enumerate() {
+            let v = self.phi_actions(&reference.solvent_state, self.parameter_axis(j), &indices);
+            let ions = [v[a], v[b]];
+            cache.ions.set(ions).unwrap();
+            if let Some(s) = solvent {
+                cache.solvent.set(v[s]).unwrap();
+            }
+            reference.parameter_derivative.push(ions);
+        }
+        Ok(reference)
+    }
+
+    /// Value-only reference for regression. Each requested axis is lifted lazily.
+    pub fn infinite_dilution_center(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        formula: Formula,
+    ) -> Result<InfiniteDilutionReference, Failure> {
+        self.ionic_reference(t, p, x, formula, true)
+    }
+    fn ionic_reference(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        formula: Formula,
+        fixed_state: bool,
     ) -> Result<InfiniteDilutionReference, Failure> {
         self.mass(x, Some(formula))?;
         let fixed = &self.parameters().fixed;
@@ -234,21 +312,16 @@ impl HelmholtzModel {
             ));
         }
         let state = self
-            .close_reference(t, p, x, Branch::Liquid)?
+            .close_at(t, p, x, Branch::Liquid, None, fixed_state)?
             .into_state()?;
         let [a, b] = formula.ions;
         let log_fugacity = Some([phi(&state, a)?, phi(&state, b)?]);
-        let parameter_derivative = (0..self.active_parameters().len())
-            .map(|j| {
-                let v = self.phi_actions(&state, self.parameter_axis(j));
-                [v[a], v[b]]
-            })
-            .collect();
         Ok(InfiniteDilutionReference {
             solvent_state: state,
             formula: Some(formula),
             log_fugacity,
-            parameter_derivative,
+            parameter_derivative: vec![],
+            pure_actions: vec![PureActions::default(); self.active_parameters().len()],
         })
     }
     pub fn solvent_activity(
@@ -275,6 +348,8 @@ impl HelmholtzModel {
         if x == pure.composition {
             let width = self.active_parameters().len();
             return Ok(SolventActivity {
+                ratio: 0.,
+                state: pure.closed.clone(),
                 solvent_activity: 1.,
                 log_activity: 0.,
                 osmotic_coefficient: None,
@@ -283,14 +358,23 @@ impl HelmholtzModel {
                 osmotic_parameter_derivative: vec![None; width],
             });
         }
-        let finite = self.close_reference(t, p, x, Branch::Liquid)?;
+        let finite = self.close_at(t, p, x, Branch::Liquid, None, false)?;
         if finite.status == MixingStatus::BranchUnavailable {
             return Err(refuse(&format!(
                 "VaporSideState: mixture: {}",
                 finite.cause
             )));
         }
-        self.solvent_at(&finite.into_state()?, pure, None)
+        let state = finite.into_state()?;
+        let mut out = self.solvent_at(&state, pure, None)?;
+        for j in 0..self.active_parameters().len() {
+            let v = self.phi_actions(&state, self.parameter_axis(j), &[s]);
+            let delta = v[s]
+                .zip(self.pure_solvent_action(reference, j, s))
+                .map(|(u, v)| u - v);
+            out.push_column(delta);
+        }
+        Ok(out)
     }
     fn solvent_at(
         &self,
@@ -312,12 +396,10 @@ impl HelmholtzModel {
             .sum::<f64>();
         let d = ratio.unwrap_or(solute / x[s]);
         let delta = (state.density() - pure.density()) / pure.density();
-        let energy = |a: &ReferenceState| {
-            self.evaluate(t, 1. / a.density(), &a.composition, DerivativeOrder::Value)
-                .map(|e| e.value)
-        };
-        let mut chemical =
-            (-p / (R * t * state.density())).mul_add(delta, energy(state)? - energy(pure)?);
+        let mut chemical = (-p / (R * t * state.density())).mul_add(
+            delta,
+            state.closed.residual_helmholtz - pure.closed.residual_helmholtz,
+        );
         let mu0 = pure.raw(s).ok_or_else(|| invalid("solvent insertion"))? - pure.density().ln();
         for (i, &v) in x.iter().enumerate().filter(|(i, v)| *i != s && **v > 0.) {
             chemical = (-v).mul_add(
@@ -335,7 +417,9 @@ impl HelmholtzModel {
         let admitted = d
             >= self.parameters().fixed.molar_mass_kg_per_mol[s]
                 * policy::OSMOTIC_MOLALITY_FLOOR.value;
-        let mut out = SolventActivity {
+        Ok(SolventActivity {
+            ratio: d,
+            state: state.closed.clone(),
             solvent_activity: activity,
             log_activity,
             osmotic_coefficient: admitted.then(|| -log_activity / d),
@@ -343,18 +427,7 @@ impl HelmholtzModel {
                 .then(|| -log_activity / (solute / x[s]).ln_1p()),
             solvent_activity_parameter_derivative: vec![],
             osmotic_parameter_derivative: vec![],
-        };
-        for j in 0..self.active_parameters().len() {
-            let a = self.parameter_axis(j);
-            let v = self.phi_actions(state, a.clone())[s]
-                .zip(self.phi_actions(pure, a)[s])
-                .map(|(u, v)| u - v);
-            out.solvent_activity_parameter_derivative
-                .push(v.map(|a| activity * a));
-            out.osmotic_parameter_derivative
-                .push(v.filter(|_| admitted).map(|a| -a / d))
-        }
-        Ok(out)
+        })
     }
     pub fn electrolyte_activity(
         &self,
@@ -364,21 +437,7 @@ impl HelmholtzModel {
         m: f64,
         reference: &InfiniteDilutionReference,
     ) -> Result<ElectrolyteActivity, Failure> {
-        let q = reference
-            .formula
-            .ok_or_else(|| invalid("ionic reference required"))?;
-        let composition = self.formula_composition(x, q, m)?;
-        self.electrolyte_at(
-            t,
-            p,
-            x,
-            (
-                self.mass(x, Some(q))? * m * q.count(),
-                m >= policy::OSMOTIC_MOLALITY_FLOOR.value,
-            ),
-            reference,
-            composition,
-        )
+        self.electrolyte_at(t, p, x, m, reference, None, ActivityRequest::Full)
     }
     pub fn electrolyte_activity_with_molalities(
         &self,
@@ -389,57 +448,103 @@ impl HelmholtzModel {
         reference: &InfiniteDilutionReference,
         molalities: &[f64],
     ) -> Result<ElectrolyteActivity, Failure> {
-        let q = reference
-            .formula
-            .ok_or_else(|| invalid("ionic reference required"))?;
-        let mass = self.mass(x, Some(q))?;
-        let s = single(x)
-            .filter(|&i| x[i] == 1.)
-            .ok_or_else(|| invalid("full solute molalities require one pure solvent"))?;
-        require(
-            positive(m)
-                && molalities.len() == x.len()
-                && molalities[s] == 0.
-                && molalities.iter().all(|&a| a.is_finite() && a >= 0.)
-                && q.ions.iter().all(|&i| molalities[i] > 0.),
-            "solute molalities",
-        )?;
-        let ratio = mass * molalities.iter().sum::<f64>();
-        let total = 1. + ratio;
-        let j = usize::from(self.parameters().fixed.charge_number[q.ions[0]] < 0);
-        require(
-            (mass * (molalities[q.ions[j]] - m * f64::from(q.stoichiometry[j])) / total).abs()
-                <= policy::COMPOSITION_SUM_TOLERANCE.value,
-            "solute molalities must match the selected formula cation molality",
-        )?;
-        let composition = x
-            .iter()
-            .zip(molalities)
-            .map(|(v, a)| (v + a * mass) / total)
-            .collect();
-        self.electrolyte_at(t, p, x, (ratio, true), reference, composition)
+        self.electrolyte_at(
+            t,
+            p,
+            x,
+            m,
+            reference,
+            Some(molalities),
+            ActivityRequest::Full,
+        )
     }
+
+    /// A regression observation can request its value before selecting axes.
+    pub fn electrolyte_center(
+        &self,
+        reference: &InfiniteDilutionReference,
+        m: f64,
+        molalities: Option<&[f64]>,
+        request: ActivityRequest,
+    ) -> Result<ElectrolyteActivity, Failure> {
+        let pure = &reference.solvent_state;
+        self.electrolyte_at(
+            pure.temperature,
+            pure.pressure,
+            &pure.composition,
+            m,
+            reference,
+            molalities,
+            request,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn electrolyte_at(
         &self,
         t: f64,
         p: f64,
         x: &[f64],
-        (ratio, admit_osmotic): (f64, bool),
+        m: f64,
         reference: &InfiniteDilutionReference,
-        y: Vec<f64>,
+        molalities: Option<&[f64]>,
+        request: ActivityRequest,
     ) -> Result<ElectrolyteActivity, Failure> {
+        let q = reference
+            .formula
+            .ok_or_else(|| invalid("ionic reference required"))?;
+        let (ratio, admit_osmotic, y) = if let Some(molalities) = molalities {
+            let mass = self.mass(x, Some(q))?;
+            let s = single(x)
+                .filter(|&i| x[i] == 1.)
+                .ok_or_else(|| invalid("full solute molalities require one pure solvent"))?;
+            require(
+                positive(m)
+                    && molalities.len() == x.len()
+                    && molalities[s] == 0.
+                    && molalities.iter().all(|&a| a.is_finite() && a >= 0.)
+                    && q.ions.iter().all(|&i| molalities[i] > 0.),
+                "solute molalities",
+            )?;
+            let ratio = mass * molalities.iter().sum::<f64>();
+            let total = 1. + ratio;
+            let j = usize::from(self.parameters().fixed.charge_number[q.ions[0]] < 0);
+            require(
+                (mass * (molalities[q.ions[j]] - m * f64::from(q.stoichiometry[j])) / total).abs()
+                    <= policy::COMPOSITION_SUM_TOLERANCE.value,
+                "solute molalities must match the selected formula cation molality",
+            )?;
+            let composition = x
+                .iter()
+                .zip(molalities)
+                .map(|(v, a)| (v + a * mass) / total)
+                .collect();
+            (ratio, true, composition)
+        } else {
+            (
+                self.mass(x, Some(q))? * m * q.count(),
+                m >= policy::OSMOTIC_MOLALITY_FLOOR.value,
+                self.formula_composition(x, q, m)?,
+            )
+        };
         let pure = &reference.solvent_state;
         require(
             pure.matches(self, t, p, x),
             "electrolyte reference model, temperature, pressure or solvent mismatch",
         )?;
-        let q = reference.formula.unwrap();
         let [a, b] = q.ions;
         let base = reference
             .log_fugacity
             .ok_or_else(|| invalid("missing ion insertion values"))?;
         let state = self
-            .close_reference(t, p, &y, Branch::Liquid)?
+            .close_at(
+                t,
+                p,
+                &y,
+                Branch::Liquid,
+                None,
+                request != ActivityRequest::Full,
+            )?
             .into_state()?;
         let logs = [phi(&state, a)? - base[0], phi(&state, b)? - base[1]];
         let log_x = q.mean(logs);
@@ -463,21 +568,15 @@ impl HelmholtzModel {
         }
 
         let log_m = log_x - ratio.ln_1p();
-        let solvent = if single(x).is_some() && admit_osmotic {
-            Some(self.solvent_at(&state, pure, Some(ratio))?)
-        } else {
-            None
-        };
-        let mean_ionic_parameter_derivative = reference
-            .parameter_derivative
-            .iter()
-            .enumerate()
-            .map(|(i, base)| {
-                let v = self.phi_actions(&state, self.parameter_axis(i));
-                finite(log_m.exp() * q.mean([v[a]? - base[0]?, v[b]? - base[1]?]))
-            })
-            .collect();
-        Ok(ElectrolyteActivity {
+        let solvent =
+            if request != ActivityRequest::MeanIonic && single(x).is_some() && admit_osmotic {
+                Some(self.solvent_at(&state, pure, Some(ratio))?)
+            } else {
+                None
+            };
+        let mut result = ElectrolyteActivity {
+            reference: Arc::downgrade(&pure.closed),
+            formula: q,
             single_ion: logs.map(f64::exp),
             mean_ionic_mole_fraction_scale: log_x.exp(),
             mean_ionic_log_molality_scale: log_m,
@@ -488,9 +587,88 @@ impl HelmholtzModel {
             ionic_strength_mol_per_kg: im,
             ionic_strength_mol_per_m3: ic,
             solvent,
-            mean_ionic_parameter_derivative,
+            mean_ionic_parameter_derivative: vec![],
             state,
-        })
+        };
+        if request == ActivityRequest::Full {
+            for j in 0..self.active_parameters().len() {
+                let (mean, solvent) = self.activity_column(reference, &result, j, request);
+                result.mean_ionic_parameter_derivative.push(mean);
+                if let Some(s) = &mut result.solvent {
+                    s.push_column(solvent);
+                }
+            }
+        }
+        Ok(result)
+    }
+
+    fn activity_column(
+        &self,
+        reference: &InfiniteDilutionReference,
+        activity: &ElectrolyteActivity,
+        j: usize,
+        request: ActivityRequest,
+    ) -> (Option<f64>, Option<f64>) {
+        let pure = &reference.solvent_state;
+        let q = reference.formula.unwrap();
+        let [a, b] = q.ions;
+        let solvent = activity
+            .solvent
+            .as_ref()
+            .and_then(|_| single(&pure.composition))
+            .filter(|_| request != ActivityRequest::MeanIonic);
+        let indices = [a, b, solvent.unwrap_or_default()];
+        let selected = match (request, solvent) {
+            (ActivityRequest::Osmotic, None) => return (None, None),
+            (ActivityRequest::Osmotic, Some(_)) => &indices[2..],
+            (_, Some(_)) => &indices[..],
+            (_, None) => &indices[..2],
+        };
+        let v = self.phi_actions(&activity.state, self.parameter_axis(j), selected);
+        let mean = || {
+            if request == ActivityRequest::Osmotic {
+                return None;
+            }
+            let base = reference.pure_actions[j].ions.get_or_init(|| {
+                let base = self.phi_actions(pure, self.parameter_axis(j), &q.ions);
+                [base[a], base[b]]
+            });
+            finite(
+                activity.mean_ionic_molality_scale * q.mean([v[a]? - base[0]?, v[b]? - base[1]?]),
+            )
+        };
+        (
+            mean(),
+            solvent.and_then(|s| Some(v[s]? - self.pure_solvent_action(reference, j, s)?)),
+        )
+    }
+
+    pub fn electrolyte_parameter_action(
+        &self,
+        reference: &InfiniteDilutionReference,
+        activity: &ElectrolyteActivity,
+        j: usize,
+        request: ActivityRequest,
+    ) -> Option<f64> {
+        let pure = &reference.solvent_state;
+        if j >= self.active_parameters().len()
+            || reference.formula != Some(activity.formula)
+            || !pure.owner.ptr_eq(&self.identity())
+            || !activity.reference.ptr_eq(&Arc::downgrade(&pure.closed))
+            || request == ActivityRequest::Full
+        {
+            return None;
+        }
+        let (mean, delta) = self.activity_column(reference, activity, j, request);
+        match request {
+            ActivityRequest::MeanIonic => mean,
+            ActivityRequest::Osmotic => {
+                let s = activity.solvent.as_ref()?;
+                s.osmotic_coefficient?;
+                Some(-delta? / s.ratio)
+            }
+            ActivityRequest::Full => None,
+        }
     }
     pub fn electrolyte_input_action(
         &self,
@@ -525,8 +703,12 @@ impl HelmholtzModel {
         for (i, a) in q.ions.into_iter().zip(q.stoichiometry) {
             finite.composition[i] = f64::from(a) * dx
         }
-        let f = self.phi_actions(&activity.state, finite.clone());
-        let r = self.phi_actions(pure, dilute);
+        let mut indices = q.ions.to_vec();
+        if activity.solvent.is_some() {
+            indices.push(s);
+        }
+        let f = self.phi_actions(&activity.state, finite.clone(), &indices);
+        let r = self.phi_actions(pure, dilute, &indices);
         let read =
             |v: Option<f64>| v.ok_or_else(|| invalid("unavailable electrolyte input action"));
         let grad = |i: usize| Ok::<_, Failure>(read(f[i])? - read(r[i])?);
@@ -695,10 +877,10 @@ impl HelmholtzModel {
                             .filter(|&v| v > 0.);
                         for j in 0..self.active_parameters().len() {
                             let d = self.parameter_axis(j);
-                            let dl = self.phi_actions(s, d.clone())[i];
+                            let dl = self.phi_actions(s, d.clone(), &[i])[i];
                             let log_gamma_infinity = pure
                                 .admitted()
-                                .and_then(|a| finite(dl? - self.phi_actions(a, d)[i]?));
+                                .and_then(|a| finite(dl? - self.phi_actions(a, d, &[i])[i]?));
                             row.parameter_columns.push(HenryParameter {
                                 log_henry: dl,
                                 henry_constant_px: row
@@ -969,7 +1151,7 @@ impl HelmholtzModel {
             {
                 A::missing(Status::SupportChange)
             } else {
-                let f = self.phi_actions(s, axis(x.len(), 1., 0.));
+                let f = self.phi_actions(s, axis(x.len(), 1., 0.), &q.ions);
                 let [i, j] = q.ions;
                 f[i].zip(f[j])
                     .map_or(A::missing(Status::IonicInsertion), |(u, v)| {

@@ -85,6 +85,23 @@ pub struct State {
     pub rank_records: Vec<NumericalRank>,
 }
 impl State {
+    pub(crate) fn publish_density(&mut self, r: DensityRoot) {
+        self.density_convergence = Some(r.convergence);
+        self.density_pressure_closure = Some(r.pressure_closure);
+        self.density_branch = r.branch;
+        self.requested_density_branch = r.requested_branch;
+        self.stable_root_count = r.stable_root_count;
+        self.density_loop = r.density_loop;
+        retain_first(
+            &mut self.first_numerical_failure,
+            r.first_numerical_failure,
+            true,
+        );
+        for rank in &r.rank_records {
+            retain_rank(&mut self.rank_records, rank, &[], None)
+        }
+    }
+
     pub fn at(&self, model: &HelmholtzModel, t: f64, x: &[f64]) -> bool {
         self.identity.ptr_eq(&model.identity())
             && self.temperature.to_bits() == t.to_bits()
@@ -168,6 +185,23 @@ pub struct StateBatch {
 }
 
 impl HelmholtzModel {
+    fn state_order(
+        &self,
+        fixed: bool,
+        derived: bool,
+        capacities: PartialHeatCapacities,
+    ) -> StateOrder {
+        if (fixed || self.active_parameters().is_empty())
+            && !derived
+            && capacities != PartialHeatCapacities::Include
+        {
+            StateOrder::Thermal
+        } else if fixed {
+            StateOrder::Fixed
+        } else {
+            StateOrder::Active
+        }
+    }
     pub fn state(
         &self,
         t: f64,
@@ -191,18 +225,9 @@ impl HelmholtzModel {
     ) -> Result<State, Failure> {
         self.validate_composition(x)?;
         require(positive(rho), "molar density")?;
-        let d = self.state_derivatives(ws, t, rho, x, StateOrder::Active)?;
-        self.assemble_state(
-            ws,
-            t,
-            rho,
-            x,
-            derived,
-            capacities,
-            StateOrder::Active,
-            None,
-            d,
-        )
+        let order = self.state_order(false, derived, capacities);
+        let d = self.state_derivatives(ws, t, rho, x, order)?;
+        self.assemble_state(ws, t, rho, x, derived, capacities, order, None, d)
     }
     #[allow(clippy::too_many_arguments)]
     pub fn state_at_pressure(
@@ -255,20 +280,7 @@ impl HelmholtzModel {
             capacities,
         )?;
 
-        out.density_convergence = Some(r.convergence);
-        out.density_pressure_closure = Some(r.pressure_closure);
-        out.density_branch = r.branch;
-        out.requested_density_branch = r.requested_branch;
-        out.stable_root_count = r.stable_root_count;
-        out.density_loop = r.density_loop;
-        retain_first(
-            &mut out.first_numerical_failure,
-            r.first_numerical_failure,
-            true,
-        );
-        for rank in r.rank_records {
-            retain_rank(&mut out.rank_records, &rank, &[], None)
-        }
+        out.publish_density(r);
         Ok(out)
     }
     pub(crate) fn pressure_request(branch: DensityBranch, anchor: Option<f64>) -> DensityRequest {
@@ -294,13 +306,7 @@ impl HelmholtzModel {
         capacities: PartialHeatCapacities,
     ) -> Result<(State, DensityRoot), DensityError> {
         self.validate_composition(x)?;
-        let order = if !fixed {
-            StateOrder::Active
-        } else if derived || capacities == PartialHeatCapacities::Include {
-            StateOrder::Fixed
-        } else {
-            StateOrder::Thermal
-        };
+        let order = self.state_order(fixed, derived, capacities);
         let mut request = Self::pressure_request(branch, anchor_density);
         let mut root = self.density_root_with_workspace(t, p, x, request, ws)?;
         let rt = R * t;

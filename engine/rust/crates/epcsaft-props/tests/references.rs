@@ -92,6 +92,71 @@ fn charged_liquid_state_and_pressure_actions_share_density() {
 }
 
 #[test]
+fn solvent_activity_retains_pressure_state_and_active_columns() {
+    use epcsaft_props::{ActiveParameter, ParameterFamily::Kij, PartialHeatCapacities::Omit};
+    for active in [
+        vec![],
+        vec![ActiveParameter {
+            family: Kij,
+            indices: vec![1, 4],
+        }],
+    ] {
+        let model = HelmholtzModel::new(mixture().parameters().clone(), active).unwrap();
+        let reference = model.solvent_reference(T, P, &PURE).unwrap();
+        for x in [PURE, [0.98, 0.01, 0.01, 0.]] {
+            let expected = model
+                .state_at_pressure(T, P, &x, Liquid, None, false, false, Omit)
+                .unwrap();
+            let result = model.solvent_activity(T, P, &x, &reference).unwrap();
+            let s = &result.state;
+            assert!(s.closed_at(&model, T, P, &x));
+            assert_eq!(
+                s.density_pressure_closure
+                    .as_ref()
+                    .unwrap()
+                    .signed_residual_pa,
+                expected
+                    .density_pressure_closure
+                    .as_ref()
+                    .unwrap()
+                    .signed_residual_pa
+            );
+            assert_eq!(s.density_convergence, expected.density_convergence);
+            assert_eq!(s.density_branch, expected.density_branch);
+            assert_eq!(
+                s.component_property_status,
+                expected.component_property_status
+            );
+            assert_eq!(
+                s.log_fugacity_coefficient,
+                expected.log_fugacity_coefficient
+            );
+            assert_eq!(
+                s.log_fugacity_parameter_derivative.len(),
+                x.len() * model.active_parameters().len()
+            );
+            assert_eq!(
+                s.log_fugacity_parameter_derivative,
+                expected.log_fugacity_parameter_derivative
+            );
+            assert_eq!(
+                s.density_parameter_derivative,
+                expected.density_parameter_derivative
+            );
+            assert_eq!(
+                s.permittivity_parameter_derivative,
+                expected.permittivity_parameter_derivative
+            );
+            if x == PURE {
+                let other = model.solvent_activity(T, P, &x, &reference).unwrap();
+                assert!(Arc::ptr_eq(s, &other.state));
+                assert_eq!(result.solvent_activity, 1.);
+            }
+        }
+    }
+}
+
+#[test]
 fn branches_and_mixing() {
     let m = mixture();
     assert_eq!(

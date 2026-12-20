@@ -618,8 +618,7 @@ impl HelmholtzModel {
             &[]
         };
         let capture = stationary
-            && ((deferred && point.phase_energy_only(&columns))
-                || (thermal && p.site_count() > 0 && !n.contains(&0.)));
+            && ((deferred && point.phase_energy_only(&columns)) || (thermal && p.site_count() > 0));
         let (packed, center) = if p.site_count() == 0 {
             point.center(ws, first, &mut out, false)?
         } else {
@@ -1307,9 +1306,16 @@ mod tests {
                 .two
                 .as_ref()
                 .unwrap();
+            assert!(tv.work.association.diagnostics.reused_center);
+            let ordinary = model.state(315., a.molar_density, &x, false, Omit).unwrap();
             assert_eq!(
-                tv.work.association.diagnostics.reused_center,
-                !x.contains(&0.)
+                ordinary.component_property_status,
+                a.component_property_status
+            );
+            assert_eq!(ordinary.residual_helmholtz, a.residual_helmholtz);
+            assert_eq!(
+                ordinary.pressure_density_derivative,
+                a.pressure_density_derivative
             );
             let (b, br) = close(&mut ws, true);
             macro_rules! same {
@@ -1459,6 +1465,82 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn pressure_path_reuses_the_site_center_and_counts_each_distinct_sweep() {
+        use crate::actions::{PressureActionDirection, PropertyObservable::*};
+        let model = document(3, true)
+            .model(vec![], None, Default::default(), None)
+            .unwrap();
+        let x = [0.2, 0.3, 0.5];
+        let root = model
+            .pressure_center(315., 1e5, &x, crate::density::DensityBranch::Vapor, None)
+            .unwrap();
+        let d = PressureActionDirection {
+            temperature: 1.,
+            composition: vec![0.; 3],
+            ..Default::default()
+        };
+        let before = model.counters();
+        let result = model
+            .pressure_actions_at_root(
+                315.,
+                1e5,
+                &x,
+                &[LogFugacityCoefficient, CompressibilityFactor],
+                &[d],
+                &root,
+            )
+            .unwrap();
+        assert!(result.results.iter().all(|r| r.action.is_some()));
+        // One volume partial before density correction, one replay, and
+        // three insertions. Compressibility reuses the replayed volume partial.
+        let after = model.counters();
+        assert_eq!(after.directional_paths - before.directional_paths, 5);
+        assert_eq!(after.forward - before.forward, 5);
+        assert_eq!(
+            after.maximum_energy_order,
+            before.maximum_energy_order.max(2)
+        );
+        with_workspace(&model, |ws| {
+            assert!(ws.second.association.diagnostics.reused_center);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn lifted_parameters_replace_active_slots_and_shrink_on_rebinding() {
+        use crate::{ActiveParameter, ParameterFamily::SigmaConstant, parameters::lift_into};
+        let large = build_parameters(&document(3, true)).unwrap();
+        let small = build_parameters(&document(1, false)).unwrap();
+        let mut buffer = Parameters::<Jet<f64, 2>>::default();
+        let active = [ActiveParameter {
+            family: SigmaConstant,
+            indices: vec![0],
+        }];
+        let seed = Jet::seed(3., &[1.]);
+        lift_into(&large, &active, [seed].into_iter(), &mut buffer);
+        assert_eq!(buffer.sigma_constant[0].lanes(), seed.lanes());
+        let allocation = buffer.sigma_constant.as_ptr();
+        assert!(!buffer.association_volume.is_empty());
+        lift_into(&small, &[], std::iter::empty(), &mut buffer);
+        assert!(Arc::ptr_eq(&buffer.fixed, &small.fixed));
+        assert!(buffer.association_volume.is_empty());
+        assert_eq!(buffer.sigma_constant.as_ptr(), allocation);
+        assert_eq!(buffer.sigma_constant.len(), 1);
+        assert_eq!(
+            buffer.sigma_constant[0].lanes(),
+            &[small.sigma_constant[0], 0.]
+        );
+        lift_into(&large, &[], std::iter::empty(), &mut buffer);
+        assert!(Arc::ptr_eq(&buffer.fixed, &large.fixed));
+        assert_eq!(buffer.sigma_constant[0].lanes()[1], 0.);
+        assert_eq!(
+            buffer.association_volume.len(),
+            large.association_volume.len()
+        );
+    }
+
     #[test]
     fn stationary_actions_contract_sites_and_match_full_lifts() {
         let model = document(3, true)
