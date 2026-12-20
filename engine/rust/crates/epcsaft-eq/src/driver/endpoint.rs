@@ -212,10 +212,7 @@ fn branches(
     Ok(())
 }
 fn magnitude(a: &Matrix) -> f64 {
-    (0..a.rows())
-        .flat_map(|i| a.row(i))
-        .copied()
-        .fold(0., f64::hypot)
+    crate::math::euclidean_norm((0..a.rows()).flat_map(|i| a.row(i)).copied())
 }
 fn reduce(h: &Matrix, a: &Matrix) -> Result<(f64, f64)> {
     let svd = Svd::factor(a, controls()).map_err(refusal)?;

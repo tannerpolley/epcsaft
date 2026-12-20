@@ -53,8 +53,20 @@ pub struct PivotedQr {
     pub rank: usize,
 }
 
-fn norm(x: impl Iterator<Item = f64>) -> f64 {
-    x.fold(0.0, f64::hypot)
+pub(crate) fn euclidean_norm(mut x: impl Iterator<Item = f64> + Clone) -> f64 {
+    let scale = x.clone().map(f64::abs).fold(0., f64::max);
+    // max ignores NaNs. Infinity dominates them as in hypot.
+    if scale.is_infinite() {
+        return scale;
+    }
+    if scale == 0. {
+        return if x.any(f64::is_nan) { f64::NAN } else { 0. };
+    }
+    // Even a usize-sized vector of 1e140 entries has a finite square sum.
+    if (1e-140..=1e140).contains(&scale) {
+        return x.map(|v| v * v).sum::<f64>().sqrt();
+    }
+    scale * x.map(|v| (v / scale).powi(2)).sum::<f64>().sqrt()
 }
 
 impl PivotedQr {
@@ -82,7 +94,7 @@ impl PivotedQr {
             let mut p = k;
             let mut largest = 0.0;
             for j in k..a.cols {
-                let length = norm((k..a.rows).map(|i| r[(i, j)]));
+                let length = euclidean_norm((k..a.rows).map(|i| r[(i, j)]));
                 if length > largest {
                     p = j;
                     largest = length;
@@ -275,8 +287,8 @@ impl Svd {
             let mut changed = false;
             for p in 0..a.cols {
                 for q in p + 1..a.cols {
-                    let x = norm((0..a.rows).map(|i| b[(i, p)]));
-                    let y = norm((0..a.rows).map(|i| b[(i, q)]));
+                    let x = euclidean_norm((0..a.rows).map(|i| b[(i, p)]));
+                    let y = euclidean_norm((0..a.rows).map(|i| b[(i, q)]));
                     if x == 0.0 || y == 0.0 {
                         continue;
                     }
@@ -326,7 +338,37 @@ impl Svd {
 
 #[cfg(test)]
 mod tests {
-    use super::rotation;
+    use super::{euclidean_norm, rotation};
+
+    #[test]
+    fn euclidean_norm_preserves_hypot_range_and_special_values() {
+        for x in [
+            &[][..],
+            &[0., -0.],
+            &[3., -4.],
+            &[1., -2., 3., -4., 5.],
+            &[3e-300, -4e-300],
+            &[3e300, 4e300],
+            &[1e300, 1., 1e-300],
+            &[1e-140, 1e-300],
+            &[1e140, -1e140],
+        ] {
+            let expected = x.iter().copied().fold(0., f64::hypot);
+            let actual = euclidean_norm(x.iter().copied());
+            // Allow the few rounding steps of these short sums versus repeated roots.
+            assert!(actual.to_bits().abs_diff(expected.to_bits()) <= 3, "{x:?}");
+        }
+        for x in [
+            [f64::INFINITY, f64::NAN],
+            [f64::NAN, f64::NEG_INFINITY],
+            [f64::NEG_INFINITY, 1.],
+        ] {
+            assert_eq!(euclidean_norm(x.into_iter()), f64::INFINITY);
+        }
+        for x in [[0., f64::NAN], [f64::NAN, 1.], [1e300, f64::NAN]] {
+            assert!(euclidean_norm(x.into_iter()).is_nan());
+        }
+    }
 
     #[test]
     fn jacobi_rotation_survives_underflow_and_overflow_of_squares() {

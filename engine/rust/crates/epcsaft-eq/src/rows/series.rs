@@ -69,31 +69,40 @@ pub(super) fn energy<S: Lanes<Real = f64>>(
     at: &PhasePoint,
     g: &Geometry<S>,
     p: usize,
-    curvature: bool,
     thermal: bool,
-) -> Result<(S, Vec<S>)> {
+    out: &mut Kernel<S>,
+) -> Result<S> {
     let k = S::from_f64;
     let d = &at.phases[p].derivative;
     let mut value = k(d.value);
-    let mut gradient = d.gradient.iter().copied().map(k).collect::<Vec<_>>();
+    let gradient = &mut out.gradients[p];
+    gradient.clear();
+    gradient.extend(d.gradient.iter().copied().map(k));
     let Some(m) = c.model().helmholtz().filter(|_| S::DEGREE > 0) else {
-        return Ok((value, gradient));
+        return Ok(value);
     };
     let w = d.gradient.len();
     require(
         d.hessian.len() == w * w,
         "complete phase Hessian before differentiating",
     )?;
-    let delta = coordinates(g, p)
-        .map(|a| a - k(a.center()))
-        .collect::<Vec<_>>();
+    let delta = &mut out.delta;
+    delta.clear();
+    delta.reserve(w);
+    delta.extend(coordinates(g, p).map(|mut a| {
+        a.set(0, if a.center().is_finite() { 0. } else { f64::NAN });
+        a
+    }));
     for (i, &x) in delta.iter().enumerate() {
-        let h = dot(&d.hessian[i * w..(i + 1) * w], &delta);
+        let mut h = dot(&d.hessian[i * w..(i + 1) * w], delta);
         gradient[i] += h;
-        value += x * (k(d.gradient[i]) + k(0.5) * h);
+        for j in 0..S::COUNT {
+            h.set(j, 0.5 * h.get(j));
+        }
+        value += x * (k(d.gradient[i]) + h);
     }
-    if S::DEGREE < 2 || !curvature {
-        return Ok((value, gradient));
+    if S::DEGREE < 2 || !out.curvature {
+        return Ok(value);
     }
     // Labelled mixed jet: D²F_i[a,b]. Ordinary path: D²F_i[a,a]/2,
     // D²F_i[a,b] + D³F_i[a,a,a]/6, where b is the quadratic coefficient.
@@ -102,7 +111,7 @@ pub(super) fn energy<S: Lanes<Real = f64>>(
     let mixed = S::degree(2) == 1;
     let b = lane(2);
     if a.iter().all(|&v| v == 0.) || mixed && b.iter().all(|&v| v == 0.) {
-        return Ok((value, gradient));
+        return Ok(value);
     }
     let action = |dirs: &[Vec<f64>]| energy_action(m, at, p, dirs);
     let third = S::DEGREE == 3;
@@ -136,7 +145,7 @@ pub(super) fn energy<S: Lanes<Real = f64>>(
             }
         }
     }
-    Ok((value, gradient))
+    Ok(value)
 }
 
 #[derive(Debug, Clone)]

@@ -37,7 +37,6 @@ pub(super) fn caloric<S: Lanes<Real = f64>>(
     g: &Geometry<S>,
     p: usize,
     a: S,
-    gradient: &[S],
     control: &[S],
     out: &mut Kernel<S>,
 ) -> Result<()> {
@@ -51,6 +50,7 @@ pub(super) fn caloric<S: Lanes<Real = f64>>(
         h += f.x[i] * thermal[i][0];
         s += f.x[i] * (thermal[i][1] - k(R) * (f.x[i] * rt / (f.v * k(pressure))).log());
     }
+    let gradient = &out.gradients[p];
     let residual_u = -rt * g.t * gradient[0];
     out.enthalpy += f.amount * (h + residual_u - rt * f.v * gradient[1]);
     out.internal += f.amount * (h - rt + residual_u);
