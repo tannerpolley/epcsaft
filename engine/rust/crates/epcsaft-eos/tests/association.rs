@@ -926,3 +926,110 @@ fn wider_symmetric_volume_tangent() {
         assert!(row.get(1).binary().unwrap().abs() <= floor);
     }
 }
+
+#[test]
+fn energy_only_matches_full_mixed_and_series_site_lifts() {
+    fn compare<S: Lanes>()
+    where
+        S::Real: SiteBase,
+    {
+        // Two distinct site owners, unequal multiplicities and reciprocal
+        // self/cross strengths give a nonsymmetric mass-action Jacobian.
+        let seed = |v: f64, slope: f64| {
+            let mut z = S::from_f64(v);
+            for k in 1..S::COUNT {
+                z.set(k, S::Real::from_f64(slope / k as f64));
+            }
+            z
+        };
+        let mut p = pair::<S>();
+        let f = Arc::make_mut(&mut p.fixed);
+        f.site_component = vec![0, 1];
+        f.site_multiplicity = vec![1, 2];
+        f.association_active.fill(1);
+        p.association_energy_over_k = [1300., 1450., 1450., 1570.].map(|v| seed(v, 8.)).to_vec();
+        p.association_volume = vec![seed(0.03, 0.001); 4];
+        let t = seed(320., -12.);
+        let rho = seed(8500., 250.);
+        let x0 = seed(0.35, -0.025);
+        let x = [x0, S::ONE - x0];
+        let mut w = Work::default();
+        for tol in [ASSOCIATION_RESIDUAL.value, 0.1] {
+            w.criterion = Some(Tolerance {
+                value: tol,
+                ..ASSOCIATION_RESIDUAL
+            });
+            let full = run(&p, t, rho, &x, &mut w);
+            assert_eq!(full.diagnostics.available_order, S::DEGREE);
+            if tol == 0.1 {
+                assert!(full.diagnostics.record.residual > 1e-5);
+            }
+            w.request_energy_only(
+                std::sync::Weak::new(),
+                320.,
+                1. / 8500.,
+                &[0.35, 0.65],
+                None,
+            );
+            let reduced = run(&p, t, rho, &x, &mut w);
+            assert_eq!(
+                reduced.diagnostics.available_order,
+                usize::from(S::DEGREE >= 2)
+            );
+            assert!(
+                reduced.diagnostics.adjoint_residual.unwrap() <= ASSOCIATION_ACTION_RESIDUAL.value
+            );
+            for k in 0..S::COUNT {
+                let (a, b) = (full.energy.get(k), reduced.energy.get(k));
+                // G2's tighter cross-method check on nonzero energy lanes.
+                assert!(
+                    (a - b).abs() < S::Real::from_f64(1e-14) * a.abs(),
+                    "{} lane {k} tolerance {tol}: {a:?} vs {b:?}",
+                    std::any::type_name::<S>()
+                );
+            }
+        }
+    }
+    compare::<Jet<f64, 2>>();
+    compare::<Jet<f64, 4>>();
+    compare::<Jet<f64, 8>>();
+    compare::<Taylor<f64, 4>>();
+    compare::<Jet<WiderFloat, 4>>();
+    compare::<Jet<WiderFloat, 8>>();
+    compare::<Taylor<WiderFloat, 4>>();
+}
+
+#[test]
+fn isothermal_edges_match_unabridged_contact_products() {
+    fn check<S: Lanes<Real = f64>>() {
+        let mut p = pair::<S>();
+        let t = S::from_f64(300.);
+        let mut rho = S::from_f64(11000.);
+        rho.set(1, 1.);
+        let x = [S::from_f64(0.4), S::from_f64(0.6)];
+        let mut w = Work::default();
+        let mut g = Geometry::default();
+        for (energy, volume, sigma) in [(0., 0., 0.), (2., 0., 0.), (0., 0.01, 0.), (0., 0., 0.3)] {
+            // A higher-only parameter direction must not be dropped.
+            for k in [1, 2] {
+                p.association_energy_over_k[k].set(S::COUNT - 1, energy);
+                p.association_volume[k].set(S::COUNT - 1, volume);
+            }
+            p.sigma_constant[0].set(S::COUNT - 1, sigma);
+            geometry::prepare(t, rho, &x, &p, Mode::Physical, &mut g).unwrap();
+            edges(t, &p, &g, &mut w).unwrap();
+            let mut expected = Vec::new();
+            delta(&p, &g, &w.edges, |_, _| unreachable!(), &mut expected).unwrap();
+            let actual = run(&p, t, rho, &x, &mut w);
+            for k in 0..S::COUNT {
+                assert_eq!(
+                    actual.delta[1].get(k).to_bits(),
+                    expected[1].get(k).to_bits()
+                );
+            }
+        }
+    }
+    check::<Jet<f64, 8>>();
+    check::<Taylor<f64, 4>>();
+    check::<epcsaft_core::jet::StateJet<f64, 10>>();
+}

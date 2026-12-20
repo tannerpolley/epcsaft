@@ -43,6 +43,35 @@ pub struct Edge<S> {
     factor: S,
     size: S,
     volume: S,
+    fixed_strength: bool,
+}
+
+impl<S: Scalar> Edge<S> {
+    fn strength(&self, c: &S) -> S {
+        *c * self.factor * self.size * self.size * self.size * self.volume
+    }
+}
+
+impl<S: Lanes> Edge<S> {
+    fn contact_strength(&self, c: &S) -> S {
+        if self.fixed_strength && c.get(0) > S::Real::ZERO {
+            // Apply the scalar factors in the original order. Precombining
+            // the cube changes rounding and can overflow before scaling.
+            let (factor, size, volume) = (self.factor.get(0), self.size.get(0), self.volume.get(0));
+            let mut out = S::ZERO;
+            for k in 0..S::COUNT {
+                // The constant right operand contributes a final +0.
+                out.set(
+                    k,
+                    c.get(k) * factor * size * size * size * volume + S::Real::ZERO,
+                );
+            }
+            if out.is_finite() {
+                return out;
+            }
+        }
+        self.strength(c)
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -278,13 +307,14 @@ pub fn edges<S: Scalar>(
     g: &Geometry<S>,
     work: &mut Work<S>,
 ) -> Result<(), Failure> {
-    edges_into(&t, p, g, work)
+    edges_into(&t, p, g, work, |_| false)
 }
 fn edges_into<S: Scalar>(
     t: &S,
     p: &Parameters<S>,
     g: &Geometry<S>,
     work: &mut Work<S>,
+    fixed: impl Fn(&S) -> bool,
 ) -> Result<(), Failure> {
     let n = p.site_count();
     let f = &p.fixed;
@@ -307,6 +337,25 @@ fn edges_into<S: Scalar>(
     e.clear();
     v.clear();
     let half = S::from_f64(0.5);
+    let isothermal = fixed(t) && t.center().is_finite() && t.center() > S::Real::ZERO;
+    let thermal = |energy: &S, geometric: bool| {
+        if isothermal && fixed(energy) {
+            let u = energy.center() / t.center();
+            if u.is_finite() {
+                return S::constant(if geometric {
+                    u.expm1()
+                } else {
+                    u.exp() - S::Real::ONE
+                });
+            }
+        }
+        let u = *energy / *t;
+        if geometric {
+            u.expm1()
+        } else {
+            u.exp() - S::ONE
+        }
+    };
     let diameter = f.association_volume_scale == AssociationVolumeScale::DiameterCubed;
     if !f.temperature_law_slot.is_empty() {
         for a in 0..n {
@@ -351,7 +400,7 @@ fn edges_into<S: Scalar>(
                 let size = if diameter { g.d[i] } else { g.sigma[i] };
                 Ok((
                     half * g.d[i],
-                    (volume * size * size * size * (energy / *t).expm1()).sqrt(),
+                    (volume * size * size * size * thermal(&energy, true)).sqrt(),
                 ))
             };
             let (h, l) = self_factor(a)?;
@@ -365,6 +414,7 @@ fn edges_into<S: Scalar>(
                     factor,
                     size: S::ONE,
                     volume: S::ONE,
+                    fixed_strength: false,
                 });
             }
             continue;
@@ -438,17 +488,23 @@ fn edges_into<S: Scalar>(
                 mean * (S::ONE - correction)
             };
             (
-                (e.get(&p.association_energy_over_k, slot) / *t).exp() - S::ONE,
+                thermal(&e.get(&p.association_energy_over_k, slot), false),
                 size,
             )
         };
+        let volume = v.get(&p.association_volume, slot);
+        let fixed_strength = isothermal
+            && [&factor, &size, &volume]
+                .into_iter()
+                .all(|v| v.center() > S::Real::ZERO && v.center().is_finite() && fixed(v));
         work.edges.push(Edge {
             slot,
             h,
             second: None,
             factor,
             size,
-            volume: v.get(&p.association_volume, slot),
+            volume,
+            fixed_strength,
         });
     }
     Ok(())
@@ -460,7 +516,7 @@ pub fn delta<S: Scalar>(
     ion_strength: impl FnMut(usize, S) -> Result<S, Failure>,
     out: &mut Vec<S>,
 ) -> Result<(), Failure> {
-    delta_into(p, g, edges, ion_strength, out, None)
+    delta_into(p, g, edges, ion_strength, out, None, Edge::strength)
 }
 fn delta_into<S: Scalar>(
     p: &Parameters<S>,
@@ -469,6 +525,7 @@ fn delta_into<S: Scalar>(
     mut ion_strength: impl FnMut(usize, S) -> Result<S, Failure>,
     out: &mut Vec<S>,
     mut contacts: Option<&mut HashMap<(usize, usize), S>>,
+    strength: impl Fn(&Edge<S>, &S) -> S,
 ) -> Result<(), Failure> {
     out.clear();
     out.resize(p.site_count().pow(2), S::ZERO);
@@ -479,20 +536,22 @@ fn delta_into<S: Scalar>(
     for e in edges {
         // Sites on the same ordered segment pair share a diameter and
         // contact, even when their thermal strengths and sizes differ.
+        let local;
         let c = if e.second.is_none()
             && let Some(cache) = contacts.as_deref_mut()
         {
             let key = (rows.site(e.slot / n), rows.site(e.slot % n));
-            *cache.entry(key).or_insert_with(|| contact(&e.h))
+            &*cache.entry(key).or_insert_with(|| contact(&e.h))
         } else {
-            contact(&e.h)
+            local = contact(&e.h);
+            &local
         };
         out[e.slot] = if p.fixed.association_active[e.slot] == ASSOCIATION_ION_PAIR_EDGE {
-            ion_strength(e.slot, c)?
+            ion_strength(e.slot, *c)?
         } else if let Some(h) = &e.second {
-            (c * contact(h)).sqrt() * e.factor
+            (*c * contact(h)).sqrt() * e.factor
         } else {
-            c * e.factor * e.size * e.size * e.size * e.volume
+            strength(e, c)
         };
     }
     Ok(())
@@ -612,6 +671,7 @@ struct Lu {
     rank: usize,
     ratio: f64,
     threshold: f64,
+    admitted: bool,
 }
 impl Lu {
     fn refactor(&mut self, matrix: &[f64], n: usize, full: bool, threshold: f64) {
@@ -633,13 +693,14 @@ impl Lu {
         values.extend_from_slice(matrix);
         rows.clear();
         rows.extend(0..n);
-        cols.clone_from(rows);
+        // The identity column permutation needs no gather or scatter.
+        cols.clear();
         // Eigen's full pivot search breaks ties in column-major order.
         for k in 0..n {
             let (mut i, mut j) = (k, k);
             let mut pivot = values[k * n + k].abs();
             for col in k..if full { n } else { k + 1 } {
-                for row in k..n {
+                for row in k + usize::from(col == k)..n {
                     let candidate = values[row * n + col].abs();
                     if candidate > pivot {
                         pivot = candidate;
@@ -656,6 +717,9 @@ impl Lu {
                 top[k * n..(k + 1) * n].swap_with_slice(&mut bottom[..n]);
             }
             if j != k {
+                if cols.is_empty() {
+                    cols.extend(0..n);
+                }
                 cols.swap(k, j);
                 for row in values.chunks_exact_mut(n) {
                     row.swap(k, j);
@@ -675,24 +739,17 @@ impl Lu {
         let max = pivots().fold(0., f64::max);
         let min = pivots().fold(f64::INFINITY, f64::min);
         self.rank = pivots().filter(|&v| v > threshold * max).count();
+        self.admitted = n == 0
+            || (self.rank == n
+                && max.is_finite()
+                && max > 0.
+                && min > ASSOCIATION_JACOBIAN_CONDITION.value * max);
         self.ratio = if n == 0 { 1. } else { max / min };
         self.threshold = threshold;
     }
-    fn admitted(&self) -> bool {
+    fn solve_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], y: &mut [f64]) {
         let n = self.rows.len();
         if n == 0 {
-            return true;
-        }
-        let pivots = || (0..n).map(|a| self.values[a * n + a].abs());
-        let max = pivots().fold(0., f64::max);
-        self.rank == n
-            && max.is_finite()
-            && max > 0.
-            && pivots().all(|v| v > ASSOCIATION_JACOBIAN_CONDITION.value * max)
-    }
-    fn solve_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], y: &mut [f64]) {
-        let y = &mut y[..self.rows.len()];
-        if y.is_empty() {
             return;
         }
         let (src, dst) = if transpose {
@@ -700,18 +757,27 @@ impl Lu {
         } else {
             (&self.rows, &self.cols)
         };
-        for (v, &a) in y.iter_mut().zip(src) {
-            *v = rhs[a];
+        let buffer = if dst.is_empty() {
+            &mut out[..n]
+        } else {
+            &mut y[..n]
+        };
+        if src.is_empty() {
+            buffer.copy_from_slice(&rhs[..n]);
+        } else {
+            for (v, &a) in buffer.iter_mut().zip(src) {
+                *v = rhs[a];
+            }
         }
         if transpose {
-            self.solve_transpose(y);
+            self.solve_transpose(buffer);
         } else {
-            match y.len() {
-                2 => self.solve_normal(&mut y[..2]),
-                4 => self.solve_normal(&mut y[..4]),
-                6 => self.solve_normal(&mut y[..6]),
-                8 => self.solve_normal(&mut y[..8]),
-                _ => self.solve_normal(y),
+            match buffer.len() {
+                2 => self.solve_normal(&mut buffer[..2]),
+                4 => self.solve_normal(&mut buffer[..4]),
+                6 => self.solve_normal(&mut buffer[..6]),
+                8 => self.solve_normal(&mut buffer[..8]),
+                _ => self.solve_normal(buffer),
             }
         }
         for (&v, &a) in y.iter().zip(dst) {
@@ -866,6 +932,29 @@ impl<'a, S: Scalar> Inputs<'a, S> {
         products_with(&self.r, self.x, self.p, sites, self.delta, out, |a, b| {
             *a * *b
         })
+    }
+    // With constant sites the first forcing needs no higher products.
+    // Retain the ordinary product order, including Taylor's leading zero.
+    fn first_rows(&self, sites: &[S], out: &mut Products<S>)
+    where
+        S: Lanes,
+    {
+        products_with(&self.r, self.x, self.p, sites, self.delta, out, |a, b| {
+            let mut product = S::constant(a.get(0) * b.get(0));
+            for k in first_lanes::<S>() {
+                let left = a.get(k) * b.get(0);
+                let right = a.get(0) * b.get(k);
+                product.set(
+                    k,
+                    if S::COUNT == S::DEGREE + 1 && S::DEGREE > 1 {
+                        S::Real::ZERO + right + left
+                    } else {
+                        left + right
+                    },
+                );
+            }
+            product
+        });
     }
     fn matrix(&self, sites: &[S], q: &[S], out: &mut Vec<S::Real>) {
         let n = sites.len();
@@ -1028,7 +1117,7 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
     let data = factor.storage();
     let full = &mut data.supported;
     full.refactor(j, n, true, ASSOCIATION_JACOBIAN_RANK.value * n as f64);
-    if !full.admitted() {
+    if !full.admitted {
         let refusal = center.refusal(
             full,
             sites,
@@ -1136,7 +1225,7 @@ fn newton<S>(
     if !full && partial_safe(&w.matrix, y) {
         w.diagnostics.partial_attempts += 1;
         lu.refactor(&w.matrix, n, false, 0.);
-        if lu.admitted() {
+        if lu.admitted {
             lu.solve_into(&w.rhs, false, &mut w.step, &mut w.permutation);
             if y.iter()
                 .zip(&w.step)
@@ -1148,7 +1237,7 @@ fn newton<S>(
     }
     w.diagnostics.full_attempts += 1;
     lu.refactor(&w.matrix, n, true, f64::EPSILON * n as f64);
-    if lu.admitted() {
+    if lu.admitted {
         lu.solve_into(&w.rhs, false, &mut w.step, &mut w.permutation);
         return Some(lu.ratio);
     }
@@ -1417,12 +1506,18 @@ where
         .peekable();
     // The core lift solves and checks lanes in increasing degree, then mask.
     let mut solving = ordered.clone();
+    let mut first = S::DEGREE >= 2;
     let result = implicit::lift_rows(
         &mut w.sites,
         &mut w.residual,
         rhs,
         |sites, out| {
-            inputs.rows(sites, rows);
+            if first {
+                inputs.first_rows(sites, rows);
+                first = false;
+            } else {
+                inputs.rows(sites, rows);
+            }
             out.copy_from_slice(&rows.residuals);
             Ok(())
         },
@@ -1516,6 +1611,18 @@ pub fn refine_wider<S: Lanes>(
 where
     S::Real: SiteBase,
 {
+    refine_through(inputs, volume_error, S::DEGREE, w)
+}
+
+fn refine_through<S: Lanes>(
+    inputs: &Inputs<'_, S>,
+    volume_error: bool,
+    order: usize,
+    w: &mut Work<S>,
+) -> Result<(), Failure>
+where
+    S::Real: SiteBase,
+{
     let factor = w
         .jacobian
         .as_ref()
@@ -1532,7 +1639,7 @@ where
     let mut forcing = Vec::new();
     let mut coefficients = Vec::new();
     let mut defect = vec![S::Real::ZERO; w.sites.len()];
-    for degree in 0..=S::DEGREE {
+    for degree in 0..=order {
         for k in (0..S::COUNT).filter(|&k| S::degree(k) == degree) {
             let mut step = if k == 0 {
                 w.diagnostics.record.iterations
@@ -1661,11 +1768,40 @@ where
     Ok(())
 }
 
-/// At fixed sites the highest residual lane is the forcing for the
-/// omitted solve. For a Hessian it already includes both first tangents,
-/// including both occurrences on a repeated axis. Contract it with the
-/// frozen adjoint of the *molar* energy. Helmholtz multiplies the resulting
-/// jet by total amount, retaining the explicit extensive product rule.
+// General jets have no physical axes. Taylor series have just lane 1,
+// while labelled jets carry first variations at the singleton masks.
+fn first_lanes<S: Lanes>() -> impl Iterator<Item = usize> {
+    let end = if S::AXES == 0 { S::COUNT } else { S::AXES + 1 };
+    (1..end).filter(|&k| S::degree(k) == 1)
+}
+
+fn adjoint<S>(w: &mut Work<S>) -> Option<f64> {
+    let scale = norm(&w.rhs);
+    if scale == 0. {
+        w.step.fill(0.);
+        return Some(0.);
+    }
+    let n = w.rhs.len();
+    w.jacobian
+        .as_ref()?
+        .apply_into(&w.rhs, true, &mut w.step, &mut w.permutation);
+    // Check against the original endpoint matrix, not its LU.
+    for (i, d) in w.permutation.iter_mut().enumerate() {
+        *d = w
+            .matrix
+            .chunks_exact(n)
+            .zip(&w.step)
+            .fold(w.rhs[i], |r, (row, &lambda)| r - row[i] * lambda);
+    }
+    let defect = norm(&w.permutation);
+    (scale.is_finite() && defect <= ASSOCIATION_ACTION_RESIDUAL.value * scale)
+        .then_some(defect / scale)
+}
+
+/// Contract the omitted site coefficients with the molar energy adjoint.
+/// At a stationary root a first-order site lift suffices through order three.
+/// At finite residual F0, Jᵀ λ = -w F0 / X also needs its first variation
+/// for a cubic energy. Helmholtz applies the extensive product rule.
 fn eliminate<S: Lanes>(
     center: &Center<'_>,
     inputs: &Inputs<'_, S>,
@@ -1677,7 +1813,6 @@ fn eliminate<S: Lanes>(
 where
     S::Real: SiteBase,
 {
-    let factor = w.jacobian.as_ref()?;
     let n = accepted.len();
     // Stay on the checked implicit path outside the regular, positive
     // domain. Use the existing growth bound, never an amount cutoff.
@@ -1697,32 +1832,21 @@ where
     w.rhs.resize(n, 0.);
     w.step.resize(n, 0.);
     w.permutation.resize(n, 0.);
-    if S::DEGREE == 2 && first.is_none() {
-        // The forcing at fixed sites only needs the first product rule.
-        // Keep every sum in site order and use the full chart after solving.
-        products_with(
-            &inputs.r,
-            inputs.x,
-            inputs.p,
-            &w.sites,
-            inputs.delta,
-            &mut w.products,
-            |a, b| {
-                let mut product = S::constant(a.center() * b.center());
-                for i in 0..S::AXES {
-                    let k = S::first_lane(i);
-                    product.set(k, a.get(k) * b.center() + a.center() * b.get(k));
-                }
-                product
-            },
-        );
-        w.forcing_scales.resize(S::AXES, 1.);
-        for axis in 0..S::AXES {
-            let lane = S::first_lane(axis);
+    let wider = S::Real::EPSILON < S::Real::from_f64(f64::EPSILON);
+    if wider {
+        refine_through(inputs, false, usize::from(S::DEGREE >= 2), w).ok()?;
+    } else if S::DEGREE >= 2 && first.is_none() {
+        let factor = w.jacobian.as_ref()?;
+        inputs.first_rows(&w.sites, &mut w.products);
+        w.forcing_scales.clear();
+        for lane in first_lanes::<S>() {
             for (b, f) in w.rhs.iter_mut().zip(&w.products.residuals) {
                 *b = -f.get(lane).binary().ok()?;
             }
-            w.forcing_scales[axis] = norm(&w.rhs).max(1.);
+            if lane == 1 && S::COUNT == S::DEGREE + 1 {
+                w.first_forcing.clone_from(&w.rhs);
+            }
+            w.forcing_scales.push(norm(&w.rhs).max(1.));
             factor.apply_into(&w.rhs, false, &mut w.step, &mut w.permutation);
             for (site, &v) in w.sites.iter_mut().zip(&w.step) {
                 site.set(lane, S::Real::from_f64(v));
@@ -1730,10 +1854,10 @@ where
         }
     }
     inputs.rows(&w.sites, &mut w.products);
-    if S::DEGREE == 2 {
-        for axis in 0..S::AXES {
+    if S::DEGREE >= 2 && !wider {
+        for (axis, lane) in first_lanes::<S>().enumerate() {
             check_action(
-                S::first_lane(axis),
+                lane,
                 &w.products.residuals,
                 w.forcing_scales[axis],
                 &mut w.diagnostics.worst,
@@ -1742,40 +1866,66 @@ where
         }
         w.diagnostics.available_order = 1;
     }
-    // L_X = -w F / X at the achieved (possibly deliberately loose) root.
-    // The transpose residual uses the original endpoint matrix, not its LU.
     let rows = saved.map_or(&w.current, |v| &v.rows);
     for (a, b) in w.rhs.iter_mut().enumerate() {
-        *b = -weight(center.x, center.p, a) * rows.residuals[a] / accepted[a];
+        *b = if wider {
+            (-weight(inputs.x, inputs.p, a).get(0) * w.products.residuals[a].get(0)
+                / w.sites[a].get(0))
+            .binary()
+            .ok()?
+        } else {
+            -weight(center.x, center.p, a) * rows.residuals[a] / accepted[a]
+        };
     }
-    factor.apply_into(&w.rhs, true, &mut w.step, &mut w.permutation);
-    for (i, d) in w.permutation.iter_mut().enumerate() {
-        *d = w
-            .matrix
-            .chunks_exact(n)
-            .zip(&w.step)
-            .fold(w.rhs[i], |r, (row, &lambda)| r - row[i] * lambda);
-    }
-    let scale = norm(&w.rhs);
-    let defect = norm(&w.permutation);
-    if !scale.is_finite() || defect > ASSOCIATION_ACTION_RESIDUAL.value * scale {
-        return None;
-    }
+    let mut error = adjoint(w)?;
     let mut value = energy(inputs.x, inputs.p, &w.sites, &w.products, [S::ONE; 2]);
+    let contraction = |lambda: &[f64], rows: &[S], lane| {
+        lambda.iter().zip(rows).fold(S::Real::ZERO, |sum, (&l, f)| {
+            sum + S::Real::from_f64(l) * f.get(lane)
+        })
+    };
+    let omitted = if S::DEGREE == 1 { 1 } else { 2 };
     for lane in 1..S::COUNT {
-        if S::degree(lane) == S::DEGREE {
-            let mut correction = 0.;
-            for (&lambda, f) in w.step.iter().zip(&w.products.residuals) {
-                correction += lambda * f.get(lane).binary().ok()?;
+        if S::degree(lane) >= omitted {
+            value.set(
+                lane,
+                value.get(lane) - contraction(&w.step, &w.products.residuals, lane),
+            );
+        }
+    }
+    if S::DEGREE == 3 && w.step.iter().any(|&v| v != 0.) {
+        // Jᵀ λ' = (-w F0 / X - Jᵀ λ)' with λ frozen on the right.
+        // F1 vanishes by the checked tangent equation. Only λ' times
+        // the degree-two forcing contributes to the remaining cubic lane.
+        w.residual.resize(n, S::ZERO);
+        for (i, row) in w.residual.iter_mut().enumerate() {
+            let weight = weight(inputs.x, inputs.p, i);
+            let mut sum = S::ZERO;
+            for (j, (&site, &lambda)) in w.sites.iter().zip(&w.step).enumerate() {
+                sum += site * S::from_f64(lambda) * inputs.delta[j * n + i];
             }
-            value.set(lane, value.get(lane) - S::Real::from_f64(correction));
+            *row = -weight * S::constant(w.products.residuals[i].get(0)) / w.sites[i]
+                - (S::ONE + w.products.q[i]) * S::from_f64(w.step[i])
+                - weight * inputs.r * sum;
+        }
+        let top = S::COUNT - 1;
+        for lane in first_lanes::<S>() {
+            for (b, row) in w.rhs.iter_mut().zip(&w.residual) {
+                *b = row.get(lane).binary().ok()?;
+            }
+            error = error.max(adjoint(w)?);
+            // Complement of a singleton mask, or degree 3 - 1 for Taylor.
+            value.set(
+                top,
+                value.get(top) - contraction(&w.step, &w.products.residuals, top - lane),
+            );
         }
     }
     if !value.is_finite() {
         return None;
     }
     w.diagnostics.reused_tangents = first.is_some();
-    w.diagnostics.adjoint_residual = Some(if scale == 0. { 0. } else { defect / scale });
+    w.diagnostics.adjoint_residual = Some(error);
     Some(value)
 }
 
@@ -1820,7 +1970,11 @@ where
     // Edge sizes and thermal strengths stay fixed along a volume path.
     // Delta still includes density-dependent contacts and ion screening.
     if !reuse_edges {
-        edges_into(&g.t, p, g, work)?;
+        edges_into(&g.t, p, g, work, |v| {
+            S::COUNT > 1
+                && S::Real::EPSILON == S::Real::from_f64(f64::EPSILON)
+                && (1..S::COUNT).all(|k| v.get(k).binary().is_ok_and(|d| d.to_bits() == 0))
+        })?;
     }
     work.contacts.clear();
     delta_into(
@@ -1830,16 +1984,17 @@ where
         pair_strengths,
         &mut work.delta,
         (S::DEGREE >= 2).then_some(&mut work.contacts),
+        Edge::contact_strength,
     )?;
     let mut x = std::mem::take(&mut work.center_x);
     let mut strength = std::mem::take(&mut work.center_delta);
     x.clear();
     strength.clear();
     for value in &g.x {
-        x.push(value.center().binary()?);
+        x.push(value.get(0).binary()?);
     }
     for value in &work.delta {
-        strength.push(value.center().binary()?);
+        strength.push(value.get(0).binary()?);
     }
     let center = Center {
         t: g.t.center().binary()?,
@@ -1856,7 +2011,9 @@ where
     let capture = binary
         && matches!(S::CHART, ChartKind::Scalar | ChartKind::FirstChart)
         && matches!(request, Request::Capture(_));
-    let energy_only = binary && S::AXES != 0 && matches!(request, Request::EnergyOnly(_));
+    let energy_only = matches!(request, Request::EnergyOnly(_))
+        && ((binary && S::AXES != 0)
+            || (S::CHART == ChartKind::GeneralJet && (1..=3).contains(&S::DEGREE)));
     let eligible = energy_only
         && !reuse_edges
         && !strength.is_empty()
@@ -1865,6 +2022,7 @@ where
         && g.pathway_weights.is_none()
         && plan.stationary(p);
     let saved = if eligible
+        && binary
         && let Request::EnergyOnly(Some(token)) = &request
         && token.0.matches(
             &center,
@@ -1892,6 +2050,7 @@ where
     };
     let first = saved.and_then(|v| v.first.as_ref()).filter(|d| {
         S::DEGREE == 2
+            && S::AXES != 0
             && d.scales.len() == S::AXES
             && d.directions
                 .iter()
@@ -2344,8 +2503,11 @@ mod tests {
         for full in [false, true] {
             let mut lu = Lu::default();
             lu.refactor(&a, 3, full, f64::EPSILON * 3.);
-            assert!(lu.admitted());
-            assert_eq!((lu.rows[0], lu.cols[0]), (2, usize::from(full)));
+            assert!(lu.admitted);
+            assert_eq!(
+                (lu.rows[0], lu.cols.first().copied().unwrap_or(0)),
+                (2, usize::from(full))
+            );
             for transpose in [false, true] {
                 let mut y = [0.; 3];
                 lu.solve_into(&b, transpose, &mut y, &mut [0.; 3]);
@@ -2365,7 +2527,7 @@ mod tests {
         let mut singular = Lu::default();
         singular.refactor(&[1., 2., 2., 4.], 2, true, f64::EPSILON * 2.);
         assert_eq!(singular.rank, 1);
-        assert!(!singular.admitted());
+        assert!(!singular.admitted);
     }
 
     #[test]
