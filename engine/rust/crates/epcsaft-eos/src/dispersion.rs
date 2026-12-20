@@ -134,7 +134,7 @@ pub fn moments<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<[S; 2], Failure> {
-    if let Some(axis) = ThermalAxis::of(t, p)
+    if let Some(axis) = ThermalAxis::of(t, x, p)
         && fixed_segments(p)
         && fixed(&p.k_ij)
         && fixed(&p.l_ij)
@@ -612,30 +612,30 @@ mod tests {
         check(&p, &g);
     }
 
-    fn actions<S: Lanes>([t, v, a, b, c, d]: [S; 6], grouped: bool) -> [S; 10] {
+    fn actions<S: Lanes>([t, v, a, b, c, d, e]: [S; 7], grouped: bool) -> [S; 10] {
         use crate::{geometry, hard_chain};
         use epcsaft_core::parameters::SegmentBond;
         let f = S::from_f64;
         let mut p = Parameters {
-            segment_count: vec![f(1.37), f(1.2), f(1.3), f(1.1)],
-            sigma_constant: vec![f(3.2), f(3.), f(3.4), f(3.3)],
+            segment_count: vec![f(1.37), f(1.2), f(1.3), f(1.1), f(1.2)],
+            sigma_constant: vec![f(3.2), f(3.), f(3.4), f(3.3), f(2.9)],
             sigma_term_amplitude: vec![f(0.15)],
-            dispersion_energy_over_k: vec![f(180.), f(140.), f(230.), f(110.)],
-            packing_diameter_angstrom: vec![f(3.), f(2.7), f(3.1), f(3.)],
-            k_ij: (0..16).map(|i| f(0.01 * i as f64)).collect(),
-            l_ij: (0..16).map(|i| f(0.005 * i as f64)).collect(),
-            k_ij_reciprocal_temperature_slope: (0..16).map(|i| f(10. + i as f64)).collect(),
+            dispersion_energy_over_k: vec![f(180.), f(140.), f(230.), f(110.), f(155.)],
+            packing_diameter_angstrom: vec![f(3.), f(2.7), f(3.1), f(3.), f(2.8)],
+            k_ij: (0..25).map(|i| f(0.01 * i as f64)).collect(),
+            l_ij: (0..25).map(|i| f(0.005 * i as f64)).collect(),
+            k_ij_reciprocal_temperature_slope: (0..25).map(|i| f(10. + i as f64)).collect(),
             ..Default::default()
         };
         let fixed = Arc::make_mut(&mut p.fixed);
-        fixed.charge_number = vec![0, 1, 1, -1];
+        fixed.charge_number = vec![0, 1, 1, -1, 0];
         fixed.ionic_dispersion = IonicDispersion::ExcludeSameSign.into();
-        fixed.k_ij_reference_temperature_k = vec![290.; 16];
+        fixed.k_ij_reference_temperature_k = vec![290.; 25];
         fixed.sigma_term_component = vec![0];
         fixed.sigma_term_exponent = vec![-0.002];
         if grouped {
             fixed.groups = Some(Arc::new(SegmentGroups {
-                rows: [0, 0, 1, 2, 3]
+                rows: [0, 0, 1, 2, 3, 4]
                     .into_iter()
                     .enumerate()
                     .map(|(i, component)| SegmentRow {
@@ -652,12 +652,12 @@ mod tests {
                     count: 0.4,
                 }],
                 pairs: [((0, 2), SegmentPair { k: 0.2, l: 0.1 })].into(),
-                phi: vec![1., 0.95, 0.85, 1.],
+                phi: vec![1., 0.95, 0.85, 1., 0.9],
                 ..Default::default()
             }));
         }
-        let total = a + b + c + d;
-        let x = [a / total, b / total, c / total, d / total];
+        let total = a + b + c + d + e;
+        let x = [a / total, b / total, c / total, d / total, e / total];
         let mut g = Geometry::default();
         geometry::prepare(t, total / v, &x, &p, geometry::Mode::Physical, &mut g).unwrap();
         let d = evaluate(t, &x, &p, &g).unwrap();
@@ -682,7 +682,15 @@ mod tests {
         for (rho, grouped) in [(1e-12, false), (45000., false), (45000., true)] {
             // Axis 1 scales V and every n together at fixed T. The last
             // component has zero amount but a live transverse direction.
-            let mut point = [f(310.), f(1. / rho), f(0.75), f(0.125), f(0.125), S::ZERO];
+            let mut point = [
+                f(310.),
+                f(1. / rho),
+                f(0.5),
+                f(0.125),
+                f(0.125),
+                f(0.25),
+                S::ZERO,
+            ];
             point[0].set(S::first_lane(0), S::Real::ONE);
             for y in &mut point[1..] {
                 y.set(S::first_lane(1), y.center());
@@ -691,7 +699,7 @@ mod tests {
                 if i == 3 {
                     point[1].set(S::first_lane(i), S::Real::ONE);
                 } else {
-                    point[5 - (i - 2) % 4].set(S::first_lane(i), S::Real::from_f64(i as f64));
+                    point[6 - (i - 2) % 5].set(S::first_lane(i), S::Real::from_f64(i as f64));
                 }
             }
             let actual = actions(point, grouped);

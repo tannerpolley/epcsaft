@@ -27,7 +27,7 @@ pub fn evaluate<S: Lanes>(
 
     let initial = m0 * sphere;
     let chain = if S::DEGREE == 2
-        && let Some(axis) = ThermalAxis::of(g.t, p)
+        && let Some(axis) = ThermalAxis::of(g.t, x, p)
         && fixed_segments(p)
         && g.d.iter().all(|&d| axis.contains(d))
     {

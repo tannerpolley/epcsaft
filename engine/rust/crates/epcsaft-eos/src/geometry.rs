@@ -112,17 +112,23 @@ pub(crate) struct ThermalAxis {
     second: Option<usize>,
 }
 impl ThermalAxis {
-    pub(crate) fn of<S: Lanes>(t: S, p: &Parameters<S>) -> Option<Self> {
+    pub(crate) fn of<S: Lanes>(t: S, x: &[S], p: &Parameters<S>) -> Option<Self> {
         if !matches!(
             S::CHART,
             ChartKind::FirstChart | ChartKind::PartialStateChart | ChartKind::FullStateChart
         ) {
             return None;
         }
-        // Projection costs more than direct products through ternaries.
+        // Keep direct arithmetic through ternary support, including
+        // padded and insertion states. Regrouping these small sums also
+        // changes cancellation in the aqueous osmotic pressure difference.
         // Ordinary neutral mixtures require bitwise labelled Hessians,
         // which the regrouped composition and contact sums cannot promise.
-        if p.segment_count.len() <= 3
+        if x.iter()
+            .filter(|v| v.center() != S::Real::ZERO)
+            .take(4)
+            .count()
+            <= 3
             || (p.fixed.groups.is_none() && p.fixed.charge_number.iter().all(|&z| z == 0))
         {
             return None;
