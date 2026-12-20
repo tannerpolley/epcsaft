@@ -47,6 +47,9 @@ impl Options {
             _ => 0.,
         };
         let t = self.tol;
+        // Pounce 0.20 constructs its own registry. Replacing OptionsList cannot
+        // reset the private restoration sink, KKT cells or callback snapshots.
+        // Drop the whole application on every exit, including unwinding.
         let mut app = IpoptApplication::new();
         let opts = app.options_mut();
         // Match initialize_with_options_str's clobber and print policy while
@@ -166,6 +169,21 @@ mod tests {
             hess: vec![],
             free_amounts: vec![],
         }
+    }
+
+    #[test]
+    #[ignore = "manual setup microbenchmark"]
+    fn measure_application_setup() {
+        let layout = layout(Curvature::Exact);
+        let opts = options();
+        let start = std::time::Instant::now();
+        for _ in 0..200 {
+            std::hint::black_box(opts.application(&layout, false).unwrap());
+        }
+        eprintln!(
+            "application setup and drop: {:?}/solve",
+            start.elapsed() / 200
+        );
     }
 
     #[test]

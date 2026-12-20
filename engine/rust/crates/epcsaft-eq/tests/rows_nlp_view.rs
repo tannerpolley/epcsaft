@@ -255,6 +255,11 @@ fn reactive_ions_and_s6() {
         *evaluate_at(&c, &at).unwrap().values.last().unwrap(),
         c.solids()[0].log_k - 3.,
     );
+    // Every column must use this seed's affinity, even after the first
+    // zero derivative. The present solid row is log K - y8 - y9.
+    let jac = jacobian_at(&c, &at, false).unwrap();
+    let solid = &jac[jac.len() - y.len()..];
+    assert_eq!([solid[0], solid[8], solid[9]], [0., -1., -1.]);
 }
 #[test]
 fn caloric_ph_ps_uv() {

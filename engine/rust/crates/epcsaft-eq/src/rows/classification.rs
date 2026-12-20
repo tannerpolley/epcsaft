@@ -67,9 +67,10 @@ pub fn jacobian_at(
     };
     let mut jac = vec![0.; n * rows.len()];
     let mut y = Vec::with_capacity(n);
+    let mut a = Kernel::new(false, false);
     for j in 0..n {
         seed_first(at, j, &mut y);
-        let a = targets::row_kernel(c, at, &y, &[], false)?;
+        targets::row_kernel_into(c, at, &y, &[], &mut a)?;
         for (i, &r) in rows.iter().enumerate() {
             jac[i * n + j] = a.rows[r].mixed();
         }
@@ -235,11 +236,13 @@ pub fn objective_gradient_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<
     if gibbs_blocks(c) {
         return gibbs_derivative(c, at, false);
     }
+    let mut a = Kernel::new(false, false);
+    let mut y = Vec::with_capacity(at.point.len());
     (0..at.point.len())
         .map(|j| {
-            Ok(kernel(c, at, &first(at, j), &[], false, false)?
-                .objective
-                .mixed())
+            seed_first(at, j, &mut y);
+            a.evaluate(c, at, &y, &[])?;
+            Ok(a.objective.mixed())
         })
         .collect()
 }
@@ -277,8 +280,9 @@ pub(crate) fn thermodynamic_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> R
     if gibbs_blocks(c) {
         return gibbs_derivative(c, at, true);
     }
+    let mut terms = Kernel::new(false, false);
     second(at, |y| {
-        let terms = kernel(c, at, y, &[], false, false)?;
+        terms.evaluate(c, at, y, &[])?;
         // The TV objective is Helmholtz energy. Certification needs the
         // Lagrangian curvature, including P/(RT) times the volume Hessian
         // at the solved pressure (a fixed multiplier in this differentiation).
@@ -329,8 +333,9 @@ pub(crate) fn constraint_curvature(
         && c.condition().is_none()
         && !phase::has_calorics(c)
         && c.model().helmholtz().is_some();
+    let mut a = Kernel::new(c.layout().feasibility() && !contract, false);
     let mut h = second(at, |y| {
-        let a = targets::row_kernel(c, at, y, &[], c.layout().feasibility() && !contract)?;
+        targets::row_kernel_into(c, at, y, &[], &mut a)?;
         Ok(rows
             .iter()
             .zip(lambda)
@@ -437,9 +442,10 @@ pub fn entropy_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f64
     }
     let mut grad = vec![0.; at.point.len()];
     type J = Jet<f64, 4>;
+    let mut a = Kernel::new(true, true);
     let mut h = second(at, |y| {
-        let a = kernel(c, at, y, &[], true, true)?;
         let g = Geometry::new(c, y, &[])?;
+        kernel_at(c, at, y, &[], &g, &mut a)?;
         let material = g
             .phases
             .iter()
@@ -940,6 +946,39 @@ mod tests {
     use fixture::*;
 
     #[test]
+    #[ignore = "manual allocation microbenchmark"]
+    fn measure_row_jacobian() {
+        let m = model(&[0, 0]);
+        let c = compile(&m, one(2), inputs(&m, vec![2., 3.]));
+        let at = prepare_point(&c, &c.generic_point().unwrap(), Default::default()).unwrap();
+        eprintln!("{} kernel calls per Jacobian", at.point.len());
+        let repeats = std::env::var("EQ_REPEATS").map_or(1, |n| n.parse::<usize>().unwrap());
+        for _ in 0..repeats {
+            std::hint::black_box(jacobian_at(&c, &at, false).unwrap());
+        }
+    }
+
+    #[test]
+    #[ignore = "manual allocation microbenchmark"]
+    fn measure_kernel_at() {
+        let m = model(&[0, 0]);
+        let c = compile(&m, one(2), inputs(&m, vec![2., 3.]));
+        let at = prepare_point(&c, &c.generic_point().unwrap(), Default::default()).unwrap();
+        let y = first(&at, 0);
+        let geo = Geometry::new(&c, &y, &[]).unwrap();
+        let repeats = std::env::var("EQ_REPEATS").map_or(1, |n| n.parse::<usize>().unwrap());
+        let fresh = std::env::var_os("EQ_FRESH").is_some();
+        let mut out = Kernel::new(false, false);
+        for _ in 0..repeats {
+            if fresh {
+                out = Kernel::new(false, false);
+            }
+            kernel_at(&c, &at, &y, &[], &geo, &mut out).unwrap();
+            std::hint::black_box(&out);
+        }
+    }
+
+    #[test]
     fn reused_seeds_match_fresh_columns_and_mixed_partials_bitwise() {
         let m = model(&[0, 0]);
         let c = compile(&m, one(2), inputs(&m, vec![2., 3.]));
@@ -966,10 +1005,9 @@ mod tests {
                     .enumerate()
                     .map(|(k, &v)| Jet::<f64, 4>::seed(v, &[f64::from(k == i), f64::from(k == j)]))
                     .collect::<Vec<_>>();
-                let expected = kernel(&c, &at, &y, &[], false, false)
-                    .unwrap()
-                    .objective
-                    .mixed();
+                let mut fresh = Kernel::new(false, false);
+                fresh.evaluate(&c, &at, &y, &[]).unwrap();
+                let expected = fresh.objective.mixed();
                 assert_eq!(h[i * n + j].to_bits(), expected.to_bits());
                 assert_eq!(h[j * n + i].to_bits(), expected.to_bits());
             }
@@ -1043,10 +1081,9 @@ mod tests {
                 .into_iter()
                 .enumerate()
             {
-                let r = kernel(c, &at, &first(&at, j), &[], false, false)
-                    .unwrap()
-                    .objective
-                    .mixed();
+                let mut fresh = Kernel::new(false, false);
+                fresh.evaluate(c, &at, &first(&at, j), &[]).unwrap();
+                let r = fresh.objective.mixed();
                 assert!((v - r).abs() <= 1e-12, "{v} != {r}");
             }
         }

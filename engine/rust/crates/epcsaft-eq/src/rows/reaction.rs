@@ -64,7 +64,8 @@ pub(super) fn standards<S: Lanes<Real = f64>>(
     at: &PhasePoint,
     g: &Geometry<S>,
     control: &[S],
-) -> Result<Vec<S>> {
+    v: &mut Vec<S>,
+) -> Result<()> {
     let k = S::from_f64;
     let dt = g.t - k(at.temperature);
     let dp = g.p - k(at.pressure);
@@ -85,7 +86,8 @@ pub(super) fn standards<S: Lanes<Real = f64>>(
     } else {
         &at.standard
     };
-    let mut v = vec![S::ZERO; c.inputs().species.len()];
+    v.clear();
+    v.resize(c.inputs().species.len(), S::ZERO);
     let mut add = |a, b, column: &[f64]| {
         let weight = power(dt, a) * power(dp, b);
         for (s, &d) in v.iter_mut().zip(column) {
@@ -146,7 +148,7 @@ pub(super) fn standards<S: Lanes<Real = f64>>(
             }
         }
     }
-    Ok(v)
+    Ok(())
 }
 
 // Reference actions must be taken on the source pressure branch, including
@@ -359,7 +361,6 @@ pub(super) fn solids<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     g: &Geometry<S>,
     y: &[S],
-    standard: &[S],
     control: &[S],
     out: &mut Kernel<S>,
 ) -> Result<()> {
@@ -388,7 +389,7 @@ pub(super) fn solids<S: Lanes<Real = f64>>(
         }
         let gs = log_k
             + k(spec.molar_volume_m3_per_mol) * (g.p - k(p0)) / (k(R) * g.t)
-            + dot(&law.stoichiometry, standard);
+            + dot(&law.stoichiometry, &out.standards);
         out.solid_gibbs.push(gs);
         out.affinity
             .push(dot(&s.balance, &y[c.layout().primal_size()..]) - gs);
