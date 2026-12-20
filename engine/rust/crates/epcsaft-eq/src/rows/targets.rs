@@ -427,13 +427,25 @@ pub(super) fn row_kernel<S: Lanes<Real = f64>>(
     control: &[S],
     curvature: bool,
 ) -> Result<Kernel<S>> {
+    let mut result = Kernel::new(curvature, false);
+    row_kernel_into(c, at, y, control, &mut result)?;
+    Ok(result)
+}
+
+pub(super) fn row_kernel_into<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    y: &[S],
+    control: &[S],
+    result: &mut Kernel<S>,
+) -> Result<()> {
     use crate::critical::Series;
     use crate::spinodal::{ModeKind, ModePath};
-    let mut result = kernel(c, at, y, control, curvature, false)?;
+    result.evaluate(c, at, y, control)?;
     let kind = match c.condition() {
         Some(Condition::Critical { .. }) => ModeKind::Critical,
         Some(Condition::Spinodal { .. }) => ModeKind::Spinodal,
-        _ => return Ok(result),
+        _ => return Ok(()),
     };
     let model = c.model().helmholtz().ok_or_else(|| invalid("mode model"))?;
     let g = Geometry::new(c, y, control)?;
@@ -494,7 +506,7 @@ pub(super) fn row_kernel<S: Lanes<Real = f64>>(
     for (row, v) in result.rows[first..].iter_mut().zip(values) {
         row.set(S::COUNT - 1, v);
     }
-    Ok(result)
+    Ok(())
 }
 
 /// Coefficients of (A_T, A_V, A_n, A_theta) in H + λᵀR. Only the
@@ -580,6 +592,7 @@ pub(crate) fn adjoint_columns(
     let n = center.point.len();
     let width = thermal.len();
     let mut actions = Vec::with_capacity(width);
+    let mut a = Kernel::new(false, true);
     for j in 0..width {
         if fixed_tp && j == n + 1 {
             actions.push(None);
@@ -597,8 +610,8 @@ pub(crate) fn adjoint_columns(
         // through D²A in one pass. Defer D³A until λ is known.
         let (y, control) = path.split_at(n);
         let geo = Geometry::new(c, y, control)?;
-        match kernel_at(c, center, y, control, &geo, false, true) {
-            Ok(a) => actions.push(Some((a, geo))),
+        match kernel_at(c, center, y, control, &geo, &mut a) {
+            Ok(()) => actions.push(Some((a.enthalpy, std::mem::take(&mut a.rows), geo))),
             Err(_) if fixed_tp && j >= n + 2 + c.inputs().species.len() => actions.push(None),
             Err(e) => return Err(e),
         }
@@ -606,7 +619,7 @@ pub(crate) fn adjoint_columns(
     let gradient = actions[..if fixed_tp { n } else { width }]
         .iter()
         .flatten()
-        .map(|(a, _)| a.enthalpy.get(1))
+        .map(|(h, _, _)| h.get(1))
         .collect::<Vec<_>>();
     let lambda = multipliers(&gradient)?;
     require(
@@ -616,11 +629,11 @@ pub(crate) fn adjoint_columns(
     let weights = energy_weights(c, center, &lambda);
     let mut result = Vec::with_capacity(width);
     for action in actions {
-        let Some((a, geo)) = action else {
+        let Some((h, rows, geo)) = action else {
             result.push(None);
             continue;
         };
-        let q = a.enthalpy + dot(&lambda, &a.rows);
+        let q = h + dot(&lambda, &rows);
         let mut mixed = q.mixed();
         if let Some(model) = c.model().helmholtz() {
             for (p, w) in weights.iter().enumerate() {
@@ -1232,7 +1245,8 @@ mod tests {
                         )
                     })
                     .collect();
-                let a = kernel(&c, &at, &y[..n], &y[n..], true, true).unwrap();
+                let mut a = Kernel::new(true, true);
+                a.evaluate(&c, &at, &y[..n], &y[n..]).unwrap();
                 gradient.push(a.enthalpy.get(1));
                 let q = a.enthalpy + dot(&lambda, &a.rows);
                 expected.extend([q.mixed(), q.get(1)]);

@@ -552,6 +552,20 @@ fn thermal_rules_group_mapping_and_domains() {
     }));
     let (_, g) = strength(&p, &mut w).unwrap();
     close(w.delta[0], 2f64.exp_m1() * g.d[1].powi(3) * 0.01);
+    // The next packet has no laws or combining rules. Its explicit slots
+    // must replace both the thermal self values and the mixed edge.
+    let f = Arc::make_mut(&mut p.fixed);
+    f.temperature_law_slot.clear();
+    f.association_thermal_rule.clear();
+    f.association_active.fill(1);
+    p.association_energy_over_k[1..=2].fill(300.);
+    p.association_volume[1..=2].fill(0.02);
+    let (explicit, _) = strength(&p, &mut w).unwrap();
+    assert_eq!(w.delta[0], 0.);
+    close(
+        explicit,
+        1f64.exp_m1() * (0.5 * (g.d[0] + g.d[1])).powi(3) * 0.02,
+    );
 }
 #[test]
 fn ion_contact_and_missing_data() {

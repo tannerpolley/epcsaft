@@ -406,7 +406,7 @@ impl<B: Base, const N: usize> Div for StateJet<B, N> {
 }
 
 impl<B: Base, const N: usize> StateJet<B, N> {
-    #[inline(never)]
+    #[inline(always)]
     fn full_div(&self, rhs: &Self) -> Self {
         self.quotient(rhs)
     }

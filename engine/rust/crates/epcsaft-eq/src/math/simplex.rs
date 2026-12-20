@@ -1,5 +1,6 @@
 //! Bounded revised simplex for small equality-constrained amount programs.
 //! A fresh complete-pivot factor is shared by pricing and the ratio test.
+use super::lu::SolveScratch;
 use super::{FullPivLU, LuControls, MathError, Matrix, defect, finite, max_abs, residual};
 
 #[derive(Clone, Copy, Debug)]
@@ -113,11 +114,19 @@ impl LinearProgram<'_> {
         }) && residual(0.0, self.c, d) > tol * dot_scale(self.c, d)
     }
 
+    fn column_products<'a>(
+        &'a self,
+        j: usize,
+        y: &'a [f64],
+    ) -> impl Iterator<Item = (f64, f64)> + Clone + 'a {
+        y.iter().enumerate().map(move |(i, &v)| (self.a[(i, j)], v))
+    }
+
     fn check_farkas(&self, y: &[f64], tol: f64) -> bool {
         let mut support = Vec::new();
         for j in 0..self.a.cols {
-            let column = self.a.column(j);
-            let w = -residual(0.0, &column, y);
+            let products = self.column_products(j, y);
+            let w = -defect(0.0, products.clone());
             let end = if w > 0.0 {
                 self.upper[j]
             } else {
@@ -129,7 +138,7 @@ impl LinearProgram<'_> {
             if end.is_finite() {
                 support.push((w, end));
             } else {
-                let scale = dot_scale(&column, y);
+                let scale = products.map(|(a, v)| (a * v).abs()).sum::<f64>();
                 if !scale.is_finite() || w.abs() > tol * scale {
                     return false;
                 }
@@ -140,12 +149,17 @@ impl LinearProgram<'_> {
     }
 
     fn check_optimum(&self, out: &SimplexResult, tol: f64, cost_scale: f64) -> bool {
-        let mut bound_terms = Vec::new();
+        let mut bound_terms = Vec::with_capacity(self.c.len());
         for (j, &r) in out.reduced_costs.iter().enumerate() {
             let (lo, hi) = (self.lower[j], self.upper[j]);
             // Restore the pricing floor to original cost units as well.
             let cost_tol = tol
-                * (self.c[j].abs() + dot_scale(&self.a.column(j), &out.y)).max(cost_scale.recip());
+                * (self.c[j].abs()
+                    + self
+                        .column_products(j, &out.y)
+                        .map(|(a, v)| (a * v).abs())
+                        .sum::<f64>())
+                .max(cost_scale.recip());
             let valid = match out.basis[j] {
                 BasisStatus::Basic | BasisStatus::Free => r.abs() <= cost_tol,
                 BasisStatus::Lower => r >= -cost_tol,
@@ -196,6 +210,9 @@ struct Workspace<'a> {
     basis: Vec<usize>,
     state: Vec<BasisStatus>,
     x: Vec<f64>,
+    lu: FullPivLU,
+    work: SolveScratch,
+    input: Vec<f64>,
 }
 
 fn conditioning(values: &[f64], tol: f64) -> f64 {
@@ -228,8 +245,8 @@ impl<'a> Workspace<'a> {
             return Err(MathError::InvalidInput);
         }
         let mut origin = vec![0.0; n];
-        let mut columns = vec![];
-        let mut upper = vec![];
+        let mut columns = Vec::with_capacity(n);
+        let mut upper = Vec::with_capacity(n + m);
         for (j, x) in origin.iter_mut().enumerate() {
             let (lo, hi) = (lp.lower[j], lp.upper[j]);
             if lo.is_nan()
@@ -271,8 +288,8 @@ impl<'a> Workspace<'a> {
             }
         }
         let real = columns.len();
-        let mut rhs = vec![];
-        let mut scale = vec![];
+        let mut rhs = Vec::with_capacity(m);
+        let mut scale = Vec::with_capacity(m);
         for (i, &b) in lp.b.iter().enumerate() {
             let row = lp.a.row(i);
             let shifted = residual(b, row, &origin);
@@ -298,11 +315,11 @@ impl<'a> Workspace<'a> {
         });
         a.check()?;
         let cost_scale = conditioning(lp.c, controls.optimality_tolerance);
-        let mut cost = vec![0.0; real];
-        cost.resize(real + m, 1.0);
+        let mut cost = vec![0.0; real + m];
+        cost[real..].fill(1.0);
         upper.resize(real + m, f64::INFINITY);
-        let mut state = vec![BasisStatus::Lower; real];
-        state.resize(real + m, BasisStatus::Basic);
+        let mut state = vec![BasisStatus::Lower; real + m];
+        state[real..].fill(BasisStatus::Basic);
         Ok(Self {
             lp,
             controls,
@@ -318,12 +335,16 @@ impl<'a> Workspace<'a> {
             basis: (real..real + m).collect(),
             state,
             x: vec![0.0; real + m],
+            lu: FullPivLU::empty(controls.lu),
+            work: SolveScratch::default(),
+            input: Vec::with_capacity(m),
         })
     }
 
     fn restore(&self, out: &mut SimplexResult) {
         out.x.clone_from(&self.origin);
-        out.basis = vec![BasisStatus::Fixed; self.origin.len()];
+        out.basis.clear();
+        out.basis.resize(self.origin.len(), BasisStatus::Fixed);
         for (k, &Column { original: j, sign }) in self.columns.iter().enumerate() {
             out.x[j] += sign * self.x[k];
             if out.basis[j] == BasisStatus::Basic {
@@ -344,34 +365,34 @@ impl<'a> Workspace<'a> {
         }
     }
 
-    fn factor(&mut self) -> Result<FullPivLU, MathError> {
-        let m = self.rows.len();
-        let block = Matrix::from_fn(m, m, |i, j| self.a[(self.rows[i], self.basis[j])]);
-        let lu = FullPivLU::factor(&block, self.controls.lu)?;
-        if lu.rank() != m {
+    fn factor(&mut self) -> Result<(), MathError> {
+        self.lu.refactor_basis(&self.a, &self.rows, &self.basis)?;
+        if self.lu.rank() != self.rows.len() {
             return Err(MathError::Singular);
         }
         for &j in &self.basis {
             self.x[j] = 0.0;
         }
-        let b: Vec<_> = self
-            .rows
-            .iter()
-            .map(|&i| residual(self.rhs[i], self.a.row(i), &self.x))
-            .collect();
-        let basic = lu.solve(&b)?;
-        for (&j, v) in self.basis.iter().zip(basic) {
+        self.input.clear();
+        self.input.extend(
+            self.rows
+                .iter()
+                .map(|&i| residual(self.rhs[i], self.a.row(i), &self.x)),
+        );
+        self.lu.solve_into(&self.input, false, &mut self.work)?;
+        for (&j, &v) in self.basis.iter().zip(&self.work.x) {
             let tol = self.controls.feasibility_tolerance;
             if v < -tol || v > self.upper[j] + tol {
                 return Err(MathError::Residual);
             }
             self.x[j] = v;
         }
-        Ok(lu)
+        Ok(())
     }
 
-    fn column(&self, j: usize) -> Vec<f64> {
-        self.rows.iter().map(|&i| self.a[(i, j)]).collect()
+    fn column(&mut self, j: usize) {
+        self.input.clear();
+        self.input.extend(self.rows.iter().map(|&i| self.a[(i, j)]));
     }
 
     fn charge(&self, out: &mut SimplexResult) -> Result<(), MathError> {
@@ -398,9 +419,10 @@ impl<'a> Workspace<'a> {
     // between a leaving basic and a flip to the entering variable's other bound.
     fn optimize(&mut self, out: &mut SimplexResult) -> Result<Option<Vec<f64>>, MathError> {
         loop {
-            let lu = self.factor()?;
-            let costs: Vec<_> = self.basis.iter().map(|&j| self.cost[j]).collect();
-            let y = lu.solve_transpose(&costs)?;
+            self.factor()?;
+            self.input.clear();
+            self.input.extend(self.basis.iter().map(|&j| self.cost[j]));
+            self.lu.solve_into(&self.input, true, &mut self.work)?;
             let mut entering = None;
             for j in 0..self.cost.len() {
                 if self.state[j] == BasisStatus::Basic {
@@ -411,10 +433,10 @@ impl<'a> Workspace<'a> {
                 } else {
                     1.0
                 };
-                let column = self.column(j);
-                let r = residual(self.cost[j], &column, &y);
+                self.column(j);
+                let r = residual(self.cost[j], &self.input, &self.work.x);
                 // Conditioning already lifts trace costs above the unit-scale floor.
-                let scale = (self.cost[j].abs() + dot_scale(&column, &y)).max(1.0);
+                let scale = (self.cost[j].abs() + dot_scale(&self.input, &self.work.x)).max(1.0);
                 if !r.is_finite() || !scale.is_finite() {
                     return Err(MathError::NonFinite);
                 }
@@ -424,15 +446,18 @@ impl<'a> Workspace<'a> {
                 }
             }
             let Some((enter, sign)) = entering else {
-                out.y = vec![0.0; self.lp.b.len()];
-                for (&i, v) in self.rows.iter().zip(y) {
+                out.y.clear();
+                out.y.resize(self.lp.b.len(), 0.);
+                for (&i, &v) in self.rows.iter().zip(&self.work.x) {
                     out.y[i] = self.scale[i] * v;
                 }
                 finite(&out.y)?;
                 return Ok(None);
             };
-            let mut column = lu.solve(&self.column(enter))?;
-            let pivot_tol = self.controls.lu.pivot_tolerance * max_abs(&column).max(1.0);
+            // Pricing left the entering column in input.
+            self.lu.solve_into(&self.input, false, &mut self.work)?;
+            let column = &mut self.work.x;
+            let pivot_tol = self.controls.lu.pivot_tolerance * max_abs(column).max(1.0);
             let mut step = self.upper[enter];
             let mut leave = enter;
             let mut position = None;
@@ -459,7 +484,7 @@ impl<'a> Workspace<'a> {
             if !step.is_finite() {
                 let mut d = vec![0.0; self.x.len()];
                 d[enter] = sign;
-                for (&j, v) in self.basis.iter().zip(column) {
+                for (&j, &v) in self.basis.iter().zip(column.iter()) {
                     d[j] = -sign * v;
                 }
                 return Ok(Some(d));
@@ -481,16 +506,17 @@ impl<'a> Workspace<'a> {
     fn remove_artificials(&mut self, out: &mut SimplexResult) -> Result<(), MathError> {
         let real = self.columns.len();
         while let Some(k) = self.basis.iter().position(|&j| j >= real) {
-            let lu = self.factor()?;
-            let mut unit = vec![0.0; self.rows.len()];
-            unit[k] = 1.0;
-            let row = lu.solve_transpose(&unit)?;
+            self.factor()?;
+            self.input.fill(0.);
+            self.input[k] = 1.0;
+            self.lu.solve_into(&self.input, true, &mut self.work)?;
             let mut candidate = None;
             for j in 0..real {
                 if self.state[j] == BasisStatus::Basic {
                     continue;
                 }
-                let weight = residual(0.0, &self.column(j), &row);
+                self.column(j);
+                let weight = residual(0.0, &self.input, &self.work.x);
                 if !weight.is_finite() {
                     return Err(MathError::NonFinite);
                 }
@@ -510,11 +536,12 @@ impl<'a> Workspace<'a> {
                 self.x[j] = 0.0;
             }
         }
-        self.cost = self
-            .columns
-            .iter()
-            .map(|col| self.cost_scale * col.sign * self.lp.c[col.original])
-            .collect();
+        self.cost.clear();
+        self.cost.extend(
+            self.columns
+                .iter()
+                .map(|col| self.cost_scale * col.sign * self.lp.c[col.original]),
+        );
         finite(&self.cost)
     }
 
@@ -539,14 +566,16 @@ impl<'a> Workspace<'a> {
         let direction = self.optimize(out)?;
         // Correct cancellation from shifting bounds and conditioning rows
         // using the defect of the original, unscaled equations.
-        let lu = self.factor()?;
+        self.factor()?;
         self.restore(out);
-        let rhs: Vec<_> = self
-            .rows
-            .iter()
-            .map(|&i| self.scale[i] * residual(self.lp.b[i], self.lp.a.row(i), &out.x))
-            .collect();
-        for (&j, dx) in self.basis.iter().zip(lu.solve(&rhs)?) {
+        self.input.clear();
+        self.input.extend(
+            self.rows
+                .iter()
+                .map(|&i| self.scale[i] * residual(self.lp.b[i], self.lp.a.row(i), &out.x)),
+        );
+        self.lu.solve_into(&self.input, false, &mut self.work)?;
+        for (&j, &dx) in self.basis.iter().zip(&self.work.x) {
             self.x[j] += dx;
         }
         self.restore(out);
@@ -575,7 +604,7 @@ impl<'a> Workspace<'a> {
             .c
             .iter()
             .enumerate()
-            .map(|(j, &c)| residual(c, &self.lp.a.column(j), &out.y))
+            .map(|(j, &c)| defect(c, self.lp.column_products(j, &out.y)))
             .collect();
         if !self
             .lp

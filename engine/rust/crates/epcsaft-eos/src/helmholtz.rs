@@ -98,6 +98,7 @@ pub struct Workspace<S: Scalar> {
     x: Vec<S>,
     reference: Vec<f64>,
     pub geometry: geometry::Geometry<S>,
+    dispersion: dispersion::Scratch<S::Real>,
     pub polar: multipole::PolarWork<S>,
     pub screening: electrolyte::ScreeningWork<S>,
     /// Preserve the typed bulk-domain distinction for interval consumers.
@@ -118,6 +119,7 @@ impl<S: Scalar> Default for Workspace<S> {
             x: vec![],
             reference: vec![],
             geometry: Default::default(),
+            dispersion: Default::default(),
             polar: Default::default(),
             screening: Default::default(),
             dielectric_failure: None,
@@ -590,7 +592,7 @@ where
     let limits = support(s, p, &w.reference);
     w.availability = Some(limits.clone());
     limits.status.clone()?;
-    let result = assemble(s, p, w, total, limits, fixed);
+    let result = assemble(s, p, w, &total, limits, fixed);
     match result {
         Ok(t) => {
             w.availability = Some(t.availability.clone());
@@ -613,7 +615,7 @@ fn assemble<S: Lanes>(
     s: &State<S>,
     p: &Parameters<S>,
     w: &mut Workspace<S>,
-    n: S,
+    n: &S,
     mut limits: Availability,
     mut fixed: Option<&mut Fixed<S>>,
 ) -> Result<Terms<S>, Failure>
@@ -680,7 +682,7 @@ where
         return Ok(out);
     }
     let t = s.temperature;
-    let rho = n / s.volume;
+    let rho = *n / s.volume;
     let slot = if f.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa) {
         Some(paired_slot(p)?)
     } else {
@@ -691,7 +693,7 @@ where
     } else {
         geometry::prepare(t, rho, &w.x, p, geometry::Mode::Physical, &mut w.geometry)?;
         if let Some(v) = &mut fixed {
-            v.total = Some(n);
+            v.total = Some(*n);
         }
     }
     let mut e = electrolyte::prepare_on_path(
@@ -817,11 +819,13 @@ where
     out.dispersion = if let Some(path) = &mut fixed {
         let prepared = match &path.dispersion {
             Some(v) => v,
-            None => path.dispersion.insert(dispersion::Fixed::new(t, x, p, g)?),
+            None => path
+                .dispersion
+                .insert(dispersion::Fixed::new(t, x, p, g, &mut w.dispersion)?),
         };
         prepared.evaluate(g)?
     } else {
-        dispersion::evaluate(t, x, p, g)?
+        dispersion::Fixed::new(t, x, p, g, &mut w.dispersion)?.evaluate(g)?
     }
     .energy;
     let polar = multipole::evaluate_path(t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
@@ -829,7 +833,7 @@ where
     out.qq = polar.qq.value;
     out.dq = polar.dq.value;
     out.dipolar = polar.total();
-    out.residual = n
+    out.residual = *n
         * (out.hard_chain
             + out.dispersion
             + out.screening
@@ -837,7 +841,7 @@ where
             + out.association
             + out.dipolar);
     if !f.cation_mixing.is_empty() {
-        out.residual += n * out.cation_mixing;
+        out.residual += *n * out.cation_mixing;
     }
     out.total = ideal.map(|v| v + out.residual);
     if !out.residual.is_finite() || out.total.is_some_and(|v| !v.is_finite()) {

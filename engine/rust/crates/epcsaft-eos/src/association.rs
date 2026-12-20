@@ -3,7 +3,7 @@
 use crate::{
     association_plan::{self, Action, Plan},
     geometry::{self, Geometry, Mode},
-    hard_chain::contact_departure,
+    hard_chain::Contact,
 };
 use epcsaft_core::{
     Base, Failure, Parameters, Scalar, WiderFloat,
@@ -18,6 +18,7 @@ use epcsaft_core::{
         AssociationVolumeScale, FixedParameters, TemperatureLaw,
     },
 };
+use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 pub trait SiteBase: Base {
@@ -163,14 +164,48 @@ impl Endpoint {
     }
 }
 
+// Thermal rules overwrite only a few site pairs. Both directions share
+// one computed value, and subsequent rules see the most recent assignment.
+struct Overrides<S> {
+    index: Vec<usize>,
+    values: Vec<S>,
+}
+impl<S> Default for Overrides<S> {
+    fn default() -> Self {
+        Self {
+            index: vec![],
+            values: vec![],
+        }
+    }
+}
+impl<S: Copy> Overrides<S> {
+    fn clear(&mut self) {
+        self.index.clear();
+        self.values.clear();
+    }
+    fn assign(&mut self, n: usize, a: usize, b: usize, value: S) {
+        self.index.resize(n * n, usize::MAX);
+        self.index[a] = self.values.len();
+        self.index[b] = self.values.len();
+        self.values.push(value);
+    }
+    fn get(&self, source: &[S], slot: usize) -> S {
+        match self.index.get(slot) {
+            Some(&i) if i != usize::MAX => self.values[i],
+            _ => source[slot],
+        }
+    }
+}
+
 pub struct AssociationWorkspace<S> {
     request: Request,
     snapshot: Option<AcceptedCenter>,
     /// Resolved site tolerance for energy and implicit derivative evaluations.
     pub criterion: Option<Tolerance>,
     pub edges: Vec<Edge<S>>,
-    energy: Vec<S>,
-    volume: Vec<S>,
+    contacts: HashMap<(usize, usize), S>,
+    energy: Overrides<S>,
+    volume: Overrides<S>,
     pub delta: Vec<S>,
     pub sites: Vec<S>,
     pub products: Products<S>,
@@ -201,8 +236,9 @@ impl<S> Default for Work<S> {
             snapshot: None,
             criterion: None,
             edges: vec![],
-            energy: vec![],
-            volume: vec![],
+            contacts: HashMap::new(),
+            energy: Default::default(),
+            volume: Default::default(),
             delta: vec![],
             sites: vec![],
             products: Products::default(),
@@ -242,6 +278,14 @@ pub fn edges<S: Scalar>(
     g: &Geometry<S>,
     work: &mut Work<S>,
 ) -> Result<(), Failure> {
+    edges_into(&t, p, g, work)
+}
+fn edges_into<S: Scalar>(
+    t: &S,
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+    work: &mut Work<S>,
+) -> Result<(), Failure> {
     let n = p.site_count();
     let f = &p.fixed;
     let rows = geometry::segment_view(p);
@@ -260,20 +304,21 @@ pub fn edges<S: Scalar>(
         return Err(Failure::Shape("association slots"));
     }
     let (e, v) = (&mut work.energy, &mut work.volume);
-    e.clone_from(&p.association_energy_over_k);
-    v.clone_from(&p.association_volume);
+    e.clear();
+    v.clear();
     let half = S::from_f64(0.5);
     let diameter = f.association_volume_scale == AssociationVolumeScale::DiameterCubed;
-    for a in 0..n {
-        for b in a..n {
-            let k = a * n + b;
-            for (target, values) in [
-                (TemperatureLaw::AssociationEnergyOverK, &mut *e),
-                (TemperatureLaw::AssociationVolume, &mut *v),
-            ] {
-                if let Some(value) = geometry::law_value(target, k, n, &g.laws, p, t)? {
-                    values[k] = value;
-                    values[b * n + a] = value;
+    if !f.temperature_law_slot.is_empty() {
+        for a in 0..n {
+            for b in a..n {
+                let k = a * n + b;
+                for (target, values) in [
+                    (TemperatureLaw::AssociationEnergyOverK, &mut *e),
+                    (TemperatureLaw::AssociationVolume, &mut *v),
+                ] {
+                    if let Some(value) = geometry::law_value_ref(target, k, n, &g.laws, p, t)? {
+                        values.assign(n, k, b * n + a, value);
+                    }
                 }
             }
         }
@@ -294,7 +339,9 @@ pub fn edges<S: Scalar>(
         }
         if rule.kind == Rule::GeometricMeanStrength {
             let self_factor = |s: usize| -> Result<(S, S), Failure> {
-                if [e[s], v[s]]
+                let energy = e.get(&p.association_energy_over_k, s);
+                let volume = v.get(&p.association_volume, s);
+                if [energy, volume]
                     .iter()
                     .any(|z| !z.is_finite() || z.center() <= S::Real::ZERO)
                 {
@@ -304,7 +351,7 @@ pub fn edges<S: Scalar>(
                 let size = if diameter { g.d[i] } else { g.sigma[i] };
                 Ok((
                     half * g.d[i],
-                    (v[s] * size * size * size * (e[s] / t).expm1()).sqrt(),
+                    (volume * size * size * size * (energy / *t).expm1()).sqrt(),
                 ))
             };
             let (h, l) = self_factor(a)?;
@@ -327,14 +374,21 @@ pub fn edges<S: Scalar>(
         } else {
             b
         };
-        if source >= v.len() {
+        if source >= n * n {
             return Err(Failure::Shape("association volume source"));
         }
-        let mut energy = half * if induced { e[a] } else { e[a] + e[b] };
+        let ea = e.get(&p.association_energy_over_k, a);
+        let va = v.get(&p.association_volume, a);
+        let mut energy = half
+            * if induced {
+                ea
+            } else {
+                ea + e.get(&p.association_energy_over_k, b)
+            };
         let mut volume = if induced && a == source {
-            v[a]
+            va
         } else {
-            (v[a] * v[source]).sqrt()
+            (va * v.get(&p.association_volume, source)).sqrt()
         };
         if induced && diameter {
             let (i, j) = (rows.site(k / n), rows.site(k % n));
@@ -355,10 +409,8 @@ pub fn edges<S: Scalar>(
                 return Err(domain(k));
             }
         }
-        for slot in [k, m] {
-            e[slot] = energy;
-            v[slot] = volume;
-        }
+        e.assign(n, k, m, energy);
+        v.assign(n, k, m, volume);
     }
     for (slot, &mask) in f.association_active.iter().enumerate() {
         if mask == 0 || mask == ASSOCIATION_GEOMETRIC_MEAN_EDGE {
@@ -380,11 +432,14 @@ pub fn edges<S: Scalar>(
                 let correction = if let Some(groups) = &f.groups {
                     S::from_f64(groups.pair(i, j).l)
                 } else {
-                    geometry::pair_correction(TemperatureLaw::Lij, i, j, t, p, &g.laws)?
+                    geometry::pair_correction_ref(TemperatureLaw::Lij, i, j, t, p, &g.laws)?
                 };
                 mean * (S::ONE - correction)
             };
-            ((e[slot] / t).exp() - S::ONE, size)
+            (
+                (e.get(&p.association_energy_over_k, slot) / *t).exp() - S::ONE,
+                size,
+            )
         };
         work.edges.push(Edge {
             slot,
@@ -392,7 +447,7 @@ pub fn edges<S: Scalar>(
             second: None,
             factor,
             size,
-            volume: v[slot],
+            volume: v.get(&p.association_volume, slot),
         });
     }
     Ok(())
@@ -401,14 +456,36 @@ pub fn delta<S: Scalar>(
     p: &Parameters<S>,
     g: &Geometry<S>,
     edges: &[Edge<S>],
+    ion_strength: impl FnMut(usize, S) -> Result<S, Failure>,
+    out: &mut Vec<S>,
+) -> Result<(), Failure> {
+    delta_into(p, g, edges, ion_strength, out, None)
+}
+fn delta_into<S: Scalar>(
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+    edges: &[Edge<S>],
     mut ion_strength: impl FnMut(usize, S) -> Result<S, Failure>,
     out: &mut Vec<S>,
+    mut contacts: Option<&mut HashMap<(usize, usize), S>>,
 ) -> Result<(), Failure> {
     out.clear();
     out.resize(p.site_count().pow(2), S::ZERO);
-    let contact = |h| S::ONE + contact_departure(h, g.zeta[2], g.eta);
+    let kernel = Contact::new(g.zeta[2], g.eta);
+    let contact = |h| S::ONE + kernel.departure(h);
+    let rows = geometry::segment_view(p);
+    let n = p.site_count();
     for e in edges {
-        let c = contact(e.h);
+        // Sites on the same ordered segment pair share a diameter and
+        // contact, even when their thermal strengths and sizes differ.
+        let c = if e.second.is_none()
+            && let Some(cache) = contacts.as_deref_mut()
+        {
+            let key = (rows.site(e.slot / n), rows.site(e.slot % n));
+            *cache.entry(key).or_insert_with(|| contact(e.h))
+        } else {
+            contact(e.h)
+        };
         out[e.slot] = if p.fixed.association_active[e.slot] == ASSOCIATION_ION_PAIR_EDGE {
             ion_strength(e.slot, c)?
         } else if let Some(h) = e.second {
@@ -430,13 +507,24 @@ pub fn products<S: Scalar>(
     delta: &[S],
     out: &mut Products<S>,
 ) {
+    products_with(&r, x, p, sites, delta, out, |a, b| *a * *b)
+}
+fn products_with<S: Scalar>(
+    r: &S,
+    x: &[S],
+    p: &FixedParameters,
+    sites: &[S],
+    delta: &[S],
+    out: &mut Products<S>,
+    multiply: impl Fn(&S, &S) -> S,
+) {
     let n = sites.len();
     out.q.resize(n, S::ZERO);
     out.residuals.resize(n, S::ZERO);
     // Residuals are not needed until every bonded sum is complete.
     let weighted = &mut out.residuals;
-    for (b, (&site, value)) in sites.iter().zip(&mut *weighted).enumerate() {
-        *value = weight(x, p, b) * site;
+    for (b, (site, value)) in sites.iter().zip(&mut *weighted).enumerate() {
+        *value = multiply(&weight(x, p, b), site);
     }
     // Direct mass-action callers can supply strengths without a topology.
     // An active strength with zero center may still carry derivatives.
@@ -444,16 +532,16 @@ pub fn products<S: Scalar>(
     let masked = mask.len() == n * n;
     for (a, q) in out.q.iter_mut().enumerate() {
         let mut bonded = S::ZERO;
-        for (b, &y) in weighted.iter().enumerate() {
+        for (b, y) in weighted.iter().enumerate() {
             let slot = a * n + b;
             if !masked || mask[slot] != 0 {
-                bonded += y * delta[slot];
+                bonded += multiply(y, &delta[slot]);
             }
         }
-        *q = bonded * r;
+        *q = multiply(&bonded, r);
     }
-    for ((f, &s), &q) in out.residuals.iter_mut().zip(sites).zip(&out.q) {
-        *f = s * (S::ONE + q) - S::ONE;
+    for ((f, s), &q) in out.residuals.iter_mut().zip(sites).zip(&out.q) {
+        *f = multiply(s, &(S::ONE + q)) - S::ONE;
     }
 }
 fn beta<S: Scalar>(p: &FixedParameters, a: usize, weights: [S; 2]) -> S {
@@ -751,7 +839,9 @@ impl<'a, S: Scalar> Inputs<'a, S> {
         }
     }
     fn rows(&self, sites: &[S], out: &mut Products<S>) {
-        products(self.r, self.x, self.p, sites, self.delta, out)
+        products_with(&self.r, self.x, self.p, sites, self.delta, out, |a, b| {
+            *a * *b
+        })
     }
     fn matrix(&self, sites: &[S], q: &[S], out: &mut Vec<S::Real>) {
         let n = sites.len();
@@ -1577,11 +1667,28 @@ where
         }
         w.forcing_scales.clone_from(&first.scales);
     }
-    inputs.rows(&w.sites, &mut w.products);
     w.rhs.resize(n, 0.);
     w.step.resize(n, 0.);
     w.permutation.resize(n, 0.);
     if S::DEGREE == 2 && first.is_none() {
+        // The forcing at fixed sites only needs the first product rule.
+        // Keep every sum in site order and use the full chart after solving.
+        products_with(
+            &inputs.r,
+            inputs.x,
+            inputs.p,
+            &w.sites,
+            inputs.delta,
+            &mut w.products,
+            |a, b| {
+                let mut product = S::constant(a.center() * b.center());
+                for i in 0..S::AXES {
+                    let k = S::first_lane(i);
+                    product.set(k, a.get(k) * b.center() + a.center() * b.get(k));
+                }
+                product
+            },
+        );
         w.forcing_scales.resize(S::AXES, 1.);
         for axis in 0..S::AXES {
             let lane = S::first_lane(axis);
@@ -1594,8 +1701,8 @@ where
                 site.set(lane, S::Real::from_f64(v));
             }
         }
-        inputs.rows(&w.sites, &mut w.products);
     }
+    inputs.rows(&w.sites, &mut w.products);
     if S::DEGREE == 2 {
         for axis in 0..S::AXES {
             check_action(
@@ -1685,9 +1792,17 @@ where
     // Edge sizes and thermal strengths stay fixed along a volume path.
     // Delta still includes density-dependent contacts and ion screening.
     if !reuse_edges {
-        edges(g.t, p, g, work)?;
+        edges_into(&g.t, p, g, work)?;
     }
-    delta(p, g, &work.edges, pair_strengths, &mut work.delta)?;
+    work.contacts.clear();
+    delta_into(
+        p,
+        g,
+        &work.edges,
+        pair_strengths,
+        &mut work.delta,
+        (S::DEGREE >= 2).then_some(&mut work.contacts),
+    )?;
     let mut x = std::mem::take(&mut work.center_x);
     let mut strength = std::mem::take(&mut work.center_delta);
     x.clear();

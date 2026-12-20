@@ -254,6 +254,16 @@ pub fn law_value<S: Scalar>(
     p: &Parameters<S>,
     t: S,
 ) -> Result<Option<S>, Failure> {
+    law_value_ref(target, slot, width, laws, p, &t)
+}
+pub(crate) fn law_value_ref<S: Scalar>(
+    target: TemperatureLaw,
+    slot: usize,
+    width: usize,
+    laws: &[S],
+    p: &Parameters<S>,
+    t: &S,
+) -> Result<Option<S>, Failure> {
     for &[owner, index, law] in &p.fixed.temperature_law_slot {
         if owner != target as i32 || index as usize != slot {
             continue;
@@ -287,8 +297,20 @@ pub fn pair_correction<S: Scalar>(
     p: &Parameters<S>,
     laws: &[S],
 ) -> Result<S, Failure> {
+    pair_correction_ref(target, i, j, &t, p, laws)
+}
+pub(crate) fn pair_correction_ref<S: Scalar>(
+    target: TemperatureLaw,
+    i: usize,
+    j: usize,
+    t: &S,
+    p: &Parameters<S>,
+    laws: &[S],
+) -> Result<S, Failure> {
     let n = p.segment_count.len();
-    if let Some(v) = law_value(target, i.min(j) * n + i.max(j), n, laws, p, t)? {
+    if !p.fixed.temperature_law_slot.is_empty()
+        && let Some(v) = law_value_ref(target, i.min(j) * n + i.max(j), n, laws, p, t)?
+    {
         return Ok(v);
     }
     let a = i * n + j;
@@ -303,7 +325,7 @@ pub fn pair_correction<S: Scalar>(
             .k_ij_reciprocal_temperature_slope
             .get(a)
             .ok_or(Failure::Shape("k_ij slope"))?
-            * (S::ONE / t - S::ONE / S::from_f64(tr));
+            * (S::ONE / *t - S::ONE / S::from_f64(tr));
     }
     Ok(k)
 }

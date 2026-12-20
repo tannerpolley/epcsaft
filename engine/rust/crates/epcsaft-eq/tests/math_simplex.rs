@@ -674,3 +674,24 @@ fn refinement_rejects_an_unrepresentable_exact_solution() {
     let lu = FullPivLU::factor(&matrix([[3.]]), controls).unwrap();
     assert_eq!(lu.solve(&[1.]), Err(MathError::Residual));
 }
+
+#[test]
+#[ignore = "manual allocation microbenchmark"]
+fn measure_simplex() {
+    // Two candidate columns per balance. Phase II replaces every phase I basic.
+    let a = Matrix::from_fn(12, 24, |i, j| f64::from(i == j % 12));
+    let cost = std::array::from_fn::<_, 24, _>(|j| f64::from(j < 12));
+    let lp = LinearProgram {
+        a: &a,
+        b: &[1.; 12],
+        c: &cost,
+        lower: &[0.; 24],
+        upper: &[INF; 24],
+    };
+    let repeats = std::env::var("EQ_REPEATS").map_or(1, |n| n.parse::<usize>().unwrap());
+    for _ in 0..repeats {
+        let result = std::hint::black_box(lp.solve(CONTROLS));
+        assert_eq!(result.status, SimplexStatus::Optimal);
+        assert_eq!(result.iterations, 24);
+    }
+}

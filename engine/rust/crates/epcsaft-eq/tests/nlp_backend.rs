@@ -49,7 +49,7 @@ struct Model {
     counts: [usize; 5],
     bases: Vec<Base>,
     factors: Vec<f64>,
-    nest: bool,
+    nest: Option<Case>,
     inner: Option<SolveOutcome>,
     reject_once: bool,
     fault: Option<Fault>,
@@ -97,7 +97,7 @@ impl Model {
             counts: [0; 5],
             bases: vec![],
             factors: vec![],
-            nest: false,
+            nest: None,
             inner: None,
             reject_once: false,
             fault: None,
@@ -129,11 +129,20 @@ impl NlpProblem for Model {
     }
     fn f(&mut self, x: &[f64]) -> Trial<f64> {
         self.record(Operation::F, x);
-        if self.nest && self.counts[0] == 1 {
-            let (result, model) = run(Model::new(Parabola), cold(&[0.8, 0.8]), options());
-            let inner = result.unwrap();
-            check_parabola(&inner, &model);
-            assert_eq!(model.bases[0].x, [0.8, 0.8]);
+        if let Some(case) = self.nest.take() {
+            let inner = if matches!(case, Balance) {
+                let (result, model) = run(Model::new(case), cold(&[0.9, 0.9]), restoration());
+                let inner = result.unwrap();
+                success(&inner, &model);
+                assert!(model.bases.iter().any(|b| b.mode == Mode::Restoration));
+                inner
+            } else {
+                let (result, model) = run(Model::new(case), cold(&[0.8, 0.8]), options());
+                let inner = result.unwrap();
+                check_parabola(&inner, &model);
+                assert_eq!(model.bases[0].x, [0.8, 0.8]);
+                inner
+            };
             self.inner = Some(inner);
         }
         if self.bases.last().is_some_and(|b| b.x != x) {
@@ -334,7 +343,7 @@ fn equilibrium_refuses_limited_memory_before_evaluation() {
 
 fn epigraph(nest: bool) {
     let mut m = Model::new(Epigraph);
-    m.nest = nest;
+    m.nest = nest.then_some(Parabola);
     let (result, m) = run(m, cold(&[0.25, 2.]), options());
     let result = result.unwrap();
     let p = success(&result, &m);
@@ -391,6 +400,33 @@ fn restoration() -> Options {
         feasibility: true,
         ..options()
     }
+}
+
+#[test]
+fn parallel_nested_restoration_after_panics_matches_isolated_solves() {
+    let outer = run(Model::new(Epigraph), cold(&[0.25, 2.]), options())
+        .0
+        .unwrap();
+    let inner = run(Model::new(Balance), cold(&[0.9, 0.9]), restoration())
+        .0
+        .unwrap();
+    let barrier = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        for _ in 0..2 {
+            scope.spawn(|| {
+                barrier.wait();
+                let mut broken = Model::new(Parabola);
+                broken.fault = Some(Fault::Panic);
+                let failed = run(broken, cold(&[0.8, 0.8]), options()).0.unwrap_err();
+                assert!(matches!(failed.cause, Cause::Panic(_)));
+                let mut model = Model::new(Epigraph);
+                model.nest = Some(Balance);
+                let (result, model) = run(model, cold(&[0.25, 2.]), options());
+                assert_eq!(result.unwrap(), outer);
+                assert_eq!(model.inner.as_ref(), Some(&inner));
+            });
+        }
+    });
 }
 
 #[test]

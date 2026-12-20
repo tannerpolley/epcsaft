@@ -43,7 +43,13 @@ fn sum<S: Scalar>(x: &[S]) -> S {
     x.iter().fold(S::ZERO, |s, &x| s + x)
 }
 
+/// One derivative sweep owns its storage. Every seed starts from zero,
+/// including after an unavailable thermal or reference action.
 struct Kernel<S> {
+    curvature: bool,
+    calorics: bool,
+    standards: Vec<S>,
+    gradients: Vec<Vec<S>>,
     rows: Vec<S>,
     objective: S,
     enthalpy: S,
@@ -54,61 +60,79 @@ struct Kernel<S> {
     affinity: Vec<S>,
     plane: Vec<S>,
 }
-/// The row algebra is shared by value, labelled state derivatives and ordinary
-/// Taylor coefficients. Only the residual energy partials need EOS contractions.
-fn kernel<S: Lanes<Real = f64>>(
-    c: &CompiledSystem,
-    at: &PhasePoint,
-    y: &[S],
-    control: &[S],
-    curvature: bool,
-    calorics: bool,
-) -> Result<Kernel<S>> {
-    let geo = Geometry::new(c, y, control)?;
-    kernel_at(c, at, y, control, &geo, curvature, calorics)
+impl<S: Lanes<Real = f64>> Kernel<S> {
+    fn new(curvature: bool, calorics: bool) -> Self {
+        Self {
+            curvature,
+            calorics,
+            standards: vec![],
+            gradients: vec![],
+            rows: vec![],
+            objective: S::ZERO,
+            enthalpy: S::ZERO,
+            entropy: S::ZERO,
+            internal: S::ZERO,
+            volume: S::ZERO,
+            solid_gibbs: vec![],
+            affinity: vec![],
+            plane: vec![],
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        c: &CompiledSystem,
+        at: &PhasePoint,
+        y: &[S],
+        control: &[S],
+    ) -> Result<()> {
+        let geo = Geometry::new(c, y, control)?;
+        kernel_at(c, at, y, control, &geo, self)
+    }
 }
 
+/// The row algebra is shared by value, labelled state derivatives and ordinary
+/// Taylor coefficients. Only the residual energy partials need EOS contractions.
 fn kernel_at<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     at: &PhasePoint,
     y: &[S],
     control: &[S],
     geo: &Geometry<S>,
-    curvature: bool,
-    calorics: bool,
-) -> Result<Kernel<S>> {
+    out: &mut Kernel<S>,
+) -> Result<()> {
     let k = S::from_f64;
     let rt = k(R) * geo.t;
-    let standards = reaction::standards(c, at, geo, control)?;
-    let plane = standards
-        .iter()
-        .enumerate()
-        .map(|(i, &v)| v - reaction::species_plane(c, y, i))
-        .collect::<Vec<_>>();
-    let mut out = Kernel {
-        rows: vec![],
-        objective: S::ZERO,
-        enthalpy: S::ZERO,
-        entropy: S::ZERO,
-        internal: S::ZERO,
-        volume: S::ZERO,
-        solid_gibbs: vec![],
-        affinity: vec![],
-        plane,
-    };
-    let mut gradients = vec![];
+    reaction::standards(c, at, geo, control, &mut out.standards)?;
+    out.plane.clear();
+    out.plane.extend(
+        out.standards
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| v - reaction::species_plane(c, y, i)),
+    );
+    out.rows.clear();
+    out.rows.reserve(c.layout().rows().len());
+    out.solid_gibbs.clear();
+    out.affinity.clear();
+    out.gradients.clear();
+    out.objective = S::ZERO;
+    out.enthalpy = S::ZERO;
+    out.entropy = S::ZERO;
+    out.internal = S::ZERO;
+    out.volume = S::ZERO;
     let isochoric = c
         .inputs()
         .specification
         .targets
         .iter()
         .any(|(kind, _)| *kind == TargetKind::Volume);
-    let thermal = calorics || phase::has_calorics(c);
+    let thermal = out.calorics || phase::has_calorics(c);
     for (p, f) in geo.phases.iter().enumerate() {
         if c.inputs().model.is_ideal_solution() {
             continue;
         }
-        let (a, g) = series::energy(c, at, geo, p, curvature, thermal)?;
+        let (a, g) = series::energy(c, at, geo, p, out.curvature, thermal)?;
         // Row forcing at an absent conserved species does not consume the
         // singular ideal insertion derivative of the objective.
         if control.is_empty() {
@@ -116,15 +140,15 @@ fn kernel_at<S: Lanes<Real = f64>>(
             out.objective += f.amount
                 * (a + ideal
                     + if isochoric { S::ZERO } else { geo.p * f.v / rt }
-                    + dot_scalar(&standards, &f.x));
+                    + dot_scalar(&out.standards, &f.x));
         }
         out.volume += f.amount * f.v;
         if thermal {
-            targets::caloric(c, geo, p, a, &g, control, &mut out)?;
+            targets::caloric(c, geo, p, a, &g, control, out)?;
         }
-        gradients.push(g);
+        out.gradients.push(g);
     }
-    reaction::solids(c, geo, y, &standards, control, &mut out)?;
+    reaction::solids(c, geo, y, control, out)?;
     if isochoric
         && c.inputs()
             .specification
@@ -153,7 +177,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
                     } else {
                         f.x[i].log() - f.v.log()
                     };
-                    log_density + gradients[p][2 + i] + standards[i]
+                    log_density + out.gradients[p][2 + i] + out.standards[i]
                         - reaction::species_plane(c, y, i)
                         - k(c.inputs().species[i].charge as f64) * electric
                 }
@@ -164,9 +188,9 @@ fn kernel_at<S: Lanes<Real = f64>>(
                         S::ONE
                     };
                     if S::DEGREE == 0 {
-                        f.v * (ideal / f.v - gradients[p][1] - geo.p / rt)
+                        f.v * (ideal / f.v - out.gradients[p][1] - geo.p / rt)
                     } else {
-                        ideal - geo.p * f.v / rt - f.v * gradients[p][1]
+                        ideal - geo.p * f.v / rt - f.v * out.gradients[p][1]
                     }
                 }
                 RowKind::SolidAffinity => {
@@ -181,7 +205,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
                 RowKind::ReactionMassAction | RowKind::ReactionMolarity => {
                     reaction::mass_action(c, i, y)?
                 }
-                _ => targets::row(c, row, y, control, geo, &out)?,
+                _ => targets::row(c, row, y, control, geo, out)?,
             }
         };
         require(v.is_finite(), "nonfinite equilibrium row")?;
@@ -191,7 +215,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
         out.objective.is_finite(),
         "nonfinite thermodynamic objective",
     )?;
-    Ok(out)
+    Ok(())
 }
 fn dot_scalar<S: Scalar>(a: &[S], x: &[S]) -> S {
     a.iter().zip(x).fold(S::ZERO, |s, (&a, &x)| s + a * x)

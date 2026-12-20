@@ -1,10 +1,10 @@
 //! Dispersion integrals and the sparse molality correction.
 use crate::geometry::{
-    Geometry, ThermalAxis, fixed, fixed_segments, law_value, live, molecular_ion, pair_correction,
-    segment_view,
+    Geometry, ThermalAxis, fixed, fixed_segments, law_value_ref, live, molecular_ion,
+    pair_correction_ref, segment_view,
 };
 use epcsaft_core::{
-    Failure, Jet, Parameters, Scalar,
+    Base, Failure, Jet, Parameters, Scalar,
     implicit::Lanes,
     parameters::{IonMixingKernel, IonicDispersion, TemperatureLaw},
     physical_constants::PI,
@@ -105,6 +105,7 @@ pub fn excluded<S>(p: &Parameters<S>, i: usize, j: usize) -> bool {
         && i64::from(z[i]) * i64::from(z[j]) > 0
         && !(molecular_ion(p, i) && molecular_ion(p, j))
 }
+#[inline]
 pub fn correction<S: Scalar>(
     t: S,
     p: &Parameters<S>,
@@ -112,27 +113,72 @@ pub fn correction<S: Scalar>(
     i: usize,
     j: usize,
 ) -> Result<S, Failure> {
-    let k = pair_correction(TemperatureLaw::Kij, i, j, t, p, &g.laws)?;
+    let k = pair_correction_ref(TemperatureLaw::Kij, i, j, &t, p, &g.laws)?;
     let n = p.component_count();
     if let Some([a, b]) = g.pathway_weights
-        && let Some(other) = law_value(
+        && let Some(other) = law_value_ref(
             TemperatureLaw::KijComplement,
             i.min(j) * n + i.max(j),
             n,
             &g.laws,
             p,
-            t,
+            &t,
         )?
     {
         return Ok(a * k + b * other);
     }
     Ok(k)
 }
+// Only the packed chart's compact thermal jet is needed. Keep the
+// projected tables and contraction buffers warm across state changes.
+pub(crate) struct Scratch<B: Base> {
+    first: Option<Box<Local<B, 2>>>,
+    second: Option<Box<Local<B, 4>>>,
+}
+struct Local<B: Base, const N: usize> {
+    p: Parameters<Jet<B, N>>,
+    g: Geometry<Jet<B, N>>,
+    grad: Vec<[Jet<B, N>; 2]>,
+    hessian: Vec<[B; 2]>,
+    row: Vec<[B; 2]>,
+    jacobian: Vec<B>,
+}
+impl<B: Base, const N: usize> Default for Local<B, N> {
+    fn default() -> Self {
+        Self {
+            p: Parameters::default(),
+            g: Geometry::default(),
+            grad: vec![],
+            hessian: vec![],
+            row: vec![],
+            jacobian: vec![],
+        }
+    }
+}
+impl<B: Base> Default for Scratch<B> {
+    fn default() -> Self {
+        Self {
+            first: None,
+            second: None,
+        }
+    }
+}
+
 pub fn moments<S: Lanes>(
     t: S,
     x: &[S],
     p: &Parameters<S>,
     g: &Geometry<S>,
+) -> Result<[S; 2], Failure> {
+    moments_into(t, x, p, g, &mut Scratch::default())
+}
+
+fn moments_into<S: Lanes>(
+    t: S,
+    x: &[S],
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+    scratch: &mut Scratch<S::Real>,
 ) -> Result<[S; 2], Failure> {
     if let Some(axis) = ThermalAxis::of(t, x, p)
         && fixed_segments(p)
@@ -145,9 +191,9 @@ pub fn moments<S: Lanes>(
         && g.sigma.iter().chain(&g.laws).all(|&v| axis.contains(v))
     {
         let local = if S::DEGREE == 1 {
-            local_moments::<S, 2>(axis, t, x, p, g)
+            local_moments(axis, t, x, p, g, scratch.first.get_or_insert_default())
         } else {
-            local_moments::<S, 4>(axis, t, x, p, g)
+            local_moments(axis, t, x, p, g, scratch.second.get_or_insert_default())
         };
         if let Ok(result) = local
             && result.iter().all(|v| v.is_finite())
@@ -167,40 +213,65 @@ fn general_moments<S: Lanes>(
     g: &Geometry<S>,
 ) -> Result<[S; 2], Failure> {
     let mut sums = [S::ZERO; 2];
+    let fixed_counts = fixed(&p.segment_count);
     visit_pairs(t, p, g, |a, b, pair| {
-        let terms = pair.scaled(x[a] * x[b]);
+        let xx = x[a] * x[b];
+        // StateJet already specializes products with stationary factors.
+        let terms = if (S::DEGREE == 1 || (S::AXES == 0 && S::DEGREE > 1))
+            && fixed_counts
+            && fixed(std::slice::from_ref(&pair.sigma))
+            && fixed(std::slice::from_ref(&pair.energy))
+        {
+            // A fixed coefficient scales each labelled action independently.
+            // Keep every multiplication and division in its original order.
+            let counts = pair.counts.map(Scalar::center);
+            let s = pair.sigma.center();
+            let e = pair.energy.center();
+            let mut first = S::ZERO;
+            let mut second = S::ZERO;
+            for lane in 0..S::COUNT {
+                let w = weighted(xx.get(lane), counts, s, e);
+                first.set(lane, w);
+                second.set(lane, w * e);
+            }
+            [first / *pair.t, second / *pair.t2]
+        } else {
+            pair.scaled(xx)
+        };
         sums[0] += terms[0];
         sums[1] += terms[1];
     })?;
     Ok(sums)
 }
 
-struct Pair<S> {
+struct Pair<'a, S> {
     counts: [S; 2],
     sigma: S,
     energy: S,
-    t: S,
-    t2: S,
+    t: &'a S,
+    t2: &'a S,
 }
 
-impl<S: Scalar> Pair<S> {
+fn weighted<S: Scalar>(xx: S, [mi, mj]: [S; 2], s: S, energy: S) -> S {
+    xx * mi * mj * s * s * s * energy
+}
+
+impl<S: Scalar> Pair<'_, S> {
     fn scaled(&self, xx: S) -> [S; 2] {
-        let [mi, mj] = self.counts;
-        let s = self.sigma;
-        let weighted = xx * mi * mj * s * s * s * self.energy;
-        [weighted / self.t, weighted * self.energy / self.t2]
+        let w = weighted(xx, self.counts, self.sigma, self.energy);
+        [w / *self.t, w * self.energy / *self.t2]
     }
 }
-
 // Keep one owner for ordered corrections, exclusions and per-pair scaling.
 fn visit_pairs<S: Lanes>(
     t: S,
     p: &Parameters<S>,
     g: &Geometry<S>,
-    mut visit: impl FnMut(usize, usize, Pair<S>),
+    mut visit: impl FnMut(usize, usize, &Pair<S>),
 ) -> Result<(), Failure> {
     let t2 = t * t;
     let rows = segment_view(p);
+    let fixed_energy = fixed(&p.dispersion_energy_over_k);
     let c = S::from_f64;
     for i in 0..rows.size() {
         let a = rows.owner(i);
@@ -221,24 +292,33 @@ fn visit_pairs<S: Lanes>(
                 }
                 (c(pair.l), c(e))
             } else {
-                let l = pair_correction(TemperatureLaw::Lij, i, j, t, p, &g.laws)?;
+                let l = pair_correction_ref(TemperatureLaw::Lij, i, j, &t, p, &g.laws)?;
                 let k = correction(t, p, g, i, j)?;
                 (
                     l,
                     if excluded(p, i, j) {
                         S::ZERO
                     } else {
-                        let ei = rows.energy(i);
                         // Preserve the root's range failures for active energy columns.
-                        let e = if i == j
+                        let ei = rows.energy(i);
+                        let ej = rows.energy(j);
+                        let fixed_i = fixed_energy || fixed(std::slice::from_ref(&ei));
+                        let e = if fixed_i
+                            && i != j
+                            && ei.center() != S::Real::ZERO
+                            && ej.center() != S::Real::ZERO
+                            && (fixed_energy || fixed(std::slice::from_ref(&ej)))
+                        {
+                            S::constant((ei.center() * ej.center()).sqrt())
+                        } else if i == j
                             && ei.center() > S::Real::ZERO
-                            && (1..S::COUNT).all(|lane| ei.get(lane) == S::Real::ZERO)
+                            && fixed_i
                             && (ei.center() * ei.center()).is_finite()
                             && ei.center() * ei.center() >= S::Real::from_f64(f64::MIN_POSITIVE)
                         {
                             ei
                         } else {
-                            geometric_energy(ei, rows.energy(j), i == j)?
+                            geometric_energy(ei, ej, i == j)?
                         };
                         e * (S::ONE - k)
                     },
@@ -252,12 +332,12 @@ fn visit_pairs<S: Lanes>(
             visit(
                 a,
                 b,
-                Pair {
+                &Pair {
                     counts: [mi, rows.count(j)],
                     sigma: s,
                     energy,
-                    t,
-                    t2,
+                    t: &t,
+                    t2: &t2,
                 },
             );
         }
@@ -272,40 +352,68 @@ fn local_moments<S: Lanes, const N: usize>(
     axis: ThermalAxis,
     t: S,
     x: &[S],
-    p: &Parameters<S>,
-    g: &Geometry<S>,
+    input: &Parameters<S>,
+    geometry: &Geometry<S>,
+    scratch: &mut Local<S::Real, N>,
 ) -> Result<[S; 2], Failure> {
-    let constants = |v: &[S]| {
-        v.iter()
-            .map(|s| Jet::<S::Real, N>::constant(s.center()))
-            .collect()
-    };
-    let p = Parameters {
-        fixed: p.fixed.clone(),
-        segment_count: constants(&p.segment_count),
-        dispersion_energy_over_k: constants(&p.dispersion_energy_over_k),
-        k_ij: constants(&p.k_ij),
-        l_ij: constants(&p.l_ij),
-        k_ij_reciprocal_temperature_slope: constants(&p.k_ij_reciprocal_temperature_slope),
-        ..Default::default()
-    };
-    let compact = |v: &[S]| v.iter().map(|&s| axis.project::<S, N>(s)).collect();
-    let g = Geometry {
-        sigma: compact(&g.sigma),
-        laws: compact(&g.laws),
-        ..Default::default()
-    };
+    let Local {
+        p,
+        g,
+        grad,
+        hessian,
+        row,
+        jacobian,
+    } = scratch;
+    p.fixed.clone_from(&input.fixed);
+    for (dest, src) in [
+        (&mut p.segment_count, &input.segment_count),
+        (
+            &mut p.dispersion_energy_over_k,
+            &input.dispersion_energy_over_k,
+        ),
+        (&mut p.k_ij, &input.k_ij),
+        (&mut p.l_ij, &input.l_ij),
+        (
+            &mut p.k_ij_reciprocal_temperature_slope,
+            &input.k_ij_reciprocal_temperature_slope,
+        ),
+    ] {
+        dest.clear();
+        dest.extend(src.iter().map(|v| Jet::constant(v.center())));
+    }
+    for (dest, src) in [
+        (&mut g.sigma, &geometry.sigma),
+        (&mut g.laws, &geometry.laws),
+    ] {
+        dest.clear();
+        dest.extend(src.iter().map(|&v| axis.project(v)));
+    }
     let n = x.len();
     let mut value = [Jet::ZERO; 2];
     let mut lost_range = false;
-    let mut grad = vec![[Jet::ZERO; 2]; n];
-    let mut hessian = vec![[S::Real::ZERO; 2]; if N == 4 { n * n } else { 0 }];
-    visit_pairs(axis.project(t), &p, &g, |a, b, pair| {
+    grad.clear();
+    grad.resize(n, [Jet::ZERO; 2]);
+    hessian.clear();
+    if N == 4 {
+        hessian.resize(n * n, [S::Real::ZERO; 2]);
+    }
+    visit_pairs(axis.project(t), p, g, |a, b, pair| {
         let xa = x[a].center();
         let xb = x[b].center();
         let xx = xa * xb;
-        let scaled = pair.scaled(Jet::constant(xx));
-        let c = pair.scaled(Jet::ONE);
+        let fixed_pair =
+            fixed(std::slice::from_ref(&pair.sigma)) && fixed(std::slice::from_ref(&pair.energy));
+        let scale = |xx| {
+            if fixed_pair {
+                let e = pair.energy.center();
+                let w = weighted(xx, pair.counts.map(Scalar::center), pair.sigma.center(), e);
+                [Jet::constant(w) / *pair.t, Jet::constant(w * e) / *pair.t2]
+            } else {
+                pair.scaled(Jet::constant(xx))
+            }
+        };
+        let scaled = scale(xx);
+        let c = scale(S::Real::ONE);
         // Separating x from the coefficient changes where gradual
         // underflow occurs. Keep trace products on the ordered path.
         let tiny = S::Real::from_f64(f64::MIN_POSITIVE);
@@ -333,20 +441,25 @@ fn local_moments<S: Lanes, const N: usize>(
         }
     }
     if N == 4 {
-        // J^T (C+C^T) J. Compute each row times J just once.
-        let mut row = vec![[S::Real::ZERO; 2]; S::AXES];
-        for (a, &xa) in x.iter().enumerate() {
+        // J^T (C+C^T) J. Extract the compact composition Jacobian once,
+        // keeping full state jets out of the dense matrix product.
+        jacobian.clear();
+        jacobian.reserve(n * S::AXES);
+        for v in x {
+            jacobian.extend((0..S::AXES).map(|j| v.get(S::first_lane(j))));
+        }
+        row.resize(S::AXES, [S::Real::ZERO; 2]);
+        for (a, xa) in jacobian.chunks_exact(S::AXES).enumerate() {
             row.fill([S::Real::ZERO; 2]);
-            for (b, &xb) in x.iter().enumerate() {
-                for (j, r) in row.iter_mut().enumerate() {
-                    let dx = xb.get(S::first_lane(j));
+            for (b, xb) in jacobian.chunks_exact(S::AXES).enumerate() {
+                for (r, &dx) in row.iter_mut().zip(xb) {
                     for k in 0..2 {
                         r[k] += hessian[a * n + b][k] * dx;
                     }
                 }
             }
             S::pairs(|lane, i, j| {
-                let dx = xa.get(S::first_lane(i));
+                let dx = xa[i];
                 for k in 0..2 {
                     out[k].set(lane, out[k].get(lane) + dx * row[j][k]);
                 }
@@ -361,7 +474,7 @@ pub fn evaluate<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<DispersionTerms<S>, Failure> {
-    Fixed::new(t, x, p, g)?.evaluate(g)
+    Fixed::new(t, x, p, g, &mut Scratch::default())?.evaluate(g)
 }
 
 pub(crate) struct Fixed<S> {
@@ -369,10 +482,16 @@ pub(crate) struct Fixed<S> {
     moments: [S; 2],
 }
 impl<S: Lanes> Fixed<S> {
-    pub(crate) fn new(t: S, x: &[S], p: &Parameters<S>, g: &Geometry<S>) -> Result<Self, Failure> {
+    pub(crate) fn new(
+        t: S,
+        x: &[S],
+        p: &Parameters<S>,
+        g: &Geometry<S>,
+        scratch: &mut Scratch<S::Real>,
+    ) -> Result<Self, Failure> {
         Ok(Self {
             coefficients: coefficients(g.mean_count),
-            moments: moments(t, x, p, g)?,
+            moments: moments_into(t, x, p, g, scratch)?,
         })
     }
     pub(crate) fn evaluate(&self, g: &Geometry<S>) -> Result<DispersionTerms<S>, Failure> {
@@ -509,7 +628,8 @@ mod tests {
                     )
                 } else {
                     (
-                        pair_correction(TemperatureLaw::Lij, i, j, t, p, &g.laws).unwrap(),
+                        crate::geometry::pair_correction(TemperatureLaw::Lij, i, j, t, p, &g.laws)
+                            .unwrap(),
                         geometric_energy(rows.energy(i), rows.energy(j), i == j).unwrap()
                             * (J::ONE - correction(t, p, g, i, j).unwrap()),
                     )
@@ -612,7 +732,11 @@ mod tests {
         check(&p, &g);
     }
 
-    fn actions<S: Lanes>([t, v, a, b, c, d, e]: [S; 7], grouped: bool) -> [S; 10] {
+    fn actions<S: Lanes>(
+        [t, v, a, b, c, d, e]: [S; 7],
+        grouped: bool,
+        scratch: &mut Scratch<S::Real>,
+    ) -> [S; 10] {
         use crate::{geometry, hard_chain};
         use epcsaft_core::parameters::SegmentBond;
         let f = S::from_f64;
@@ -660,7 +784,10 @@ mod tests {
         let x = [a / total, b / total, c / total, d / total, e / total];
         let mut g = Geometry::default();
         geometry::prepare(t, total / v, &x, &p, geometry::Mode::Physical, &mut g).unwrap();
-        let d = evaluate(t, &x, &p, &g).unwrap();
+        let d = Fixed::new(t, &x, &p, &g, scratch)
+            .unwrap()
+            .evaluate(&g)
+            .unwrap();
         let h = hard_chain::evaluate(&x, &p, &g).unwrap();
         let [m0, m1, m2, m3] = g.m_moments;
         [
@@ -679,6 +806,8 @@ mod tests {
 
     fn check_chart<S: Lanes>() {
         let f = S::from_f64;
+        // Reuse across changes to the table shape, grouping and support.
+        let mut scratch = Scratch::default();
         for (rho, grouped, last) in [
             (1e-12, false, 0.125),
             (45000., false, 0.125),
@@ -707,7 +836,7 @@ mod tests {
                     point[6 - (i - 2) % 5].set(S::first_lane(i), S::Real::from_f64(i as f64));
                 }
             }
-            let actual = actions(point, grouped);
+            let actual = actions(point, grouped, &mut scratch);
             let close = |a: S::Real, b: S::Real| {
                 let scale = if a.abs() > b.abs() { a.abs() } else { b.abs() };
                 assert!(
@@ -736,6 +865,7 @@ mod tests {
                             ])
                         }),
                         grouped,
+                        &mut Scratch::default(),
                     );
                     if i == 3 {
                         // Pressure uses the pure V derivative, including for

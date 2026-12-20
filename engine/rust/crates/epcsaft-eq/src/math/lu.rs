@@ -33,13 +33,64 @@ pub struct FullPivLU {
     controls: LuControls,
 }
 
+/// Substitution and iterative refinement storage for successive right hand sides.
+#[derive(Default)]
+pub(super) struct SolveScratch {
+    pub(super) x: Vec<f64>,
+    z: Vec<f64>,
+    residual: Vec<f64>,
+    delta: Vec<f64>,
+}
+
 impl FullPivLU {
     pub fn factor(a: &Matrix, controls: LuControls) -> Result<Self, MathError> {
         controls.validate()?;
         a.check()?;
-        let mut lu = a.clone();
-        let mut rows: Vec<_> = (0..a.rows).collect();
-        let mut cols: Vec<_> = (0..a.cols).collect();
+        let mut result = Self::empty(controls);
+        result.original = a.clone();
+        result.factor_original()?;
+        Ok(result)
+    }
+
+    pub(super) fn empty(controls: LuControls) -> Self {
+        Self {
+            original: Matrix::identity(0),
+            lu: Matrix::identity(0),
+            rows: vec![],
+            cols: vec![],
+            pivots: vec![],
+            controls,
+        }
+    }
+
+    /// Replace the entire basis, including both permutations and the rank.
+    pub(super) fn refactor_basis(
+        &mut self,
+        a: &Matrix,
+        rows: &[usize],
+        basis: &[usize],
+    ) -> Result<(), MathError> {
+        self.original.rows = rows.len();
+        self.original.cols = basis.len();
+        self.original.data.clear();
+        self.original.data.reserve(rows.len() * basis.len());
+        for &i in rows {
+            self.original.data.extend(basis.iter().map(|&j| a[(i, j)]));
+        }
+        self.factor_original()
+    }
+
+    fn factor_original(&mut self) -> Result<(), MathError> {
+        let a = &self.original;
+        let lu = &mut self.lu;
+        lu.rows = a.rows;
+        lu.cols = a.cols;
+        lu.data.clone_from(&a.data);
+        let (rows, cols) = (&mut self.rows, &mut self.cols);
+        rows.clear();
+        rows.extend(0..a.rows);
+        cols.clear();
+        cols.extend(0..a.cols);
         let n = a.rows.min(a.cols);
         let mut largest = 0.0_f64;
         for k in 0..n {
@@ -70,18 +121,14 @@ impl FullPivLU {
             }
         }
         lu.check()?;
-        let cutoff = largest * controls.pivot_tolerance;
+        let cutoff = largest * self.controls.pivot_tolerance;
         // Growth in a trailing block can lift a later pivot above the
         // cutoff even when the preceding pivot falls below it.
-        let pivots = (0..n).filter(|&k| lu[(k, k)].abs() > cutoff).collect();
-        Ok(Self {
-            original: a.clone(),
-            lu,
-            rows,
-            cols,
-            pivots,
-            controls,
-        })
+        self.pivots.clear();
+        self.pivots.reserve(n);
+        self.pivots
+            .extend((0..n).filter(|&k| lu[(k, k)].abs() > cutoff));
+        Ok(())
     }
 
     pub fn rank(&self) -> usize {
@@ -141,38 +188,56 @@ impl FullPivLU {
     }
 
     fn solve_system(&self, b: &[f64], transpose: bool) -> Result<Vec<f64>, MathError> {
-        let (input, output) = if transpose {
-            (&self.cols, &self.rows)
+        let mut work = SolveScratch::default();
+        self.solve_into(b, transpose, &mut work)?;
+        Ok(work.x)
+    }
+
+    pub(super) fn solve_into(
+        &self,
+        b: &[f64],
+        transpose: bool,
+        work: &mut SolveScratch,
+    ) -> Result<(), MathError> {
+        let input_len = if transpose {
+            self.cols.len()
         } else {
-            (&self.rows, &self.cols)
+            self.rows.len()
         };
-        if b.len() != input.len() {
+        if b.len() != input_len {
             return Err(MathError::Dimension);
         }
         finite(b)?;
-        let mut x = self.substitute(b, transpose, input, output)?;
-        if self.residual_ok(b, &x, transpose)? {
-            return Ok(x);
+        let SolveScratch {
+            x,
+            z,
+            residual,
+            delta,
+        } = work;
+        self.substitute(b, transpose, z, x)?;
+        if self.residual_ok(b, x, transpose)? {
+            return Ok(());
         }
-        if self.rank() != input.len() || input.len() != output.len() {
+        if self.rank() != input_len || self.rows.len() != self.cols.len() {
             return Err(MathError::Residual);
         }
         // A large inverse column can contaminate a small equation in both
         // the initial substitution and its correction. Recompute the defect
         // against the original rows before each correction with the same LU.
         for _ in 0..2 {
-            let r: Vec<_> = b
-                .iter()
-                .enumerate()
-                .map(|(i, &rhs)| defect(rhs, self.products(i, &x, transpose)))
-                .collect();
-            let delta = self.substitute(&r, transpose, input, output)?;
-            for (v, d) in x.iter_mut().zip(delta) {
+            residual.clear();
+            residual.extend(
+                b.iter()
+                    .enumerate()
+                    .map(|(i, &rhs)| defect(rhs, self.products(i, x, transpose))),
+            );
+            self.substitute(residual, transpose, z, delta)?;
+            for (v, d) in x.iter_mut().zip(delta.iter()) {
                 *v += d;
             }
-            finite(&x)?;
-            if self.residual_ok(b, &x, transpose)? {
-                return Ok(x);
+            finite(x)?;
+            if self.residual_ok(b, x, transpose)? {
+                return Ok(());
             }
         }
         Err(MathError::Residual)
@@ -182,10 +247,16 @@ impl FullPivLU {
         &self,
         b: &[f64],
         transpose: bool,
-        input: &[usize],
-        output: &[usize],
-    ) -> Result<Vec<f64>, MathError> {
-        let mut z = vec![0.0; output.len()];
+        z: &mut Vec<f64>,
+        x: &mut Vec<f64>,
+    ) -> Result<(), MathError> {
+        let (input, output) = if transpose {
+            (&self.cols, &self.rows)
+        } else {
+            (&self.rows, &self.cols)
+        };
+        z.clear();
+        z.resize(output.len(), 0.);
         let extent = self.pivots.last().map_or(0, |i| i + 1);
         if transpose {
             for &i in &self.pivots {
@@ -206,14 +277,14 @@ impl FullPivLU {
                     }
                 }
             }
-            self.back_substitute(&mut z);
+            self.back_substitute(z);
         }
-        finite(&z)?;
-        let mut x = vec![0.0; z.len()];
-        for (&index, value) in output.iter().zip(z) {
+        finite(z)?;
+        x.resize(z.len(), 0.);
+        for (&index, &value) in output.iter().zip(z.iter()) {
             x[index] = value;
         }
-        Ok(x)
+        Ok(())
     }
 
     fn products<'a>(

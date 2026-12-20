@@ -248,20 +248,16 @@ impl Div for WiderFloat {
         }
         let (ea, ma) = self.normalized();
         let (eb, mb) = b.normalized();
-        let mut r = ma as u128;
+        // Scale the quotient into [2^63, 2^64). The exact remainder
+        // supplies the guard and sticky bits. Let pack handle subnormal
+        // shifts before rounding so a tie is rounded only once.
+        let bits = if ma < mb { 64 } else { 63 };
+        let n = (ma as u128) << bits;
         let d = mb as u128;
-        // The quotient can start below unity. Keep two extra bits even
-        // then, with the remaining nonzero tail jammed into the last.
-        let mut q = 0;
-        for _ in 0..67 {
-            q <<= 1;
-            if r >= d {
-                q |= 1;
-                r -= d;
-            }
-            r <<= 1;
-        }
-        Self::pack(sign, q | u128::from(r != 0), ea - eb - 66)
+        let q = n / d;
+        let twice = (n % d) << 1;
+        let tail = (u128::from(twice >= d) << 1) | u128::from(twice != 0 && twice != d);
+        Self::pack(sign, (q << 2) | tail, ea - eb - bits - 2)
     }
 }
 macro_rules! assign {
@@ -409,5 +405,72 @@ impl Scalar for WiderFloat {
         no: impl FnOnce() -> Self,
     ) -> Self {
         if left < right { yes() } else { no() }
+    }
+}
+
+#[cfg(test)]
+mod division_tests {
+    use super::*;
+
+    // Original restoring division, retained only as a bitwise reference
+    // for finite operands with nonzero denominator.
+    fn restoring(a: WiderFloat, b: WiderFloat) -> WiderFloat {
+        let (ea, ma) = a.normalized();
+        let (eb, mb) = b.normalized();
+        let (mut r, d) = (ma as u128, mb as u128);
+        let mut q = 0;
+        for _ in 0..67 {
+            q <<= 1;
+            if r >= d {
+                q |= 1;
+                r -= d;
+            }
+            r <<= 1;
+        }
+        WiderFloat::pack(
+            a.negative != b.negative,
+            q | u128::from(r != 0),
+            ea - eb - 66,
+        )
+    }
+
+    #[test]
+    fn quotient_matches_restoring_division() {
+        let check = |a: WiderFloat, b: WiderFloat| {
+            assert_eq!((a / b).parts(), restoring(a, b).parts(), "{a:?} / {b:?}");
+        };
+        // Include half a minimum subnormal, both tie parities, the
+        // subnormal/normal transition, powers of two and overflow.
+        let mut edges = vec![];
+        for e in [MIN, MIN + 1, -1, 0, 1, 63, 64, SPECIAL - 1] {
+            for m in [1, 3, 5, HIGH - 1, HIGH, HIGH + 1, u64::MAX - 1, u64::MAX] {
+                if e == MIN || m >= HIGH {
+                    edges.push(WiderFloat::new(false, e, m));
+                }
+            }
+        }
+        for &a in &edges {
+            for &b in &edges {
+                check(a, b);
+                check(-a, -b);
+            }
+        }
+        let mut seed = 0x6d11_938e_8d2e_ac93u64;
+        let mut sample = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for _ in 0..20_000 {
+            let mut operand = || {
+                let bits = sample();
+                let e = MIN + (bits % (SPECIAL - MIN) as u64) as i32;
+                WiderFloat::new(bits & HIGH != 0, e, sample() | HIGH)
+            };
+            let (a, b) = (operand(), operand());
+            check(a, b);
+            check(WiderFloat::new(a.negative, MIN, a.significand >> 1), b);
+        }
     }
 }
