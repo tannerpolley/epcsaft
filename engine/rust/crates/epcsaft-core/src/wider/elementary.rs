@@ -58,9 +58,13 @@ impl Work {
             return Self::ZERO;
         };
         let cut = bit - 191;
-        let mut m = core::array::from_fn(|i| window(words, cut + 64 * i as i32));
-        let mut e = scale + bit;
-        if window(words, cut - 1) & 1 != 0 && (below(words, cut - 1) || m[0] & 1 != 0) {
+        let m = core::array::from_fn(|i| window(words, cut + 64 * i as i32));
+        let up = window(words, cut - 1) & 1 != 0 && (below(words, cut - 1) || m[0] & 1 != 0);
+        Self::round_significand(negative, scale + bit, m, up)
+    }
+
+    fn round_significand(negative: bool, mut e: i32, mut m: [u64; 3], up: bool) -> Self {
+        if up {
             let carry;
             (m, carry) = combine(m, [1, 0, 0], false);
             if carry {
@@ -128,6 +132,36 @@ impl Mul for Work {
         )
     }
 }
+// One base-2^64 digit of (r * 2^64 + next) / d, with r < d.
+// Since d is normalized, the leading-limb estimate is never low and
+// overshoots by at most two. Add d back until the borrow is repaid.
+fn div_digit(r: &mut [u64; 3], next: u64, d: [u64; 3]) -> u64 {
+    let [lo, mid, hi] = *r;
+    let mut q = if hi == d[2] {
+        u64::MAX
+    } else {
+        (((hi as u128) << 64 | mid as u128) / d[2] as u128) as u64
+    };
+    let mut carry = 0;
+    let mut p = [0; 4];
+    for i in 0..3 {
+        let v = q as u128 * d[i] as u128 + carry;
+        p[i] = v as u64;
+        carry = v >> 64;
+    }
+    p[3] = carry as u64;
+    let (mut rem, mut borrow) = combine([next, lo, mid, hi], p, true);
+    while borrow {
+        q -= 1;
+        let overflow;
+        (rem, overflow) = combine(rem, [d[0], d[1], d[2], 0], false);
+        borrow = !overflow;
+    }
+    debug_assert_eq!(rem[3], 0);
+    *r = [rem[0], rem[1], rem[2]];
+    q
+}
+
 impl Div for Work {
     type Output = Self;
     fn div(self, b: Self) -> Self {
@@ -135,18 +169,38 @@ impl Div for Work {
         if self.zero() {
             return Self::ZERO;
         }
-        let mut r = self.m;
-        let mut high = false;
-        let mut q = [0; 4];
-        for i in (1..=194).rev() {
-            if high || !cmp(&r, &b.m).is_lt() {
-                r = combine(r, b.m, true).0;
-                q[i / 64] |= 1 << (i % 64);
+        // Normalize to [1/2, 1) before extracting three quotient digits.
+        // Preserve the bit shifted out of the numerator in the next digit.
+        let [lo, mid, hi] = self.m;
+        let less = cmp(&self.m, &b.m).is_lt();
+        let e = self.e - b.e - i32::from(less);
+        let (mut r, next) = if less {
+            (self.m, 0)
+        } else {
+            (
+                [lo >> 1 | mid << 63, mid >> 1 | hi << 63, hi >> 1],
+                lo << 63,
+            )
+        };
+        let mut m = [0; 3];
+        let half = if let [0, 0, d] = b.m {
+            // Integer series divisors have only one significant limb.
+            let mut rem = r[2] as u128;
+            for (q, word) in m.iter_mut().rev().zip([r[1], r[0], next]) {
+                let n = rem << 64 | word as u128;
+                *q = (n / d as u128) as u64;
+                rem = n % d as u128;
             }
-            (r, high) = combine(r, r, false);
-        }
-        q[0] |= u64::from(high || r != [0; 3]);
-        Self::rounded(self.negative != b.negative, &q, self.e - b.e - 194)
+            (rem << 1).cmp(&(d as u128))
+        } else {
+            for (q, word) in m.iter_mut().rev().zip([next, 0, 0]) {
+                *q = div_digit(&mut r, word, b.m);
+            }
+            // Compare r to d - r without overflowing a three-limb sum.
+            cmp(&r, &combine(b.m, r, true).0)
+        };
+        let up = half.is_gt() || half.is_eq() && m[0] & 1 != 0;
+        Self::round_significand(self.negative != b.negative, e, m, up)
     }
 }
 
@@ -662,5 +716,95 @@ pub(super) fn hyperbolic(x: Float, cosine: bool) -> Float {
         (ONE + (t * ratio).scale(-1)).finish()
     } else {
         (t + ratio).scale(-1).finish().signed(x.negative)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::jet::StateJet;
+    use std::{hint::black_box, time::Instant};
+
+    #[test]
+    fn work_quotient_matches_restoring_division() {
+        fn check(a: Work, b: Work) {
+            let mut r = a.m;
+            let mut high = false;
+            let mut q = [0; 4];
+            for i in (1..=194).rev() {
+                if high || !cmp(&r, &b.m).is_lt() {
+                    r = combine(r, b.m, true).0;
+                    q[i / 64] |= 1 << (i % 64);
+                }
+                (r, high) = combine(r, r, false);
+            }
+            q[0] |= u64::from(high || r != [0; 3]);
+            let expected = Work::rounded(a.negative != b.negative, &q, a.e - b.e - 194);
+            let actual = a / b;
+            assert_eq!(
+                (actual.negative, actual.e, actual.m),
+                (expected.negative, expected.e, expected.m),
+                "{:?} / {:?}",
+                a.m,
+                b.m
+            );
+        }
+        let edges = [
+            ONE,
+            int(3),
+            Work::positive(0, [1, 0, HIGH]),
+            Work::positive(0, [0, u64::MAX, HIGH]),
+            Work::positive(0, [u64::MAX; 3]),
+        ];
+        for a in edges {
+            for b in edges {
+                check(a, b);
+            }
+        }
+        let mut seed = 1u64;
+        let mut word = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed
+        };
+        for j in 1..=4096 {
+            let mut sample = || Work::positive(0, [word(), word(), word() | HIGH]);
+            let a = sample();
+            check(-a, sample());
+            check(a, int(j));
+        }
+    }
+
+    // cargo test --release -p epcsaft-core --lib division_timings -- --ignored --nocapture
+    #[test]
+    #[ignore = "manual microbenchmark"]
+    fn division_timings() {
+        fn measure<T>(label: &str, n: u32, mut op: impl FnMut() -> T) {
+            let mut samples: [f64; 7] = core::array::from_fn(|_| {
+                let start = Instant::now();
+                for _ in 0..n {
+                    black_box(op());
+                }
+                start.elapsed().as_secs_f64() * 1e9 / f64::from(n)
+            });
+            samples.sort_by(f64::total_cmp);
+            println!("{label} {:.2} ns/op", samples[3]);
+        }
+        fn jet<const N: usize>() {
+            let a = StateJet::<f64, N>::from_lanes(core::array::from_fn(|i| i as f64 + 0.3));
+            let b = StateJet::<f64, N>::from_lanes(core::array::from_fn(|i| i as f64 + 1.7));
+            measure(&format!("StateJet<{N}>"), 200_000, || {
+                *black_box(&a) / *black_box(&b)
+            });
+        }
+        let x = Float::from_f64(0.375);
+        let y = Float::from_f64(1.7);
+        measure("WiderFloat::div", 200_000, || black_box(x) / black_box(y));
+        measure("Work::div", 20_000, || black_box(LN_2) / black_box(HALF_PI));
+        measure("exp", 1000, || black_box(x).exp());
+        measure("log", 1000, || black_box(x).log());
+        measure("log1p", 1000, || black_box(x).log1p());
+        measure("pow", 1000, || black_box(x).pow(black_box(y)));
+        jet::<28>();
+        jet::<66>();
     }
 }
