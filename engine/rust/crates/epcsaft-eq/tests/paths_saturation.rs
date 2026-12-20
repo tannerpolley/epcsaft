@@ -1090,6 +1090,35 @@ fn api_secondary_loop() {
 }
 
 #[test]
+fn mixture_bubble_recovers_at_first_cooled_source() {
+    let m = fluid(2);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(260.);
+    a.specification.pressure = Intensive::Free(Some(1e5));
+    let c = compile(&m, vle(2, Pinned(0.)), a);
+    let r = try_solve_compiled(
+        &c,
+        &StartPoint::default(),
+        &mut PounceBackend,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(r.success && r.requested_tolerance_met);
+    // The first source (247 K) has a sole vapor root at 100 kPa. Its
+    // loop witness admits a distinct bubble without a colder source.
+    let mut sources = r
+        .attempts
+        .iter()
+        .filter(|a| a.origin == SolveOrigin::Recovery);
+    let first = sources.next().unwrap();
+    assert_eq!(first.kind, AttemptKind::Newton);
+    assert!(first.failure.is_none() && sources.next().is_none());
+    let state = r.state.unwrap();
+    assert!((state.pressure / 6_753_518.165_566_306 - 1.).abs() <= 1e-12);
+    assert!(state.phases[0].volume < state.phases[1].volume);
+}
+
+#[test]
 fn near_critical_bubble_recovers_from_low_pressure() {
     let m = fluid(2);
     let mut a = inputs(&m, vec![0.5, 0.5]);

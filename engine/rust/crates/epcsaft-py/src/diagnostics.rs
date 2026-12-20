@@ -10,7 +10,7 @@ use std::{
 
 #[pyfunction]
 fn provenance(py: Python<'_>) -> PyResult<Bound<'_, PyAny>> {
-    py.import("epcsaft")?.call_method0("provenance")
+    package_module(py)?.call_method0("provenance")
 }
 
 const LIMITS: [&str; 8] = [
@@ -33,11 +33,13 @@ impl View for c::WorkLimit {
         member(py, "WorkLimit", LIMITS[*self as usize])
     }
 }
-impl View for policy::Category {
-    fn view(&self, py: Python<'_>) -> Output {
-        member(py, "Category", &format!("{self:?}"))
-    }
-}
+output_enum!(
+    register_category,
+    policy::Category,
+    "Category",
+    ThermodynamicConstraint,
+    AlgorithmTolerance
+);
 
 record!(Tolerance,policy::Tolerance,[name,value,category,source,factor]
     #[getter] fn upstream(&self,py:Python<'_>)->Output {
@@ -247,7 +249,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "converged converged_to_floor stalled budget_exhausted left_domain singular infeasible nonfinite ill_conditioned",
     )?;
     enumeration(m, "WorkLimit", &LIMITS.join(" "))?;
-    enumeration(m, "Category", "ThermodynamicConstraint AlgorithmTolerance")?;
+    register_category(m)?;
     classes!(
         m,
         Tolerance,

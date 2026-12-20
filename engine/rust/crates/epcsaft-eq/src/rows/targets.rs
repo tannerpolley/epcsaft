@@ -448,7 +448,7 @@ pub(super) fn row_kernel_into<S: Lanes<Real = f64>>(
         _ => return Ok(()),
     };
     let model = c.model().helmholtz().ok_or_else(|| invalid("mode model"))?;
-    let g = Geometry::new(c, y, control)?;
+    let g = result.geometry.as_ref().unwrap();
     let f = &g.phases[0];
     let start = c
         .layout()

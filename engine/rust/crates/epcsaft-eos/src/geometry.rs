@@ -303,25 +303,37 @@ pub(crate) fn pair_correction_ref<S: Scalar>(
     p: &Parameters<S>,
     laws: &[S],
 ) -> Result<S, Failure> {
+    projected_correction(target, i, j, t, p, laws, |v| *v)
+}
+
+pub(crate) fn projected_correction<P: Scalar, S: Scalar>(
+    target: TemperatureLaw,
+    i: usize,
+    j: usize,
+    t: &P,
+    p: &Parameters<P>,
+    laws: &[P],
+    project: impl Fn(&P) -> S,
+) -> Result<S, Failure> {
     let n = p.segment_count.len();
     if !p.fixed.temperature_law_slot.is_empty()
         && let Some(v) = law_value_ref(target, i.min(j) * n + i.max(j), n, laws, p, t)?
     {
-        return Ok(v);
+        return Ok(project(&v));
     }
     let a = i * n + j;
     if target == TemperatureLaw::Lij {
-        return p.l_ij.get(a).copied().ok_or(Failure::Shape("l_ij"));
+        return p.l_ij.get(a).map(project).ok_or(Failure::Shape("l_ij"));
     }
-    let mut k = *p.k_ij.get(a).ok_or(Failure::Shape("k_ij"))?;
+    let mut k = project(p.k_ij.get(a).ok_or(Failure::Shape("k_ij"))?);
     if let Some(&tr) = p.fixed.k_ij_reference_temperature_k.get(a)
         && tr > 0.0
     {
-        k += *p
-            .k_ij_reciprocal_temperature_slope
-            .get(a)
-            .ok_or(Failure::Shape("k_ij slope"))?
-            * (S::ONE / *t - S::ONE / S::from_f64(tr));
+        k += project(
+            p.k_ij_reciprocal_temperature_slope
+                .get(a)
+                .ok_or(Failure::Shape("k_ij slope"))?,
+        ) * (S::ONE / project(t) - S::ONE / S::from_f64(tr));
     }
     Ok(k)
 }

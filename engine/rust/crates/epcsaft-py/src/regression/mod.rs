@@ -20,7 +20,7 @@ use std::cell::RefCell;
 type Any<'py> = Bound<'py, PyAny>;
 
 fn class<'py>(py: Python<'py>, name: &str) -> PyResult<Any<'py>> {
-    py.import("epcsaft._core")?.getattr(name)
+    core_module(py)?.getattr(name)
 }
 fn error(e: FitError) -> PyErr {
     let message = match e {
@@ -127,9 +127,11 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     solve::register(m)?;
     analysis::register(m)?;
     classes!(m, FitResult, Prediction, BootstrapRecord, BootstrapResult);
-    let source =
-        std::ffi::CString::new(include_str!("declarations.py")).expect("binding declarations");
-    m.py().run(&source, Some(&m.dict()), None)
+    declarations(
+        m,
+        "epcsaft._regression_declarations",
+        include_str!("declarations.py"),
+    )
 }
 
 fn label(value: impl std::fmt::Debug) -> String {

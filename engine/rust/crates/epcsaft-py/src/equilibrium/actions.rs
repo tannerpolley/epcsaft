@@ -592,7 +592,7 @@ fn missing_slope(c: &compile::CompiledSystem, d: &Direction) -> Option<String> {
     ))
 }
 fn replace(py: Python<'_>, obj: &Any<'_>, kw: &Bound<'_, PyDict>) -> Output {
-    py.import("dataclasses")?
+    dataclasses_module(py)?
         .getattr("replace")?
         .call((obj,), Some(kw))
         .map(Bound::unbind)
@@ -646,8 +646,7 @@ fn report_domains(py: Python<'_>, state: &Any<'_>) -> Output {
         result.push(violation.view(py)?);
     }
     let rows = result.into_py_any(py)?;
-    py.import("epcsaft.parameters")?
-        .call_method1("_warn_domains", (&rows,))?;
+    parameters_module(py)?.call_method1("_warn_domains", (&rows,))?;
     Ok(rows)
 }
 
@@ -676,7 +675,7 @@ fn boundary_actions(
         kw.set_item("cause", cause)?;
         let updated = replace(py, event, &kw)?;
         if let Some(radii) = radii {
-            py.import("builtins")?.getattr("object")?.call_method1(
+            builtins_module(py)?.getattr("object")?.call_method1(
                 "__setattr__",
                 (&updated, "center_radii", radii_record(py, radii)?),
             )?;
@@ -1158,9 +1157,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             .ok_or_else(|| PyTypeError::new_err("unknown solved-state observable"))?;
         ordinals.set_item(key, kind as usize)?;
     }
-    let kinds = m
-        .py()
-        .import("enum")?
+    let kinds = enum_module(m.py())?
         .getattr("Enum")?
         .call1((name, ordinals))?;
     kinds.setattr("__module__", "epcsaft._core")?;

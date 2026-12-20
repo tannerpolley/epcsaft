@@ -603,6 +603,9 @@ fn local(
         } else if !warm
             && (start.origin == SolveOrigin::Declaration
                 || start.origin == SolveOrigin::Discovery
+                // A temperature source is an ordinary boundary solve. Keep
+                // injected optimizers and coordinate correctors on their own path.
+                || (start.origin == SolveOrigin::Recovery && c.layout().feasibility() && backend.is_default())
                 || c.inputs().loading.is_some())
             && attempt::eligible(c, start.origin == SolveOrigin::Discovery)
         {

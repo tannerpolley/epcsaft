@@ -47,7 +47,7 @@ fn run<T: Send>(
         .map_err(error)
 }
 fn class<'py>(py: Python<'py>, name: &str) -> PyResult<Any<'py>> {
-    py.import("epcsaft._core")?.getattr(name)
+    core_module(py)?.getattr(name)
 }
 macro_rules! get {
     ($v:expr,$f:ident) => {
@@ -115,40 +115,10 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     records::register(m)?;
     paths::register(m)?;
     stability::register(m)?;
-    let source =
-        std::ffi::CString::new(include_str!("declarations.py")).expect("binding declarations");
-    m.py().run(&source, Some(&m.dict()), None)?;
-    m.py().run(
-        cr#"CriticalSearch = _record("CriticalSearch", "seeds results added_work scheduled selected budget_exhausted")
-_feed_initialize = FeedSpec.__init__
-def _feed_init(self):
-    _feed_initialize(self)
-    self.kind = FeedKind.Amounts
-FeedSpec.__init__ = _feed_init
-
-# These leaf declarations have only plain slots. Avoid pickle reconstruction
-# on every value-copying getter, keeping deepcopy's per-snapshot alias memo.
-def _slot_copy(cls):
-    def copy_fields(self):
-        if type(self) is not cls:  # Subclasses may have extra state or a custom reducer.
-            return None
-        def copy(memo):
-            result = cls.__new__(cls)
-            memo[id(self)] = result
-            for name in cls.__slots__:
-                try:
-                    value = getattr(self, name)
-                except AttributeError:
-                    continue
-                setattr(result, name, _snapshot(value, memo))
-            return result
-        return copy
-    cls.__deepcopy__ = property(copy_fields)
-
-for _cls in (PhaseSpec, ReactionSpec, FeedSpec, FreeValue):
-    _slot_copy(_cls)
-EquilibriumResult.critical_search = property(lambda self: self.__dict__.get("_critical_search"))"#,
-        Some(&m.dict()), None,
+    declarations(
+        m,
+        "epcsaft._equilibrium_declarations",
+        include_str!("declarations.py"),
     )
 }
 
@@ -160,12 +130,20 @@ pub(crate) fn binding_test(script: &std::ffi::CStr) {
     Python::attach(|py| {
         let modules = py.import("sys")?.getattr("modules")?;
         let package = PyModule::new(py, "epcsaft")?;
-        let module = PyModule::new(py, "epcsaft._core")?;
-        package.add("_core", &module)?;
-        modules.set_item("epcsaft", package)?;
-        modules.set_item("epcsaft._core", &module)?;
-        let result =
-            crate::_core(&module).and_then(|()| py.run(script, Some(&module.dict()), None));
+        package.add("__path__", PyList::empty(py))?;
+        modules.set_item("epcsaft", &package)?;
+        static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
+        let module = MODULE
+            .get_or_try_init(py, || {
+                let module = PyModule::new(py, "epcsaft._core")?;
+                modules.set_item("epcsaft._core", &module)?;
+                crate::_core(&module)?;
+                Ok::<_, PyErr>(module.unbind())
+            })?
+            .bind(py);
+        package.add("_core", module)?;
+        modules.set_item("epcsaft._core", module)?;
+        let result = py.run(script, Some(&module.dict().copy()?), None);
         modules.del_item("epcsaft._core")?;
         modules.del_item("epcsaft")?;
         result

@@ -25,14 +25,24 @@ impl<S: Scalar> Contact<S> {
             w3: w2 * w,
         }
     }
-    pub(crate) fn departure(&self, h: S) -> S {
-        self.base
-            + S::from_f64(3.) * h * self.zeta2 / self.w2
-            + S::from_f64(2.) * h * h * self.zeta2 * self.zeta2 / self.w3
+    pub(crate) fn departure(&self, h: &S) -> S {
+        // h can carry independent thermal and parameter directions. Use
+        // in-place jet convolutions and keep both divisions in source order.
+        let mut linear = S::from_f64(3.);
+        linear *= *h;
+        linear *= self.zeta2;
+        linear /= self.w2;
+        let mut quadratic = S::from_f64(2.);
+        quadratic *= *h;
+        quadratic *= *h;
+        quadratic *= self.zeta2;
+        quadratic *= self.zeta2;
+        quadratic /= self.w3;
+        self.base + linear + quadratic
     }
 }
 pub fn contact_departure<S: Scalar>(h: S, zeta2: S, eta: S) -> S {
-    Contact::new(zeta2, eta).departure(h)
+    Contact::new(zeta2, eta).departure(&h)
 }
 pub fn evaluate<S: Lanes>(
     x: &[S],
@@ -82,7 +92,7 @@ fn general_chain<S: Scalar>(mut chain: S, x: &[S], p: &Parameters<S>, g: &Geomet
     let rows = segment_view(p);
     for (i, j, count) in rows.bonds() {
         let h = bond_diameter(i, j, |k| g.d[k]);
-        chain -= x[rows.owner(i)] * count * contact.departure(h).log1p();
+        chain -= x[rows.owner(i)] * count * contact.departure(&h).log1p();
     }
 
     chain
@@ -126,7 +136,7 @@ fn local_chain<S: Lanes>(
         let b = two / (one + two * q);
         let u = a + b;
         let v = -(a * a + b * b);
-        let contact = density_contact.departure(Jet::constant(h0)).log1p();
+        let contact = density_contact.departure(&Jet::constant(h0)).log1p();
         let mut f = Jet::<S::Real, 4>::constant(contact.center());
         let dq = h.get(1) * r0;
         f.set(1, u * dq);

@@ -292,7 +292,7 @@ impl FullPivLU {
         i: usize,
         x: &'a [f64],
         transpose: bool,
-    ) -> impl Iterator<Item = (f64, f64)> + Clone + 'a {
+    ) -> impl Iterator<Item = (f64, f64)> + 'a {
         x.iter()
             .enumerate()
             .map(move |(j, &v)| (self.original[if transpose { (j, i) } else { (i, j) }], v))
@@ -300,14 +300,12 @@ impl FullPivLU {
 
     fn residual_ok(&self, b: &[f64], x: &[f64], transpose: bool) -> Result<bool, MathError> {
         for (i, &rhs) in b.iter().enumerate() {
-            let terms = self.products(i, x, transpose);
-            let scale = terms
-                .clone()
-                .map(|(a, v)| (a * v).abs())
-                .sum::<f64>()
-                .max(rhs.abs())
-                .max(1.0);
+            let mut magnitude = 0.0_f64;
+            let terms = self
+                .products(i, x, transpose)
+                .inspect(|&(a, v)| magnitude += (a * v).abs());
             let r = defect(rhs, terms);
+            let scale = magnitude.max(rhs.abs()).max(1.0);
             if !r.is_finite() || !scale.is_finite() {
                 return Err(MathError::Residual);
             }

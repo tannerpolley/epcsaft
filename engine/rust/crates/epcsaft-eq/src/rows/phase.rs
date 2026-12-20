@@ -106,7 +106,7 @@ pub(crate) fn packing<S: Scalar>(model: &HelmholtzModel, t: S, x: &[S], theta: &
 
 impl<S: Lanes<Real = f64>> Geometry<S> {
     pub fn new(c: &CompiledSystem, y: &[S], control: &[S]) -> Result<Self> {
-        Self::with_storage(c, y, control, None)
+        Self::with_storage(c, y, control, None, None)
     }
 
     pub(super) fn with_storage(
@@ -114,6 +114,7 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
         y: &[S],
         control: &[S],
         storage: Option<Self>,
+        prepared: Option<&PhasePoint>,
     ) -> Result<Self> {
         let k = S::from_f64;
         let delta = |i| control.get(i).copied().unwrap_or(S::ZERO);
@@ -173,17 +174,35 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
         for (pidx, (block, spec)) in c.layout().phases().iter().zip(c.phases()).enumerate() {
             let phase = &mut phases[pidx];
             let x = &mut phase.x;
+            let amount = || match spec.amount {
+                AmountKind::Free => block.amount.map_or(total, |i| y[i]),
+                AmountKind::Pinned(a) => k(a) * total,
+            };
             x.clear();
+            // A seed on another phase, an amount or a dual leaves this
+            // phase's intensive geometry equal to the prepared center.
+            if let (Some(at), Some(j)) = (prepared, block.volume)
+                && control.is_empty()
+                && !c.inputs().specification.temperature.is_free()
+                && block.composition.clone().chain([j]).all(|col| {
+                    y[col].center() == at.point[col]
+                        && (1..S::COUNT).all(|lane| y[col].get(lane) == 0.)
+                })
+            {
+                let f = &at.phases[pidx];
+                x.extend(f.composition.iter().copied().map(k));
+                phase.v = k(f.volume);
+                phase.eta = k(f.eta);
+                phase.amount = amount();
+                continue;
+            }
             x.resize(n, S::ZERO);
             for (j, &i) in block.composition.clone().zip(&spec.support) {
                 x[i] = y[j].exp();
                 require(positive(x[i].center()), "invalid phase fraction")?;
             }
             let (amount, v, eta) = if let Some(j) = block.volume {
-                let amount = match spec.amount {
-                    AmountKind::Free => block.amount.map_or(total, |i| y[i]),
-                    AmountKind::Pinned(a) => k(a) * total,
-                };
+                let amount = amount();
                 for &(i, phase) in c.conserved_traces() {
                     if phase == pidx
                         && !control.is_empty()

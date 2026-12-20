@@ -11,7 +11,7 @@ use crate::{
 };
 use epcsaft_core::numerical_policy as p;
 use epcsaft_props::{
-    DerivativeOrder,
+    DerivativeOrder, HelmholtzModel,
     density::{DensityBranch, superancillary_starts},
 };
 
@@ -212,6 +212,14 @@ fn retain_density_failure(
         };
     }
 }
+fn loop_pressure(m: &HelmholtzModel, t: f64, x: &[f64], gas: &epcsaft_props::State) -> Option<f64> {
+    if gas.stable_root_count.unwrap_or(0) >= 2 {
+        return None;
+    }
+    let rho = gas.density_loop.negative_slope_density?;
+    m.state_pressure(t, rho, x).filter(|v| positive(*v))
+}
+
 pub(crate) fn feed_partition(
     c: &CompiledSystem,
     y: &mut [f64],
@@ -243,14 +251,8 @@ pub(crate) fn feed_partition(
     let gas = state(z, DensityBranch::Vapor)?;
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
     let pure = z.len() == 1;
-    if pure
-        && gas.stable_root_count.unwrap_or(0) < 2
-        && let Some(rho) = gas.density_loop.negative_slope_density
-        && let Some(pressure) = m.state_pressure(t, rho, z).filter(|v| positive(*v))
-    {
-        p = pressure;
-    }
     if pure {
+        p = loop_pressure(m, t, z, &gas).unwrap_or(p);
         y[c.layout().column(Coordinate::Pressure).unwrap()] = p;
         return partition_densities(c, y, p, first);
     }
@@ -735,8 +737,20 @@ pub(crate) fn boundary_start_with_failure(
         }
         Ok(s)
     };
-    for _ in 0..p::EQUILIBRIUM_START_PRESSURE_PASSES.value as usize {
-        let gas = phase(&x[v], DensityBranch::Vapor, pressure)?;
+    let mixture_loop = !pure && iterate && can_partition_boundary(c);
+    for pass in 0..p::EQUILIBRIUM_START_PRESSURE_PASSES.value as usize {
+        let mut gas = phase(&x[v], DensityBranch::Vapor, pressure)?;
+        // With one vapor-side feed root both branches can start at the
+        // same density (Z_V - Z_L = 0). As in phase_start, move an unseeded
+        // pressure iteration inside the observed loop before taking a step.
+        if pass == 0
+            && mixture_loop
+            && gas.density_side() != epcsaft_props::density::DensitySide::Liquid
+            && let Some(p) = loop_pressure(m, t, &x[v], &gas)
+        {
+            pressure = p;
+            gas = phase(&x[v], DensityBranch::Vapor, pressure)?;
+        }
         let liquid = phase(&x[l], DensityBranch::Liquid, pressure)?;
         let ideal = gas.stable_root_count == Some(1)
             && gas.density_side() == epcsaft_props::density::DensitySide::Liquid;
@@ -773,7 +787,10 @@ pub(crate) fn boundary_start_with_failure(
             break;
         }
         x[pin] = next;
-        if ideal {
+        // Do not publish an intermediate pressure if the mixture loop
+        // runs out of passes. Both composition and log pressure must settle.
+        let settled = change < p::EQUILIBRIUM_START_PRESSURE_STEP.value;
+        if ideal || (mixture_loop && !settled) {
             continue;
         }
         for (i, s) in [(v, &gas), (l, &liquid)] {
@@ -781,11 +798,20 @@ pub(crate) fn boundary_start_with_failure(
             for (j, &k) in block.composition.clone().zip(&c.phases()[i].support) {
                 y[j] = x[i][k].ln()
             }
-            y[block.volume.unwrap()] =
-                (s.molar_density * m.packing_fraction_coefficient(t, &x[i]).map_err(refused)?).ln();
+            if !mixture_loop {
+                y[block.volume.unwrap()] = (s.molar_density
+                    * m.packing_fraction_coefficient(t, &x[i]).map_err(refused)?)
+                .ln();
+            }
         }
         y[pcol] = pressure;
-        if change < p::EQUILIBRIUM_START_PRESSURE_STEP.value {
+        if mixture_loop {
+            // The fugacity pass used the previous pressure and incipient
+            // composition. Close both densities at the settled seed.
+            partition_densities(c, &mut y, pressure, first)?;
+            break;
+        }
+        if settled {
             break;
         }
     }

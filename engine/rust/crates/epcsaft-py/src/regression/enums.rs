@@ -110,8 +110,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
             members.set_item(format!("{kind:?}"), kind as usize)?;
         }
     }
-    let cls = py
-        .import("enum")?
+    let cls = enum_module(py)?
         .getattr("Enum")?
         .call1(("ObservationKind", members))?;
     cls.setattr("__module__", "epcsaft._core")?;

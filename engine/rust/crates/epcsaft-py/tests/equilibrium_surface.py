@@ -48,6 +48,38 @@ class Equilibrium(unittest.TestCase):
             for variant in expected:
                 self.assertEqual(variant, actual[:len(variant)], name)
 
+    def test_slotted_declarations_and_records(self):
+        import copy
+        import dataclasses
+        import pickle
+
+        request = core.SpinodalDeclaration()
+        request.mode_guess.append(1.)
+        self.assertEqual(core.SpinodalDeclaration().mode_guess, [])
+        self.assertFalse(hasattr(request, "__dict__"))
+        with self.assertRaises(TypeError):
+            core.SpinodalDeclaration(mode_guess=[])
+        clone = copy.deepcopy(request)
+        self.assertEqual(request, clone)
+        self.assertIsNot(request.mode_guess, clone.mode_guess)
+
+        record = core.CriticalRecord(1, cubic=4)
+        self.assertEqual(record.eigenvalues, 1)
+        self.assertIsNone(record.rank)
+        self.assertIn("cubic=4", repr(record))
+        self.assertEqual(dataclasses.replace(record, cubic=5), core.CriticalRecord(1, cubic=5))
+        for duplicate in (copy.copy(record), copy.deepcopy(record), pickle.loads(pickle.dumps(record))):
+            self.assertEqual(record, duplicate)
+            self.assertEqual(hash(record), hash(duplicate))
+        with self.assertRaises(AttributeError):
+            record.rank = 2
+        with self.assertRaises(AttributeError):
+            del record.cubic
+        with self.assertRaises(TypeError):
+            core.CriticalRecord(1, eigenvalues=2)
+        with self.assertRaises(TypeError):
+            hash(core.CriticalRecord([]))
+
     def test_owned_declaration_and_threads(self):
         model = methane()
         state = model._model.state_at_pressure(300., 1.e5, [1.], ep.DensityBranch.Vapor)

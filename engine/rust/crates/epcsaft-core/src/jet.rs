@@ -244,6 +244,7 @@ impl<B: Base, const N: usize> StateJet<B, N> {
     const PARTIAL: bool = matches!(N, 9 | 12 | 15);
     pub const WIDTH: usize = match N {
         9 | 12 | 15 => N / 3,
+        6 => 2,
         10 => 3,
         21 => 5,
         28 => 6,
@@ -648,6 +649,7 @@ mod tests {
     #[test]
     fn packed_state_columns_match_labelled_jets() {
         fn charts<B: Base>() {
+            compare::<B, 6>();
             compare::<B, 9>();
             compare::<B, 10>();
             compare::<B, 12>();

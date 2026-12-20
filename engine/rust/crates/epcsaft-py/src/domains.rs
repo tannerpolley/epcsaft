@@ -134,8 +134,7 @@ pub fn report<'a>(
             } else {
                 value.setattr(py, "_domain_violations", &rows)?;
             }
-            py.import("epcsaft.parameters")?
-                .call_method1("_warn_domains", (rows,))?;
+            parameters_module(py)?.call_method1("_warn_domains", (rows,))?;
         }
     }
     Ok(value)

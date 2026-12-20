@@ -32,11 +32,34 @@ named!(
     JouleThomsonCoefficient,
     TotalGibbs
 );
-impl View for a::PropertyActionStatus {
-    fn view(&self, py: Python<'_>) -> Output {
-        member(py, "PropertyActionStatus", &format!("{self:?}"))
-    }
+macro_rules! action_status {
+    ($($v:ident),+) => {
+        output_enum!(register_property_action_status, a::PropertyActionStatus, "PropertyActionStatus", $($v),+);
+        impl View for props::PropertyActionStatus {
+            fn view(&self, py: Python<'_>) -> Output {
+                member(py, "PropertyActionStatus", match self { $(Self::$v => stringify!($v),)+ })
+            }
+        }
+    };
 }
+action_status!(
+    Available,
+    MissingThermochemistry,
+    OutsideInterval,
+    ThermalBoundary,
+    SupportChange,
+    IonicInsertion,
+    AssociationSingular,
+    AssociationIllConditioned,
+    AssociationResidual,
+    DensityUnavailable,
+    PressureSingular,
+    CentralPropertyUnavailable,
+    Nonfinite,
+    MissingMolarMass,
+    EnergyOrderUnavailable,
+    UnlikeEnergyRoot
+);
 #[pyclass(module = "epcsaft._core", subclass, from_py_object)]
 #[derive(Clone)]
 struct ParameterActionDirection(a::ParameterActionDirection);
@@ -311,11 +334,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "PropertyObservable",
         "IdealEnthalpy IdealInternalEnergy IdealEntropy IdealIsobaricHeatCapacity IdealIsochoricHeatCapacity ResidualEnthalpy ResidualInternalEnergy ResidualEntropy ResidualIsobaricHeatCapacity ResidualIsochoricHeatCapacity TotalEnthalpy TotalInternalEnergy TotalEntropy TotalIsobaricHeatCapacity TotalIsochoricHeatCapacity LogFugacityCoefficient MolarVolumeTemperatureDerivative MolarVolumePressureDerivative Pressure CompressibilityFactor IsothermalCompressibility IsobaricExpansivity SpeedOfSound JouleThomsonCoefficient TotalGibbs",
     )?;
-    enumeration(
-        m,
-        "PropertyActionStatus",
-        "Available MissingThermochemistry OutsideInterval ThermalBoundary SupportChange IonicInsertion AssociationSingular AssociationIllConditioned AssociationResidual DensityUnavailable PressureSingular CentralPropertyUnavailable Nonfinite MissingMolarMass EnergyOrderUnavailable UnlikeEnergyRoot",
-    )?;
+    register_property_action_status(m)?;
     classes!(
         m,
         ParameterActionDirection,
