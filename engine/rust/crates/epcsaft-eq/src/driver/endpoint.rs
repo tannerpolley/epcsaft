@@ -102,7 +102,10 @@ fn branches(
             (policy.packing_floor..=policy.packing_ceiling).contains(&f.eta),
             "packing domain",
         )?;
-        if kind == PhaseKind::Liquid
+        // Initial admission enforces declared labels. Anchored correctors
+        // follow the previous roots and let continuation detect identity swaps.
+        if start.anchors.is_empty()
+            && kind == PhaseKind::Liquid
             && let Some((v, spec)) = at
                 .phases
                 .iter()

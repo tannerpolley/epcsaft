@@ -208,6 +208,7 @@ version = "0.0.0"
 dependencies = [
  "epcsaft-core",
  "epcsaft-props",
+ "pounce-feral",
  "pounce-rs",
 ]
 
