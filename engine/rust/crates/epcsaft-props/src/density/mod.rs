@@ -23,7 +23,8 @@ use epcsaft_core::{
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 use epcsaft_eos::Workspace;
-use std::collections::BTreeMap;
+use epcsaft_eos::helmholtz::VolumePath;
+use std::{collections::BTreeMap, sync::Weak};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum DensityBranch {
@@ -211,6 +212,12 @@ impl DensityRoot {
     }
 }
 
+struct BoundPath {
+    owner: Option<Weak<()>>,
+    temperature: f64,
+    path: VolumePath<Taylor<f64, 4>>,
+}
+
 struct ScanCache {
     coupled: bool,
     nodes: BTreeMap<u64, Sample>,
@@ -218,6 +225,7 @@ struct ScanCache {
 #[derive(Default)]
 pub struct DensityWorkspace {
     pub(crate) state_chart: Option<crate::energy::StateChart>,
+    volume: Option<Box<BoundPath>>,
     geometry: epcsaft_eos::geometry::Geometry<f64>,
     wide: Workspace<Taylor<W, 4>>,
     site_linear: epcsaft_eos::association::Work<Taylor<W, 2>>,
@@ -232,6 +240,79 @@ pub struct DensityWorkspace {
     pub wider_evaluations: usize,
 }
 impl DensityWorkspace {
+    // A model token covers every parameter and the resolved solver options.
+    // Raw parameters may change in place, even when their fixed Arc is shared.
+    fn bind_volume(
+        &mut self,
+        owner: Option<Weak<()>>,
+        p: &Parameters,
+        opts: &SolverOptions,
+        t: f64,
+        x: &[f64],
+    ) {
+        let criterion = opts.criterion(SolverOption::Association);
+        let amounts = || x.iter().copied().map(Taylor::from_f64).collect();
+        if let Some(bound) = &mut self.volume
+            && let Some((old, new)) = bound.owner.as_ref().zip(owner.as_ref())
+            && old.ptr_eq(new)
+        {
+            if bound.temperature.to_bits() == t.to_bits()
+                && bound.path.amounts().len() == x.len()
+                && bound
+                    .path
+                    .amounts()
+                    .iter()
+                    .zip(x)
+                    .all(|(a, b)| a.center().to_bits() == b.to_bits())
+            {
+                return;
+            }
+            bound.temperature = t;
+            bound
+                .path
+                .restart(Taylor::from_f64(t), amounts(), criterion);
+        } else {
+            self.volume = Some(Box::new(BoundPath {
+                owner,
+                temperature: t,
+                path: VolumePath::new(Taylor::from_f64(t), amounts(), constants(p))
+                    .with_association_criterion(criterion),
+            }));
+        }
+        if let Some(scan) = &mut self.scan_cache {
+            scan.nodes.clear();
+        }
+    }
+    fn discard_volume(&mut self) {
+        self.volume = None;
+        self.cache.clear();
+        if let Some(scan) = &mut self.scan_cache {
+            scan.nodes.clear();
+        }
+    }
+
+    pub(crate) fn model_root(
+        &mut self,
+        model: &crate::HelmholtzModel,
+        t: f64,
+        target: f64,
+        x: &[f64],
+        request: DensityRequest,
+    ) -> Result<DensityRoot, DensityError> {
+        search::solve(
+            (
+                model.parameters(),
+                model.solver_options(),
+                Some(model.identity()),
+            ),
+            t,
+            target,
+            x,
+            request,
+            self,
+        )
+    }
+
     pub(crate) fn reuse_isotherm_samples(
         &mut self,
         plan: Option<epcsaft_eos::association_plan::Plan>,

@@ -2,7 +2,8 @@
 //! checked against the unreduced residual before use.
 use epcsaft_core::{
     Parameters, Scalar,
-    parameters::{ASSOCIATION_ION_PAIR_EDGE, FixedParameters, TemperatureLaw},
+    implicit::Lanes,
+    parameters::{ASSOCIATION_ION_PAIR_EDGE, ElectrolyteForm, FixedParameters, TemperatureLaw},
 };
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -139,6 +140,60 @@ pub fn classify(p: &FixedParameters, active_edge: &[bool]) -> Plan {
 }
 
 impl Plan {
+    /// Prove reciprocity from the declarations, including parameter directions.
+    /// Temperature-law lookup is canonical in both orders. Mixing rules must
+    /// write their two outputs to reciprocal slots. A matching Delta at one
+    /// temperature alone cannot establish any of these properties.
+    pub(crate) fn stationary<S: Lanes>(&self, p: &Parameters<S>) -> bool {
+        let f = &p.fixed;
+        let n = p.site_count();
+        if self.strategy == Strategy::BalancedBinary
+            || !self.has_edges
+            || f.groups.is_some()
+            || f.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa)
+            || !p.pathway_weight.is_empty()
+            || f.site_pathway
+                .iter()
+                .chain(&f.site_correction)
+                .any(|&k| k != 0)
+            || f.association_thermal_rule.iter().any(|rule| {
+                let k = rule.edge as usize;
+                rule.mirror as usize != (k % n) * n + k / n
+            })
+        {
+            return false;
+        }
+        let reciprocal = |values: &[S], a, b| {
+            values
+                .get(a)
+                .zip(values.get(b))
+                .is_some_and(|(&u, &v): (&S, &S)| {
+                    (0..S::COUNT).all(|lane| u.get(lane) == v.get(lane))
+                })
+        };
+        let m = p.segment_count.len();
+        for a in 0..n {
+            for b in a..n {
+                let (ab, ba) = (a * n + b, b * n + a);
+                let mask = f.association_active[ab];
+                if mask != f.association_active[ba] || !matches!(mask, 0..=3) {
+                    return false;
+                }
+                if mask == 0 || a == b {
+                    continue;
+                }
+                let (i, j) = (f.site_component[a] as usize, f.site_component[b] as usize);
+                if !reciprocal(&p.association_energy_over_k, ab, ba)
+                    || !reciprocal(&p.association_volume, ab, ba)
+                    || (i != j && !reciprocal(&p.l_ij, i * m + j, j * m + i))
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn checked<S: Scalar>(self, p: &Parameters<S>) -> Self {
         if self.strategy != Strategy::BalancedBinary {
             return self;

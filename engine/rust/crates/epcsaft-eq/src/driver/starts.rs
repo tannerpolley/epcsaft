@@ -226,16 +226,12 @@ fn ordered_seed(
                 return Err(seed_error(format!("{name}: one entry per declared phase")));
             }
         }
-        let mut a = c.inputs().clone();
+        let mut specification = c.inputs().specification.clone();
         let mut phases = c.phases().to_vec();
         let mut complete = !s.amounts.is_empty() || c.layout().free_amounts().next().is_none();
         for (name, seed, target) in [
-            (
-                "temperature",
-                s.temperature,
-                &mut a.specification.temperature,
-            ),
-            ("pressure", s.pressure, &mut a.specification.pressure),
+            ("temperature", s.temperature, &mut specification.temperature),
+            ("pressure", s.pressure, &mut specification.pressure),
         ] {
             if let Some(v) = seed {
                 if !target.is_free() {
@@ -272,7 +268,7 @@ fn ordered_seed(
                     p.name
                 )));
             }
-            if eta.is_some() && a.model == ModelKind::IdealGas {
+            if eta.is_some() && c.inputs().model == ModelKind::IdealGas {
                 return Err(seed_error("ideal-gas packing seeds are undefined"));
             }
             p.packing_guess = eta.or(p.packing_guess);
@@ -297,13 +293,28 @@ fn ordered_seed(
                 "elapsed work budget exhausted in initialization".into(),
             ));
         }
-        let mut seeded = c.clone();
-        seeded.set_seed(
-            DeclaredTopology::new(phases.remove(0), phases)?,
-            a.specification,
-        );
+        // An amount-only or default seed leaves the compiled problem intact.
+        // Keep the original topology reset for omitted vapors and critical states.
+        let modified;
+        let seeded = if s.temperature.is_none()
+            && s.pressure.is_none()
+            && speciate
+            && s.packing_fractions.iter().all(Option::is_none)
+            && c.topology().omitted_vapors.is_empty()
+            && c.topology().critical.is_none()
+        {
+            c
+        } else {
+            let mut copy = c.clone();
+            copy.set_seed(
+                DeclaredTopology::new(phases.remove(0), phases)?,
+                specification,
+            );
+            modified = copy;
+            &modified
+        };
         if !complete && speciate {
-            nested = recovery::speciate(&seeded, b, w)?
+            nested = recovery::speciate(seeded, b, w)?
         }
         if w.remaining.iterations == 0 {
             return Err(DeclaredError::InvalidInput(
@@ -314,12 +325,12 @@ fn ordered_seed(
             seeded.generic_point()?
         } else if let Some(result) = nested.as_mut().filter(|r| r.success && r.state.is_some()) {
             attempt::seed_from(
-                &seeded,
+                seeded,
                 result.state.as_ref(),
                 &mut result.first_numerical_failure,
             )?
         } else {
-            boundary::boundary_start(&seeded)?.coordinates
+            boundary::boundary_start(seeded)?.coordinates
         };
         for (i, shape) in c.layout().phases().iter().enumerate() {
             if s.compositions.get(i).is_some_and(|x| !x.is_empty()) {
@@ -523,4 +534,52 @@ pub fn solve_equilibrium_starts(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        compile::{CompiledModel, compile_declared},
+        declared::{DeclaredInputs, DeclaredProblem},
+        problem::{
+            AmountKind::Free,
+            PhaseKind::{Liquid, Vapor},
+        },
+    };
+    use epcsaft_props::HelmholtzModel;
+
+    mod gibbs {
+        include!("../../tests/common/gibbs.rs");
+    }
+
+    #[test]
+    fn ordered_speciation_uses_each_pressure_and_charges_each_solve() {
+        let m = gibbs::model(&[0, 0]);
+        let mut inputs = gibbs::inputs(&m, vec![1., 1.]);
+        inputs.reactions.push(gibbs::reaction(&[-1., 1.], 2.));
+        inputs.specification.pressure = Intensive::Free(Some(5e6));
+        let c = gibbs::compile(&m, gibbs::vle(2, AmountKind::Pinned(0.)), inputs.clone());
+        let mut limits = DriverLimits::default();
+        for pressure in [None, Some(4e6), None] {
+            let seed = EquilibriumStart {
+                pressure,
+                ..Default::default()
+            };
+            let before = limits.consumed;
+            let (_, nested) = ordered_seed(&c, &seed, &mut PounceBackend, &mut limits).unwrap();
+            let nested = nested.unwrap();
+            inputs.specification.pressure = Intensive::Fixed(pressure.unwrap_or(5e6));
+            let present = gibbs::compile(&m, gibbs::one(2), inputs.clone());
+            let reference = solve_compiled(&present).unwrap();
+            // At 4 MPa the sole stable root is below the liquid branch.
+            assert_eq!(reference.success, pressure.is_none());
+            assert_eq!(nested.success, reference.success);
+            assert_eq!(nested.failure, reference.failure);
+            assert_eq!(nested.coordinates(), reference.coordinates());
+            assert_eq!(nested.state.unwrap().pressure, pressure.unwrap_or(5e6));
+            assert_eq!(limits.consumed.since(before), reference.work_consumed);
+            assert!(reference.work_consumed.attempts > 0);
+        }
+    }
 }

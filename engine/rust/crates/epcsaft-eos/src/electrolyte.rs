@@ -123,6 +123,23 @@ pub fn prepare_screening<S: Lanes>(
     regular: bool,
     work: &mut ScreeningWork<S>,
 ) -> Result<Screening<S>, Failure> {
+    prepare_on_path(g, p, reference_x, regular, work, None)
+}
+
+pub(crate) struct Fixed<S> {
+    reference: (f64, f64),
+    sums: (S, S),
+    dielectric: Option<dielectric::Fixed<S>>,
+}
+
+pub(crate) fn prepare_on_path<S: Lanes>(
+    g: &Geometry<S>,
+    p: &Parameters<S>,
+    reference_x: &[f64],
+    regular: bool,
+    work: &mut ScreeningWork<S>,
+    fixed: Option<&mut Option<Fixed<S>>>,
+) -> Result<Screening<S>, Failure> {
     let f = &p.fixed;
     let mut out = Screening::default();
     let local = local_field_permittivity(f.permittivity_form);
@@ -132,21 +149,33 @@ pub fn prepare_screening<S: Lanes>(
     if reference_x.len() != g.x.len() {
         return Err(Failure::Shape("screening reference composition"));
     }
-    let (reference_mass, reference_charge) = composition_sums(reference_x, f);
+    let prepared = fixed.map(|slot| {
+        slot.get_or_insert_with(|| Fixed {
+            reference: composition_sums(reference_x, f),
+            sums: composition_sums(&g.x, f),
+            dielectric: None,
+        })
+    });
+    let (reference_mass, reference_charge) = prepared
+        .as_ref()
+        .map_or_else(|| composition_sums(reference_x, f), |v| v.reference);
     if !local && reference_mass == 0. && reference_charge == 0. {
         return Ok(out);
     }
-    let response = dielectric::response(
+    let (mass, square) = prepared
+        .as_ref()
+        .map_or_else(|| composition_sums(&g.x, f), |v| v.sums);
+    let response = dielectric::response_on_path(
         g.t,
         g.rho,
         &g.x,
         p,
         DielectricUseMode::State,
         &mut work.dielectric,
+        prepared.map(|v| &mut v.dielectric),
     )?;
     out.epsilon = response.epsilon;
     out.susceptibility = response.susceptibility;
-    let (mass, square) = composition_sums(&g.x, f);
     if reference_charge != 0.
         && !ion_only_permittivity(f.permittivity_form)
         && (mass.center() <= S::Real::ZERO || !mass.center().is_finite())

@@ -10,7 +10,7 @@ use epcsaft_core::{
     convergence::{
         self, ConditioningObservation, Convergence, NumericalRank, ResidualHistory, Stop, WorkLimit,
     },
-    implicit::{self, Lanes},
+    implicit::{self, ChartKind, Lanes},
     linear_error::compensated_defect,
     numerical_policy::*,
     parameters::{
@@ -18,7 +18,7 @@ use epcsaft_core::{
         AssociationVolumeScale, FixedParameters, TemperatureLaw,
     },
 };
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 pub trait SiteBase: Base {
     fn binary(self) -> Result<f64, Failure>;
@@ -64,7 +64,12 @@ pub struct Diagnostics {
     pub refinement: Option<Convergence>,
     pub accepted: Option<Action>,
     pub worst: Defect,
+    /// Highest solved and checked site order, independent of energy order.
     pub available_order: usize,
+    pub reused_center: bool,
+    pub reused_tangents: bool,
+    /// Normalized transpose residual when the highest site order was eliminated.
+    pub adjoint_residual: Option<f64>,
     pub partial_attempts: usize,
     pub full_attempts: usize,
     pub substitutions: usize,
@@ -77,7 +82,90 @@ pub struct Defect {
     pub row: usize,
 }
 
+/// Opaque snapshot of a successful endpoint. Clones share immutable storage,
+/// independent of the public result vectors and subsequent workspace calls.
+#[derive(Clone, Debug)]
+pub struct AcceptedCenter(Arc<Endpoint>);
+
+#[derive(Debug)]
+struct Point {
+    owner: Weak<()>,
+    t: u64,
+    volume: u64,
+    amounts: Vec<u64>,
+}
+
+#[derive(Debug)]
+struct Endpoint {
+    point: Point,
+    fixed: Arc<FixedParameters>,
+    plan: Plan,
+    state: [u64; 4],
+    mode: Mode,
+    x: Vec<f64>,
+    delta: Vec<f64>,
+    sites: Vec<f64>,
+    rows: Products<f64>,
+    factor: Factor,
+    first: Option<Tangents>,
+    diagnostics: Diagnostics,
+}
+
+/// A center match alone says nothing about the seeded axes. Compare the
+/// complete first-order input of F, including active strength directions.
+#[derive(Debug)]
+struct Tangents {
+    directions: Vec<u64>,
+    sites: Vec<f64>,
+    scales: Vec<f64>,
+}
+
+fn first_directions<'a, S: Lanes>(
+    g: &'a Geometry<S>,
+    delta: &'a [S],
+) -> impl Iterator<Item = u64> + 'a
+where
+    S::Real: SiteBase,
+{
+    std::iter::once(&g.r)
+        .chain(&g.x)
+        .chain(delta)
+        .flat_map(|v| {
+            (0..S::AXES).map(move |i| {
+                v.get(S::first_lane(i))
+                    .binary()
+                    .expect("binary64 chart")
+                    .to_bits()
+            })
+        })
+}
+
+#[derive(Default)]
+enum Request {
+    #[default]
+    Full,
+    Capture(Point),
+    EnergyOnly(Option<AcceptedCenter>),
+}
+
+impl Endpoint {
+    fn matches(&self, center: &Center<'_>, plan: Plan, criterion: Tolerance) -> bool {
+        let same = |a: &[f64], b: &[f64]| {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
+        };
+        std::ptr::eq(self.fixed.as_ref(), center.p)
+            && self.plan == plan
+            && self.diagnostics.record.criterion == Some(criterion)
+            && self.mode == center.mode
+            && self.state == center.bits()
+            && same(&self.x, center.x)
+            && same(&self.delta, center.delta)
+    }
+}
+
 pub struct AssociationWorkspace<S> {
+    request: Request,
+    snapshot: Option<AcceptedCenter>,
     /// Resolved site tolerance for energy and implicit derivative evaluations.
     pub criterion: Option<Tolerance>,
     pub edges: Vec<Edge<S>>,
@@ -109,6 +197,8 @@ pub type Work<S> = AssociationWorkspace<S>;
 impl<S> Default for Work<S> {
     fn default() -> Self {
         Self {
+            request: Request::Full,
+            snapshot: None,
             criterion: None,
             edges: vec![],
             energy: vec![],
@@ -425,7 +515,7 @@ pub fn site_gradient<S: Scalar>(
     grad
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Clone, Debug)]
 struct Lu {
     values: Vec<f64>,
     rows: Vec<usize>,
@@ -573,7 +663,7 @@ impl Lu {
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Factor {
     supported: Lu,
     present: Vec<usize>,
@@ -679,6 +769,10 @@ impl<'a, S: Scalar> Inputs<'a, S> {
     }
 }
 impl Center<'_> {
+    fn bits(&self) -> [u64; 4] {
+        [self.t, self.rho, self.r, self.eta].map(f64::to_bits)
+    }
+
     fn validate(&self) -> Result<(), Failure> {
         let n = self.p.site_component.len();
         if !self.eta.is_finite()
@@ -757,7 +851,50 @@ impl Center<'_> {
     }
 }
 impl<S> Work<S> {
+    /// Request a snapshot from the next binary64 center or FirstChart pass.
+    /// The first chart still solves and checks all site sensitivities.
+    pub fn request_capture(&mut self, owner: Weak<()>, t: f64, volume: f64, amounts: &[f64]) {
+        self.snapshot = None;
+        self.request = Request::Capture(Point {
+            owner,
+            t: t.to_bits(),
+            volume: volume.to_bits(),
+            amounts: amounts.iter().map(|v| v.to_bits()).collect(),
+        });
+    }
+
+    pub fn accepted_center(&self) -> Option<AcceptedCenter> {
+        self.snapshot.clone()
+    }
+
+    /// Opt in for one association evaluation. Only the energy is required
+    /// through the final order. Mismatches discard reuse, never the evaluation.
+    pub fn request_energy_only(
+        &mut self,
+        owner: Weak<()>,
+        t: f64,
+        volume: f64,
+        amounts: &[f64],
+        center: Option<&AcceptedCenter>,
+    ) {
+        self.snapshot = None;
+        let matching = center.filter(|token| {
+            let point = &token.0.point;
+            point.owner.ptr_eq(&owner)
+                && owner.strong_count() != 0
+                && point.t == t.to_bits()
+                && point.volume == volume.to_bits()
+                && point
+                    .amounts
+                    .iter()
+                    .copied()
+                    .eq(amounts.iter().map(|v| v.to_bits()))
+        });
+        self.request = Request::EnergyOnly(matching.cloned());
+    }
+
     pub(crate) fn clear_factor(&mut self) {
+        self.snapshot = None;
         if let Some(factor) = self.jacobian.take() {
             self.spare = Some(factor);
         }
@@ -1188,8 +1325,11 @@ where
             }
             scales[lane].set(norm(&b).max(1.));
 
-            if !(lane == 1
-                && S::COUNT == S::DEGREE + 1
+            // FirstChart, StateJet and their one- and two-label references
+            // must use the same first tangents, including in mixed pairs.
+            // Preserve the existing univariate series and higher labelled lifts.
+            if !(S::degree(lane) == 1
+                && (S::DEGREE <= 2 || S::COUNT == S::DEGREE + 1)
                 && w.diagnostics
                     .accepted
                     .is_some_and(|a| a.symmetric_tangent(&b, &mut solution)))
@@ -1405,6 +1545,105 @@ where
     Ok(())
 }
 
+/// At fixed sites the highest residual lane is the forcing for the
+/// omitted solve. For a Hessian it already includes both first tangents,
+/// including both occurrences on a repeated axis. Contract it with the
+/// frozen adjoint of the *molar* energy. Helmholtz multiplies the resulting
+/// jet by total amount, retaining the explicit extensive product rule.
+fn eliminate<S: Lanes>(
+    center: &Center<'_>,
+    inputs: &Inputs<'_, S>,
+    accepted: &[f64],
+    first: Option<&Tangents>,
+    w: &mut Work<S>,
+) -> Option<S>
+where
+    S::Real: SiteBase,
+{
+    let factor = w.jacobian.as_ref()?;
+    let n = accepted.len();
+    // Stay on the checked implicit path outside the regular, positive
+    // domain. Use the existing growth bound, never an amount cutoff.
+    if !partial_safe(&w.matrix, accepted) || !physical(accepted) {
+        return None;
+    }
+    w.sites.clear();
+    w.sites.extend(accepted.iter().map(|&s| S::from_f64(s)));
+    if let Some(first) = first {
+        for (site, lanes) in w.sites.iter_mut().zip(first.sites.chunks_exact(S::AXES)) {
+            for (i, &v) in lanes.iter().enumerate() {
+                site.set(S::first_lane(i), S::Real::from_f64(v));
+            }
+        }
+        w.forcing_scales.clone_from(&first.scales);
+    }
+    inputs.rows(&w.sites, &mut w.products);
+    w.rhs.resize(n, 0.);
+    w.step.resize(n, 0.);
+    w.permutation.resize(n, 0.);
+    if S::DEGREE == 2 && first.is_none() {
+        w.forcing_scales.resize(S::AXES, 1.);
+        for axis in 0..S::AXES {
+            let lane = S::first_lane(axis);
+            for (b, f) in w.rhs.iter_mut().zip(&w.products.residuals) {
+                *b = -f.get(lane).binary().ok()?;
+            }
+            w.forcing_scales[axis] = norm(&w.rhs).max(1.);
+            factor.apply_into(&w.rhs, false, &mut w.step, &mut w.permutation);
+            for (site, &v) in w.sites.iter_mut().zip(&w.step) {
+                site.set(lane, S::Real::from_f64(v));
+            }
+        }
+        inputs.rows(&w.sites, &mut w.products);
+    }
+    if S::DEGREE == 2 {
+        for axis in 0..S::AXES {
+            check_action(
+                S::first_lane(axis),
+                &w.products.residuals,
+                w.forcing_scales[axis],
+                &mut w.diagnostics.worst,
+            )
+            .ok()?;
+        }
+        w.diagnostics.available_order = 1;
+    }
+    // L_X = -w F / X at the achieved (possibly deliberately loose) root.
+    // The transpose residual uses the original endpoint matrix, not its LU.
+    for (a, b) in w.rhs.iter_mut().enumerate() {
+        *b = -weight(center.x, center.p, a) * w.current.residuals[a] / accepted[a];
+    }
+    factor.apply_into(&w.rhs, true, &mut w.step, &mut w.permutation);
+    for (i, d) in w.permutation.iter_mut().enumerate() {
+        *d = w
+            .matrix
+            .chunks_exact(n)
+            .zip(&w.step)
+            .fold(w.rhs[i], |r, (row, &lambda)| r - row[i] * lambda);
+    }
+    let scale = norm(&w.rhs);
+    let defect = norm(&w.permutation);
+    if !scale.is_finite() || defect > ASSOCIATION_ACTION_RESIDUAL.value * scale {
+        return None;
+    }
+    let mut value = energy(inputs.x, inputs.p, &w.sites, &w.products, [S::ONE; 2]);
+    for lane in 1..S::COUNT {
+        if S::degree(lane) == S::DEGREE {
+            let mut correction = 0.;
+            for (&lambda, f) in w.step.iter().zip(&w.products.residuals) {
+                correction += lambda * f.get(lane).binary().ok()?;
+            }
+            value.set(lane, value.get(lane) - S::Real::from_f64(correction));
+        }
+    }
+    if !value.is_finite() {
+        return None;
+    }
+    w.diagnostics.reused_tangents = first.is_some();
+    w.diagnostics.adjoint_residual = Some(if scale == 0. { 0. } else { defect / scale });
+    Some(value)
+}
+
 pub fn evaluate<S: Lanes>(
     g: &Geometry<S>,
     p: &Parameters<S>,
@@ -1436,6 +1675,7 @@ pub(crate) fn evaluate_into<S: Lanes>(
 where
     S::Real: SiteBase,
 {
+    let request = std::mem::take(&mut work.request);
     // A rejected edge or callback must not expose a previous state's root.
     work.sites.clear();
     work.products.q.clear();
@@ -1469,22 +1709,75 @@ where
         delta: &strength,
     };
     let plan = plan.checked(p);
-    solve_into(&center, &plan, None, None, plan.one_partner_per_site, work)?;
-    let accepted = std::mem::take(&mut work.next);
-    if (S::DEGREE > 0 || S::Real::EPSILON < S::Real::from_f64(f64::EPSILON))
-        && let Err(failure) = factor(&center, &accepted, work)
+    let binary = S::Real::EPSILON == S::Real::from_f64(f64::EPSILON);
+    let capture = binary
+        && matches!(S::CHART, ChartKind::Scalar | ChartKind::FirstChart)
+        && matches!(request, Request::Capture(_));
+    let energy_only = binary && S::AXES != 0 && matches!(request, Request::EnergyOnly(_));
+    let eligible = energy_only
+        && !reuse_edges
+        && !strength.is_empty()
+        && center.mode == Mode::Physical
+        && x.iter().all(|&v| v > 0.)
+        && g.pathway_weights.is_none()
+        && plan.stationary(p);
+    let mut first = None;
+    if eligible
+        && let Request::EnergyOnly(Some(token)) = &request
+        && token.0.matches(
+            &center,
+            plan,
+            work.criterion.unwrap_or(ASSOCIATION_RESIDUAL),
+        )
     {
-        work.sites.extend(accepted.iter().map(|&s| S::from_f64(s)));
-        return Err(failure);
+        let saved = &token.0;
+        work.next.clone_from(&saved.sites);
+        work.current.clone_from(&saved.rows);
+        work.jacobian = Some(saved.factor.clone());
+        center.matrix(&work.next, &work.current.q, &mut work.matrix);
+        work.diagnostics.clone_from(&saved.diagnostics);
+        work.diagnostics.reused_center = true;
+        first = saved.first.as_ref().filter(|d| {
+            S::DEGREE == 2
+                && d.scales.len() == S::AXES
+                && d.directions
+                    .iter()
+                    .copied()
+                    .eq(first_directions(g, &work.delta))
+        });
+    } else {
+        solve_into(&center, &plan, None, None, plan.one_partner_per_site, work)?;
+        let accepted = std::mem::take(&mut work.next);
+        if (S::DEGREE > 0 || !binary || capture)
+            && let Err(failure) = factor(&center, &accepted, work)
+        {
+            work.sites.extend(accepted.iter().map(|&s| S::from_f64(s)));
+            return Err(failure);
+        }
+        work.next = accepted;
     }
+    let bits = center.bits();
+    let accepted = std::mem::take(&mut work.next);
+    let delta = std::mem::take(&mut work.delta);
+    let inputs = Inputs::new(g, &p.fixed, &delta);
+    let contracted = if eligible {
+        eliminate(&center, &inputs, &accepted, first, work)
+    } else {
+        None
+    };
+    let result = if contracted.is_none() {
+        lift_sites(&inputs, &accepted, work)
+    } else {
+        Ok(())
+    };
+    work.next = accepted;
+    work.delta = delta;
     work.center_x = x;
     work.center_delta = strength;
-    let strength = std::mem::take(&mut work.delta);
-    let inputs = Inputs::new(g, &p.fixed, &strength);
-    let result = lift_sites(&inputs, &accepted, work);
-    work.next = accepted;
-    work.delta = strength;
     result?;
+    if let Some(value) = contracted {
+        return Ok(value);
+    }
     // The last implicit residual check has already populated the
     // products at the completed binary64 site jet.
     if S::DEGREE == 0 || S::Real::EPSILON < S::Real::from_f64(f64::EPSILON) {
@@ -1510,13 +1803,389 @@ where
     if !value.is_finite() {
         return Err(Failure::Arithmetic("nonfinite association energy"));
     }
+    if capture && let Request::Capture(point) = request {
+        let mut diagnostics = work.diagnostics.clone();
+        diagnostics.available_order = 0;
+        diagnostics.worst = Defect::default();
+        work.snapshot = Some(AcceptedCenter(Arc::new(Endpoint {
+            point,
+            fixed: p.fixed.clone(),
+            plan,
+            state: bits,
+            mode: g.mode,
+            x: work.center_x.clone(),
+            delta: work.center_delta.clone(),
+            sites: work.next.clone(),
+            rows: work.current.clone(),
+            factor: work.jacobian.clone().expect("captured endpoint factor"),
+            first: (S::AXES != 0 && !work.sites.is_empty()).then(|| Tangents {
+                directions: first_directions(g, &work.delta).collect(),
+                sites: work
+                    .sites
+                    .iter()
+                    .flat_map(|site| {
+                        (0..S::AXES).map(move |i| {
+                            site.get(S::first_lane(i)).binary().expect("binary64 chart")
+                        })
+                    })
+                    .collect(),
+                scales: work.forcing_scales[1..S::COUNT].to_vec(),
+            }),
+            diagnostics,
+        })));
+    }
     Ok(value)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use epcsaft_core::{Jet, jet::StateJet};
+    use epcsaft_core::{
+        Jet,
+        jet::{FirstJet, StateJet},
+    };
+
+    // Dense ordinary sites with unequal multiplicities and compositions give
+    // a nonsymmetric J even though every declared strength is reciprocal.
+    fn mixture<S: Lanes<Real = f64>>(n: usize) -> (Parameters<S>, Geometry<S>, S) {
+        let seed = |value: f64, offset: usize| {
+            let mut v = S::from_f64(value);
+            for axis in 0..S::AXES {
+                v.set(
+                    S::first_lane(axis),
+                    value * ((axis + offset) % 5) as f64 / 10.,
+                );
+            }
+            v
+        };
+        let p = Parameters {
+            fixed: Arc::new(FixedParameters {
+                site_component: (0..n as i32).collect(),
+                site_multiplicity: (0..n).map(|i| 1 + (i % 2) as i32).collect(),
+                association_active: vec![1; n * n],
+                charge_number: vec![0; n],
+                ..Default::default()
+            }),
+            segment_count: vec![S::ONE; n],
+            sigma_constant: vec![S::from_f64(3.); n],
+            dispersion_energy_over_k: vec![S::from_f64(200.); n],
+            l_ij: vec![S::ZERO; n * n],
+            association_energy_over_k: (0..n * n)
+                .map(|k| S::from_f64(1400. + 40. * (k / n + k % n) as f64))
+                .collect(),
+            association_volume: vec![S::from_f64(0.03); n * n],
+            ..Default::default()
+        };
+        let amounts = (0..n)
+            .map(|i| seed((i + 1) as f64 / (n * (n + 1) / 2) as f64, i + 2))
+            .collect::<Vec<_>>();
+        let total = amounts.iter().copied().fold(S::ZERO, |sum, v| sum + v);
+        let x = amounts.iter().map(|&v| v / total).collect::<Vec<_>>();
+        let mut g = Geometry::default();
+        geometry::prepare(
+            seed(300., 0),
+            total / seed(1e-4, 1),
+            &x,
+            &p,
+            Mode::Physical,
+            &mut g,
+        )
+        .unwrap();
+        (p, g, total)
+    }
+
+    fn run<S: Lanes<Real = f64>>(
+        p: &Parameters<S>,
+        g: &Geometry<S>,
+        w: &mut Work<S>,
+    ) -> Result<S, Failure> {
+        evaluate_into(
+            g,
+            p,
+            &association_plan::classify(&p.fixed, &[]),
+            |_, _| unreachable!(),
+            w,
+            false,
+        )
+    }
+
+    fn compare_chart<S: Lanes<Real = f64>>() {
+        // A single site with r Delta = 2 gives X = 1/2 and exactly
+        // zero residual. Keep every first direction active in r.
+        let (mut pure, mut state, _) = mixture::<S>(1);
+        pure.association_energy_over_k[0] = S::from_f64(std::f64::consts::LN_2);
+        pure.association_volume[0] = S::ONE;
+        state.t = S::ONE;
+        state.sigma[0] = S::ONE;
+        state.eta = S::ZERO;
+        state.zeta[2] = S::ZERO;
+        state.r = S::from_f64(2.);
+        for i in 0..S::AXES {
+            state.r.set(S::first_lane(i), 1. / (i + 1) as f64);
+        }
+        let mut work = Work::default();
+        let reference = run(&pure, &state, &mut work).unwrap();
+        work.request_energy_only(Weak::new(), 1., 1., &[1.], None);
+        let value = run(&pure, &state, &mut work).unwrap();
+        assert_eq!(work.sites[0].center(), 0.5);
+        assert_eq!(work.diagnostics.record.residual, 0.);
+        assert_eq!(work.diagnostics.adjoint_residual, Some(0.));
+        for lane in 0..S::COUNT {
+            assert!((reference.get(lane) - value.get(lane)).abs() <= 8. * f64::EPSILON);
+        }
+
+        let (mut p, g, total) = mixture::<S>(4);
+        for k in [1, 4] {
+            p.association_energy_over_k[k].set(1, 25.);
+        }
+        let owner = Arc::new(());
+        for tol in [ASSOCIATION_RESIDUAL.value, 0.1] {
+            let mut w = Work {
+                criterion: Some(Tolerance {
+                    value: tol,
+                    ..ASSOCIATION_RESIDUAL
+                }),
+                ..Work::default()
+            };
+            let full = total * run(&p, &g, &mut w).unwrap();
+            let sites = w.sites.clone();
+            assert_eq!(w.diagnostics.available_order, S::DEGREE);
+            w.request_energy_only(
+                Arc::downgrade(&owner),
+                300.,
+                1e-4,
+                &[0.1, 0.2, 0.3, 0.4],
+                None,
+            );
+            let contracted = total * run(&p, &g, &mut w).unwrap();
+            assert_eq!(w.diagnostics.available_order, S::DEGREE - 1);
+            assert!(w.diagnostics.adjoint_residual.unwrap() <= ASSOCIATION_ACTION_RESIDUAL.value);
+            for lane in 0..S::COUNT {
+                let (a, b) = (full.get(lane), contracted.get(lane));
+                assert!(
+                    (a - b).abs() <= 64. * f64::EPSILON * a.abs().max(1.),
+                    "lane {lane}: {a} vs {b}"
+                );
+                if S::degree(lane) < S::DEGREE {
+                    for (expected, actual) in sites.iter().zip(&w.sites) {
+                        assert_eq!(expected.get(lane), actual.get(lane));
+                    }
+                }
+            }
+            if tol == 0.1 {
+                // Omitting lambda, using its opposite sign, or solving J
+                // instead of J^T must be observable at this accepted defect.
+                assert!(w.diagnostics.record.residual > 1e-5);
+                let partial = total * energy(&g.x, &p.fixed, &w.sites, &w.products, [S::ONE; 2]);
+                let wrong = w.jacobian.as_ref().unwrap().solve(&w.rhs);
+                let lane = S::COUNT - 1;
+                let error = partial.get(lane) - full.get(lane);
+                assert!(error.abs() > 1e-7);
+                let normal: f64 = wrong
+                    .iter()
+                    .zip(&w.products.residuals)
+                    .map(|(a, b)| a * b.get(lane))
+                    .sum();
+                assert!((error - total.center() * normal).abs() > 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn finite_defect_adjoint_matches_all_packed_site_lifts() {
+        compare_chart::<FirstJet<f64, 2>>();
+        compare_chart::<FirstJet<f64, 3>>();
+        compare_chart::<FirstJet<f64, 4>>();
+        compare_chart::<FirstJet<f64, 5>>();
+        compare_chart::<FirstJet<f64, 6>>();
+        compare_chart::<FirstJet<f64, 7>>();
+        compare_chart::<FirstJet<f64, 8>>();
+        compare_chart::<FirstJet<f64, 11>>();
+        compare_chart::<StateJet<f64, 9>>();
+        compare_chart::<StateJet<f64, 10>>();
+        compare_chart::<StateJet<f64, 12>>();
+        compare_chart::<StateJet<f64, 15>>();
+        compare_chart::<StateJet<f64, 21>>();
+        compare_chart::<StateJet<f64, 28>>();
+        compare_chart::<StateJet<f64, 36>>();
+        compare_chart::<StateJet<f64, 66>>();
+    }
+
+    #[test]
+    fn snapshot_is_private_point_bound_and_independent_of_intervening_calls() {
+        let owner = Arc::new(());
+        let amounts = [0.1, 0.2, 0.3, 0.4];
+        let (p, g, _) = mixture::<FirstJet<f64, 8>>(4);
+        let mut first = Work::default();
+        first.request_capture(Arc::downgrade(&owner), 300., 1e-4, &amounts);
+        run(&p, &g, &mut first).unwrap();
+        first.sites.fill(FirstJet::ZERO);
+        first.products.residuals.fill(FirstJet::ONE);
+        first.jacobian = None;
+        first.diagnostics.record.residual = f64::NAN;
+        let token = first.accepted_center().unwrap();
+        let mut other = g.clone();
+        other.t = FirstJet::from_f64(320.);
+        run(&p, &other, &mut first).unwrap();
+        assert!(first.accepted_center().is_none());
+        let (mut q, h, _) = mixture::<StateJet<f64, 36>>(4);
+        q.fixed = p.fixed.clone();
+        let mut w = Work::default();
+        let reference = run(&q, &h, &mut w).unwrap();
+        let request = |w: &mut Work<_>, owner: &Arc<()>, v, n: &[f64]| {
+            w.request_energy_only(Arc::downgrade(owner), 300., v, n, Some(&token));
+        };
+        for (id, v, n) in [
+            (&Arc::new(()), 1e-4, amounts),
+            (&owner, 1e-4_f64.next_up(), amounts),
+            (&owner, 1e-4, [0.2, 0.1, 0.3, 0.4]),
+        ] {
+            request(&mut w, id, v, &n);
+            run(&q, &h, &mut w).unwrap();
+            assert!(!w.diagnostics.reused_center);
+        }
+        request(&mut w, &owner, 1e-4, &amounts);
+        w.criterion = Some(Tolerance {
+            value: 0.1,
+            ..ASSOCIATION_RESIDUAL
+        });
+        run(&q, &h, &mut w).unwrap();
+        assert!(!w.diagnostics.reused_center);
+        w.criterion = None;
+        request(&mut w, &owner, 1e-4, &amounts);
+        let mut mismatch = h.clone();
+        mismatch.rho.set(0, h.rho.center().next_up());
+        run(&q, &mismatch, &mut w).unwrap();
+        assert!(!w.diagnostics.reused_center);
+        request(&mut w, &owner, 1e-4, &amounts);
+        let mut alternate = association_plan::classify(&q.fixed, &[]);
+        alternate.sites[0] = 1;
+        evaluate_into(&h, &q, &alternate, |_, _| unreachable!(), &mut w, false).unwrap();
+        assert!(!w.diagnostics.reused_center);
+        request(&mut w, &owner, 1e-4, &amounts);
+        let mut changed = q.clone();
+        changed.association_volume[0] = StateJet::from_f64(0.04);
+        run(&changed, &h, &mut w).unwrap();
+        assert!(!w.diagnostics.reused_center);
+        request(&mut w, &owner, 1e-4, &amounts);
+        let actual = run(&q, &h, &mut w).unwrap();
+        assert!(w.diagnostics.reused_center);
+        assert!(w.diagnostics.reused_tangents);
+        assert!(w.diagnostics.record.residual.is_finite());
+        for (a, b) in actual.lanes().iter().zip(reference.lanes()) {
+            assert!((a - b).abs() < 1e-12);
+        }
+        // A different active direction needs fresh tangents at the same root.
+        q.association_volume[0].set(2, 0.1);
+        request(&mut w, &owner, 1e-4, &amounts);
+        let reseeded = run(&q, &h, &mut w).unwrap();
+        assert!(w.diagnostics.reused_center);
+        assert!(!w.diagnostics.reused_tangents);
+        let full = run(&q, &h, &mut w).unwrap();
+        for (a, b) in reseeded.lanes().iter().zip(full.lanes()) {
+            assert!((a - b).abs() < 1e-12);
+        }
+        assert_eq!(w.diagnostics.available_order, 2);
+        assert!(!w.diagnostics.reused_center);
+    }
+
+    #[test]
+    fn exceptional_support_and_nonstationary_declarations_keep_complete_lifts() {
+        type S = StateJet<f64, 10>;
+        let (mut p, mut g, _) = mixture::<S>(2);
+        let owner = Arc::new(());
+        let mut w = Work::default();
+        let mut compare = |p: &Parameters<S>, g: &Geometry<S>, contracted: bool| {
+            let reference = run(p, g, &mut w).unwrap();
+            let sites = w.sites.clone();
+            w.request_energy_only(Arc::downgrade(&owner), 300., 1e-4, &[], None);
+            let actual = run(p, g, &mut w).unwrap();
+            assert_eq!(w.diagnostics.adjoint_residual.is_some(), contracted);
+            assert_eq!(
+                w.diagnostics.available_order,
+                if contracted { 1 } else { 2 }
+            );
+            for (a, b) in actual.lanes().iter().zip(reference.lanes()) {
+                assert!((a - b).abs() <= 1e-12 * b.abs().max(1.));
+            }
+            if !contracted {
+                for (a, b) in w.sites.iter().zip(sites) {
+                    assert_eq!(a.lanes(), b.lanes());
+                }
+            }
+        };
+        Arc::make_mut(&mut p.fixed).site_correction = vec![1, 0];
+        compare(&p, &g, false);
+        Arc::make_mut(&mut p.fixed).site_correction.clear();
+        Arc::make_mut(&mut p.fixed).site_pathway = vec![1, 2];
+        g.pathway_weights = Some([S::seed(0.4, 0), S::ONE - S::seed(0.4, 0)]);
+        compare(&p, &g, false);
+        Arc::make_mut(&mut p.fixed).site_pathway.clear();
+        g.pathway_weights = None;
+        // Identical center strengths, but only one ordered edge is seeded.
+        p.association_volume[1].set(1, 1.);
+        compare(&p, &g, false);
+        p.association_volume[1].set(1, 0.);
+        Arc::make_mut(&mut p.fixed).association_active = vec![0, 1, 1, 0];
+        p.association_energy_over_k.fill(S::from_f64(3500.));
+        for x in [0.9, 0.1, 2f64.powi(-50), 0.] {
+            g.x = vec![S::seed(x, 0), S::ONE - S::seed(x, 0)];
+            compare(&p, &g, x > 0.);
+        }
+        // The supported scalar block is regular, the full endpoint is not.
+        p.association_volume.fill(S::from_f64(1e18));
+        w.request_energy_only(Arc::downgrade(&owner), 300., 1e-4, &[], None);
+        let Err(Failure::Convergence(failure)) = run(&p, &g, &mut w) else {
+            panic!("expected a singular endpoint")
+        };
+        assert_eq!(failure.stop, Stop::Singular);
+        assert_eq!(failure.rank.unwrap().rank, 1);
+        assert_eq!(w.diagnostics.available_order, 0);
+        assert!(w.diagnostics.adjoint_residual.is_none());
+    }
+
+    #[test]
+    fn balanced_charts_use_reduced_arithmetic_on_every_symmetric_axis() {
+        fn check<S: Lanes<Real = f64>>() {
+            let (mut p, g, _) = mixture::<S>(2);
+            let f = Arc::make_mut(&mut p.fixed);
+            f.site_component = vec![0, 0, 1, 1];
+            f.site_multiplicity = vec![1; 4];
+            f.association_active = vec![0, 1, 0, 1, 1, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 0];
+            p.association_energy_over_k = vec![S::from_f64(2100.); 16];
+            p.association_volume = vec![S::from_f64(0.04); 16];
+            let mut w = Work::default();
+            w.request_energy_only(Weak::new(), 300., 1e-4, &[], None);
+            run(&p, &g, &mut w).unwrap();
+            let action = w.diagnostics.accepted.unwrap();
+            assert_eq!(w.diagnostics.available_order, S::DEGREE);
+            let sites = w
+                .sites
+                .iter()
+                .map(|s| S::from_f64(s.center()))
+                .collect::<Vec<_>>();
+            let mut fixed = Products::default();
+            Inputs::new(&g, &p.fixed, &w.delta).rows(&sites, &mut fixed);
+            let mut distinguish = false;
+            for axis in 0..S::AXES {
+                let lane = S::first_lane(axis);
+                let b = fixed
+                    .residuals
+                    .iter()
+                    .map(|r| -r.get(lane))
+                    .collect::<Vec<_>>();
+                let mut expected = [0.; 4];
+                assert!(action.symmetric_tangent(&b, &mut expected));
+                distinguish |= expected.as_slice() != w.jacobian.as_ref().unwrap().solve(&b);
+                for (site, value) in w.sites.iter().zip(expected) {
+                    assert_eq!(site.get(lane), value);
+                }
+            }
+            assert!(distinguish);
+        }
+        check::<FirstJet<f64, 4>>();
+        check::<StateJet<f64, 10>>();
+    }
 
     #[test]
     fn pivoted_normal_and_transpose_residuals() {

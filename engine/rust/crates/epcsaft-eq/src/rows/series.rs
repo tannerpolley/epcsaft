@@ -205,7 +205,7 @@ pub(crate) fn row_series(
         phase: vec![],
         unavailable: None,
     };
-    let mut center = at.clone();
+    let mut center = std::borrow::Cow::Borrowed(at);
     for j in 0..state.len() {
         let result = (|| {
             if j == 1 {
@@ -226,7 +226,7 @@ pub(crate) fn row_series(
                     || (params && !at.parameter_actions)
                     || (control[0] != 0. && !at.thermal)
                 {
-                    center = prepare_point(
+                    let mut prepared = prepare_point(
                         c,
                         &at.point,
                         PrepareOptions {
@@ -236,10 +236,17 @@ pub(crate) fn row_series(
                             ..Default::default()
                         },
                     )?;
-                    center.clamped.clone_from(&at.clamped);
-                    center.present.clone_from(&at.present);
+                    prepared.clamped.clone_from(&at.clamped);
+                    prepared.present.clone_from(&at.present);
+                    center = std::borrow::Cow::Owned(prepared);
                 }
-                center.complete_hessian(c)?;
+                if center
+                    .phases
+                    .iter()
+                    .any(|f| f.derivative.hessian.is_empty())
+                {
+                    center.to_mut().complete_hessian(c)?;
+                }
             }
             match j {
                 0 => append(c, &center, &state[0], &[], 0, &mut out),

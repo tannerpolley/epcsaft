@@ -1,7 +1,7 @@
 //! Temperature-dependent segment geometry and density-independent moments.
 use epcsaft_core::{
-    Failure, Parameters, Scalar,
-    implicit::Lanes,
+    Failure, Jet, Parameters, Scalar,
+    implicit::{ChartKind, Lanes},
     numerical_policy::CLOSE_PACKING_FRACTION,
     parameters::TemperatureLaw,
     physical_constants::{NUMBER_DENSITY_PER_ANGSTROM3, PI},
@@ -104,6 +104,109 @@ impl<S: Scalar> SegmentView<'_, S> {
     }
 }
 
+/// Packed state sweeps may omit T altogether or place it in a block.
+/// A local temperature jet is valid only when all variation fits one axis.
+#[derive(Clone, Copy)]
+pub(crate) struct ThermalAxis {
+    first: usize,
+    second: Option<usize>,
+}
+impl ThermalAxis {
+    pub(crate) fn of<S: Lanes>(t: S, x: &[S], p: &Parameters<S>) -> Option<Self> {
+        if !matches!(
+            S::CHART,
+            ChartKind::FirstChart | ChartKind::PartialStateChart | ChartKind::FullStateChart
+        ) {
+            return None;
+        }
+        // Preserve direct summation on reduced support: regrouping
+        // perturbs trace equilibrium and osmotic pressure cancellation.
+        // Retain all transverse derivatives at zero amounts in the direct path.
+        // Ordinary neutral mixtures require bitwise labelled Hessians.
+        if x.len() <= 3
+            || x.iter().any(|v| v.center() == S::Real::ZERO)
+            || (p.fixed.groups.is_none() && p.fixed.charge_number.iter().all(|&z| z == 0))
+        {
+            return None;
+        }
+        let i = (0..S::AXES)
+            .find(|&i| t.get(S::first_lane(i)) != S::Real::ZERO)
+            .unwrap_or(0);
+        let axis = Self {
+            first: S::first_lane(i),
+            second: S::pair_lane(i, i),
+        };
+        axis.contains(t).then_some(axis)
+    }
+    pub(crate) fn contains<S: Lanes>(self, v: S) -> bool {
+        let mut rest = v;
+        rest.set(self.first, S::Real::ZERO);
+        if let Some(k) = self.second {
+            rest.set(k, S::Real::ZERO);
+        }
+        fixed(std::slice::from_ref(&rest))
+    }
+    pub(crate) fn project<S: Lanes, const N: usize>(self, v: S) -> Jet<S::Real, N> {
+        let mut jet = Jet::constant(v.center());
+        jet.set(1, v.get(self.first));
+        if N == 4 {
+            jet.set(2, v.get(self.first));
+            if let Some(k) = self.second {
+                jet.set(3, v.get(k));
+            }
+        }
+        jet
+    }
+    pub(crate) fn expand<S: Lanes, const N: usize>(self, v: Jet<S::Real, N>) -> S {
+        let mut result = S::constant(v.center());
+        result.set(self.first, v.get(1));
+        if let Some(k) = self.second {
+            result.set(k, v.get(3));
+        }
+        result
+    }
+    /// x times a thermal coefficient. Include both cross terms on a raw
+    /// diagonal, also when only the T,V columns are represented.
+    pub(crate) fn product<S: Lanes, const N: usize>(self, x: S, d: Jet<S::Real, N>) -> S {
+        let mut out = S::constant(x.center() * d.center());
+        for k in 1..S::COUNT {
+            out.set(k, x.get(k) * d.center());
+        }
+        out.set(self.first, out.get(self.first) + x.center() * d.get(1));
+        if N == 4 {
+            S::pairs(|k, i, j| {
+                let a = S::first_lane(i);
+                let b = S::first_lane(j);
+                let mut v = out.get(k);
+                if a == self.first {
+                    v += x.get(b) * d.get(1);
+                }
+                if b == self.first {
+                    v += x.get(a) * d.get(1);
+                }
+                if Some(k) == self.second {
+                    v += x.center() * d.get(3);
+                }
+                out.set(k, v);
+            });
+        }
+        out
+    }
+}
+
+pub(crate) fn fixed<S: Lanes>(values: &[S]) -> bool {
+    values
+        .iter()
+        .all(|&v| (1..S::COUNT).fold(true, |zero, k| zero & (v.get(k) == S::Real::ZERO)))
+}
+
+pub(crate) fn fixed_segments<S: Lanes>(p: &Parameters<S>) -> bool {
+    fixed(&p.segment_count)
+        && fixed(&p.dispersion_energy_over_k)
+        && fixed(&p.sigma_constant)
+        && fixed(&p.sigma_term_amplitude)
+        && fixed(&p.packing_diameter_angstrom)
+}
 pub(crate) fn live<S: Lanes>(s: S) -> bool {
     (0..S::COUNT).any(|i| s.get(i) != S::Real::ZERO)
 }

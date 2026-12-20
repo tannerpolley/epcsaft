@@ -716,3 +716,258 @@ pub fn density_refine_pressure(
         cause: cause.into(),
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HelmholtzModel, surface::asl_record::PropertyAslRecord};
+    use epcsaft_core::parameters::PermittivityForm;
+
+    fn brine() -> HelmholtzModel {
+        PropertyAslRecord::decode(include_str!(
+            "../../../../../tests/fixtures/asl/property.v5.txt"
+        ))
+        .unwrap()
+        .model
+        .build_model()
+        .unwrap()
+    }
+
+    #[test]
+    fn isotherm_matches_labelled_volume_axes_across_packing_and_cancellation() {
+        let model = brine();
+        let (t, x) = (298.15, [0.98, 0.01, 0.01]);
+        let mut p = model.parameters().clone();
+        let mut ws = DensityWorkspace::default();
+        let cap = density_bounds(&p, t, 1e5, &x, &mut ws)
+            .unwrap()
+            .geometric_cap;
+        let liquid = model
+            .density_root(
+                t,
+                1.,
+                &x,
+                DensityRequest {
+                    branch: DensityBranch::Liquid,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .molar_density;
+        for density_dependent in [false, true] {
+            if density_dependent {
+                std::sync::Arc::make_mut(&mut p.fixed).permittivity_form =
+                    PermittivityForm::DensityTemperature.into();
+                p.dielectric_temperature_k = vec![600., 0., 0.];
+                p.dielectric_volume_m3_per_mol = vec![0.0015, 0., 0.];
+            }
+            let mut path = VolumePath::new(Series::from_f64(t), amounts(&x), constants(&p));
+            for rho in [20., liquid, cap * 0.999999, liquid] {
+                let q = ordinary(&mut path, t, rho).unwrap();
+                if !density_dependent && rho == liquid {
+                    assert!(pressure_cancellation(q.pressure, q.uncertainty));
+                }
+                let state = State::new(
+                    Jet::<f64, 8>::from_f64(t),
+                    Jet::seed(1. / rho, &[1.; 3]),
+                    amounts(&x),
+                );
+                let phi = energy(&state, &constants(&p), &mut Default::default())
+                    .unwrap()
+                    .residual;
+                let rt = R * t;
+                let a = phi.get(1);
+                let b = phi.get(3) / rho.powi(2);
+                let c = phi.mixed() / rho.powi(4);
+                // Compare on the contributing scales, including cancellation
+                // of ideal and residual pressure at the low-pressure liquid.
+                for (got, reference, scale) in [
+                    (q.pressure, rt * (rho - a), rt * (rho + a.abs())),
+                    (q.slope, rt * (1. + b), rt * (1. + b.abs())),
+                    (
+                        q.curvature,
+                        -rt * (c + 2. * b / rho),
+                        rt * (c.abs() + 2. * b.abs() / rho),
+                    ),
+                ] {
+                    assert!(
+                        (got - reference).abs() <= 1e-12 * scale,
+                        "{rho}: {got} vs {reference}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn third_site_coefficient_carries_the_finite_defect_and_correction_chain() {
+        let mut p = brine().parameters().clone();
+        // Couple both sites to defeat the exact reciprocal-pair reduction,
+        // then accept a deliberately loose mass-action center.
+        std::sync::Arc::make_mut(&mut p.fixed)
+            .association_active
+            .fill(1);
+        p.association_energy_over_k.fill(1800.);
+        p.association_volume.fill(0.03);
+        let loose = policy::Tolerance {
+            value: 1e-3,
+            ..policy::ASSOCIATION_RESIDUAL
+        };
+        for corrected in [false, true] {
+            if corrected {
+                std::sync::Arc::make_mut(&mut p.fixed).site_correction = vec![1, 0];
+            }
+            let mut path = VolumePath::new(
+                Series::from_f64(300.),
+                amounts(&[0.98, 0.01, 0.01]),
+                constants(&p),
+            )
+            .with_association_criterion(loose);
+            let v = 1. / 40000.;
+            path.residual(Series::seed(v, v)).unwrap();
+            let w = path.scratch();
+            let (a, g) = (&w.association, &w.geometry);
+            let mut truncated = a.sites.clone();
+            for y in &mut truncated {
+                y.set(3, 0.);
+            }
+            let mut rows = association::Products::default();
+            association::products(g.r, &g.x, &p.fixed, &truncated, &a.delta, &mut rows);
+            let without =
+                association::energy(&g.x, &p.fixed, &truncated, &rows, [Series::ZERO; 2]).get(3);
+            let gradient = association::site_gradient(
+                Series::ONE,
+                g.r,
+                &g.x,
+                &p.fixed,
+                &a.sites,
+                &a.delta,
+                [Series::ZERO; 2],
+            );
+            let chain: f64 = gradient
+                .iter()
+                .zip(&a.sites)
+                .map(|(d, y)| d.center() * y.get(3))
+                .sum();
+            let full = w.last.as_ref().unwrap().association.get(3);
+            assert!(
+                chain.abs() > 1e-12 * full.abs(),
+                "chain={chain} full={full}"
+            );
+            assert!((full - (without + chain)).abs() <= 1e-12 * full.abs().max(1.));
+        }
+    }
+
+    #[test]
+    fn reused_search_matches_fresh_roots_after_rebinding_and_refusals() {
+        let first = brine();
+        let mut params = first.parameters().clone();
+        params.dispersion_energy_over_k[0] *= 1.02;
+        let mut options = SolverOptions::default();
+        options
+            .set(
+                SolverOption::Association,
+                2. * policy::ASSOCIATION_RESIDUAL.value,
+            )
+            .unwrap();
+        let second = HelmholtzModel::with_options(params.clone(), vec![], None, options).unwrap();
+        let mut ws = crate::Workspace::default();
+        let request = DensityRequest {
+            branch: DensityBranch::Liquid,
+            sibling: true,
+            ..Default::default()
+        };
+        let x = [0.98, 0.01, 0.01];
+        let compare = |a: DensityRoot, b: DensityRoot| {
+            assert_eq!(a.molar_density.to_bits(), b.molar_density.to_bits());
+            assert_eq!(a.branch, b.branch);
+            assert_eq!(a.pressure_residual.to_bits(), b.pressure_residual.to_bits());
+            assert_eq!(a.convergence.evaluations, b.convergence.evaluations);
+            assert_eq!(a.convergence.stop, b.convergence.stop);
+            assert_eq!(
+                a.sibling.unwrap().molar_density,
+                b.sibling.unwrap().molar_density
+            );
+        };
+        ws.density
+            .reuse_isotherm_samples(Some(first.association_plan()));
+        for (model, t, composition) in [
+            (&first, 298.15, x),
+            (&first, 298.15, x),
+            (&first, 305., x),
+            (&first, 305., [1., 0., 0.]),
+            (&second, 305., x),
+            (&first, 298.15, x),
+        ] {
+            let root = model
+                .density_root_with_workspace(t, 1e5, &composition, request, &mut ws)
+                .unwrap();
+            let mut fresh = crate::Workspace::default();
+            compare(
+                root,
+                model
+                    .density_root_with_workspace(t, 1e5, &composition, request, &mut fresh)
+                    .unwrap(),
+            );
+            assert_eq!(
+                ws.density.wider_evaluations,
+                fresh.density.wider_evaluations
+            );
+            assert_eq!(
+                ws.density
+                    .volume
+                    .as_ref()
+                    .unwrap()
+                    .path
+                    .scratch()
+                    .association
+                    .criterion,
+                Some(model.solver_options().criterion(SolverOption::Association))
+            );
+        }
+        assert!(
+            first
+                .density_root_with_workspace(298.15, -1., &x, request, &mut ws)
+                .is_err()
+        );
+        let opts = first.solver_options();
+        let report = density_diagnostics(
+            &params,
+            opts,
+            298.15,
+            1e5,
+            &x,
+            &DensityDiagnosticRequest {
+                max_evaluations: 1,
+                nodes: vec![1., 2., 3.],
+                ..Default::default()
+            },
+            &mut ws.density,
+        )
+        .unwrap();
+        assert_eq!(report.evaluations, 1);
+        assert_eq!(report.stop, "density diagnostic budget exhausted");
+        for energy in [340., 345.] {
+            params.dispersion_energy_over_k[0] = energy;
+            compare(
+                density_root(&params, opts, 298.15, 1e5, &x, request, &mut ws.density).unwrap(),
+                density_root(
+                    &params,
+                    opts,
+                    298.15,
+                    1e5,
+                    &x,
+                    request,
+                    &mut Default::default(),
+                )
+                .unwrap(),
+            );
+        }
+        compare(
+            first
+                .density_root_with_workspace(298.15, 1e5, &x, request, &mut ws)
+                .unwrap(),
+            first.density_root(298.15, 1e5, &x, request).unwrap(),
+        );
+    }
+}

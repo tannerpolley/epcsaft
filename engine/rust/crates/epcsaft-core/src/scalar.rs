@@ -1,6 +1,6 @@
 use crate::convergence::Failure;
 use crate::implicit::Lanes;
-use crate::jet::StateJet;
+use crate::jet::{FirstJet, StateJet};
 use crate::{Jet, Taylor};
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Neg, Sub, SubAssign};
 
@@ -486,4 +486,5 @@ macro_rules! impl_scalar {
 
 impl_scalar!(Jet, from_lanes, lanes);
 impl_scalar!(Taylor, from_coefficients, coefficients);
+impl_scalar!(FirstJet, from_lanes, lanes, inline(always));
 impl_scalar!(StateJet, from_lanes, lanes, inline(always));
