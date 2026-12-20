@@ -1,7 +1,10 @@
 //! Dispersion integrals and the sparse molality correction.
-use crate::geometry::{Geometry, law_value, live, molecular_ion, pair_correction, segment_view};
+use crate::geometry::{
+    Geometry, ThermalAxis, fixed, fixed_segments, law_value, live, molecular_ion, pair_correction,
+    segment_view,
+};
 use epcsaft_core::{
-    Failure, Parameters, Scalar,
+    Failure, Jet, Parameters, Scalar,
     implicit::Lanes,
     parameters::{IonMixingKernel, IonicDispersion, TemperatureLaw},
     physical_constants::PI,
@@ -131,13 +134,76 @@ pub fn moments<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
 ) -> Result<[S; 2], Failure> {
+    if let Some(axis) = ThermalAxis::of(t, p)
+        && fixed_segments(p)
+        && fixed(&p.k_ij)
+        && fixed(&p.l_ij)
+        && fixed(&p.k_ij_reciprocal_temperature_slope)
+        && fixed(&p.temperature_law_coefficient)
+        && g.pathway_weights.is_none()
+        && p.pathway_weight.is_empty()
+        && g.sigma.iter().chain(&g.laws).all(|&v| axis.contains(v))
+    {
+        let local = if S::DEGREE == 1 {
+            local_moments::<S, 2>(axis, t, x, p, g)
+        } else {
+            local_moments::<S, 4>(axis, t, x, p, g)
+        };
+        if let Ok(result) = local
+            && result.iter().all(|v| v.is_finite())
+        {
+            return Ok(result);
+        }
+        // Unweighted coefficients can exceed the range even for finite
+        // weighted pairs. Replay in the original order, including errors.
+    }
+    general_moments(t, x, p, g)
+}
+
+fn general_moments<S: Lanes>(
+    t: S,
+    x: &[S],
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+) -> Result<[S; 2], Failure> {
+    let mut sums = [S::ZERO; 2];
+    visit_pairs(t, p, g, |a, b, pair| {
+        let terms = pair.scaled(x[a] * x[b]);
+        sums[0] += terms[0];
+        sums[1] += terms[1];
+    })?;
+    Ok(sums)
+}
+
+struct Pair<S> {
+    counts: [S; 2],
+    sigma: S,
+    energy: S,
+    t: S,
+    t2: S,
+}
+
+impl<S: Scalar> Pair<S> {
+    fn scaled(&self, xx: S) -> [S; 2] {
+        let [mi, mj] = self.counts;
+        let s = self.sigma;
+        let weighted = xx * mi * mj * s * s * s * self.energy;
+        [weighted / self.t, weighted * self.energy / self.t2]
+    }
+}
+
+// Keep one owner for ordered corrections, exclusions and per-pair scaling.
+fn visit_pairs<S: Lanes>(
+    t: S,
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+    mut visit: impl FnMut(usize, usize, Pair<S>),
+) -> Result<(), Failure> {
     let t2 = t * t;
     let rows = segment_view(p);
     let c = S::from_f64;
-    let (mut first, mut second) = (S::ZERO, S::ZERO);
     for i in 0..rows.size() {
         let a = rows.owner(i);
-        let xi = x[a];
         let mi = rows.count(i);
         // Fallback corrections (including parameter seeds) are ordered.
         for j in 0..rows.size() {
@@ -182,13 +248,112 @@ pub fn moments<S: Lanes>(
             if live(l) {
                 s *= S::ONE - l;
             }
-            let weighted = xi * x[b] * mi * rows.count(j) * s * s * s * energy;
-            // Scale each pair before summation to preserve cancellation and range.
-            first += weighted / t;
-            second += weighted * energy / t2;
+
+            visit(
+                a,
+                b,
+                Pair {
+                    counts: [mi, rows.count(j)],
+                    sigma: s,
+                    energy,
+                    t,
+                    t2,
+                },
+            );
         }
     }
-    Ok([first, second])
+    Ok(())
+}
+
+/// Differentiate the coefficient table only in the thermal direction. The
+/// two labels on that direction give raw second derivatives, including for
+/// temperature laws evaluated upstream. x already carries normalization.
+fn local_moments<S: Lanes, const N: usize>(
+    axis: ThermalAxis,
+    t: S,
+    x: &[S],
+    p: &Parameters<S>,
+    g: &Geometry<S>,
+) -> Result<[S; 2], Failure> {
+    let constants = |v: &[S]| {
+        v.iter()
+            .map(|s| Jet::<S::Real, N>::constant(s.center()))
+            .collect()
+    };
+    let p = Parameters {
+        fixed: p.fixed.clone(),
+        segment_count: constants(&p.segment_count),
+        dispersion_energy_over_k: constants(&p.dispersion_energy_over_k),
+        k_ij: constants(&p.k_ij),
+        l_ij: constants(&p.l_ij),
+        k_ij_reciprocal_temperature_slope: constants(&p.k_ij_reciprocal_temperature_slope),
+        ..Default::default()
+    };
+    let compact = |v: &[S]| v.iter().map(|&s| axis.project::<S, N>(s)).collect();
+    let g = Geometry {
+        sigma: compact(&g.sigma),
+        laws: compact(&g.laws),
+        ..Default::default()
+    };
+    let n = x.len();
+    let mut value = [Jet::ZERO; 2];
+    let mut lost_range = false;
+    let mut grad = vec![[Jet::ZERO; 2]; n];
+    let mut hessian = vec![[S::Real::ZERO; 2]; if N == 4 { n * n } else { 0 }];
+    visit_pairs(axis.project(t), &p, &g, |a, b, pair| {
+        let xa = x[a].center();
+        let xb = x[b].center();
+        let xx = xa * xb;
+        let scaled = pair.scaled(Jet::constant(xx));
+        let c = pair.scaled(Jet::ONE);
+        // Separating x from the coefficient changes where gradual
+        // underflow occurs. Keep trace products on the ordered path.
+        let tiny = S::Real::from_f64(f64::MIN_POSITIVE);
+        if xa != S::Real::ZERO && xb != S::Real::ZERO && pair.energy.center() != S::Real::ZERO {
+            lost_range |= xx.abs() < tiny || scaled.iter().any(|v| v.center().abs() < tiny);
+        }
+        for k in 0..2 {
+            value[k] += scaled[k];
+            grad[a][k] += c[k] * Jet::constant(xb);
+            grad[b][k] += c[k] * Jet::constant(xa);
+            if N == 4 {
+                hessian[a * n + b][k] += c[k].center();
+                hessian[b * n + a][k] += c[k].center();
+            }
+        }
+    })?;
+    if lost_range {
+        return Err(Failure::Arithmetic("dispersion pair underflow"));
+    }
+    // J^T grad and sum grad_i H(x_i), including both T-x cross terms.
+    let mut out = value.map(|v| axis.expand::<S, N>(v));
+    for (a, &xa) in x.iter().enumerate() {
+        for k in 0..2 {
+            out[k] += axis.product(xa - S::constant(xa.center()), grad[a][k]);
+        }
+    }
+    if N == 4 {
+        // J^T (C+C^T) J. Compute each row times J just once.
+        let mut row = vec![[S::Real::ZERO; 2]; S::AXES];
+        for (a, &xa) in x.iter().enumerate() {
+            row.fill([S::Real::ZERO; 2]);
+            for (b, &xb) in x.iter().enumerate() {
+                for (j, r) in row.iter_mut().enumerate() {
+                    let dx = xb.get(S::first_lane(j));
+                    for k in 0..2 {
+                        r[k] += hessian[a * n + b][k] * dx;
+                    }
+                }
+            }
+            S::pairs(|lane, i, j| {
+                let dx = xa.get(S::first_lane(i));
+                for k in 0..2 {
+                    out[k].set(lane, out[k].get(lane) + dx * row[j][k]);
+                }
+            });
+        }
+    }
+    Ok(out)
 }
 pub fn evaluate<S: Lanes>(
     t: S,
@@ -445,5 +610,218 @@ mod tests {
             ..Default::default()
         }));
         check(&p, &g);
+    }
+
+    fn actions<S: Lanes>([t, v, a, b, c, d]: [S; 6], grouped: bool) -> [S; 10] {
+        use crate::{geometry, hard_chain};
+        use epcsaft_core::parameters::SegmentBond;
+        let f = S::from_f64;
+        let mut p = Parameters {
+            segment_count: vec![f(1.37), f(1.2), f(1.3), f(1.1)],
+            sigma_constant: vec![f(3.2), f(3.), f(3.4), f(3.3)],
+            sigma_term_amplitude: vec![f(0.15)],
+            dispersion_energy_over_k: vec![f(180.), f(140.), f(230.), f(110.)],
+            packing_diameter_angstrom: vec![f(3.), f(2.7), f(3.1), f(3.)],
+            k_ij: (0..16).map(|i| f(0.01 * i as f64)).collect(),
+            l_ij: (0..16).map(|i| f(0.005 * i as f64)).collect(),
+            k_ij_reciprocal_temperature_slope: (0..16).map(|i| f(10. + i as f64)).collect(),
+            ..Default::default()
+        };
+        let fixed = Arc::make_mut(&mut p.fixed);
+        fixed.charge_number = vec![0, 1, 1, -1];
+        fixed.ionic_dispersion = IonicDispersion::ExcludeSameSign.into();
+        fixed.k_ij_reference_temperature_k = vec![290.; 16];
+        fixed.sigma_term_component = vec![0];
+        fixed.sigma_term_exponent = vec![-0.002];
+        if grouped {
+            fixed.groups = Some(Arc::new(SegmentGroups {
+                rows: [0, 0, 1, 2, 3]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, component)| SegmentRow {
+                        component,
+                        m: if i < 2 { 0.7 } else { 1.1 },
+                        sigma: 3. + 0.1 * i as f64,
+                        epsilon: 170. + 10. * i as f64,
+                        ..Default::default()
+                    })
+                    .collect(),
+                bonds: vec![SegmentBond {
+                    first: 0,
+                    second: 1,
+                    count: 0.4,
+                }],
+                pairs: [((0, 2), SegmentPair { k: 0.2, l: 0.1 })].into(),
+                phi: vec![1., 0.95, 0.85, 1.],
+                ..Default::default()
+            }));
+        }
+        let total = a + b + c + d;
+        let x = [a / total, b / total, c / total, d / total];
+        let mut g = Geometry::default();
+        geometry::prepare(t, total / v, &x, &p, geometry::Mode::Physical, &mut g).unwrap();
+        let d = evaluate(t, &x, &p, &g).unwrap();
+        let h = hard_chain::evaluate(&x, &p, &g).unwrap();
+        let [m0, m1, m2, m3] = g.m_moments;
+        [
+            m0,
+            m1,
+            m2,
+            m3,
+            g.eta,
+            d.first,
+            d.second,
+            d.energy,
+            h.chain,
+            total * (d.energy + h.chain),
+        ]
+    }
+
+    fn check_chart<S: Lanes>() {
+        let f = S::from_f64;
+        for (rho, grouped) in [(1e-12, false), (45000., false), (45000., true)] {
+            // Axis 1 scales V and every n together at fixed T. The last
+            // component has zero amount but a live transverse direction.
+            let mut point = [f(310.), f(1. / rho), f(0.75), f(0.125), f(0.125), S::ZERO];
+            point[0].set(S::first_lane(0), S::Real::ONE);
+            for y in &mut point[1..] {
+                y.set(S::first_lane(1), y.center());
+            }
+            for i in 2..S::AXES {
+                if i == 3 {
+                    point[1].set(S::first_lane(i), S::Real::ONE);
+                } else {
+                    point[5 - (i - 2) % 4].set(S::first_lane(i), S::Real::from_f64(i as f64));
+                }
+            }
+            let actual = actions(point, grouped);
+            let close = |a: S::Real, b: S::Real| {
+                let scale = if a.abs() > b.abs() { a.abs() } else { b.abs() };
+                assert!(
+                    (a - b).abs() <= S::Real::from_f64(1e-12) * scale,
+                    "{a:?} vs {b:?}"
+                );
+            };
+            for y in &actual[..9] {
+                assert_eq!(y.get(S::first_lane(1)), S::Real::ZERO);
+            }
+            close(actual[9].get(S::first_lane(1)), actual[9].center());
+            for i in 0..S::AXES {
+                for j in 0..=i {
+                    let k = S::pair_lane(i, j);
+                    if i != j && k.is_none() {
+                        continue;
+                    }
+                    // Reverse the labels relative to packed storage.
+                    let reference = actions(
+                        point.map(|a| {
+                            Jet::from_lanes([
+                                a.center(),
+                                a.get(S::first_lane(j)),
+                                a.get(S::first_lane(i)),
+                                S::Real::ZERO,
+                            ])
+                        }),
+                        grouped,
+                    );
+                    if i == 3 {
+                        // Pressure uses the pure V derivative, including for
+                        // labelled parameter sweeps at the same state.
+                        assert_eq!(actual[9].get(S::first_lane(i)), reference[9].get(2));
+                    }
+                    for (obs, (&y, r)) in actual.iter().zip(reference).enumerate() {
+                        close(y.center(), r.center());
+                        close(y.get(S::first_lane(i)), r.get(2));
+                        if let Some(k) = k {
+                            if obs == 9 && j == 1 {
+                                // Euler's identity: the extensive Hessian annihilates
+                                // (V,n). Scale this zero by the cancelling first action.
+                                let limit = S::Real::from_f64(1e-12) * r.get(2).abs();
+                                assert!(y.get(k).abs() <= limit && r.get(3).abs() <= limit);
+                            } else {
+                                close(y.get(k), r.get(3));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn packed_moments_and_extensive_actions_against_labels() {
+        use epcsaft_core::{
+            WiderFloat,
+            jet::{FirstJet, StateJet},
+        };
+        check_chart::<FirstJet<f64, 11>>();
+        check_chart::<StateJet<f64, 9>>();
+        check_chart::<StateJet<f64, 10>>();
+        check_chart::<StateJet<f64, 12>>();
+        check_chart::<StateJet<f64, 15>>();
+        check_chart::<StateJet<f64, 21>>();
+        check_chart::<StateJet<f64, 28>>();
+        check_chart::<StateJet<f64, 36>>();
+        check_chart::<StateJet<f64, 66>>();
+        check_chart::<StateJet<WiderFloat, 10>>();
+    }
+
+    #[test]
+    fn packed_parameter_variations_retain_the_full_ordered_path() {
+        use epcsaft_core::jet::StateJet;
+        type S = StateJet<f64, 10>;
+        let mut p = Parameters {
+            segment_count: vec![S::ONE; 4],
+            dispersion_energy_over_k: vec![S::constant(10.); 4],
+            k_ij: vec![S::ZERO; 16],
+            l_ij: vec![S::ZERO; 16],
+            k_ij_reciprocal_temperature_slope: vec![S::ZERO; 16],
+            ..Default::default()
+        };
+        let f = Arc::make_mut(&mut p.fixed);
+        f.charge_number = vec![0, 0, 0, -1];
+        f.k_ij_reference_temperature_k = vec![300.; 16];
+        let t = S::seed(310., 0);
+        let g = Geometry {
+            sigma: vec![S::constant(3.); 4],
+            ..Default::default()
+        };
+        let x = [S::constant(0.25); 4];
+        // Scaling the second term after summation would overflow. The
+        // unweighted coefficient also overflows, requiring ordered replay.
+        let large = Geometry {
+            sigma: vec![S::constant(1.3e102); 4],
+            ..Default::default()
+        };
+        let high = moments(t, &x, &p, &large).unwrap();
+        for (a, b) in high
+            .into_iter()
+            .zip(general_moments(t, &x, &p, &large).unwrap())
+        {
+            assert!(a.is_finite());
+            assert_eq!(a.lanes(), b.lanes());
+        }
+        for i in 0..4 {
+            let mut p = p.clone();
+            let mut seed = S::ZERO;
+            let lane = if i == 3 {
+                S::pair_lane(2, 2).unwrap()
+            } else {
+                S::first_lane(2)
+            };
+            seed.set(lane, 1.);
+            match i {
+                0 => p.k_ij[1] = seed,
+                1 => p.l_ij[2] = seed,
+                2 => p.k_ij_reciprocal_temperature_slope[1] = seed,
+                _ => p.segment_count[1] += seed,
+            }
+            let actual = moments(t, &x, &p, &g).unwrap();
+            let reference = general_moments(t, &x, &p, &g).unwrap();
+            for (a, b) in actual.into_iter().zip(reference) {
+                assert_ne!(a.get(lane), 0.);
+                assert_eq!(a.lanes(), b.lanes());
+            }
+        }
     }
 }
