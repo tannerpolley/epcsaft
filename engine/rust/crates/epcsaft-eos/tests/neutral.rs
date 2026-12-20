@@ -130,6 +130,24 @@ fn monomer_and_binary_reference() {
     }
 }
 #[test]
+fn monomer_count_action_retains_contact_and_rejects_overflow() {
+    let mut p = params(&[1.], &[3.7], &[150.]);
+    let x = [J::ONE];
+    let mut g = prepare(&p, J::constant(300.), J::constant(12000.), &x);
+    // Hold the sphere geometry fixed and differentiate only the bond weight.
+    p.segment_count[0].set(1, 1.);
+    let chain = hard_chain::evaluate(&x, &p, &g).unwrap().chain;
+    let e = g.eta.center();
+    check(chain.get(1), -((1. - e / 2.) / (1. - e).powi(3)).ln());
+    p.segment_count[0] = J::ONE;
+    g.d[0] = J::constant(1e200);
+    assert!(matches!(
+        hard_chain::evaluate(&x, &p, &g),
+        Err(Failure::Arithmetic(_))
+    ));
+}
+
+#[test]
 fn density_and_temperature_actions() {
     let x = [0.4, 0.6];
     let t = J::seed(300., &[1., 0.]);

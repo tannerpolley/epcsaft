@@ -1,5 +1,5 @@
 //! Density-regular neutral sphere and chain departures.
-use crate::geometry::{Geometry, ThermalAxis, fixed_segments, segment_view};
+use crate::geometry::{Geometry, ThermalAxis, fixed_segments, live, segment_view};
 use epcsaft_core::{Failure, Jet, Parameters, Scalar, implicit::Lanes};
 #[derive(Debug, Clone, Copy)]
 pub struct HardChainTerms<S> {
@@ -26,15 +26,20 @@ impl<S: Scalar> Contact<S> {
         }
     }
     pub(crate) fn departure(&self, h: &S) -> S {
-        // h can carry independent thermal and parameter directions. Use
-        // in-place jet convolutions and keep both divisions in source order.
-        let mut linear = S::from_f64(3.);
-        linear *= *h;
+        // A stationary diameter still multiplies live density lanes. Only
+        // collapse the factors before zeta2, preserving both quotients.
+        let (mut linear, mut quadratic) = if let Some(d) = h.constant_value()
+            && d.is_finite()
+        {
+            (
+                S::constant(S::Real::from_f64(3.) * d),
+                S::constant(S::Real::from_f64(2.) * d * d),
+            )
+        } else {
+            (S::from_f64(3.) * *h, S::from_f64(2.) * *h * *h)
+        };
         linear *= self.zeta2;
         linear /= self.w2;
-        let mut quadratic = S::from_f64(2.);
-        quadratic *= *h;
-        quadratic *= *h;
         quadratic *= self.zeta2;
         quadratic *= self.zeta2;
         quadratic /= self.w3;
@@ -54,9 +59,9 @@ pub fn evaluate<S: Lanes>(
     let contact = m1 * m2 / (m0 * m3);
     let eta = g.eta;
     let w = S::ONE - eta;
-    let sphere = S::from_f64(3.) * contact * eta / w
-        + shape * eta / (w * w)
-        + (shape - S::ONE) * (-eta).log1p();
+    let log_w = (-eta).log1p();
+    let sphere =
+        S::from_f64(3.) * contact * eta / w + shape * eta / (w * w) + (shape - S::ONE) * log_w;
 
     let initial = m0 * sphere;
     let chain = if S::DEGREE == 2
@@ -64,7 +69,7 @@ pub fn evaluate<S: Lanes>(
         && fixed_segments(p)
         && g.d.iter().all(|d| axis.contains(d))
     {
-        let result = local_chain(initial, x, p, g, axis);
+        let result = local_chain(initial, x, p, g, axis, log_w);
         if result.is_finite() {
             result
         } else {
@@ -87,11 +92,41 @@ fn bond_diameter<S: Scalar>(i: usize, j: usize, d: impl Fn(usize) -> S) -> S {
     }
 }
 
-fn general_chain<S: Scalar>(mut chain: S, x: &[S], p: &Parameters<S>, g: &Geometry<S>) -> S {
+// An inactive self-bond contributes zero only if its logarithm is defined.
+// Preserve arithmetic failures outside the ordinary finite range. Through
+// degree five a log term contains at most five h²*zeta2² factors and
+// distributes at most five derivative orders across those and eta. At
+// 32 bits per center or derivative order this leaves over 200 binary
+// exponent bits for multiplicities and denominators (1-eta > 1/4).
+fn inactive_monomer<S: Lanes>(count: S, x: &S, d: &S, g: &Geometry<S>) -> bool {
+    if live(count) || !x.is_finite() {
+        return false;
+    }
+    let inputs = [d, &g.zeta[2], &g.eta];
+    g.eta.center() < S::Real::from_f64(epcsaft_core::numerical_policy::CLOSE_PACKING_FRACTION.value)
+        && inputs.iter().all(|v| v.get(0) >= S::Real::ZERO)
+        && (0..S::COUNT).all(|k| {
+            let bits = 32 * S::degree(k).max(1);
+            let limit = S::Real::from_f64(f64::from_bits((1023 + bits as u64) << 52));
+            inputs.iter().all(|v| v.get(k).abs() < limit)
+        })
+}
+
+fn general_chain<S: Lanes>(mut chain: S, x: &[S], p: &Parameters<S>, g: &Geometry<S>) -> S {
     let contact = Contact::new(g.zeta[2], g.eta);
     let rows = segment_view(p);
     for (i, j, count) in rows.bonds() {
-        let h = bond_diameter(i, j, |k| g.d[k]);
+        if i == j && inactive_monomer(count, &x[rows.owner(i)], &g.d[i], g) {
+            continue;
+        }
+        let h = if i == j
+            && let Some(d) = g.d[i].constant_value()
+            && d.is_finite()
+        {
+            S::constant(d / S::Real::from_f64(2.))
+        } else {
+            bond_diameter(i, j, |k| g.d[k])
+        };
         chain -= x[rows.owner(i)] * count * contact.departure(&h).log1p();
     }
 
@@ -107,6 +142,7 @@ fn local_chain<S: Lanes>(
     p: &Parameters<S>,
     g: &Geometry<S>,
     axis: ThermalAxis,
+    log: S,
 ) -> S {
     let rows = segment_view(p);
     let eta = g.eta;
@@ -129,6 +165,9 @@ fn local_chain<S: Lanes>(
     let one = S::Real::ONE;
     let two = one + one;
     for (i, j, count) in rows.bonds() {
+        if i == j && inactive_monomer(count, &x[rows.owner(i)], &g.d[i], g) {
+            continue;
+        }
         let h = bond_diameter(i, j, |k| axis.project::<S, 4>(&g.d[k]));
         let h0 = h.center();
         let q = h0 * r0;
@@ -152,7 +191,6 @@ fn local_chain<S: Lanes>(
         slope += axis.product(&weight, &fr);
     }
     let dr = r - S::constant(r0);
-    let log = (-eta).log1p();
     chain += mass * (log - S::constant(log.center()));
     chain -= slope * dr;
     chain -= S::constant(curvature / two) * dr * dr;

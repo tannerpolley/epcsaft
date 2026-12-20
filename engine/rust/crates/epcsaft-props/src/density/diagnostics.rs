@@ -350,6 +350,7 @@ impl Isotherm<'_> {
                     .enumerate()
                     .map(|(k, &v)| Jet::seed(v, &[e(k)]))
                     .collect();
+                self.ws.gradient.association.request_sweep(&p2.fixed, false);
                 energy(
                     &State::new(v[0], v[1], v[2..].to_vec()),
                     &p2,
@@ -362,6 +363,7 @@ impl Isotherm<'_> {
                         .enumerate()
                         .map(|(k, &v)| Jet::seed(v, &[e(k), f64::from(k == j)]))
                         .collect();
+                    self.ws.hessian.association.request_sweep(&p4.fixed, false);
                     energy(
                         &State::new(v[0], v[1], v[2..].to_vec()),
                         &p4,

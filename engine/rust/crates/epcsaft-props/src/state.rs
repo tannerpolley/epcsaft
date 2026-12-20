@@ -440,6 +440,7 @@ impl HelmholtzModel {
                     .collect::<Vec<_>>();
                 let p = lift(self.parameters(), self.active_parameters(), &params);
                 ws.counters.forward += 1;
+                ws.second.association.request_sweep(&p.fixed, false);
                 match energy(&point, &p, &mut ws.second) {
                     Ok(f) => {
                         d.gradient[i] = f.residual.lanes()[1];
@@ -966,6 +967,7 @@ impl HelmholtzModel {
                 );
                 ws.counters.forward += 1;
                 ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(1);
+                ws.first.association.request_sweep(&p.fixed, false);
                 let a = match energy(&point, &p, &mut ws.first) {
                     Ok(v) => v,
                     Err(Failure::Unavailable { .. }) if i < x.len() && x[i] == 0. => {

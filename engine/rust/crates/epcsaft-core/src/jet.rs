@@ -59,6 +59,7 @@ impl<B: Base, const N: usize> sealed::Sealed for Jet<B, N> {}
 impl<B: Base, const N: usize> Lanes for Jet<B, N> {
     const COUNT: usize = N;
     const DEGREE: usize = Self::order();
+    const LABELS: usize = Self::order();
 
     fn degree(index: usize) -> usize {
         index.count_ones() as usize

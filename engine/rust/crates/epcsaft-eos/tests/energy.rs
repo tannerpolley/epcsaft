@@ -274,6 +274,10 @@ fn last_terms_commit_only_completed_points_and_clear_optional_fields() {
     // and the support status, even when their storage was previously populated.
     Arc::make_mut(&mut p.fixed).ideal_gas = true;
     let gas = energy(&s, &p, &mut w).unwrap();
+    // Cycle back to the first buffer, which previously held a complete
+    // electrolyte point with sites and an ideal request.
+    assert!(gas.site_fraction.is_empty() && gas.total.is_none());
+    let gas = energy(&s, &p, &mut w).unwrap();
     assert!(gas.site_fraction.is_empty());
     assert!(gas.ideal.is_none() && gas.ideal_mechanical.is_none() && gas.total.is_none());
     assert!(gas.availability.status.is_ok() && gas.availability.total.is_none());

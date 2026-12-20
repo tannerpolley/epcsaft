@@ -40,6 +40,7 @@ pub struct Workspace {
     pub third: Scratch<Jet<f64, 8>>,
     pub fourth: Scratch<Jet<f64, 16>>,
     pub fifth: Scratch<Jet<f64, 32>>,
+    pub cubic: Scratch<Taylor<f64, 4>>,
     pub taylor: Scratch<Taylor<f64, 6>>,
     pub density: crate::density::DensityWorkspace,
 }
