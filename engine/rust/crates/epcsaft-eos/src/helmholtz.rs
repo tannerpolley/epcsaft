@@ -547,7 +547,17 @@ where
     pub fn scratch(&self) -> &Workspace<S> {
         &self.work
     }
+    /// Evaluate a volume series without requiring the full site series.
+    pub fn residual_energy_only(&mut self, volume: S) -> Result<S, Failure> {
+        self.sample(volume, false)
+    }
     pub fn residual(&mut self, volume: S) -> Result<S, Failure> {
+        self.sample(volume, true)
+    }
+    fn sample(&mut self, volume: S, need_site_derivatives: bool) -> Result<S, Failure> {
+        self.work
+            .association
+            .request_sweep(&self.p.fixed, need_site_derivatives);
         self.state.volume = volume;
         let result = evaluate(&self.state, &self.p, &mut self.work, Some(&mut self.fixed))
             .map(|terms| terms.residual);

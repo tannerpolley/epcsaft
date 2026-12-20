@@ -116,6 +116,7 @@ impl<'a, B: SiteBase> Point<'a, B> {
         seed: impl Fn(usize, usize) -> B,
         chart: &'w mut Chart<Jet<B, N>>,
         fixed: bool,
+        need_site_derivatives: bool,
     ) -> Result<&'w Terms<Jet<B, N>>, Failure> {
         let seeded = |i, value| {
             let mut lanes = [B::ZERO; N];
@@ -151,6 +152,10 @@ impl<'a, B: SiteBase> Point<'a, B> {
             }
         }
         self.configure(&mut chart.work);
+        chart
+            .work
+            .association
+            .request_sweep(&p.fixed, need_site_derivatives);
         let terms = energy_ref(state, p, &mut chart.work);
         for a in active {
             let slots = a.family.slots(p, 0);
@@ -172,11 +177,13 @@ impl<'a, B: SiteBase> Point<'a, B> {
         i: usize,
         j: usize,
         chart: &'w mut Chart<Jet<B, 4>>,
+        need_site_derivatives: bool,
     ) -> Result<&'w Terms<Jet<B, 4>>, Failure> {
         self.sweep(
             |axis, bit| if axis == [i, j][bit] { B::ONE } else { B::ZERO },
             chart,
             i.max(j) < 2 + self.n.len(),
+            need_site_derivatives,
         )
     }
 }
@@ -623,7 +630,8 @@ impl HelmholtzModel {
             if next < columns.len() {
                 let chart = StateChart::for_model(&mut ws.density, self).labelled::<f64, 2>(p);
                 for &i in &columns[next..] {
-                    let first = point.sweep(|axis, _| f64::from(axis == i), chart, i < physical)?;
+                    let first =
+                        point.sweep(|axis, _| f64::from(axis == i), chart, i < physical, true)?;
                     out.record_gradient(i, first);
                     ws.counters.forward += 1;
                 }
@@ -777,6 +785,7 @@ impl HelmholtzModel {
                     },
                     chart,
                     true,
+                    i == j,
                 )?;
                 if i == j {
                     out.value = terms.residual.center();
@@ -814,7 +823,7 @@ impl HelmholtzModel {
             let point = Point::new(self, t, v, &amounts);
             let width = point.width();
             let chart = StateChart::for_model(&mut ws.density, self).labelled::<B, 4>(p);
-            let terms = point.second(1, 1, chart)?;
+            let terms = point.second(1, 1, chart, false)?;
             let e = terms.residual;
             let mut derivative = HelmholtzDerivatives {
                 value: e.center(),
@@ -874,7 +883,7 @@ impl HelmholtzModel {
                 ($width:literal) => {{
                     let chart = StateChart::for_model(&mut ws.density, self)
                         .labelled::<B, $width>(self.parameters());
-                    point.sweep(seed, chart, fixed)?.residual.mixed()
+                    point.sweep(seed, chart, fixed, false)?.residual.mixed()
                 }};
             }
             let value = match directions.len() {
@@ -967,7 +976,7 @@ fn labelled_hessian(
             if state && amount(i) && amount(j) {
                 continue;
             }
-            let terms = point.second(i, j, chart)?;
+            let terms = point.second(i, j, chart, j == columns[0] && gradients.is_some())?;
             // The first label of each row already carries the corresponding
             // gradient and site sensitivities, even for a partial state Hessian.
             if j == columns[0]
@@ -1186,12 +1195,12 @@ mod tests {
         let point = Point::new(&model, 315., 0.001, &n);
         let seed = |axis, _| f64::from(axis == 5);
         let expect = labelled_column(&point, 5).unwrap();
-        let result = point.sweep(seed, &mut chart, false).unwrap();
+        let result = point.sweep(seed, &mut chart, false, true).unwrap();
         assert_eq!(result.residual.lanes(), expect.residual.lanes());
         let refused = Point::new(&model, 315., 1e-12, &n);
-        assert!(refused.sweep(seed, &mut chart, false).is_err());
+        assert!(refused.sweep(seed, &mut chart, false, true).is_err());
         let state = point
-            .sweep(|axis, _| f64::from(axis == 1), &mut chart, true)
+            .sweep(|axis, _| f64::from(axis == 1), &mut chart, true, true)
             .unwrap();
         assert_eq!(
             state.residual.lanes(),
@@ -1250,6 +1259,53 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn stationary_actions_contract_sites_and_match_full_lifts() {
+        let model = document(3, true)
+            .model(vec![], None, Default::default(), None)
+            .unwrap();
+        let n = [0.2, 0.3, 0.5];
+        let point = Point::new(&model, 315., 0.001, &n);
+        let dt = vec![1., 0., 0., 0., 0.];
+        let dv = vec![0., 0.001, 0., 0., 0.];
+        for dirs in [
+            [dt.clone(), dv.clone(), dt.clone()],
+            [dv.clone(), dv.clone(), dv.clone()],
+        ] {
+            let action = model
+                .residual_energy_action(point.t, point.v, &n, &dirs)
+                .unwrap()
+                .action
+                .unwrap();
+            with_workspace(&model, |ws| {
+                let diagnostics = if dirs[0] == dirs[1] {
+                    &ws.cubic.association.diagnostics
+                } else {
+                    &StateChart::for_model(&mut ws.density, &model)
+                        .labelled::<f64, 8>(model.parameters())
+                        .work
+                        .association
+                        .diagnostics
+                };
+                assert_eq!(diagnostics.available_order, 1);
+                assert!(diagnostics.adjoint_residual.is_some());
+                Ok(())
+            })
+            .unwrap();
+            let mut full = Chart::<Jet<f64, 8>>::new(model.parameters());
+            let expected = point
+                .sweep(|i, j| dirs[j][i], &mut full, true, true)
+                .unwrap()
+                .residual
+                .mixed();
+            assert_eq!(full.work.association.diagnostics.available_order, 3);
+            assert!(
+                (action - expected).abs() < 1e-13 * expected.abs(),
+                "{action} vs {expected}"
+            );
+        }
+    }
+
     #[test]
     fn private_completion_reuses_only_the_matching_accepted_center() {
         let mut options = epcsaft_core::numerical_policy::SolverOptions::default();

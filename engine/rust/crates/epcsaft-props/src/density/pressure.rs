@@ -169,7 +169,7 @@ pub(super) fn ordinary(path: &mut VolumePath<Series>, t: f64, rho: f64) -> Resul
     let rt = R * t;
     let e = crate::workspace::with_trace_span("pressure_series_residual", || {
         crate::workspace::trace_probe("requested_order", (Series::DEGREE - 1) as f64, 0);
-        path.residual(Series::seed(1. / rho, 1.))
+        path.residual_energy_only(Series::seed(1. / rho, 1.))
     })?;
     let p = path.parameters();
     let scratch = path.scratch();
@@ -266,6 +266,7 @@ pub fn labelled_volume_derivatives(
     let v = W::ONE / w(rho);
     let s3 = State::new(Jet::from_f64(t), Jet::seed(v, &[W::ONE; 3]), amounts(x));
     let s4 = State::new(Jet::from_f64(t), Jet::seed(v, &[W::ONE; 4]), amounts(x));
+    ws.third.association.request_sweep(&p.fixed, false);
     let third = energy(&s3, &constants(p), &mut ws.third)?.residual.mixed();
     let fourth = energy(&s4, &constants(p), &mut ws.fourth)?.residual.mixed();
     Ok([third, fourth])

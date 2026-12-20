@@ -1070,6 +1070,21 @@ impl<S> Work<S> {
         self.snapshot.clone()
     }
 
+    /// Select the site output for a fresh labelled or Taylor sweep. Always
+    /// replace a pending request, even after an early Helmholtz refusal.
+    pub fn request_sweep(&mut self, fixed: &FixedParameters, need_site_derivatives: bool) {
+        if !need_site_derivatives
+            && !fixed.site_component.is_empty()
+            && fixed.site_pathway.is_empty()
+            && fixed.site_correction.is_empty()
+        {
+            // No center token, so there is no point identity to match.
+            self.request_energy_only(Weak::new(), 0., 0., &[], None);
+        } else {
+            self.request = Request::Full;
+        }
+    }
+
     /// Opt in for one association evaluation. Only the energy is required
     /// through the final order. Mismatches discard reuse, never the evaluation.
     pub fn request_energy_only(
@@ -2015,7 +2030,9 @@ where
         && ((binary && S::AXES != 0)
             || (S::CHART == ChartKind::GeneralJet && (1..=3).contains(&S::DEGREE)));
     let eligible = energy_only
-        && !reuse_edges
+        // A volume path reuses only thermal edges. Its density-dependent
+        // strengths, center and tangent forcing are rebuilt for every sample.
+        && (!reuse_edges || S::CHART == ChartKind::GeneralJet)
         && !strength.is_empty()
         && center.mode == Mode::Physical
         && x.iter().all(|&v| v > 0.)

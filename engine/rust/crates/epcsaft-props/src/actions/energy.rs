@@ -70,6 +70,33 @@ pub(super) fn classify(e: Failure) -> PropertyActionStatus {
 }
 
 impl HelmholtzModel {
+    fn repeated_action<const N: usize>(
+        &self,
+        t: f64,
+        v: f64,
+        n: &[f64],
+        direction: &[f64],
+        k: usize,
+        scratch: &mut epcsaft_eos::Workspace<Taylor<f64, N>>,
+    ) -> Result<f64, Failure> {
+        let seed = |i: usize, x| Taylor::<f64, N>::seed(x, direction[i]);
+        let mut state = State::new(
+            seed(0, t),
+            seed(1, v),
+            n.iter().enumerate().map(|(i, &a)| seed(i + 2, a)).collect(),
+        );
+        state.order = k;
+        let theta = self
+            .active_parameter_values()
+            .into_iter()
+            .enumerate()
+            .map(|(i, a)| seed(i + n.len() + 2, a))
+            .collect::<Vec<_>>();
+        let p = lift(self.parameters(), self.active_parameters(), &theta);
+        scratch.association.request_sweep(&p.fixed, false);
+        Ok(energy(&state, &p, scratch)?.residual.derivative(k))
+    }
+
     /// Directions are ordered (T, V, n, active coordinates). Each label appears once.
     pub fn residual_energy_action(
         &self,
@@ -93,24 +120,14 @@ impl HelmholtzModel {
         } else if k >= 3 && d.iter().all(|a| a == &d[0]) {
             // Ordinary series store coefficients, not raw derivatives.
             with_workspace(self, |ws| {
-                let seed = |i: usize, x| Taylor::seed(x, d[0][i]);
-                let mut state = State::new(
-                    seed(0, t),
-                    seed(1, v),
-                    n.iter().enumerate().map(|(i, &a)| seed(i + 2, a)).collect(),
-                );
-                state.order = k;
-                let theta = self
-                    .active_parameter_values()
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, a)| seed(i + n.len() + 2, a))
-                    .collect::<Vec<_>>();
-                let p = lift(self.parameters(), self.active_parameters(), &theta);
                 ws.counters.forward += 1;
                 ws.counters.directional_paths += 1;
                 ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(k);
-                Ok(energy(&state, &p, &mut ws.taylor)?.residual.derivative(k))
+                if k == 3 {
+                    self.repeated_action(t, v, n, &d[0], k, &mut ws.cubic)
+                } else {
+                    self.repeated_action(t, v, n, &d[0], k, &mut ws.taylor)
+                }
             })
             .map_err(classify)
         } else {
@@ -355,6 +372,7 @@ impl Path<'_> {
             self.model.active_parameters(),
             &theta,
         );
+        scratch.association.request_sweep(&p.fixed, false);
         let terms = energy(&s, &p, scratch)?;
         let sites = &scratch.association;
         if !terms.site_fraction.is_empty()

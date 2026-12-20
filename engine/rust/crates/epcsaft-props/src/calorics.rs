@@ -425,6 +425,7 @@ impl HelmholtzModel {
             ws.counters.forward += 1;
             ws.counters.directional_paths += 1;
             ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(3);
+            ws.third.association.request_sweep(&p.fixed, false);
             energy(&Point::new(t, v, x.clone()), &p, &mut ws.third).map(|terms| terms.residual)
         };
         let tt = sweep(true, true)?;

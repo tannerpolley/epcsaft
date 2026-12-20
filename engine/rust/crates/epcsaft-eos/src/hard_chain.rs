@@ -103,7 +103,7 @@ fn inactive_monomer<S: Lanes>(count: S, x: &S, d: &S, g: &Geometry<S>) -> bool {
         return false;
     }
     let inputs = [d, &g.zeta[2], &g.eta];
-    g.eta.center() < S::Real::from_f64(0.75)
+    g.eta.center() < S::Real::from_f64(epcsaft_core::numerical_policy::CLOSE_PACKING_FRACTION.value)
         && inputs.iter().all(|v| v.get(0) >= S::Real::ZERO)
         && (0..S::COUNT).all(|k| {
             let bits = 32 * S::degree(k).max(1);
