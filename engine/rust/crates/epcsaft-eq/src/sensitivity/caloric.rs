@@ -67,38 +67,37 @@ impl<'a> SolvedStateCaloricCenter<'a> {
 impl Center<'_> {
     fn adjoint_cp(&mut self, d: &[f64], t: &[f64]) -> Option<f64> {
         let c = self.state.system;
-        let w = rows::control_width(c);
+        let w = rows::control_width(c) + 4 * c.inputs().reactions.len();
         let n = self.at.point.len();
-        if c.condition().is_some()
-            || !c.inputs().specification.targets.is_empty()
+        let spec = &c.inputs().specification;
+        if spec.temperature.is_free()
+            || spec.pressure.is_free()
+            || c.condition().is_some()
+            || !spec.targets.is_empty()
             || !c.solids().is_empty()
             || self.shadow.is_some()
-            || self.state.has_caloric_reference()
             || norm(&d[..2]) > 0.
+            || norm(d) == 0.
             || norm(&d[w..]) > 0.
             || c.conserved_traces().iter().any(|&(i, _)| d[i + 2] != 0.)
         {
             return None;
         }
-        let along = |center: &mut Self, control: &[f64]| {
-            let scale = center.magnitude(control);
-            if scale == 0. {
+        if self.reverse.get().is_none() {
+            let (state, scale, error) = self.verified_tangent(t)?;
+            if !adjoint_admitted(error) {
                 return None;
             }
-            let unit = control.iter().map(|v| v / scale).collect::<Vec<_>>();
-            let path = center.follow(&unit, 1).ok()?;
-            let x = path.state[1]
+            let thermal = state
                 .iter()
-                .chain(&unit[..w])
                 .map(|x| x * scale)
+                .chain(t[..w].iter().copied())
                 .collect::<Vec<_>>();
-            Some((x, path.error))
-        };
-        let (ordinary, err) = along(self, d)?;
-        if self.reverse.is_none() {
-            let (thermal, thermal_error) = along(self, t)?;
             let mut adjoint_error = 0.;
-            let reverse = rows::enthalpy_adjoint(c, &self.at, &thermal, |gradient| {
+            // The labelled thermal axis asks the reference owner for the
+            // third T partial, and each EOS axis for its T²-parameter partial.
+            // An unavailable column leaves the mixed path authoritative.
+            let reverse = rows::targets::adjoint_columns(c, &self.at, &thermal, true, |gradient| {
                 let rhs: Vec<_> = gradient[..n].iter().map(|x| -x).collect();
                 self.linear_solves += 1;
                 let lambda = self
@@ -108,26 +107,30 @@ impl Center<'_> {
                 adjoint_error = lambda.diagnostics.backward_error;
                 Ok(lambda.value)
             })
-            .ok()?;
-            if !reverse.iter().all(|a| a.is_finite())
-                || !adjoint_admitted(thermal_error.max(adjoint_error))
-            {
-                return None;
-            }
-            self.reverse = Some(reverse);
+            .ok()
+            .filter(|r| {
+                r.iter().flatten().flatten().all(|a| a.is_finite())
+                    && adjoint_admitted(adjoint_error)
+            })
+            .map(|r| r.into_iter().map(|v| v.map(|pair| pair[0])).collect());
+            self.reverse.set(reverse).unwrap();
         }
-        if !adjoint_admitted(err) {
+        let gradient = self.reverse.get()?.as_ref()?;
+        let (ordinary, scale, error) = self.verified_tangent(d)?;
+        if !adjoint_admitted(error) {
             return None;
         }
-        let gradient = self
-            .reverse
-            .as_ref()?
-            .iter()
-            .step_by(2)
-            .copied()
-            .collect::<Vec<_>>();
+        let mut sum = super::Sum::default();
+        for (&a, &x) in gradient[..n].iter().zip(ordinary) {
+            sum.add_product(a?, x * scale);
+        }
+        for (&a, &x) in gradient[n..].iter().zip(d) {
+            if x != 0. {
+                sum.add_product(a?, x);
+            }
+        }
         self.maximum_energy_order = self.maximum_energy_order.max(3);
-        super::dot(&gradient, &ordinary).ok()
+        sum.value().ok()
     }
     pub(super) fn cp(&mut self, d: &[f64]) -> (SolvedStateActionValue, bool) {
         let mut out = SolvedStateActionValue {

@@ -540,23 +540,55 @@ pub fn enthalpy_adjoint(
     let n = at.point.len();
     let width = n + series::control_width(c);
     require(thermal.len() == width, "enthalpy adjoint direction width")?;
-    let mut center = prepare_point(
-        c,
-        &at.point,
-        PrepareOptions {
-            thermal: true,
-            parameter_actions: true,
-            ..Default::default()
-        },
-    )?;
-    center.clamped.clone_from(&at.clamped);
-    center.present.clone_from(&at.present);
-    let mut actions = vec![];
+    // QualifiedState supplies a complete thermal parameter Hessian. The
+    // public row hook can also receive an isothermal or gradient-only point.
+    let mut prepared;
+    let center = if at.thermal
+        && (at.parameter_actions || width == n + 2 + c.inputs().species.len())
+        && at.phases.iter().all(|f| !f.derivative.hessian.is_empty())
+    {
+        at
+    } else {
+        prepared = prepare_point(
+            c,
+            &at.point,
+            PrepareOptions {
+                thermal: true,
+                parameter_actions: true,
+                ..Default::default()
+            },
+        )?;
+        prepared.clamped.clone_from(&at.clamped);
+        prepared.present.clone_from(&at.present);
+        &prepared
+    };
+    let columns = adjoint_columns(c, center, thermal, false, multipliers)?;
+    Ok(columns.into_iter().flatten().flatten().collect())
+}
+
+/// At fixed TP only the state and thermal columns are mandatory. A missing
+/// parameter partial disables contractions using that axis, not its siblings.
+/// The extended control block also seeds the direct log K and slope terms
+/// in standards and thermal_targets. It has no direct EOS contribution.
+pub(crate) fn adjoint_columns(
+    c: &CompiledSystem,
+    center: &PhasePoint,
+    thermal: &[f64],
+    fixed_tp: bool,
+    multipliers: impl FnOnce(&[f64]) -> Result<Vec<f64>>,
+) -> Result<Vec<Option<[f64; 2]>>> {
+    let n = center.point.len();
+    let width = thermal.len();
+    let mut actions = Vec::with_capacity(width);
     for j in 0..width {
+        if fixed_tp && j == n + 1 {
+            actions.push(None);
+            continue;
+        }
         let path = (0..width)
             .map(|i| {
                 Jet::<f64, 4>::seed(
-                    at.point.get(i).copied().unwrap_or(0.),
+                    center.point.get(i).copied().unwrap_or(0.),
                     &[f64::from(i == j), thermal[i]],
                 )
             })
@@ -565,11 +597,15 @@ pub fn enthalpy_adjoint(
         // through D²A in one pass. Defer D³A until λ is known.
         let (y, control) = path.split_at(n);
         let geo = Geometry::new(c, y, control)?;
-        let a = kernel_at(c, &center, y, control, &geo, false, true)?;
-        actions.push((a, geo));
+        match kernel_at(c, center, y, control, &geo, false, true) {
+            Ok(a) => actions.push(Some((a, geo))),
+            Err(_) if fixed_tp && j >= n + 2 + c.inputs().species.len() => actions.push(None),
+            Err(e) => return Err(e),
+        }
     }
-    let gradient = actions
+    let gradient = actions[..if fixed_tp { n } else { width }]
         .iter()
+        .flatten()
         .map(|(a, _)| a.enthalpy.get(1))
         .collect::<Vec<_>>();
     let lambda = multipliers(&gradient)?;
@@ -577,9 +613,13 @@ pub fn enthalpy_adjoint(
         lambda.len() == c.layout().rows().len(),
         "enthalpy adjoint multiplier width",
     )?;
-    let weights = energy_weights(c, &center, &lambda);
-    let mut result = Vec::with_capacity(2 * width);
-    for (a, geo) in actions {
+    let weights = energy_weights(c, center, &lambda);
+    let mut result = Vec::with_capacity(width);
+    for action in actions {
+        let Some((a, geo)) = action else {
+            result.push(None);
+            continue;
+        };
         let q = a.enthalpy + dot(&lambda, &a.rows);
         let mut mixed = q.mixed();
         if let Some(model) = c.model().helmholtz() {
@@ -595,11 +635,11 @@ pub fn enthalpy_adjoint(
                 }
                 let thermal = lane(2);
                 if thermal.iter().any(|&x| x != 0.) {
-                    mixed += series::energy_action(model, &center, p, &[w.clone(), axis, thermal])?;
+                    mixed += series::energy_action(model, center, p, &[w.clone(), axis, thermal])?;
                 }
             }
         }
-        result.extend([mixed, q.get(1)]);
+        result.push(Some([mixed, q.get(1)]));
     }
     Ok(result)
 }
@@ -936,6 +976,182 @@ mod tests {
                 (mixed - feed * value) / c.feed_total(),
             );
         }
+    }
+
+    fn reactive(boundary: bool) -> CompiledSystem {
+        let base = fluid(&[0, 1, -1, 0]);
+        let mut record = base.thermochemistry().unwrap().clone();
+        // The salt reaction fixes the ion pair's caloric reference. Only
+        // the charge gauge is undetermined.
+        record.component_intervals[1].clear();
+        record.component_intervals[2].clear();
+        if boundary {
+            record.component_intervals[0][0].lower = 280.;
+        }
+        let m = HelmholtzModel::with_options(
+            base.parameters().clone(),
+            base.active_parameters().to_vec(),
+            Some(record),
+            Default::default(),
+        )
+        .unwrap();
+        let mut a = inputs(&m, vec![2., 0.1, 0.1, 1.]);
+        a.source_reference = Some(NeutralReference {
+            solvent_index: Some(0),
+            solute_molality_ratios: vec![0., 1., 1., 1.],
+            standard_molality_mol_per_kg: 1.,
+            species_reference: vec![],
+        });
+        a.reactions.push(ReactionSpec {
+            name: "salt".into(),
+            stoichiometry: vec![0., 1., 1., -1.],
+            law: ReactionLaw::Correlation(ReactionLogPolynomial {
+                coefficients: [-2., 150., 1., 0., 0., 0.],
+                reference_temperature: 300.,
+                temperature_min: 200.,
+                temperature_max: 500.,
+                standard_state_id: "molality".into(),
+            }),
+            reference: Some(ReactionReference {
+                reference_pressure_pa: Some(5e6),
+                source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+            }),
+        });
+        compile(&m, one(4), a)
+    }
+
+    #[test]
+    fn reactive_cp_reuses_one_reverse_and_matches_polarization() {
+        use SolvedStateObservableKind::{EquilibriumIsobaricHeatCapacity, SystemEnthalpy};
+        let c = reactive(false);
+        let solution = crate::driver::solve_compiled(&c).unwrap();
+        assert!(solution.success, "{:?}", solution.residual_norm);
+        let at = solution.state.unwrap();
+        let s = QualifiedState::new(&c, &at.point);
+        let t = Direction {
+            temperature_k: 1.,
+            ..Default::default()
+        };
+        let ds = [
+            Direction {
+                active_parameters: vec![1.],
+                ..Default::default()
+            },
+            Direction {
+                feed_amounts_mol: vec![0., 0., 0., 1.],
+                ..Default::default()
+            },
+            Direction {
+                reaction_coefficients: vec![[1., -300., 0., 0.]],
+                ..Default::default()
+            },
+            Direction {
+                pressure_pa: 1.,
+                ..Default::default()
+            },
+        ];
+        let cp = Observable::new(EquilibriumIsobaricHeatCapacity);
+        let h = Observable::new(SystemEnthalpy);
+        let mut cache = SolvedStateCaloricCenter::default();
+        let batches = solved_state_first_actions(&s, &[cp], &ds, &mut cache).unwrap();
+        assert_eq!(batches[0].linear_solves, 3, "{:?}", batches[0]);
+        assert_eq!(batches[1].linear_solves, 1);
+        assert_eq!(batches[2].linear_solves, 1);
+        let value = solved_state_actions(&s, &[h], std::slice::from_ref(&t))
+            .unwrap()
+            .results[0]
+            .action
+            .unwrap()
+            / c.feed_total();
+        for (i, (b, d)) in batches.iter().zip(&ds).enumerate() {
+            assert_eq!(b.used_adjoint, i < 3, "{b:?}");
+            let mixed = solved_state_actions(&s, &[h], &[t.clone(), d.clone()])
+                .unwrap()
+                .results[0]
+                .action
+                .unwrap();
+            let feed = d.feed_amounts_mol.iter().sum::<f64>();
+            close(b.results[0].value.unwrap(), value);
+            close(
+                b.results[0].action.unwrap(),
+                (mixed - feed * value) / c.feed_total(),
+            );
+        }
+        // A rejected direction must not borrow the previous action or lose
+        // the independently available thermal value.
+        let refused = Direction {
+            feed_amounts_mol: vec![0., 1., 0., 0.],
+            ..Default::default()
+        };
+        let b = solved_state_first_actions(&s, &[cp], &[refused], &mut cache)
+            .unwrap()
+            .remove(0);
+        assert_eq!(b.results[0].status, SolvedStateActionStatus::IonicInsertion);
+        assert!(!b.used_adjoint && b.results[0].action.is_none());
+        close(b.results[0].value.unwrap(), value);
+        let mixed = solved_state_actions(&s, &[cp, h], &ds[..1]).unwrap();
+        assert!(mixed.used_adjoint && mixed.results[1].action.is_some());
+        close(
+            mixed.results[0].action.unwrap(),
+            batches[0].results[0].action.unwrap(),
+        );
+    }
+
+    #[test]
+    fn unavailable_log_k_slope_does_not_disable_eos_columns() {
+        let source = reactive(false);
+        let mut a = source.inputs().clone();
+        a.reactions[0].law = ReactionLaw::EquilibriumConstant(1.);
+        let c = compile(source.model().helmholtz().unwrap(), one(4), a);
+        let solution = crate::driver::solve_compiled(&c).unwrap();
+        assert!(solution.success);
+        let at = solution.state.unwrap();
+        let s = QualifiedState::new(&c, &at.point);
+        let cp = Observable::new(SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity);
+        let ds = [
+            Direction {
+                active_parameters: vec![1.],
+                ..Default::default()
+            },
+            Direction {
+                reaction_coefficients: vec![[0., 1., 0., 0.]],
+                ..Default::default()
+            },
+        ];
+        let b = solved_state_first_actions(&s, &[cp], &ds, &mut Default::default()).unwrap();
+        assert!(b[0].used_adjoint && b[0].results[0].action.is_some());
+        assert_eq!(
+            b[1].results[0].status,
+            SolvedStateActionStatus::ReferenceUnavailable
+        );
+        assert!(!b[1].used_adjoint && b[1].results[0].action.is_none());
+        assert_eq!(b[1].results[0].value, b[0].results[0].value);
+    }
+
+    #[test]
+    fn reactive_cp_preserves_thermal_boundary_refusal() {
+        let c = reactive(true);
+        let solution = crate::driver::solve_compiled(&c).unwrap();
+        assert!(solution.success);
+        let at = solution.state.unwrap();
+        let s = QualifiedState::new(&c, &at.point);
+        let b = solved_state_actions(
+            &s,
+            &[Observable::new(
+                SolvedStateObservableKind::EquilibriumIsobaricHeatCapacity,
+            )],
+            &[Direction {
+                active_parameters: vec![1.],
+                ..Default::default()
+            }],
+        )
+        .unwrap();
+        assert!(!b.used_adjoint);
+        assert_eq!(
+            b.results[0].status,
+            SolvedStateActionStatus::ThermalBoundary
+        );
+        assert_eq!(b.results[0].action, None);
     }
 
     #[test]

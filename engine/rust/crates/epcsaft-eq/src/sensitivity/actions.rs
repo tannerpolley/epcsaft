@@ -381,7 +381,7 @@ pub(super) struct Center<'a> {
     first: Vec<(Vec<f64>, Tangent)>,
     pub(super) linear_solves: usize,
     pub(super) maximum_energy_order: usize,
-    pub reverse: Option<Vec<f64>>,
+    pub reverse: std::cell::OnceCell<Option<Vec<Option<f64>>>>,
     pub thermal: Option<SolvedStateActionValue>,
     pub shadow: Option<(usize, usize)>,
 }
@@ -446,7 +446,7 @@ impl<'a> Center<'a> {
             linear_solves: 0,
             maximum_energy_order: 0,
             central: vec![],
-            reverse: None,
+            reverse: Default::default(),
             thermal: None,
             shadow,
         })
@@ -608,7 +608,7 @@ impl<'a> Center<'a> {
             }
         }
         let mut error = 0_f64;
-        for (k, t) in (1..=depth).zip(&lanes) {
+        for (k, t) in (1..=depth).zip(&mut lanes) {
             let limit = policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value * t.bound;
             if self
                 .state
@@ -626,15 +626,29 @@ impl<'a> Center<'a> {
             if defect > limit {
                 return Err(Status::LinearSolveResidual);
             }
-            error = error.max(t.error);
             if defect > 0. {
-                error = error.max(defect / t.bound)
+                t.error = t.error.max(defect / t.bound);
             }
+            error = error.max(t.error);
         }
         if !self.first.iter().any(|(x, _)| x == d) {
             self.first.push((d.to_vec(), lanes.remove(0)))
         }
         Ok(Path { rows, state, error })
+    }
+    // The ordinary and thermal reads have already followed these normalized
+    // controls and checked the scaled row defects. Reuse that verified tangent.
+    pub(super) fn verified_tangent(&self, d: &[f64]) -> Option<(&[f64], f64, f64)> {
+        let scale = self.magnitude(d);
+        if scale == 0. {
+            return None;
+        }
+        let (_, t) = self
+            .first
+            .iter()
+            .rev()
+            .find(|(unit, _)| unit.iter().zip(d).all(|(&v, &x)| v == x / scale))?;
+        Some((&t.state, scale, t.error))
     }
     pub fn first_amount(&self, d: &[f64], column: usize) -> Admitted<f64> {
         let c = self.state.system;
