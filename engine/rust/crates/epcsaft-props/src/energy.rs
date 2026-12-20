@@ -1,7 +1,7 @@
 //! Extensive residual Helmholtz energy A/(RT) [mol]. Coordinates are
 //! temperature [K], volume [m³], amounts [mol], then active parameters.
 use crate::{
-    HelmholtzModel, Workspace,
+    HelmholtzModel, PropertyActionStatus as Status, Workspace,
     parameters::{invalid, lift, require},
     with_workspace,
 };
@@ -202,6 +202,7 @@ pub(crate) struct StateChart {
     labelled: [Slot; 5],
     gradients: [Slot; 8],
     owner: Weak<()>,
+    two: Option<Box<Packed<6>>>,
     three: Option<Box<Packed<10>>>,
     five: Option<Box<Packed<21>>>,
     six: Option<Box<Packed<28>>>,
@@ -209,6 +210,10 @@ pub(crate) struct StateChart {
     ten: Option<Box<Packed<66>>>,
 }
 impl StateChart {
+    pub(crate) fn thermal_terms(&self) -> Option<&Terms<StateJet<f64, 6>>> {
+        self.two.as_ref()?.work.last.as_deref()
+    }
+
     fn for_model<'a>(
         density: &'a mut crate::density::DensityWorkspace,
         model: &HelmholtzModel,
@@ -497,6 +502,12 @@ impl Point<'_, f64> {
     }
 }
 
+pub(crate) enum Columns<'a> {
+    Order(DerivativeOrder),
+    OccupiedState,
+    Thermal(&'a mut [Status]),
+}
+
 impl HelmholtzModel {
     pub fn evaluate(
         &self,
@@ -515,7 +526,7 @@ impl HelmholtzModel {
         n: &[f64],
         order: DerivativeOrder,
     ) -> Result<HelmholtzDerivatives, Failure> {
-        self.evaluate_columns(ws, t, v, n, order, false)
+        self.evaluate_columns(ws, t, v, n, Columns::Order(order))
     }
 
     pub(crate) fn evaluate_columns(
@@ -524,11 +535,17 @@ impl HelmholtzModel {
         t: f64,
         v: f64,
         n: &[f64],
-        order: DerivativeOrder,
-        occupied_state: bool,
+        mut selection: Columns<'_>,
     ) -> Result<HelmholtzDerivatives, Failure> {
         self.validate_point(t, v, n)?;
         let p = self.parameters();
+        let order = match selection {
+            Columns::Order(order) => order,
+            Columns::OccupiedState => PhaseHessian,
+            Columns::Thermal(_) => FixedParameterGradient,
+        };
+        let occupied_state = matches!(selection, Columns::OccupiedState);
+        let thermal = matches!(selection, Columns::Thermal(_));
         let phase = matches!(
             order,
             PhaseGradient | PhaseHessian | IsothermalPhaseGradient | IsothermalPhaseHessian
@@ -549,13 +566,28 @@ impl HelmholtzModel {
         let point = Point::new(self, t, v, n);
         let width = point.width();
         let physical = n.len() + 2;
-        let columns = (usize::from(isothermal)..if fixed { physical } else { width })
+        let mut columns = (usize::from(isothermal)..if fixed { physical } else { width })
             .filter(|&i| {
                 !(phase || matches!(order, PhaseParameterGradient | PhaseParameterHessian))
                     || !(2..physical).contains(&i)
                     || n[i - 2] > 0.
             })
             .collect::<Vec<_>>();
+        // Exclude refused dry ions before seeding. A first-order chart can
+        // carry other zero amounts together. Replay individual directions
+        // below if the EOS refuses any of them.
+        if let Columns::Thermal(status) = &mut selection {
+            let z = &p.fixed.charge_number;
+            if !epcsaft_eos::helmholtz::has_ions(z, n) {
+                columns.retain(|&i| {
+                    if i >= 2 && z.get(i - 2).is_some_and(|&q| q != 0) {
+                        status[i - 2] = Status::IonicInsertion;
+                        return false;
+                    }
+                    true
+                });
+            }
+        }
         if order != Value {
             let touched = columns
                 .iter()
@@ -575,17 +607,19 @@ impl HelmholtzModel {
             out.gradient.resize(width, 0.);
             out.site_sensitivity.resize(width * p.site_count(), 0.);
         }
-        // Keep zero-amount insertion checks on individual labelled directions.
+        // Public gradients retain individual zero-amount insertion checks.
         let occupied = columns
             .iter()
-            .take_while(|&&i| i < physical && (i < 2 || n[i - 2] > 0.))
+            .take_while(|&&i| i < physical && (thermal || i < 2 || n[i - 2] > 0.))
             .count();
         let first = if gradient {
             &columns[..occupied.min(10)]
         } else {
             &[]
         };
-        let capture = deferred && stationary && point.phase_energy_only(&columns);
+        let capture = stationary
+            && ((deferred && point.phase_energy_only(&columns))
+                || (thermal && p.site_count() > 0 && !n.contains(&0.)));
         let (packed, center) = if p.site_count() == 0 {
             point.center(ws, first, &mut out, false)?
         } else {
@@ -630,13 +664,32 @@ impl HelmholtzModel {
             if next < columns.len() {
                 let chart = StateChart::for_model(&mut ws.density, self).labelled::<f64, 2>(p);
                 for &i in &columns[next..] {
-                    let first =
-                        point.sweep(|axis, _| f64::from(axis == i), chart, i < physical, true)?;
-                    out.record_gradient(i, first);
+                    match point.sweep(|axis, _| f64::from(axis == i), chart, i < physical, true) {
+                        Ok(first) => out.record_gradient(i, first),
+                        Err(Failure::Unavailable { cause, .. })
+                            if thermal && i >= 2 && n[i - 2] == 0. =>
+                        {
+                            if let Columns::Thermal(status) = &mut selection {
+                                status[i - 2] = crate::state::insertion_status(&cause);
+                            }
+                        }
+                        Err(e) => return Err(e),
+                    }
                     ws.counters.forward += 1;
                 }
             }
             ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(1);
+            if thermal {
+                out.hessian = hessian(
+                    &point,
+                    &[0, 1],
+                    false,
+                    ws,
+                    None,
+                    Sites::EnergyOnly(center.as_ref()),
+                )?;
+                out.volume_second_derivative = out.hessian[width + 1];
+            }
         } else {
             // Zero amounts have directional support checks. Association owns
             // the reduced balanced-binary tangent on both packed and labelled charts.
@@ -666,7 +719,14 @@ impl HelmholtzModel {
             out.volume_second_derivative = out.hessian[width + 1];
         }
         if stationary {
+            // Restricted states estimate uncertainty on occupied columns,
+            // before supplementing the reported insertion gradients.
+            let restricted = matches!(&selection, Columns::Thermal(status)
+                if status.iter().any(|&s| s != Status::Available));
             for &i in &columns {
+                if restricted && i >= 2 && n[i - 2] == 0. {
+                    continue;
+                }
                 let mut sensitivity = 0.;
                 for (site, &fraction) in out.site_fractions.iter().enumerate() {
                     sensitivity += out.site_sensitivity[site * width + i].abs()
@@ -946,6 +1006,7 @@ fn hessian(
             };
         }
         ws.counters.forward += match columns.len() {
+            2 if gradients.is_none() && columns == [0, 1] => packed!(two),
             ..=3 => packed!(three),
             4..=5 => packed!(five),
             6 => packed!(six),
@@ -1206,6 +1267,145 @@ mod tests {
             state.residual.lanes(),
             labelled_column(&point, 1).unwrap().residual.lanes()
         );
+    }
+
+    #[test]
+    fn fixed_thermal_state_matches_derived_state_across_salt_supports() {
+        use crate::{PartialHeatCapacities::Omit, density::DensityBranch::Liquid};
+        use epcsaft_core::parameters::{ElectrolyteForm, IonicDispersion, PermittivityForm};
+        let mut p = build_parameters(&document(5, true)).unwrap();
+        let f = Arc::make_mut(&mut p.fixed);
+        f.charge_number = vec![0, 1, 1, 1, -1];
+        f.relative_permittivity = vec![78., 0., 0., 0., 0.];
+        f.electrolyte_form = ElectrolyteForm::Screening.into();
+        f.permittivity_form = PermittivityForm::IonSuppression.into();
+        f.ionic_dispersion = IonicDispersion::AllIonPairs.into();
+        p.packing_diameter_angstrom = vec![0., 2.5, 2.4, 2.7, 2.8];
+        p.screening_diameter_angstrom = p.packing_diameter_angstrom.clone();
+        p.ion_suppression_coefficient = vec![0.; 5];
+        let model = HelmholtzModel::new(p, vec![]).unwrap();
+        let mut ws = Box::<Workspace>::default();
+        for x in [
+            [0.94, 0.01, 0.01, 0.01, 0.03],
+            [0.96, 0., 0.02, 0., 0.02],
+            [0.94, 0.01, 0., 0.02, 0.03],
+            [1., 0., 0., 0., 0.],
+        ] {
+            let close = |ws: &mut Workspace, derived| {
+                model
+                    .closed_state(ws, 315., 1e5, &x, Liquid, None, derived, true, Omit)
+                    .unwrap()
+            };
+            ws.counters = Default::default();
+            let (a, ar) = close(&mut ws, false);
+            assert_eq!(ws.counters.forward, 2 * ws.counters.hessian_calls);
+            let tv = ws
+                .density
+                .state_chart
+                .as_ref()
+                .unwrap()
+                .two
+                .as_ref()
+                .unwrap();
+            assert_eq!(
+                tv.work.association.diagnostics.reused_center,
+                !x.contains(&0.)
+            );
+            let (b, br) = close(&mut ws, true);
+            macro_rules! same {
+                ($($field:ident),* $(,)?) => {
+                    $(assert_eq!(a.$field, b.$field, "{} at {x:?}", stringify!($field));)*
+                }
+            }
+            same!(
+                temperature,
+                requested_pressure,
+                composition,
+                hard_chain,
+                dispersion,
+                association,
+                debye_huckel,
+                msa,
+                born,
+                dipolar,
+                cation_mixing,
+                bulk_relative_permittivity,
+                residual_helmholtz,
+                compressibility_factor,
+                pressure,
+                total_helmholtz,
+                total_gibbs,
+                residual_gibbs,
+                molar_mass,
+                component_property_status,
+                thermochemistry_status,
+                molar_density,
+                log_fugacity_parameter_derivative,
+                density_parameter_derivative,
+                permittivity_parameter_derivative,
+                site_fractions,
+                pathway_weight,
+                density_convergence,
+                density_branch,
+                requested_density_branch,
+                stable_root_count,
+                first_numerical_failure,
+                rank_records,
+                thermal_refusal,
+            );
+            // A first-order hard-chain sweep uses the direct contact
+            // expression, while the packed second-order sweep contracts
+            // its derivatives. Apply ADR 0020 to the smooth results.
+            let close_value = |u: f64, v: f64| {
+                assert!(
+                    (u - v).abs() <= 1e-12 * u.abs().max(v.abs()),
+                    "{u} vs {v} at {x:?}"
+                );
+            };
+            let components = |u: &[Option<f64>], v: &[Option<f64>]| {
+                assert_eq!(u.len(), v.len());
+                for (&u, &v) in u.iter().zip(v) {
+                    match (u, v) {
+                        (Some(u), Some(v)) => close_value(u, v),
+                        _ => assert_eq!(u, v),
+                    }
+                }
+            };
+            components(
+                &a.residual_chemical_potential_over_rt,
+                &b.residual_chemical_potential_over_rt,
+            );
+            components(&a.calorics, &b.calorics);
+            for (u, v) in [
+                (&a.log_fugacity_coefficient, &b.log_fugacity_coefficient),
+                (&a.fugacity_coefficient, &b.fugacity_coefficient),
+                (&a.fugacity, &b.fugacity),
+            ] {
+                components(u.as_ref().unwrap(), v.as_ref().unwrap());
+            }
+            close_value(a.pressure_density_derivative, b.pressure_density_derivative);
+            assert_eq!(ar.convergence.floor, br.convergence.floor);
+            assert_eq!(ar.convergence.stop, br.convergence.stop);
+            assert_eq!(ar.convergence.residual, br.convergence.residual);
+            assert_eq!(ar.convergence.evaluations, br.convergence.evaluations);
+            assert_eq!(ar.branch, br.branch);
+            assert_eq!(ar.pressure_replayed, br.pressure_replayed);
+            assert_eq!(ar.first_numerical_failure, br.first_numerical_failure);
+            assert_eq!(ar.rank_records.len(), br.rank_records.len());
+            for (r, s) in ar.rank_records.iter().zip(&br.rank_records) {
+                assert_eq!(
+                    (&r.basis, r.dimension, r.rank, r.threshold),
+                    (&s.basis, s.dimension, s.rank, s.threshold)
+                );
+            }
+            assert!(a.closed_at(&model, 315., 1e5, &x));
+            assert!(a.calorics[8].is_some() && a.calorics[9].is_some());
+            assert!(a.partial_molar_volume.is_none() && b.partial_molar_volume.is_some());
+            assert!(
+                b.unavailable_properties
+                    .starts_with(&a.unavailable_properties)
+            );
+        }
     }
 
     #[test]

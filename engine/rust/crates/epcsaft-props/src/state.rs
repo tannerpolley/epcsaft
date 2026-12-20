@@ -3,6 +3,7 @@ use crate::{
     DerivativeOrder, HelmholtzDerivatives, HelmholtzModel, NeutralProperty, PartialHeatCapacities,
     PropertyActionStatus as Status, StateStatus, ThermochemistryStatus, Workspace,
     density::*,
+    energy::Columns,
     parameters::{lift, positive, require},
     with_workspace,
     workspace::with_workspace_result,
@@ -190,8 +191,18 @@ impl HelmholtzModel {
     ) -> Result<State, Failure> {
         self.validate_composition(x)?;
         require(positive(rho), "molar density")?;
-        let d = self.state_derivatives(ws, t, rho, x, false)?;
-        self.assemble_state(ws, t, rho, x, derived, capacities, false, None, d)
+        let d = self.state_derivatives(ws, t, rho, x, StateOrder::Active)?;
+        self.assemble_state(
+            ws,
+            t,
+            rho,
+            x,
+            derived,
+            capacities,
+            StateOrder::Active,
+            None,
+            d,
+        )
     }
     #[allow(clippy::too_many_arguments)]
     pub fn state_at_pressure(
@@ -283,13 +294,20 @@ impl HelmholtzModel {
         capacities: PartialHeatCapacities,
     ) -> Result<(State, DensityRoot), DensityError> {
         self.validate_composition(x)?;
+        let order = if !fixed {
+            StateOrder::Active
+        } else if derived || capacities == PartialHeatCapacities::Include {
+            StateOrder::Fixed
+        } else {
+            StateOrder::Thermal
+        };
         let mut request = Self::pressure_request(branch, anchor_density);
         let mut root = self.density_root_with_workspace(t, p, x, request, ws)?;
         let rt = R * t;
         let tol = self.solver_options().value(SolverOption::Density);
         loop {
             let rho = root.molar_density;
-            let d = self.state_derivatives(ws, t, rho, x, fixed)?;
+            let d = self.state_derivatives(ws, t, rho, x, order)?;
             let sample = self.pressure_sample(t, rho, &d.energy);
             let replay =
                 !self.parameters().fixed.ideal_gas && pressure_publication_replay(&sample, rt, tol);
@@ -328,7 +346,7 @@ impl HelmholtzModel {
                 root.pressure_closure = closure;
             }
             let state =
-                self.assemble_state(ws, t, rho, x, derived, capacities, fixed, Some(&root), d)?;
+                self.assemble_state(ws, t, rho, x, derived, capacities, order, Some(&root), d)?;
             root.pressure_density_derivative = state.pressure_density_derivative;
             root.pressure_residual = root.pressure_closure.signed_residual_pa;
             return Ok((state, root));
@@ -374,6 +392,37 @@ impl HelmholtzModel {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StateOrder {
+    Active,
+    Fixed,
+    // Fugacities require amount gradients. Only the T,V block enters
+    // pressure closure and the bulk calorics when no partials are requested.
+    Thermal,
+}
+
+pub(crate) fn insertion_status(cause: &str) -> Status {
+    if cause == "IonicInsertion" {
+        Status::IonicInsertion
+    } else {
+        Status::SupportChange
+    }
+}
+
+impl State {
+    fn set_terms<S: Scalar<Real = f64>>(&mut self, terms: &epcsaft_eos::Terms<S>, msa: bool) {
+        self.hard_chain = terms.hard_chain.center();
+        self.dispersion = terms.dispersion.center();
+        self.association = terms.association.center();
+        self.debye_huckel = if msa { 0. } else { terms.screening.center() };
+        self.msa = if msa { terms.screening.center() } else { 0. };
+        self.born = terms.charging.center();
+        self.dipolar = terms.dipolar.center();
+        self.cation_mixing = terms.cation_mixing.center();
+        self.bulk_relative_permittivity = terms.response.epsilon.center();
+    }
+}
+
 // An absent species can refuse an insertion without invalidating T, V or
 // occupied-species columns. Keep the chart restricted in that case.
 struct StateDerivatives {
@@ -387,10 +436,15 @@ impl HelmholtzModel {
         t: f64,
         rho: f64,
         x: &[f64],
-        fixed: bool,
+        mode: StateOrder,
     ) -> Result<StateDerivatives, Failure> {
         let v = 1. / rho;
         let mut status = vec![Status::Available; x.len()];
+        if mode == StateOrder::Thermal {
+            let energy = self.evaluate_columns(ws, t, v, x, Columns::Thermal(&mut status))?;
+            return Ok(StateDerivatives { energy, status });
+        }
+        let fixed = mode == StateOrder::Fixed;
         let order = if fixed {
             DerivativeOrder::FixedParameterStateHessian
         } else {
@@ -410,7 +464,7 @@ impl HelmholtzModel {
                 Err(e) => return Err(e),
             }
         }
-        let mut d = self.evaluate_columns(ws, t, v, x, DerivativeOrder::PhaseHessian, true)?;
+        let mut d = self.evaluate_columns(ws, t, v, x, Columns::OccupiedState)?;
         let width = d.gradient.len();
         let physical = 2 + x.len();
         let theta = self.active_parameter_values();
@@ -448,11 +502,7 @@ impl HelmholtzModel {
                         d.hessian[j * width + i] = f.residual.mixed();
                     }
                     Err(Failure::Unavailable { cause, .. }) if i < physical => {
-                        status[i - 2] = if cause == "IonicInsertion" {
-                            Status::IonicInsertion
-                        } else {
-                            Status::SupportChange
-                        };
+                        status[i - 2] = insertion_status(&cause);
                         break;
                     }
                     Err(e) => return Err(e),
@@ -471,7 +521,7 @@ impl HelmholtzModel {
         x: &[f64],
         derived: bool,
         capacities: PartialHeatCapacities,
-        fixed: bool,
+        mode: StateOrder,
         root: Option<&DensityRoot>,
         derivatives: StateDerivatives,
     ) -> Result<State, Failure> {
@@ -520,26 +570,12 @@ impl HelmholtzModel {
                 }
             }
         }
-        let terms = ws
-            .center
-            .last
-            .as_ref()
-            .ok_or(Failure::Arithmetic("missing center contributions"))?;
         let msa = msa_screening(f.electrolyte_form);
         let mut out = State {
             identity: self.identity(),
             temperature: t,
             composition: x.to_vec(),
             solver_options: self.solver_options().clone(),
-            hard_chain: terms.hard_chain,
-            dispersion: terms.dispersion,
-            association: terms.association,
-            debye_huckel: if msa { 0. } else { terms.screening },
-            msa: if msa { terms.screening } else { 0. },
-            born: terms.charging,
-            dipolar: terms.dipolar,
-            cation_mixing: terms.cation_mixing,
-            bulk_relative_permittivity: terms.response.epsilon,
             residual_helmholtz: d.value,
             compressibility_factor: z,
             pressure: p,
@@ -551,6 +587,18 @@ impl HelmholtzModel {
             rank_records: d.rank_records.iter().map(|r| (**r).clone()).collect(),
             ..Default::default()
         };
+        let missing = Failure::Arithmetic("missing center contributions");
+        if mode == StateOrder::Thermal {
+            let terms = ws
+                .density
+                .state_chart
+                .as_ref()
+                .and_then(|c| c.thermal_terms())
+                .ok_or(missing)?;
+            out.set_terms(terms, msa);
+        } else {
+            out.set_terms(ws.center.last.as_deref().ok_or(missing)?, msa);
+        }
         if ![
             p,
             z,
@@ -587,7 +635,7 @@ impl HelmholtzModel {
         }
         out.molar_mass = positive(mass).then_some(mass);
         out.fugacities(&d)?;
-        if !fixed {
+        if mode == StateOrder::Active {
             self.parameter_columns(&mut out, &d)?
         }
         self.fill_calorics(ws, &mut out, &d, derived, capacities)?;

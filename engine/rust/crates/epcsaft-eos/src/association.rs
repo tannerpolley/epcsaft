@@ -468,7 +468,18 @@ fn edges_into<S: Scalar>(
             continue;
         }
         let (i, j) = (rows.site(slot / n), rows.site(slot % n));
-        let h = g.d[i] * g.d[j] / (g.d[i] + g.d[j]);
+        let diameter_ratio = || g.d[i] * g.d[j] / (g.d[i] + g.d[j]);
+        let h = if isothermal && fixed(&g.d[i]) && fixed(&g.d[j]) {
+            let (a, b) = (g.d[i].center(), g.d[j].center());
+            let h = a * b / (a + b);
+            if h.is_finite() && (a + b).is_finite() {
+                S::constant(h)
+            } else {
+                diameter_ratio()
+            }
+        } else {
+            diameter_ratio()
+        };
         let (factor, size) = if mask == ASSOCIATION_ION_PAIR_EDGE {
             (S::ZERO, S::ZERO)
         } else {
