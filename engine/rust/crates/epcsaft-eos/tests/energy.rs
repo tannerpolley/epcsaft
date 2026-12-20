@@ -247,6 +247,43 @@ fn extensive_scaling_permutation_and_lower_order_retention() {
 }
 
 #[test]
+fn last_terms_commit_only_completed_points_and_clear_optional_fields() {
+    let mut p = salt::<f64>();
+    let mut s = State::new(310., 1. / 24000., vec![0.95, 0.03, 0.02]);
+    s.ideal = Some(mechanical());
+    let mut w = Workspace::default();
+    let prior = energy(&s, &p, &mut w).unwrap();
+    assert_eq!(prior.site_fraction.len(), 2);
+    assert!(prior.total.is_some());
+
+    // Reject a new point in dispersion, after solving its association sites.
+    s.ideal = None;
+    s.volume *= 2.;
+    p.k_ij.clear();
+    assert!(matches!(
+        energy(&s, &p, &mut w),
+        Err(Failure::Shape("k_ij"))
+    ));
+    let last = w.last.as_ref().unwrap();
+    assert_ne!(w.association.sites, prior.site_fraction);
+    assert_eq!(last.site_fraction, prior.site_fraction);
+    assert_eq!(last.total, prior.total);
+    assert_eq!(last.response.screening, prior.response.screening);
+
+    // A successful site-free evaluation must replace both optional outputs
+    // and the support status, even when their storage was previously populated.
+    Arc::make_mut(&mut p.fixed).ideal_gas = true;
+    let gas = energy(&s, &p, &mut w).unwrap();
+    assert!(gas.site_fraction.is_empty());
+    assert!(gas.ideal.is_none() && gas.ideal_mechanical.is_none() && gas.total.is_none());
+    assert!(gas.availability.status.is_ok() && gas.availability.total.is_none());
+    assert_eq!(
+        [gas.residual, gas.association, gas.response.screening],
+        [0.; 3]
+    );
+}
+
+#[test]
 fn ideal_derivatives_and_absent_reference() {
     type J = Jet<f64, 4>;
     let mut p = Parameters::<J>::default();

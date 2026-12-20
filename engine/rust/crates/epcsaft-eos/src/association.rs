@@ -473,7 +473,7 @@ fn delta_into<S: Scalar>(
     out.clear();
     out.resize(p.site_count().pow(2), S::ZERO);
     let kernel = Contact::new(g.zeta[2], g.eta);
-    let contact = |h| S::ONE + kernel.departure(h);
+    let contact = |h: &S| S::ONE + kernel.departure(h);
     let rows = geometry::segment_view(p);
     let n = p.site_count();
     for e in edges {
@@ -483,13 +483,13 @@ fn delta_into<S: Scalar>(
             && let Some(cache) = contacts.as_deref_mut()
         {
             let key = (rows.site(e.slot / n), rows.site(e.slot % n));
-            *cache.entry(key).or_insert_with(|| contact(e.h))
+            *cache.entry(key).or_insert_with(|| contact(&e.h))
         } else {
-            contact(e.h)
+            contact(&e.h)
         };
         out[e.slot] = if p.fixed.association_active[e.slot] == ASSOCIATION_ION_PAIR_EDGE {
             ion_strength(e.slot, c)?
-        } else if let Some(h) = e.second {
+        } else if let Some(h) = &e.second {
             (c * contact(h)).sqrt() * e.factor
         } else {
             c * e.factor * e.size * e.size * e.size * e.volume
@@ -763,14 +763,27 @@ impl Lu {
 
 #[derive(Clone, Debug, Default)]
 pub struct Factor {
+    data: Arc<FactorData>,
+    pub amplification: f64,
+}
+
+// A captured center and its workspace share the immutable LU. A later
+// factorization can reuse its buffers only after all readers release them.
+#[derive(Debug, Default)]
+struct FactorData {
     supported: Lu,
     present: Vec<usize>,
     absent: Vec<usize>,
     coupling: Vec<f64>,
     inverse: Vec<f64>,
-    pub amplification: f64,
 }
 impl Factor {
+    fn storage(&mut self) -> &mut FactorData {
+        if Arc::get_mut(&mut self.data).is_none() {
+            self.data = Arc::default();
+        }
+        Arc::get_mut(&mut self.data).expect("exclusive factor storage")
+    }
     pub fn solve(&self, rhs: &[f64]) -> Vec<f64> {
         self.apply(rhs, false)
     }
@@ -783,11 +796,12 @@ impl Factor {
         out
     }
     fn apply_into(&self, rhs: &[f64], transpose: bool, out: &mut [f64], scratch: &mut [f64]) {
-        if self.absent.is_empty() {
-            self.supported.solve_into(rhs, transpose, out, scratch);
+        let data = &self.data;
+        if data.absent.is_empty() {
+            data.supported.solve_into(rhs, transpose, out, scratch);
             return;
         }
-        let m = self.present.len();
+        let m = data.present.len();
         let mut stack = [0.; 32];
         let mut large;
         let block = if let Some(slice) = stack.get_mut(..2 * m) {
@@ -797,28 +811,28 @@ impl Factor {
             &mut large
         };
         let (b, y) = block.split_at_mut(m);
-        for (v, &i) in b.iter_mut().zip(&self.present) {
+        for (v, &i) in b.iter_mut().zip(&data.present) {
             *v = rhs[i];
         }
         if transpose {
-            for (i, &a) in self.absent.iter().enumerate() {
-                out[a] = self.inverse[i] * rhs[a];
+            for (i, &a) in data.absent.iter().enumerate() {
+                out[a] = data.inverse[i] * rhs[a];
                 for (j, v) in b.iter_mut().enumerate() {
-                    *v -= self.coupling[i * m + j] * out[a];
+                    *v -= data.coupling[i * m + j] * out[a];
                 }
             }
         }
-        self.supported.solve_into(b, transpose, y, scratch);
-        for (j, &a) in self.present.iter().enumerate() {
+        data.supported.solve_into(b, transpose, y, scratch);
+        for (j, &a) in data.present.iter().enumerate() {
             out[a] = y[j];
         }
         if !transpose {
-            for (i, &a) in self.absent.iter().enumerate() {
+            for (i, &a) in data.absent.iter().enumerate() {
                 let mut v = rhs[a];
                 for (j, &z) in y.iter().enumerate() {
-                    v -= self.coupling[i * m + j] * z;
+                    v -= data.coupling[i * m + j] * z;
                 }
-                out[a] = self.inverse[i] * v;
+                out[a] = data.inverse[i] * v;
             }
         }
     }
@@ -1011,7 +1025,8 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
     center.matrix(sites, &work.current.q, &mut work.matrix);
     let j = &work.matrix;
     let mut factor = work.spare.take().unwrap_or_default();
-    let full = &mut factor.supported;
+    let data = factor.storage();
+    let full = &mut data.supported;
     full.refactor(j, n, true, ASSOCIATION_JACOBIAN_RANK.value * n as f64);
     if !full.admitted() {
         let refusal = center.refusal(
@@ -1025,17 +1040,17 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
             .get_or_insert_with(|| refusal.clone());
         return Err(Failure::Convergence(Box::new(refusal)));
     }
-    factor.amplification = full.ratio;
-    factor.present.clear();
-    factor.absent.clear();
+    let amplification = full.ratio;
+    data.present.clear();
+    data.absent.clear();
     for (a, &owner) in center.p.site_component.iter().enumerate() {
         if center.x[owner as usize] != 0. {
-            factor.present.push(a);
+            data.present.push(a);
         } else {
-            factor.absent.push(a);
+            data.absent.push(a);
         }
     }
-    let present = &factor.present;
+    let present = &data.present;
     let block = |rows: &[usize], out: &mut Vec<f64>| {
         out.clear();
         out.extend(
@@ -1043,17 +1058,17 @@ pub fn factor<S>(center: &Center<'_>, sites: &[f64], work: &mut Work<S>) -> Resu
                 .flat_map(|&a| present.iter().map(move |&b| j[a * n + b])),
         );
     };
-    factor.coupling.clear();
-    factor.inverse.clear();
-    if !factor.absent.is_empty() {
-        block(&factor.absent, &mut factor.coupling);
-        factor
-            .inverse
-            .extend(factor.absent.iter().map(|&a| 1. / j[a * n + a]));
+    data.coupling.clear();
+    data.inverse.clear();
+    if !data.absent.is_empty() {
+        block(&data.absent, &mut data.coupling);
+        data.inverse
+            .extend(data.absent.iter().map(|&a| 1. / j[a * n + a]));
         // The center solve no longer needs the mass-action coefficients.
         block(present, &mut work.k);
         full.refactor(&work.k, present.len(), true, 0.);
     }
+    factor.amplification = amplification;
     work.jacobian = Some(factor);
     Ok(())
 }
@@ -1111,7 +1126,11 @@ fn newton<S>(
     let n = y.len();
     w.rhs.clear();
     w.rhs.extend(w.current.residuals.iter().map(|v| -v));
-    let lu = &mut w.spare.get_or_insert_with(Factor::default).supported;
+    let lu = &mut w
+        .spare
+        .get_or_insert_with(Factor::default)
+        .storage()
+        .supported;
     w.step.resize(n, 0.);
     w.permutation.resize(n, 0.);
     if !full && partial_safe(&w.matrix, y) {
@@ -1651,6 +1670,7 @@ fn eliminate<S: Lanes>(
     center: &Center<'_>,
     inputs: &Inputs<'_, S>,
     accepted: &[f64],
+    saved: Option<&Endpoint>,
     first: Option<&Tangents>,
     w: &mut Work<S>,
 ) -> Option<S>
@@ -1724,8 +1744,9 @@ where
     }
     // L_X = -w F / X at the achieved (possibly deliberately loose) root.
     // The transpose residual uses the original endpoint matrix, not its LU.
+    let rows = saved.map_or(&w.current, |v| &v.rows);
     for (a, b) in w.rhs.iter_mut().enumerate() {
-        *b = -weight(center.x, center.p, a) * w.current.residuals[a] / accepted[a];
+        *b = -weight(center.x, center.p, a) * rows.residuals[a] / accepted[a];
     }
     factor.apply_into(&w.rhs, true, &mut w.step, &mut w.permutation);
     for (i, d) in w.permutation.iter_mut().enumerate() {
@@ -1843,30 +1864,20 @@ where
         && x.iter().all(|&v| v > 0.)
         && g.pathway_weights.is_none()
         && plan.stationary(p);
-    let mut first = None;
-    if eligible
+    let saved = if eligible
         && let Request::EnergyOnly(Some(token)) = &request
         && token.0.matches(
             &center,
             plan,
             work.criterion.unwrap_or(ASSOCIATION_RESIDUAL),
-        )
-    {
-        let saved = &token.0;
-        work.next.clone_from(&saved.sites);
-        work.current.clone_from(&saved.rows);
+        ) {
+        let saved = token.0.as_ref();
         work.jacobian = Some(saved.factor.clone());
-        center.matrix(&work.next, &work.current.q, &mut work.matrix);
+        center.matrix(&saved.sites, &saved.rows.q, &mut work.matrix);
+        // Diagnostics are public and mutated during the derivative checks.
         work.diagnostics.clone_from(&saved.diagnostics);
         work.diagnostics.reused_center = true;
-        first = saved.first.as_ref().filter(|d| {
-            S::DEGREE == 2
-                && d.scales.len() == S::AXES
-                && d.directions
-                    .iter()
-                    .copied()
-                    .eq(first_directions(g, &work.delta))
-        });
+        Some(saved)
     } else {
         solve_into(&center, &plan, None, None, plan.one_partner_per_site, work)?;
         let accepted = std::mem::take(&mut work.next);
@@ -1877,22 +1888,32 @@ where
             return Err(failure);
         }
         work.next = accepted;
-    }
+        None
+    };
+    let first = saved.and_then(|v| v.first.as_ref()).filter(|d| {
+        S::DEGREE == 2
+            && d.scales.len() == S::AXES
+            && d.directions
+                .iter()
+                .copied()
+                .eq(first_directions(g, &work.delta))
+    });
     let bits = center.bits();
-    let accepted = std::mem::take(&mut work.next);
+    let next = std::mem::take(&mut work.next);
+    let accepted = saved.map_or(next.as_slice(), |v| &v.sites);
     let delta = std::mem::take(&mut work.delta);
     let inputs = Inputs::new(g, &p.fixed, &delta);
     let contracted = if eligible {
-        eliminate(&center, &inputs, &accepted, first, work)
+        eliminate(&center, &inputs, accepted, saved, first, work)
     } else {
         None
     };
     let result = if contracted.is_none() {
-        lift_sites(&inputs, &accepted, work)
+        lift_sites(&inputs, accepted, work)
     } else {
         Ok(())
     };
-    work.next = accepted;
+    work.next = next;
     work.delta = delta;
     work.center_x = x;
     work.center_delta = strength;
@@ -2194,6 +2215,10 @@ mod tests {
         let actual = run(&q, &h, &mut w).unwrap();
         assert!(w.diagnostics.reused_center);
         assert!(w.diagnostics.reused_tangents);
+        assert!(Arc::ptr_eq(
+            &w.jacobian.as_ref().unwrap().data,
+            &token.0.factor.data
+        ));
         assert!(w.diagnostics.record.residual.is_finite());
         for (a, b) in actual.lanes().iter().zip(reference.lanes()) {
             assert!((a - b).abs() < 1e-12);
@@ -2399,7 +2424,7 @@ mod tests {
             assert_eq!(w.diagnostics.accepted.unwrap().strategy, plan.strategy);
             factor(&center, &y, &mut w).unwrap();
             assert_eq!(
-                w.jacobian.as_ref().unwrap().absent.len(),
+                w.jacobian.as_ref().unwrap().data.absent.len(),
                 if x == 0. { 2 } else { 0 }
             );
             let a = S::from_f64(x);

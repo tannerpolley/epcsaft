@@ -481,14 +481,14 @@ pub struct VolumePath<S: Scalar> {
     work: Box<Workspace<S>>,
     fixed: Fixed<S>,
 }
-struct Fixed<S> {
+struct Fixed<S: Scalar> {
     total: Option<S>,
     screening: Option<electrolyte::Fixed<S>>,
     edges_ready: bool,
     dispersion: Option<dispersion::Fixed<S>>,
     polar: [Option<multipole::Like<S>>; 2],
 }
-impl<S> Default for Fixed<S> {
+impl<S: Scalar> Default for Fixed<S> {
     fn default() -> Self {
         Self {
             total: None,
@@ -658,7 +658,183 @@ where
         return Err(Failure::Arithmetic("nonfinite ideal energy"));
     }
     let zero = S::ZERO;
-    let mut out = Terms {
+    // Until the last fallible operation succeeds, w.last must still
+    // describe the preceding point, including its site fractions.
+    let mut charging = zero;
+    let mut charged_bond = zero;
+    let mut cation_mixing = zero;
+    let mut association = zero;
+    let f = &p.fixed;
+    let (mut e, hard_chain, dispersion, dd, qq, dq, dipolar, mut residual, total);
+    if f.ideal_gas {
+        e = electrolyte::Screening::default();
+        hard_chain = zero;
+        dispersion = zero;
+        dd = zero;
+        qq = zero;
+        dq = zero;
+        dipolar = zero;
+        residual = zero;
+        total = ideal;
+    } else {
+        let t = &s.temperature;
+        let rho = *n / s.volume;
+        let slot = if f.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa) {
+            Some(paired_slot(p)?)
+        } else {
+            None
+        };
+        if fixed.as_ref().is_some_and(|v| v.total.is_some()) {
+            geometry::update_density(rho, &mut w.geometry)?;
+        } else {
+            geometry::prepare(*t, rho, &w.x, p, geometry::Mode::Physical, &mut w.geometry)?;
+            if let Some(v) = &mut fixed {
+                v.total = Some(*n);
+            }
+        }
+        e = electrolyte::prepare_on_path(
+            &w.geometry,
+            p,
+            &w.reference,
+            s.regular,
+            &mut w.screening,
+            fixed.as_mut().map(|v| &mut v.screening),
+        )
+        .inspect_err(|error| {
+            // Screening maps a typed dielectric error to Failure. Recover the
+            // originating domain only on rejection, never by parsing text.
+            if matches!(error, Failure::Domain(_)) && f.permittivity_form.declared() {
+                w.dielectric_failure = dielectric::response(
+                    *t,
+                    rho,
+                    &w.x,
+                    p,
+                    dielectric::DielectricUseMode::State,
+                    &mut Default::default(),
+                )
+                .err();
+            }
+        })?;
+        if let Some(slot) = slot {
+            complete(slot, p, w, &mut e)?;
+        }
+        let g = &w.geometry;
+        let x = &g.x;
+        if s.regular || has_ions(&f.charge_number, &w.reference) {
+            charging = born::charging_work(
+                g,
+                p,
+                &dielectric::LocalFieldResponse {
+                    epsilon: e.epsilon,
+                    susceptibility: e.susceptibility,
+                },
+            )?;
+        }
+        if f.charged_chain() && e.length.center() > S::Real::ZERO {
+            charge_graph::charged_contacts(p, x, &g.d, &mut w.contacts);
+            charged_bond = charge_graph::charged_bond_energy(
+                &w.contacts,
+                e.length,
+                e.inverse,
+                msa_screening(f.electrolyte_form),
+            );
+        }
+        if !f.cation_mixing.is_empty() {
+            let length_m = if f.local_mixing() {
+                electrolyte::screening_length(
+                    *t,
+                    if e.epsilon.center() > S::Real::ZERO {
+                        e.epsilon
+                    } else {
+                        S::ONE
+                    },
+                ) * S::from_f64(ANGSTROM_M)
+            } else {
+                zero
+            };
+            let center = Parameters {
+                fixed: p.fixed.clone(),
+                ..Default::default()
+            };
+            let max = electrolyte::mixing_energy_order(
+                t.get(0).binary()?,
+                rho.center().binary()?,
+                &w.reference,
+                &center,
+                length_m.center().binary()?,
+            );
+            limits.residual = limits.residual.min(max);
+            limits.total = limits.ideal.map(|k| k.min(limits.residual));
+            if s.order > max {
+                return Err(unavailable(s.order, "EnergyOrderUnavailable"));
+            }
+            let inputs = electrolyte::MixingInputs { g, p, length_m };
+            cation_mixing = dispersion::cation_mixing(
+                *t,
+                x,
+                p,
+                g,
+                |i, j, m| electrolyte::mixing_record(i, j, m, &inputs),
+                |i, a, b| electrolyte::unequal_increment(i, a, b, &inputs),
+            )?;
+        }
+        if p.site_count() != 0 {
+            let reuse = fixed.as_ref().is_some_and(|v| v.edges_ready);
+            if !reuse {
+                w.plan = association_plan::classify_with(f, |slot| {
+                    [
+                        &p.association_energy_over_k,
+                        &p.association_volume,
+                        &p.contact_distance_angstrom,
+                    ]
+                    .iter()
+                    .filter_map(|values| values.get(slot))
+                    .any(|v| (1..S::COUNT).any(|j| v.get(j) != S::Real::ZERO))
+                })
+                .checked(p);
+            }
+            association = association::evaluate_into(
+                g,
+                p,
+                &w.plan,
+                |slot, contact| electrolyte::pair_strength(&e, contact, &g.sigma, p, slot),
+                &mut w.association,
+                reuse,
+            )?;
+            if let Some(path) = &mut fixed {
+                path.edges_ready = true;
+            }
+        }
+        hard_chain = hard_chain::evaluate(x, p, g)?.chain + charged_bond;
+        dispersion = if let Some(path) = &mut fixed {
+            let prepared = match &path.dispersion {
+                Some(v) => v,
+                None => {
+                    path.dispersion
+                        .insert(dispersion::Fixed::new(t, x, p, g, &mut w.dispersion)?)
+                }
+            };
+            prepared.evaluate(g)?
+        } else {
+            dispersion::Fixed::new(t, x, p, g, &mut w.dispersion)?.evaluate(g)?
+        }
+        .energy;
+        let polar =
+            multipole::evaluate_path(*t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
+        dd = polar.dd.value;
+        qq = polar.qq.value;
+        dq = polar.dq.value;
+        dipolar = polar.total();
+        residual = *n * (hard_chain + dispersion + e.screening + charging + association + dipolar);
+        if !f.cation_mixing.is_empty() {
+            residual += *n * cation_mixing;
+        }
+        total = ideal.map(|v| v + residual);
+        if !residual.is_finite() || total.is_some_and(|v| !v.is_finite()) {
+            return Err(Failure::Arithmetic("nonfinite assembled energy"));
+        }
+    }
+    let out = w.last.get_or_insert_with(|| Terms {
         hard_chain: zero,
         charged_bond: zero,
         dispersion: zero,
@@ -677,188 +853,27 @@ where
         ideal_thermal: reference,
         ideal,
         total: ideal,
-        availability: limits,
-    };
-    let f = &p.fixed;
-    if f.ideal_gas {
-        w.last = Some(out);
-        return Ok(());
-    }
-    let t = &s.temperature;
-    let rho = *n / s.volume;
-    let slot = if f.electrolyte_form.is(ElectrolyteForm::SymmetricBiMsa) {
-        Some(paired_slot(p)?)
-    } else {
-        None
-    };
-    if fixed.as_ref().is_some_and(|v| v.total.is_some()) {
-        geometry::update_density(rho, &mut w.geometry)?;
-    } else {
-        geometry::prepare(*t, rho, &w.x, p, geometry::Mode::Physical, &mut w.geometry)?;
-        if let Some(v) = &mut fixed {
-            v.total = Some(*n);
-        }
-    }
-    let mut e = electrolyte::prepare_on_path(
-        &w.geometry,
-        p,
-        &w.reference,
-        s.regular,
-        &mut w.screening,
-        fixed.as_mut().map(|v| &mut v.screening),
-    )
-    .inspect_err(|error| {
-        // Screening maps a typed dielectric error to Failure. Recover the
-        // originating domain only on rejection, never by parsing text.
-        if matches!(error, Failure::Domain(_)) && f.permittivity_form.declared() {
-            w.dielectric_failure = dielectric::response(
-                *t,
-                rho,
-                &w.x,
-                p,
-                dielectric::DielectricUseMode::State,
-                &mut Default::default(),
-            )
-            .err();
-        }
-    })?;
-    if let Some(slot) = slot {
-        complete(slot, p, w, &mut e)?;
-    }
-    let g = &w.geometry;
-    let x = &g.x;
-    out.response = e;
+        availability: limits.clone(),
+    });
+    out.hard_chain = hard_chain;
+    out.charged_bond = charged_bond;
+    out.dispersion = dispersion;
+    out.association = association;
+    out.dd = dd;
+    out.qq = qq;
+    out.dq = dq;
+    out.dipolar = dipolar;
     out.screening = e.screening;
-    if s.regular || has_ions(&f.charge_number, &w.reference) {
-        out.charging = born::charging_work(
-            g,
-            p,
-            &dielectric::LocalFieldResponse {
-                epsilon: e.epsilon,
-                susceptibility: e.susceptibility,
-            },
-        )?;
-    }
-    if f.charged_chain() && e.length.center() > S::Real::ZERO {
-        charge_graph::charged_contacts(p, x, &g.d, &mut w.contacts);
-        out.charged_bond = charge_graph::charged_bond_energy(
-            &w.contacts,
-            e.length,
-            e.inverse,
-            msa_screening(f.electrolyte_form),
-        );
-    }
-    if !f.cation_mixing.is_empty() {
-        let length_m = if f.local_mixing() {
-            electrolyte::screening_length(
-                *t,
-                if e.epsilon.center() > S::Real::ZERO {
-                    e.epsilon
-                } else {
-                    S::ONE
-                },
-            ) * S::from_f64(ANGSTROM_M)
-        } else {
-            zero
-        };
-        let center = Parameters {
-            fixed: p.fixed.clone(),
-            ..Default::default()
-        };
-        let max = electrolyte::mixing_energy_order(
-            t.get(0).binary()?,
-            rho.center().binary()?,
-            &w.reference,
-            &center,
-            length_m.center().binary()?,
-        );
-        out.availability.residual = out.availability.residual.min(max);
-        out.availability.total = out
-            .availability
-            .ideal
-            .map(|k| k.min(out.availability.residual));
-        if s.order > max {
-            return Err(unavailable(s.order, "EnergyOrderUnavailable"));
-        }
-        let inputs = electrolyte::MixingInputs { g, p, length_m };
-        out.cation_mixing = dispersion::cation_mixing(
-            *t,
-            x,
-            p,
-            g,
-            |i, j, m| electrolyte::mixing_record(i, j, m, &inputs),
-            |i, a, b| electrolyte::unequal_increment(i, a, b, &inputs),
-        )?;
-    }
-    if p.site_count() != 0 {
-        let reuse = fixed.as_ref().is_some_and(|v| v.edges_ready);
-        if !reuse {
-            w.plan = association_plan::classify_with(f, |slot| {
-                [
-                    &p.association_energy_over_k,
-                    &p.association_volume,
-                    &p.contact_distance_angstrom,
-                ]
-                .iter()
-                .filter_map(|values| values.get(slot))
-                .any(|v| (1..S::COUNT).any(|j| v.get(j) != S::Real::ZERO))
-            })
-            .checked(p);
-        }
-        out.association = association::evaluate_into(
-            g,
-            p,
-            &w.plan,
-            |slot, contact| electrolyte::pair_strength(&e, contact, &g.sigma, p, slot),
-            &mut w.association,
-            reuse,
-        )?;
-        if let Some(path) = &mut fixed {
-            path.edges_ready = true;
-        }
-    }
-    out.hard_chain = hard_chain::evaluate(x, p, g)?.chain + out.charged_bond;
-    out.dispersion = if let Some(path) = &mut fixed {
-        let prepared = match &path.dispersion {
-            Some(v) => v,
-            None => path
-                .dispersion
-                .insert(dispersion::Fixed::new(t, x, p, g, &mut w.dispersion)?),
-        };
-        prepared.evaluate(g)?
-    } else {
-        dispersion::Fixed::new(t, x, p, g, &mut w.dispersion)?.evaluate(g)?
-    }
-    .energy;
-    let polar = multipole::evaluate_path(*t, x, p, g, &mut w.polar, fixed.map(|v| &mut v.polar))?;
-    out.dd = polar.dd.value;
-    out.qq = polar.qq.value;
-    out.dq = polar.dq.value;
-    out.dipolar = polar.total();
-    out.residual = *n
-        * (out.hard_chain
-            + out.dispersion
-            + out.screening
-            + out.charging
-            + out.association
-            + out.dipolar);
-    if !f.cation_mixing.is_empty() {
-        out.residual += *n * out.cation_mixing;
-    }
-    out.total = ideal.map(|v| v + out.residual);
-    if !out.residual.is_finite() || out.total.is_some_and(|v| !v.is_finite()) {
-        return Err(Failure::Arithmetic("nonfinite assembled energy"));
-    }
-    // Transfer backing storage only after the contraction succeeds. A failed
-    // evaluation must leave the last completed site fractions intact.
-    if !w.association.sites.is_empty() {
-        if let Some(last) = &mut w.last {
-            out.site_fraction = std::mem::take(&mut last.site_fraction);
-        }
-        out.site_fraction.clone_from(&w.association.sites);
-    }
-    // Commit only a completed evaluation, without returning the entire
-    // packed term table through another Result by value.
-    w.last = Some(out);
+    out.charging = charging;
+    out.cation_mixing = cation_mixing;
+    out.response = e;
+    // The site workspace is independently observable by implicit actions.
+    out.site_fraction.clone_from(&w.association.sites);
+    out.residual = residual;
+    out.ideal_mechanical = mechanical;
+    out.ideal_thermal = reference;
+    out.ideal = ideal;
+    out.total = total;
+    out.availability = limits;
     Ok(())
 }
