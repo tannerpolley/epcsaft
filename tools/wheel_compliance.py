@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from wheel_native import engine_members, native_inventory
+from wheel_native import engine_members, native_image, native_inventory
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine/tools"))
 from stage_bundled_packets import notice_paths, selection, verify_staged
@@ -56,14 +56,18 @@ def identity(archive: ZipFile) -> dict:
     platform = platforms.pop()
     if platform.startswith("macosx") and platform in targets.split("."):
         raise ValueError(f"missing macOS deployment target: {wheel}")
-    return dict(version=version, abi=abi, platform=platform, wheel=wheel, tags=tags)
+    return {"version": version, "abi": abi, "platform": platform, "wheel": wheel, "tags": tags}
+
+
+def _record_digest(sha256: bytes) -> str:
+    return "sha256=" + base64.urlsafe_b64encode(sha256).rstrip(b"=").decode()
 
 
 def record_hash(data: bytes) -> str:
-    return "sha256=" + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+    return _record_digest(hashlib.sha256(data).digest())
 
 
-def verify_record(archive: ZipFile) -> dict[str, str]:
+def verify_record(archive: ZipFile, *, native_data=None) -> dict[str, str]:
     names = [name for name in archive.namelist() if not name.endswith("/")]
     (record,) = [name for name in names if name.endswith(".dist-info/RECORD")]
     rows = list(csv.reader(archive.read(record).decode().splitlines()))
@@ -76,8 +80,11 @@ def verify_record(archive: ZipFile) -> dict[str, str]:
         if "\\" in path or ":" in path or ".." in PurePosixPath(path).parts or path.startswith("/"):
             raise ValueError(f"invalid RECORD path: {path}")
         data = archive.read(path)
-        if (digest, size) != (record_hash(data), str(len(data))):
+        sha256 = hashlib.sha256(data).digest()
+        if (digest, size) != (_record_digest(sha256), str(len(data))):
             raise ValueError(f"incorrect RECORD entry for {path}")
+        if native_data is not None and native_image(path, data[:4]):
+            native_data[path] = data, sha256.hex()
         hashes[path] = digest
     return hashes
 

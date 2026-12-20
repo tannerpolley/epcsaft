@@ -132,18 +132,26 @@ def engine_members(names: list[str], platform: str, abi: str, *, rust: bool = Fa
     return libraries
 
 
-def native_inventory(archive: ZipFile, platform: str, abi: str) -> dict[str, dict[str, Any]]:
+def native_inventory(archive: ZipFile, platform: str, abi: str, *, native_data=None) -> dict[str, dict[str, Any]]:
     """Both the Python extension and independently loaded ASL are graph roots."""
+    rust = rust_wheel(archive)
+    images = {}
     members = {}
     by_name = {}
     for name in archive.namelist():
         if FORBIDDEN.search(name):
             raise ValueError(f"forbidden wheel member: {name}")
-        with archive.open(name) as stream:
-            magic = stream.read(4)
-            if not native_image(name, magic):
-                continue
-            data = magic + stream.read()
+        if native_data is not None and name in native_data:
+            data, sha256 = native_data[name]
+        else:
+            with archive.open(name) as stream:
+                magic = stream.read(4)
+                if not native_image(name, magic):
+                    continue
+                data = magic + stream.read()
+            sha256 = hashlib.sha256(data).hexdigest()
+        if rust:
+            images[name] = data
         if b"/wheel/platlib/lib" in data:
             raise ValueError(f"transient build runpath embedded in {name}")
         key = PurePosixPath(name).name
@@ -152,10 +160,9 @@ def native_inventory(archive: ZipFile, platform: str, abi: str) -> dict[str, dic
         if key in by_name:
             raise ValueError(f"ambiguous bundled library: {key}")
         by_name[key] = name
-        members[name] = {"sha256": hashlib.sha256(data).hexdigest(),
+        members[name] = {"sha256": sha256,
                          "needed": sorted(dependencies(data, platform, name))}
 
-    rust = rust_wheel(archive)
     engine = engine_members(list(members), platform, abi, rust=rust)
     if rust:
         audit = import_module("qualify-rust.audit")
@@ -167,7 +174,7 @@ def native_inventory(archive: ZipFile, platform: str, abi: str) -> dict[str, dic
                     if name == engine["asl"] and "python" in dep.lower():
                         raise ValueError(f"{name} references Python ({dep})")
                 image = Path(tmp) / PurePosixPath(name).name
-                image.write_bytes(archive.read(name))
+                image.write_bytes(images[name])
                 audit.audit_image(image, platform, abi)
         return members
 

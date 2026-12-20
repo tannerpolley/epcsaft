@@ -22,6 +22,7 @@ audit = import_module("qualify-rust.audit")
 
 @pytest.fixture
 def installed(tmp_path, monkeypatch):
+    monkeypatch.setattr(identity, "_IMAGE_CACHE", tmp_path / "private" / "comparison")
     package = tmp_path / "epcsaft"
     package.mkdir()
     info = tmp_path / "epcsaft-1.dist-info"
@@ -275,3 +276,29 @@ def test_windows_asl_delay_loaded_python_rejected(tmp_path, monkeypatch):
     monkeypatch.setattr(audit, "audit_image", lambda image, platform, abi: None)
     with pytest.raises(ValueError, match="references Python"):
         audit.audit(wheel)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX private bytecode cache")
+def test_private_comparison_cache(installed, monkeypatch):
+    _, _, _, wheel = installed
+    cache = identity._IMAGE_CACHE
+    monkeypatch.setattr(sys, "dont_write_bytecode", False)
+    opened = []
+
+    def track_archive(path):
+        opened.append(path)
+        return ZipFile(path)
+
+    monkeypatch.setattr(identity, "ZipFile", track_archive)
+    result = identity.loaded_identity()
+    identity._verify_wheel_images.cache_clear()
+    assert identity.loaded_identity() == result
+    assert opened == [wheel]
+    cache.write_bytes(bytes(32))
+    identity._verify_wheel_images.cache_clear()
+    assert identity.loaded_identity() == result
+    assert opened == [wheel, wheel]
+    cache.chmod(0o666)
+    identity._verify_wheel_images.cache_clear()
+    assert identity.loaded_identity() == result
+    assert opened == [wheel, wheel, wheel]
