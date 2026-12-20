@@ -94,7 +94,9 @@ impl PivotedQr {
             let mut p = k;
             let mut largest = 0.0;
             for j in k..a.cols {
-                let length = euclidean_norm((k..a.rows).map(|i| r[(i, j)]));
+                // Round each prefix before forming the Householder reflector.
+                // A single final root shifts the reaction-standard solution.
+                let length = (k..a.rows).map(|i| r[(i, j)]).fold(0., pair_norm);
                 if length > largest {
                     p = j;
                     largest = length;
@@ -183,9 +185,9 @@ impl JacobiControls {
     }
 }
 
-// Scaled Jacobi blocks normally allow both squares to be formed directly.
+// QR columns and scaled Jacobi blocks normally allow both squares to be formed directly.
 // Keep hypot's range protection for very small or large operands.
-fn rotation_norm(a: f64, b: f64) -> f64 {
+fn pair_norm(a: f64, b: f64) -> f64 {
     let safe = |x: f64| x == 0. || (1e-150..=1e150).contains(&x.abs());
     if safe(a) && safe(b) {
         (a * a + b * b).sqrt()
@@ -197,8 +199,8 @@ fn rotation_norm(a: f64, b: f64) -> f64 {
 // Orthogonal rotation diagonalizing the local symmetric two-column block.
 fn rotation(delta: f64, off: f64) -> (f64, f64) {
     let twice = off + off;
-    let t = twice / (delta + rotation_norm(delta, twice).copysign(delta));
-    let c = 1.0 / rotation_norm(t, 1.0);
+    let t = twice / (delta + pair_norm(delta, twice).copysign(delta));
+    let c = 1.0 / pair_norm(t, 1.0);
     (c, c * t)
 }
 
