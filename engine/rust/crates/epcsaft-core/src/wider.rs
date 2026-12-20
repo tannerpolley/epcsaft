@@ -19,6 +19,7 @@ pub struct WiderFloat {
     significand: u64,
 }
 
+#[cfg(test)]
 fn jam(x: u128, n: u32) -> u128 {
     if n >= 128 {
         return (x != 0) as u128;
@@ -109,6 +110,31 @@ impl WiderFloat {
             )
         }
     }
+    // Products and aligned sums both have their binary point at bit 126.
+    // Normalize either product binade and single-bit cancellation directly.
+    #[inline]
+    fn pack_pair(negative: bool, mut x: u128, mut e: i32) -> Self {
+        if x < 1 << 125 || e <= MIN {
+            return Self::pack(negative, x, e - 126);
+        }
+        if x < 1 << 126 {
+            x <<= 2;
+            e -= 1;
+        } else if x >> 127 == 0 {
+            x <<= 1;
+        } else {
+            e += 1;
+        }
+        let (hi, lo) = ((x >> 64) as u64, x as u64);
+        let up = lo > HIGH || (lo == HIGH && hi & 1 != 0);
+        let (m, carry) = hi.overflowing_add(u64::from(up));
+        e += i32::from(carry);
+        if e >= SPECIAL {
+            return Self::INFINITY.signed(negative);
+        }
+        Self::new(negative, e, if carry { HIGH } else { m })
+    }
+
     pub fn scalbn(self, n: i32) -> Self {
         if !self.is_finite() || self.zero() {
             return self;
@@ -168,6 +194,7 @@ impl PartialOrd for WiderFloat {
 }
 impl Neg for WiderFloat {
     type Output = Self;
+    #[inline]
     fn neg(self) -> Self {
         if self.is_nan() {
             self
@@ -178,54 +205,62 @@ impl Neg for WiderFloat {
 }
 impl Add for WiderFloat {
     type Output = Self;
+    #[inline(always)]
     fn add(self, b: Self) -> Self {
-        if self.is_nan() || b.is_nan() || (self.is_infinite() && self == -b) {
-            return Self::NAN;
-        }
-        let (a, b) = if self.magnitude() >= b.magnitude() {
+        let (a, b) = if self.exponent > b.exponent
+            || self.exponent == b.exponent && self.significand >= b.significand
+        {
             (self, b)
         } else {
             (b, self)
         };
-        if a.is_infinite() {
-            return a;
+        let (sign, e, ma) = a.parts();
+        if e == SPECIAL {
+            return if ma != 0 || b.exponent == SPECIAL && sign != b.negative {
+                Self::NAN
+            } else {
+                Self::INFINITY.signed(sign)
+            };
         }
-        let (ea, ma) = a.normalized();
-        let (eb, mb) = b.normalized();
-        let x = (ma as u128) << 3;
-        let y = jam((mb as u128) << 3, (ea - eb) as u32);
-        let result = if a.negative == b.negative {
-            x + y
+        let gap = e - b.exponent;
+        // The predecessor at a power of two is only half an ulp away.
+        // Even there a gap above 65 cannot affect the rounded result.
+        if gap > 65 {
+            return Self::new(sign, e, ma);
+        }
+        let x = (ma as u128) << 63;
+        let y = if gap <= 63 {
+            (b.significand as u128) << (63 - gap)
         } else {
-            x - y
+            let n = gap - 63;
+            ((b.significand >> n) | u64::from(b.significand << (64 - n) != 0)) as u128
         };
-        Self::pack(a.negative && (result != 0 || b.negative), result, ea - 66)
+        let sum = if sign == b.negative { x + y } else { x - y };
+        Self::pack_pair(sign && (sum != 0 || b.negative), sum, e)
     }
 }
 impl Sub for WiderFloat {
     type Output = Self;
+    #[inline]
     fn sub(self, b: Self) -> Self {
         self + (-b)
     }
 }
 impl Mul for WiderFloat {
     type Output = Self;
+    #[inline]
     fn mul(self, b: Self) -> Self {
         let sign = self.negative != b.negative;
-        if self.is_nan()
-            || b.is_nan()
-            || self.zero() && b.is_infinite()
-            || self.is_infinite() && b.zero()
-        {
-            return Self::NAN;
-        }
-        if self.is_infinite() || b.is_infinite() {
+        if self.exponent == SPECIAL || b.exponent == SPECIAL {
+            if self.is_nan() || b.is_nan() || self.zero() || b.zero() {
+                return Self::NAN;
+            }
             return Self::INFINITY.signed(sign);
         }
-        Self::pack(
+        Self::pack_pair(
             sign,
             self.significand as u128 * b.significand as u128,
-            self.exponent + b.exponent - 126,
+            self.exponent + b.exponent,
         )
     }
 }
@@ -263,6 +298,7 @@ impl Div for WiderFloat {
 macro_rules! assign {
     ($trait:ident, $method:ident, $op:tt) => {
         impl $trait for WiderFloat {
+            #[inline]
             fn $method(&mut self, b: Self) {
                 *self = *self $op b;
             }
@@ -409,8 +445,62 @@ impl Scalar for WiderFloat {
 }
 
 #[cfg(test)]
-mod division_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn aligned_sum_and_product_match_generic_packing() {
+        // Independent alignment with three guard/sticky bits, including
+        // subnormals. Use the general packer's leading-bit search and
+        // rounding rather than assuming either normal binade.
+        let check = |a: WiderFloat, b: WiderFloat| {
+            let (a, b) = if a.magnitude() >= b.magnitude() {
+                (a, b)
+            } else {
+                (b, a)
+            };
+            let (ea, ma) = a.normalized();
+            let (eb, mb) = b.normalized();
+            let x = (ma as u128) << 3;
+            let y = jam((mb as u128) << 3, (ea - eb) as u32);
+            let sum = if a.negative == b.negative {
+                x + y
+            } else {
+                x - y
+            };
+            let reference = WiderFloat::pack(a.negative && (sum != 0 || b.negative), sum, ea - 66);
+            assert_eq!((a + b).parts(), reference.parts(), "{a:?} + {b:?}");
+            assert_eq!((b + a).parts(), reference.parts(), "{b:?} + {a:?}");
+            let product = WiderFloat::pack(
+                a.negative != b.negative,
+                a.significand as u128 * b.significand as u128,
+                a.exponent + b.exponent - 126,
+            );
+            assert_eq!((a * b).parts(), product.parts(), "{a:?} * {b:?}");
+        };
+        let mut seed = 17u64;
+        let mut word = || {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            seed
+        };
+        for gap in [0, 1, 2, 3, 31, 62, 63, 64, 65, 66, 127] {
+            for e in [MIN, MIN / 2 - gap / 2 - 1, -1, SPECIAL - 1 - gap] {
+                for i in 0..512 {
+                    let m = |v: u64| match i {
+                        0 => HIGH,
+                        1 => HIGH + 1,
+                        2 => u64::MAX,
+                        _ => v | HIGH,
+                    };
+                    let a = WiderFloat::new(false, e + gap, m(word()));
+                    let b =
+                        WiderFloat::new(false, e, if e == MIN { word() >> 1 } else { m(word()) });
+                    check(a, b);
+                    check(-a, b);
+                }
+            }
+        }
+    }
 
     // Original restoring division, retained only as a bitwise reference
     // for finite operands with nonzero denominator.

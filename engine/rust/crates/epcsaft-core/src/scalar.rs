@@ -166,6 +166,21 @@ pub(crate) trait Convolution: Lanes {
     // derivative through infinity times zero.
     fn product(self, rhs: Self, increment: bool) -> Self;
 
+    #[inline]
+    fn product_assign(&mut self, rhs: &Self) {
+        *self = self.product(*rhs, false);
+    }
+
+    #[inline]
+    fn quotient_assign(&mut self, rhs: &Self) {
+        *self = Div::div(*self, *rhs);
+    }
+
+    #[inline]
+    fn compose_increment_ref(&self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
+        self.compose_increment(h, scale)
+    }
+
     fn compose_increment(mut self, h: Coefficients<Self::Real>, scale: Self::Real) -> Self {
         self.set(0, Self::Real::ZERO);
         if scale != Self::Real::ONE {
@@ -183,6 +198,7 @@ pub(crate) trait Convolution: Lanes {
     }
 }
 
+#[inline(always)]
 fn is_constant<L: Lanes>(x: L) -> bool {
     (1..L::COUNT).all(|i| x.get(i) == L::Real::ZERO)
 }
@@ -195,13 +211,15 @@ fn singular<L: Lanes>(center: L::Real) -> L {
     result
 }
 
+#[inline(always)]
 fn compose<L: Convolution>(x: L, h: Coefficients<L::Real>, scale: L::Real) -> L {
     if is_constant(x) {
         return L::constant(h[0]);
     }
-    x.compose_increment(h, scale)
+    x.compose_increment_ref(h, scale)
 }
 
+#[inline(always)]
 fn exponential<L: Convolution>(x: L, amplitude: L::Real, center: L::Real) -> L {
     let mut h = [amplitude; 6];
     for j in 1..=L::DEGREE {
@@ -211,6 +229,7 @@ fn exponential<L: Convolution>(x: L, amplitude: L::Real, center: L::Real) -> L {
     compose(x, h, L::Real::ONE)
 }
 
+#[inline(always)]
 fn logarithm<L: Convolution>(x: L, z: L::Real, center: L::Real) -> L {
     let mut h = [L::Real::ONE; 6];
     h[0] = center;
@@ -220,6 +239,7 @@ fn logarithm<L: Convolution>(x: L, z: L::Real, center: L::Real) -> L {
     compose(x, h, z)
 }
 
+#[inline]
 fn binomial<L: Convolution>(x: L, p: L::Real, center: L::Real) -> L {
     if x.center() == L::Real::ZERO && !is_constant(x) {
         return singular(center);
@@ -327,6 +347,7 @@ macro_rules! impl_scalar {
     ($ty:ident, $new:ident, $values:ident $(, $inline:meta)?) => {
         impl<B: Base, const N: usize> Add for $ty<B, N> {
             type Output = Self;
+            #[inline]
             fn add(self, rhs: Self) -> Self {
                 Self::$new(core::array::from_fn(|i| self.get(i) + rhs.get(i)))
             }
@@ -334,6 +355,7 @@ macro_rules! impl_scalar {
 
         impl<B: Base, const N: usize> Sub for $ty<B, N> {
             type Output = Self;
+            #[inline]
             fn sub(self, rhs: Self) -> Self {
                 Self::$new(core::array::from_fn(|i| self.get(i) - rhs.get(i)))
             }
@@ -355,6 +377,7 @@ macro_rules! impl_scalar {
         }
 
         impl<B: Base, const N: usize> AddAssign for $ty<B, N> {
+            #[inline]
             fn add_assign(&mut self, rhs: Self) {
                 for i in 0..N {
                     self.set(i, self.$values()[i] + rhs.$values()[i]);
@@ -363,6 +386,7 @@ macro_rules! impl_scalar {
         }
 
         impl<B: Base, const N: usize> SubAssign for $ty<B, N> {
+            #[inline]
             fn sub_assign(&mut self, rhs: Self) {
                 for i in 0..N {
                     self.set(i, self.$values()[i] - rhs.$values()[i]);
@@ -371,14 +395,16 @@ macro_rules! impl_scalar {
         }
 
         impl<B: Base, const N: usize> MulAssign for $ty<B, N> {
+            #[inline]
             fn mul_assign(&mut self, rhs: Self) {
-                *self = *self * rhs;
+                self.product_assign(&rhs);
             }
         }
 
         impl<B: Base, const N: usize> DivAssign for $ty<B, N> {
+            #[inline]
             fn div_assign(&mut self, rhs: Self) {
-                *self = *self / rhs;
+                self.quotient_assign(&rhs);
             }
         }
 
@@ -401,6 +427,7 @@ macro_rules! impl_scalar {
                 Self::constant(B::from_f64(x))
             }
 
+            #[inline]
             fn center(self) -> B {
                 self.get(0)
             }
@@ -409,27 +436,33 @@ macro_rules! impl_scalar {
                 self.$values().iter().all(|v| v.is_finite())
             }
 
+            #[inline]
             fn recip(self) -> Self {
                 Self::ONE / self
             }
 
+            #[inline]
             fn sqrt(self) -> Self {
                 binomial(self, B::from_f64(0.5), self.center().sqrt())
             }
 
+            #[inline]
             fn exp(self) -> Self {
                 let center = self.center().exp();
                 exponential(self, center, center)
             }
 
+            #[inline]
             fn expm1(self) -> Self {
                 exponential(self, self.center().exp(), self.center().expm1())
             }
 
+            #[inline]
             fn log(self) -> Self {
                 logarithm(self, self.center(), self.center().log())
             }
 
+            #[inline]
             fn log1p(self) -> Self {
                 logarithm(self, B::ONE + self.center(), self.center().log1p())
             }
@@ -438,6 +471,7 @@ macro_rules! impl_scalar {
                 power(self, exponent)
             }
 
+            #[inline]
             fn powi(self, exponent: i32) -> Self {
                 integer_power(
                     self,
