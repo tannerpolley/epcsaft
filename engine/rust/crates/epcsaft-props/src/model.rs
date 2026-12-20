@@ -390,15 +390,7 @@ impl HelmholtzModel {
         request: crate::density::DensityRequest,
     ) -> Result<crate::density::DensityRoot, crate::density::DensityError> {
         crate::workspace::with_workspace_result(self, |ws| {
-            crate::density::density_root(
-                self.parameters(),
-                self.solver_options(),
-                t,
-                target_pressure,
-                x,
-                request,
-                &mut ws.density,
-            )
+            self.density_root_with_workspace(t, target_pressure, x, request, ws)
         })
     }
     pub fn density_root_with_workspace(
@@ -409,15 +401,7 @@ impl HelmholtzModel {
         request: crate::density::DensityRequest,
         ws: &mut crate::workspace::Workspace,
     ) -> Result<crate::density::DensityRoot, crate::density::DensityError> {
-        crate::density::density_root(
-            self.parameters(),
-            self.solver_options(),
-            t,
-            target_pressure,
-            x,
-            request,
-            &mut ws.density,
-        )
+        ws.density.model_root(self, t, target_pressure, x, request)
     }
 }
 fn symmetric<T: PartialEq>(a: &[T], n: usize) -> bool {

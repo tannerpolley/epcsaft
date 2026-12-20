@@ -152,15 +152,7 @@ fn composition_total<S: Scalar>(amounts: &[S], p: &Parameters<S>) -> Result<S, F
     Ok(total)
 }
 
-fn prepare<S: Lanes>(
-    s: &State<S>,
-    p: &Parameters<S>,
-    w: &mut Workspace<S>,
-    fixed: Option<&Fixed<S>>,
-) -> Result<S, Failure>
-where
-    S::Real: SiteBase,
-{
+fn clear_point<S: Scalar>(w: &mut Workspace<S>, reuse_edges: bool) {
     w.availability = None;
     w.dielectric_failure = None;
     w.paired = Default::default();
@@ -168,7 +160,7 @@ where
     w.contacts.clear();
     w.polar.guards.clear();
     w.polar.support.clear();
-    if !fixed.is_some_and(|v| v.edges_ready) {
+    if !reuse_edges {
         w.association.edges.clear();
         w.plan = Default::default();
     }
@@ -178,6 +170,17 @@ where
     w.association.delta.clear();
     w.association.products.q.clear();
     w.association.products.residuals.clear();
+}
+fn prepare<S: Lanes>(
+    s: &State<S>,
+    p: &Parameters<S>,
+    w: &mut Workspace<S>,
+    fixed: Option<&Fixed<S>>,
+) -> Result<S, Failure>
+where
+    S::Real: SiteBase,
+{
+    clear_point(w, fixed.is_some_and(|v| v.edges_ready));
     if let Some(total) = fixed.and_then(|v| v.total) {
         // Composition, support and temperature were validated on entry.
         if !s.volume.is_finite() || s.volume.center() <= S::Real::ZERO {
@@ -476,9 +479,21 @@ pub struct VolumePath<S: Scalar> {
 }
 struct Fixed<S> {
     total: Option<S>,
+    screening: Option<electrolyte::Fixed<S>>,
     edges_ready: bool,
     dispersion: Option<dispersion::Fixed<S>>,
     polar: [Option<multipole::Like<S>>; 2],
+}
+impl<S> Default for Fixed<S> {
+    fn default() -> Self {
+        Self {
+            total: None,
+            screening: None,
+            edges_ready: false,
+            dispersion: None,
+            polar: [None, None],
+        }
+    }
 }
 impl<S: Lanes> VolumePath<S>
 where
@@ -489,13 +504,27 @@ where
             state: State::new(t, S::ONE, amounts),
             p,
             work: Box::default(),
-            fixed: Fixed {
-                total: None,
-                edges_ready: false,
-                dispersion: None,
-                polar: [None, None],
-            },
+            fixed: Fixed::default(),
         }
+    }
+    /// Start a different isotherm with the same immutable parameter lift.
+    /// Retain allocation capacity, never a previous point or site solution.
+    pub fn restart(
+        &mut self,
+        t: S,
+        amounts: Vec<S>,
+        criterion: epcsaft_core::numerical_policy::Tolerance,
+    ) {
+        self.state = State::new(t, S::ONE, amounts);
+        self.fixed = Fixed::default();
+        let w = &mut self.work;
+        w.x.clear();
+        w.reference.clear();
+        w.active_edges.clear();
+        w.last = None;
+        w.geometry = Default::default();
+        clear_point(w, false);
+        w.association.criterion = Some(criterion);
     }
     pub fn with_association_criterion(
         mut self,
@@ -515,7 +544,14 @@ where
     }
     pub fn residual(&mut self, volume: S) -> Result<S, Failure> {
         self.state.volume = volume;
-        Ok(evaluate(&self.state, &self.p, &mut self.work, Some(&mut self.fixed))?.residual)
+        let result = evaluate(&self.state, &self.p, &mut self.work, Some(&mut self.fixed))
+            .map(|terms| terms.residual);
+        if result.is_err() {
+            // Keep the failure diagnostics for the caller. The next sample
+            // must validate and prepare the complete isotherm again.
+            self.fixed = Fixed::default();
+        }
+        result
     }
 }
 pub fn energy<S: Lanes>(
@@ -658,23 +694,29 @@ where
             v.total = Some(n);
         }
     }
-    let mut e =
-        electrolyte::prepare_screening(&w.geometry, p, &w.reference, s.regular, &mut w.screening)
-            .inspect_err(|error| {
-            // Screening maps a typed dielectric error to Failure. Recover the
-            // originating domain only on rejection, never by parsing text.
-            if matches!(error, Failure::Domain(_)) && f.permittivity_form.declared() {
-                w.dielectric_failure = dielectric::response(
-                    t,
-                    rho,
-                    &w.x,
-                    p,
-                    dielectric::DielectricUseMode::State,
-                    &mut Default::default(),
-                )
-                .err();
-            }
-        })?;
+    let mut e = electrolyte::prepare_on_path(
+        &w.geometry,
+        p,
+        &w.reference,
+        s.regular,
+        &mut w.screening,
+        fixed.as_mut().map(|v| &mut v.screening),
+    )
+    .inspect_err(|error| {
+        // Screening maps a typed dielectric error to Failure. Recover the
+        // originating domain only on rejection, never by parsing text.
+        if matches!(error, Failure::Domain(_)) && f.permittivity_form.declared() {
+            w.dielectric_failure = dielectric::response(
+                t,
+                rho,
+                &w.x,
+                p,
+                dielectric::DielectricUseMode::State,
+                &mut Default::default(),
+            )
+            .err();
+        }
+    })?;
     if let Some(slot) = slot {
         complete(slot, p, w, &mut e)?;
     }

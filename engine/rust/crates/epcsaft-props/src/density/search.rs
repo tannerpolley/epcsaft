@@ -96,7 +96,6 @@ pub(super) struct Isotherm<'a> {
     pub first: Option<Convergence>,
     pub request: DensityDiagnosticRequest,
     pub report: DensityDiagnostics,
-    path: epcsaft_eos::helmholtz::VolumePath<Taylor<f64, 4>>,
     polar_path: Option<Box<epcsaft_eos::multipole::PolarPath<Taylor<f64, 5>>>>,
     started: Instant,
     loops: DensityLoopWitnesses,
@@ -112,11 +111,21 @@ impl<'a> Isotherm<'a> {
         x: &'a [f64],
         ws: &'a mut DensityWorkspace,
     ) -> Result<Self, Failure> {
+        Self::bound((p, opts, None), t, target, x, ws)
+    }
+    fn bound(
+        (p, opts, owner): Source<'a>,
+        t: f64,
+        target: f64,
+        x: &'a [f64],
+        ws: &'a mut DensityWorkspace,
+    ) -> Result<Self, Failure> {
         ws.cache.clear();
         ws.evaluations = 0;
         ws.wider_evaluations = 0;
         let domain = density_bounds(p, t, target, x, ws)?;
         let first = domain.unresolved.clone();
+        ws.bind_volume(owner, p, opts, t, x);
         Ok(Self {
             p,
             opts,
@@ -133,12 +142,6 @@ impl<'a> Isotherm<'a> {
                 ..Default::default()
             },
             report: DensityDiagnostics::default(),
-            path: epcsaft_eos::helmholtz::VolumePath::new(
-                Taylor::from_f64(t),
-                x.iter().copied().map(Taylor::from_f64).collect(),
-                constants(p),
-            )
-            .with_association_criterion(opts.criterion(SolverOption::Association)),
             polar_path: domain::polar_path(p, t, x),
             started: Instant::now(),
             loops: Default::default(),
@@ -190,10 +193,11 @@ impl<'a> Isotherm<'a> {
             self.ws.cache.insert(r.to_bits(), point);
             return Ok(point);
         }
-        let result = ordinary(&mut self.path, self.t, r);
+        let path = &mut self.ws.volume.as_mut().expect("bound isotherm").path;
+        let result = ordinary(path, self.t, r);
         retain_first(
             &mut self.first,
-            self.path.scratch().association.diagnostics.first.clone(),
+            path.scratch().association.diagnostics.first.clone(),
             false,
         );
         let point =
@@ -1463,20 +1467,33 @@ pub fn density_root(
     request: DensityRequest,
     ws: &mut DensityWorkspace,
 ) -> Result<DensityRoot, DensityError> {
-    crate::workspace::with_density_span(|| {
-        density_root_inner(p, options, t, target, x, request, ws)
-    })
+    solve((p, options, None), t, target, x, request, ws)
 }
 
-fn density_root_inner(
-    p: &Parameters,
-    options: &SolverOptions,
+type Source<'a> = (&'a Parameters, &'a SolverOptions, Option<Weak<()>>);
+
+pub(super) fn solve(
+    source: Source<'_>,
     t: f64,
     target: f64,
     x: &[f64],
     request: DensityRequest,
     ws: &mut DensityWorkspace,
 ) -> Result<DensityRoot, DensityError> {
+    crate::workspace::with_density_span(|| {
+        density_root_inner(source, t, target, x, request, ws).inspect_err(|_| ws.discard_volume())
+    })
+}
+
+fn density_root_inner(
+    source: Source<'_>,
+    t: f64,
+    target: f64,
+    x: &[f64],
+    request: DensityRequest,
+    ws: &mut DensityWorkspace,
+) -> Result<DensityRoot, DensityError> {
+    let p = source.0;
     let branch = request.branch;
     if let DensityStart::Anchor(v) = request.start
         && (!positive(v) || request.sibling || (!p.fixed.ideal_gas && branch == Unspecified))
@@ -1501,7 +1518,7 @@ fn density_root_inner(
             )
             .into());
         }
-        let mut iso = Isotherm::new(p, options, t, target, x, ws)?;
+        let mut iso = Isotherm::bound(source, t, target, x, ws)?;
         let q = Sample {
             rho,
             pressure: rt * rho,
@@ -1524,7 +1541,7 @@ fn density_root_inner(
         }
         return Ok(root);
     }
-    let mut iso = Isotherm::new(p, options, t, target, x, ws)?;
+    let mut iso = Isotherm::bound(source, t, target, x, ws)?;
     let offered = iso.domain.offered;
     if !positive(offered.lower) || offered.lower >= offered.upper {
         return Err(Failure::Domain("density domain is empty".into()).into());

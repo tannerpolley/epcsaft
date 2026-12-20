@@ -157,13 +157,25 @@ fn suppression<S: Scalar>(x: &[S], p: &Parameters<S>) -> S {
     S::ONE + sum
 }
 
-fn density_response<S: Scalar>(
+// Only the multipliers are invariant for the density-temperature forms.
+// Preserve the multiplication order of the live density and each multiplier.
+#[derive(Clone, Copy)]
+pub(crate) enum Fixed<S> {
+    Constant(S),
+    Arithmetic(S),
+    Density {
+        fraction: S,
+        volume: S,
+        thermal: S,
+        suppression: Option<S>,
+    },
+}
+
+fn density_inputs<S: Scalar>(
     t: S,
-    rho: S,
     x: &[S],
     p: &Parameters<S>,
-    mode: DielectricUseMode,
-) -> Result<S, DielectricError> {
+) -> Result<Fixed<S>, DielectricError> {
     let form = p.fixed.permittivity_form;
     let arithmetic = form.is(Form::DensityTemperatureArithmetic);
     let (mut fraction, mut volume, mut temperature) = (S::ZERO, S::ZERO, S::ZERO);
@@ -181,28 +193,55 @@ fn density_response<S: Scalar>(
         }
     }
     if arithmetic {
-        return Ok(S::ONE + rho * volume);
+        return Ok(Fixed::Arithmetic(volume));
     }
     let suppressed = density_temperature_ion_suppression(form);
     if suppressed {
         positive(fraction, "invalid permittivity solvent fraction")?;
     }
-    let susceptibility =
-        rho * fraction * (volume / fraction) * ((temperature / fraction) / t - S::ONE);
-    if !suppressed {
-        return Ok(S::ONE + susceptibility);
+    let factor = suppressed.then(|| suppression(x, p));
+    if let Some(value) = factor {
+        positive(value, "invalid permittivity suppression denominator")?;
     }
-    let factor = suppression(x, p);
-    positive(factor, "invalid permittivity suppression denominator")?;
-    let bulk = if form.is(Form::DensityTemperatureIonSuppression) {
-        (S::ONE + susceptibility) / factor
-    } else {
-        S::ONE + susceptibility / factor
-    };
-    if mode == DielectricUseMode::State {
-        positive(bulk, "invalid bulk relative permittivity")?;
+    Ok(Fixed::Density {
+        fraction,
+        volume: volume / fraction,
+        thermal: (temperature / fraction) / t - S::ONE,
+        suppression: factor,
+    })
+}
+
+impl<S: Scalar> Fixed<S> {
+    fn evaluate(
+        self,
+        rho: S,
+        p: &Parameters<S>,
+        mode: DielectricUseMode,
+    ) -> Result<S, DielectricError> {
+        let form = p.fixed.permittivity_form;
+        let (susceptibility, factor) = match self {
+            Self::Constant(epsilon) => return Ok(epsilon),
+            Self::Arithmetic(volume) => return Ok(S::ONE + rho * volume),
+            Self::Density {
+                fraction,
+                volume,
+                thermal,
+                suppression,
+            } => (rho * fraction * volume * thermal, suppression),
+        };
+        let Some(factor) = factor else {
+            return Ok(S::ONE + susceptibility);
+        };
+        let bulk = if form.is(Form::DensityTemperatureIonSuppression) {
+            (S::ONE + susceptibility) / factor
+        } else {
+            S::ONE + susceptibility / factor
+        };
+        if mode == DielectricUseMode::State {
+            positive(bulk, "invalid bulk relative permittivity")?;
+        }
+        Ok(bulk)
     }
-    Ok(bulk)
 }
 
 fn dipolar<S: Scalar>(t: S, rho: S, x: &[S], p: &Parameters<S>) -> S {
@@ -447,6 +486,18 @@ pub fn response<S: Scalar>(
     use_mode: DielectricUseMode,
     scratch: &mut DielectricScratch<S>,
 ) -> Result<LocalFieldResponse<S>, DielectricError> {
+    response_on_path(t, rho, x, p, use_mode, scratch, None)
+}
+
+pub(crate) fn response_on_path<S: Scalar>(
+    t: S,
+    rho: S,
+    x: &[S],
+    p: &Parameters<S>,
+    use_mode: DielectricUseMode,
+    scratch: &mut DielectricScratch<S>,
+    fixed: Option<&mut Option<Fixed<S>>>,
+) -> Result<LocalFieldResponse<S>, DielectricError> {
     let form = p.fixed.permittivity_form;
     if !form.declared() {
         return Err(DielectricError::Declaration(
@@ -456,17 +507,27 @@ pub fn response<S: Scalar>(
     if local_field_permittivity(form) {
         return local_field(t, rho, x, p, scratch);
     }
-    let epsilon = if density_temperature_permittivity(form) {
-        density_response(t, rho, x, p, use_mode)?
-    } else if form.is(Form::DipolarPerturbation) {
+    let epsilon = if form.is(Form::DipolarPerturbation) {
         dipolar(t, rho, x, p)
+    } else if let Some(inputs) = fixed.as_deref().copied().flatten() {
+        inputs.evaluate(rho, p, use_mode)?
     } else {
-        fill_values(t, p, &mut scratch.values);
-        if solvent_weighted_permittivity(form) || form.is(Form::FullSpeciesMoleWeighting) {
-            weighted(&scratch.values, x, p)?
+        let inputs = if density_temperature_permittivity(form) {
+            density_inputs(t, x, p)?
         } else {
-            mass_weighted(&scratch.values, x, p)
+            fill_values(t, p, &mut scratch.values);
+            Fixed::Constant(
+                if solvent_weighted_permittivity(form) || form.is(Form::FullSpeciesMoleWeighting) {
+                    weighted(&scratch.values, x, p)?
+                } else {
+                    mass_weighted(&scratch.values, x, p)
+                },
+            )
+        };
+        if let Some(slot) = fixed {
+            *slot = Some(inputs);
         }
+        inputs.evaluate(rho, p, use_mode)?
     };
     Ok(LocalFieldResponse {
         epsilon,
