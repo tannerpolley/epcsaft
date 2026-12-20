@@ -101,7 +101,7 @@ impl<S: Lanes<Real = f64>> Kernel<S> {
     ) -> Result<()> {
         // Only the storage survives between seeds. Rebuild all coordinates,
         // including zero-support entries, and discard scratch on failure.
-        let geo = Geometry::with_storage(c, y, control, self.geometry.take())?;
+        let geo = Geometry::with_storage(c, y, control, self.geometry.take(), Some(at))?;
         kernel_at(c, at, y, control, &geo, self)?;
         self.geometry = Some(geo);
         Ok(())

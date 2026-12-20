@@ -994,8 +994,10 @@ mod tests {
                 .enumerate()
                 .map(|(k, &v)| Jet::<f64, 2>::seed(v, &[f64::from(k == i)]))
                 .collect::<Vec<_>>();
-            let rows = targets::row_kernel(&c, &at, &y, &[], false).unwrap().rows;
-            for (r, row) in rows.iter().enumerate() {
+            let mut fresh = Kernel::new(false, false);
+            let geo = Geometry::new(&c, &y, &[]).unwrap();
+            kernel_at(&c, &at, &y, &[], &geo, &mut fresh).unwrap();
+            for (r, row) in fresh.rows.iter().enumerate() {
                 assert_eq!(jac[r * n + i].to_bits(), row.mixed().to_bits());
             }
             for j in 0..=i {
@@ -1006,7 +1008,8 @@ mod tests {
                     .map(|(k, &v)| Jet::<f64, 4>::seed(v, &[f64::from(k == i), f64::from(k == j)]))
                     .collect::<Vec<_>>();
                 let mut fresh = Kernel::new(false, false);
-                fresh.evaluate(&c, &at, &y, &[]).unwrap();
+                let geo = Geometry::new(&c, &y, &[]).unwrap();
+                kernel_at(&c, &at, &y, &[], &geo, &mut fresh).unwrap();
                 let expected = fresh.objective.mixed();
                 assert_eq!(h[i * n + j].to_bits(), expected.to_bits());
                 assert_eq!(h[j * n + i].to_bits(), expected.to_bits());
@@ -1105,7 +1108,7 @@ mod tests {
             insertion.phases[0].x[1].mixed(),
             1. / insertion.phases[0].amount.center()
         );
-        let state = Geometry::with_storage(&c, &y, &[], Some(insertion)).unwrap();
+        let state = Geometry::with_storage(&c, &y, &[], Some(insertion), None).unwrap();
         assert_eq!(state.phases[0].x[1].mixed(), 0.);
         assert_eq!(state.phases[0].v.mixed(), 0.);
     }

@@ -100,6 +100,11 @@ fn defect(rhs: f64, products: impl Iterator<Item = (f64, f64)>) -> f64 {
     let mut sum = rhs;
     let mut error = 0.0;
     for (a, x) in products {
+        // Structural zeros contribute no roundoff. A nonfinite operand
+        // must still propagate through the original-row check.
+        if a == 0. && x.is_finite() {
+            continue;
+        }
         let p = -a * x;
         let next = sum + p;
         let delta = next - sum;
