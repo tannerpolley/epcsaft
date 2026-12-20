@@ -6,10 +6,33 @@ pub struct HardChainTerms<S> {
     pub sphere: S,
     pub chain: S,
 }
+// Share the density-only quotient and denominators. Factoring h*zeta2/w
+// out of the remaining numerators would change the labelled rounding order.
+pub(crate) struct Contact<S> {
+    base: S,
+    zeta2: S,
+    w2: S,
+    w3: S,
+}
+impl<S: Scalar> Contact<S> {
+    pub(crate) fn new(zeta2: S, eta: S) -> Self {
+        let w = S::ONE - eta;
+        let w2 = w * w;
+        Self {
+            base: eta / w,
+            zeta2,
+            w2,
+            w3: w2 * w,
+        }
+    }
+    pub(crate) fn departure(&self, h: S) -> S {
+        self.base
+            + S::from_f64(3.) * h * self.zeta2 / self.w2
+            + S::from_f64(2.) * h * h * self.zeta2 * self.zeta2 / self.w3
+    }
+}
 pub fn contact_departure<S: Scalar>(h: S, zeta2: S, eta: S) -> S {
-    let w = S::ONE - eta;
-    let w2 = w * w;
-    eta / w + S::from_f64(3.) * h * zeta2 / w2 + S::from_f64(2.) * h * h * zeta2 * zeta2 / (w2 * w)
+    Contact::new(zeta2, eta).departure(h)
 }
 pub fn evaluate<S: Lanes>(
     x: &[S],
@@ -55,11 +78,11 @@ fn bond_diameter<S: Scalar>(i: usize, j: usize, d: impl Fn(usize) -> S) -> S {
 }
 
 fn general_chain<S: Scalar>(mut chain: S, x: &[S], p: &Parameters<S>, g: &Geometry<S>) -> S {
-    let eta = g.eta;
+    let contact = Contact::new(g.zeta[2], g.eta);
     let rows = segment_view(p);
     for (i, j, count) in rows.bonds() {
         let h = bond_diameter(i, j, |k| g.d[k]);
-        chain -= x[rows.owner(i)] * count * contact_departure(h, g.zeta[2], eta).log1p();
+        chain -= x[rows.owner(i)] * count * contact.departure(h).log1p();
     }
 
     chain
@@ -88,6 +111,7 @@ fn local_chain<S: Lanes>(
             && x.iter().chain(&g.d).all(|v| v.get(k) == S::Real::ZERO)
     });
     let density = |v: S| Jet::from_lanes([v.center(), volume.map_or(S::Real::ZERO, |k| v.get(k))]);
+    let density_contact = Contact::new(density(g.zeta[2]), density(eta));
     let mut volume_slope = density(chain).get(1);
     let mut mass = S::ZERO;
     let mut slope = S::ZERO;
@@ -102,8 +126,7 @@ fn local_chain<S: Lanes>(
         let b = two / (one + two * q);
         let u = a + b;
         let v = -(a * a + b * b);
-        let contact =
-            contact_departure(Jet::constant(h0), density(g.zeta[2]), density(eta)).log1p();
+        let contact = density_contact.departure(Jet::constant(h0)).log1p();
         let mut f = Jet::<S::Real, 4>::constant(contact.center());
         let dq = h.get(1) * r0;
         f.set(1, u * dq);
