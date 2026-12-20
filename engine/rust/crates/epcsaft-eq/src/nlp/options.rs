@@ -1,5 +1,12 @@
 use super::{Cause, Curvature, Layout};
-use pounce_rs::IpoptApplication;
+use pounce_feral::FeralConfig;
+use pounce_rs::pounce_algorithm::{
+    alg_builder::{
+        AlgorithmBuilder, HessianApproxChoice, LinearSolverChoice, LinearSystemScalingChoice,
+        MuStrategyChoice,
+    },
+    hess::lim_mem_quasi_newton::UpdateType,
+};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Options {
@@ -31,122 +38,209 @@ impl Options {
         Ok(dual)
     }
 
-    /// Install all safeguards before the caller obtains the restoration builder.
-    pub(super) fn application(
-        &self,
-        layout: &Layout,
-        warm: bool,
-    ) -> Result<IpoptApplication, Cause> {
+    /// Pounce 0.20's effective options for the main and restoration IPMs.
+    pub(super) fn setup(&self, layout: &Layout, warm: bool) -> Result<Setup, Cause> {
         let dual = self.dual_tolerance()?;
         let limited = layout.curvature == Curvature::LimitedMemory;
         let amounts = !layout.free_amounts.is_empty();
-        // FERAL follows the unscaled-pivot branch, including for free pressure.
+        let mut b = AlgorithmBuilder::new();
+        // Pounce's counters and restoration summary belong to this solve alone.
+        b.quality_escalation_counter = Some(Default::default());
+        b.set_kkt_blocks_cell(Default::default());
+        b.set_kkt_schur_summary_sink(Default::default());
+        b.linear_solver = LinearSolverChoice::Feral;
+        // The unscaled-pivot branch also applies to free pressure.
+        b.linear_system_scaling = LinearSystemScalingChoice::None;
+        b.recalc_y = limited || self.feasibility;
+        b.resto.start_with_resto = self.start_with_resto;
+        b.mu_strategy = if !warm && (limited || self.positive_liquid_restart) {
+            MuStrategyChoice::Adaptive
+        } else {
+            MuStrategyChoice::Monotone
+        };
+        // Keep the monotone barrier floor below the scaled stopping error.
+        b.mu.mu_min = (self.tol / 11.).min(1e-11);
+        if b.mu.mu_min == 0. {
+            return Err(Cause::Initialization("mu_min must be positive".into()));
+        }
+        let c = &mut b.conv_check;
+        c.tol = self.tol;
+        c.constr_viol_tol = self.tol;
+        c.acceptable_tol = self.tol;
+        c.acceptable_iter = 0;
+        c.max_iter = self.max_iter;
+        c.primal_noise_floor_kappa = 0.;
+        // algorithm_builder_from_options keeps the scale floor only when
+        // dual_inf_tol equals its registered default.
+        if dual != c.dual_inf_tol {
+            c.dual_inf_scale_kappa = 0.;
+        }
+        c.dual_inf_tol = dual;
+        if let Some(seconds) = self.seconds {
+            c.max_wall_time = seconds;
+        }
+        let mut feral = FeralConfig::from_env();
+        feral.parallel = Some(false);
+        if limited {
+            b.hessian_approximation = HessianApproxChoice::LimitedMemory;
+            b.limited_memory_update_type = UpdateType::Bfgs;
+            c.compl_inf_tol = self.tol;
+            // IPM already refines the unreduced system in limited-memory mode.
+            if std::env::var_os("POUNCE_FERAL_REFINE").is_none() {
+                feral.refine = false;
+            }
+        }
+        if warm {
+            b.warm_start_init_point = true;
+            b.warm.bound_push = 1e-6;
+            b.warm.bound_frac = 1e-6;
+            b.warm.mult_bound_push = 1e-6;
+            b.warm.slack_bound_push = 1e-6;
+            b.warm.slack_bound_frac = 1e-6;
+            b.mu.mu_init = 1e-6;
+        }
+        if amounts {
+            b.line_search.watchdog_shortened_iter_trigger = 0;
+        }
         let relax = match (amounts, self.feasibility, self.nonreacting_multiphase) {
             (true, true, _) => 1e-8,
             (true, false, false) => 1e-12,
             _ => 0.,
         };
-        let t = self.tol;
-        // Pounce 0.20 constructs its own registry. Replacing OptionsList cannot
-        // reset the private restoration sink, KKT cells or callback snapshots.
-        // Drop the whole application on every exit, including unwinding.
-        let mut app = IpoptApplication::new();
-        let opts = app.options_mut();
-        // Match initialize_with_options_str's clobber and print policy while
-        // avoiding a text round trip and a second registry lookup per option.
-        let installed =
-            |result: Result<bool, pounce_rs::pounce_common::exception::SolverException>| {
-                match result {
-                    Ok(true) => Ok(()),
-                    Ok(false) => Err(Cause::Initialization("solver option rejected".into())),
-                    Err(e) => Err(Cause::Initialization(e.to_string())),
-                }
-            };
-        for (name, value) in [
-            ("print_level", 0),
-            ("acceptable_iter", 0),
-            ("max_iter", self.max_iter),
-        ] {
-            installed(opts.set_integer_value(name, value, true, false))?;
-        }
-        if amounts {
-            // install_restoration checks this on the builder it installs.
-            installed(opts.set_integer_value("watchdog_shortened_iter_trigger", 0, true, false))?;
-        }
-        // Keep the monotone barrier floor below the scaled stopping error.
-        for (name, value) in [
-            ("obj_scaling_factor", self.objective_factor),
-            ("tol", t),
-            ("acceptable_tol", t),
-            ("constr_viol_tol", t),
-            ("dual_inf_tol", dual),
-            ("primal_noise_floor_kappa", 0.),
-            ("bound_relax_factor", relax),
-            ("mu_min", (t / 11.).min(1e-11)),
-        ] {
-            installed(opts.set_numeric_value(name, value, true, false))?;
-        }
-        if let Some(seconds) = self.seconds {
-            installed(opts.set_numeric_value("max_wall_time", seconds, true, false))?;
-        }
-        for (name, value) in [
-            ("sb", "yes"),
-            ("nlp_scaling_method", "none"),
-            ("mu_strategy_fallback", "no"),
-            ("presolve", "no"),
-            ("linear_solver", "feral"),
-            ("linear_system_scaling", "none"),
-            (
-                "hessian_approximation",
-                if limited { "limited-memory" } else { "exact" },
-            ),
-        ] {
-            installed(opts.set_string_value(name, value, true, false))?;
-        }
-        if limited {
-            installed(opts.set_string_value("limited_memory_update_type", "bfgs", true, false))?;
-            installed(opts.set_numeric_value("compl_inf_tol", t, true, false))?;
-        }
-        if limited || self.feasibility {
-            installed(opts.set_string_value("recalc_y", "yes", true, false))?;
-        }
-        if self.start_with_resto {
-            installed(opts.set_string_value("start_with_resto", "yes", true, false))?;
-        }
-        if warm {
-            installed(opts.set_string_value("warm_start_init_point", "yes", true, false))?;
-            installed(opts.set_string_value("mu_strategy", "monotone", true, false))?;
-            for name in [
-                "warm_start_bound_push",
-                "warm_start_bound_frac",
-                "warm_start_mult_bound_push",
-                "warm_start_slack_bound_push",
-                "warm_start_slack_bound_frac",
-                "mu_init",
-            ] {
-                installed(opts.set_numeric_value(name, 1e-6, true, false))?;
-            }
-        } else if self.positive_liquid_restart {
-            installed(opts.set_string_value("mu_strategy", "adaptive", true, false))?;
-        }
-        app.initialize()
-            .map_err(|e| Cause::Initialization(e.to_string()))?;
-        Ok(app)
+        Ok(Setup {
+            builder: b,
+            feral,
+            relax,
+            objective_factor: self.objective_factor,
+        })
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::nlp::Purpose;
-    use pounce_rs::pounce_algorithm::{
-        alg_builder::{
-            HessianApproxChoice, LinearSolverChoice, LinearSystemScalingChoice, MuStrategyChoice,
-        },
-        hess::lim_mem_quasi_newton::UpdateType,
-    };
+pub(super) struct Setup {
+    pub builder: AlgorithmBuilder,
+    pub feral: FeralConfig,
+    pub relax: f64,
+    pub objective_factor: f64,
+}
 
-    fn options() -> Options {
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::nlp::{Purpose, pounce};
+    use pounce_rs::{IpoptApplication, pounce_algorithm::application::feral_config_from_options};
+
+    // Independent reference for the registry semantics replaced in production.
+    impl Options {
+        pub(in crate::nlp) fn application(
+            &self,
+            layout: &Layout,
+            warm: bool,
+        ) -> Result<IpoptApplication, Cause> {
+            let dual = self.dual_tolerance()?;
+            let limited = layout.curvature == Curvature::LimitedMemory;
+            let amounts = !layout.free_amounts.is_empty();
+            // FERAL follows the unscaled-pivot branch, including for free pressure.
+            let relax = match (amounts, self.feasibility, self.nonreacting_multiphase) {
+                (true, true, _) => 1e-8,
+                (true, false, false) => 1e-12,
+                _ => 0.,
+            };
+            let t = self.tol;
+            let mut app = IpoptApplication::new();
+            let opts = app.options_mut();
+            // Match initialize_with_options_str's clobber and print policy while
+            // avoiding a text round trip and a second registry lookup per option.
+            let installed =
+                |result: Result<bool, pounce_rs::pounce_common::exception::SolverException>| {
+                    match result {
+                        Ok(true) => Ok(()),
+                        Ok(false) => Err(Cause::Initialization("solver option rejected".into())),
+                        Err(e) => Err(Cause::Initialization(e.to_string())),
+                    }
+                };
+            for (name, value) in [
+                ("print_level", 0),
+                ("acceptable_iter", 0),
+                ("max_iter", self.max_iter),
+            ] {
+                installed(opts.set_integer_value(name, value, true, false))?;
+            }
+            if amounts {
+                installed(opts.set_integer_value(
+                    "watchdog_shortened_iter_trigger",
+                    0,
+                    true,
+                    false,
+                ))?;
+            }
+            // Keep the monotone barrier floor below the scaled stopping error.
+            for (name, value) in [
+                ("obj_scaling_factor", self.objective_factor),
+                ("tol", t),
+                ("acceptable_tol", t),
+                ("constr_viol_tol", t),
+                ("dual_inf_tol", dual),
+                ("primal_noise_floor_kappa", 0.),
+                ("bound_relax_factor", relax),
+                ("mu_min", (t / 11.).min(1e-11)),
+            ] {
+                installed(opts.set_numeric_value(name, value, true, false))?;
+            }
+            if let Some(seconds) = self.seconds {
+                installed(opts.set_numeric_value("max_wall_time", seconds, true, false))?;
+            }
+            for (name, value) in [
+                ("sb", "yes"),
+                ("nlp_scaling_method", "none"),
+                ("mu_strategy_fallback", "no"),
+                ("presolve", "no"),
+                ("linear_solver", "feral"),
+                ("linear_system_scaling", "none"),
+                (
+                    "hessian_approximation",
+                    if limited { "limited-memory" } else { "exact" },
+                ),
+            ] {
+                installed(opts.set_string_value(name, value, true, false))?;
+            }
+            if limited {
+                installed(opts.set_string_value(
+                    "limited_memory_update_type",
+                    "bfgs",
+                    true,
+                    false,
+                ))?;
+                installed(opts.set_numeric_value("compl_inf_tol", t, true, false))?;
+            }
+            if limited || self.feasibility {
+                installed(opts.set_string_value("recalc_y", "yes", true, false))?;
+            }
+            if self.start_with_resto {
+                installed(opts.set_string_value("start_with_resto", "yes", true, false))?;
+            }
+            if warm {
+                installed(opts.set_string_value("warm_start_init_point", "yes", true, false))?;
+                installed(opts.set_string_value("mu_strategy", "monotone", true, false))?;
+                for name in [
+                    "warm_start_bound_push",
+                    "warm_start_bound_frac",
+                    "warm_start_mult_bound_push",
+                    "warm_start_slack_bound_push",
+                    "warm_start_slack_bound_frac",
+                    "mu_init",
+                ] {
+                    installed(opts.set_numeric_value(name, 1e-6, true, false))?;
+                }
+            } else if self.positive_liquid_restart {
+                installed(opts.set_string_value("mu_strategy", "adaptive", true, false))?;
+            }
+            app.initialize()
+                .map_err(|e| Cause::Initialization(e.to_string()))?;
+            Ok(app)
+        }
+    }
+
+    pub(in crate::nlp) fn options() -> Options {
         Options {
             tol: 1e-8,
             max_iter: 0,
@@ -173,17 +267,14 @@ mod tests {
 
     #[test]
     #[ignore = "manual setup microbenchmark"]
-    fn measure_application_setup() {
+    fn measure_solver_setup() {
         let layout = layout(Curvature::Exact);
         let opts = options();
         let start = std::time::Instant::now();
         for _ in 0..200 {
-            std::hint::black_box(opts.application(&layout, false).unwrap());
+            std::hint::black_box(opts.setup(&layout, false).unwrap());
         }
-        eprintln!(
-            "application setup and drop: {:?}/solve",
-            start.elapsed() / 200
-        );
+        eprintln!("typed setup and drop: {:?}/solve", start.elapsed() / 200);
     }
 
     #[test]
@@ -224,51 +315,17 @@ mod tests {
     }
 
     #[test]
-    fn amount_relaxation_and_restoration_watchdog() {
-        for flags in 0..16 {
-            let amounts = flags & 1 != 0;
-            let mut l = layout(Curvature::Exact);
-            if amounts {
-                l.free_amounts.push(0);
-            }
-            let opt = Options {
-                feasibility: flags & 2 != 0,
-                free_pressure: flags & 4 != 0,
-                nonreacting_multiphase: flags & 8 != 0,
-                ..options()
-            };
-            let app = opt.application(&l, false).unwrap();
-            let expected = if !amounts {
-                0.
-            } else if opt.feasibility {
-                1e-8
-            } else if opt.nonreacting_multiphase {
-                0.
-            } else {
-                1e-12
-            };
-            assert_eq!(
-                app.options()
-                    .get_numeric_value("bound_relax_factor", "")
-                    .unwrap(),
-                (expected, true)
-            );
-            let main = app.algorithm_builder_from_options();
-            assert_eq!(main.recalc_y, opt.feasibility);
-            assert_eq!(main.conv_check.max_iter, 0);
-            assert!(!main.resto.start_with_resto);
-            assert!(
-                !app.options()
-                    .get_numeric_value("max_wall_time", "")
-                    .unwrap()
-                    .1
-            );
-            assert_eq!(main.mu_strategy, MuStrategyChoice::Monotone);
-            let provider = app.algorithm_builder_from_options();
-            for b in [main, provider.clone()] {
-                assert_eq!(b.line_search.watchdog_shortened_iter_trigger == 0, amounts);
-            }
-        }
+    fn underflowed_barrier_floor_is_rejected_like_the_registry() {
+        let o = Options {
+            tol: f64::from_bits(1),
+            ..options()
+        };
+        let l = layout(Curvature::Exact);
+        assert!(matches!(
+            o.application(&l, false),
+            Err(Cause::Initialization(_))
+        ));
+        assert!(matches!(o.setup(&l, false), Err(Cause::Initialization(_))));
     }
 
     #[test]
@@ -278,100 +335,135 @@ mod tests {
             ..options()
         };
         for warm in [false, true] {
-            let app = opt.application(&layout(Curvature::Exact), warm).unwrap();
-            let options = app.options();
-            let floor = options.get_numeric_value("mu_min", "").unwrap().0;
-            let factor = options
-                .get_numeric_value("barrier_tol_factor", "")
+            let mu = opt
+                .setup(&layout(Curvature::Exact), warm)
                 .unwrap()
-                .0;
-            assert!(floor > 0. && factor * floor < opt.tol);
+                .builder
+                .mu;
+            assert!(mu.mu_min > 0. && mu.barrier_tol_factor * mu.mu_min < opt.tol);
         }
     }
 
     #[test]
-    fn effective_solver_and_warm_start_settings() {
-        for flags in 0..8 {
+    fn typed_setup_matches_application_for_every_option_combination() {
+        for flags in 0..512 {
             let limited = flags & 1 != 0;
             let warm = flags & 2 != 0;
-            let restart = flags & 4 != 0;
-            let l = layout(if limited {
+            let mut l = layout(if limited {
                 Curvature::LimitedMemory
             } else {
                 Curvature::Exact
             });
+            if flags & 4 != 0 {
+                l.free_amounts.push(0);
+            }
             let opt = Options {
+                // Include the registered dual tolerance and both barrier floor branches.
+                tol: if flags == 1 {
+                    1.
+                } else if warm {
+                    1e-8
+                } else {
+                    1e-11
+                },
                 max_iter: 71,
-                seconds: Some(2.5),
+                seconds: (flags & 8 != 0).then_some(2.5),
                 objective_factor: if limited { 1. } else { 0.25 },
-                positive_liquid_restart: restart,
-                start_with_resto: true,
-                ..options()
+                feasibility: flags & 16 != 0,
+                free_pressure: flags & 32 != 0,
+                nonreacting_multiphase: flags & 64 != 0,
+                positive_liquid_restart: flags & 128 != 0,
+                start_with_resto: flags & 256 != 0,
             };
             let app = opt.application(&l, warm).unwrap();
             let b = app.algorithm_builder_from_options();
-            let opts = app.options();
-            for (name, expected) in [
-                ("mu_strategy_fallback", "no"),
-                ("presolve", "no"),
-                ("nlp_scaling_method", "none"),
-                ("sb", "yes"),
-            ] {
-                assert_eq!(
-                    opts.get_string_value(name, "").unwrap(),
-                    (expected.into(), true)
-                );
-            }
+            let mut feral = feral_config_from_options(app.options());
+            feral.parallel = Some(false);
+            let setup = opt.setup(&l, warm).unwrap();
+            // Both upstream structs derive Debug but lack PartialEq. Compare the
+            // complete derived representations, including all nested defaults.
             assert_eq!(
-                opts.get_integer_value("print_level", "").unwrap(),
-                (0, true)
+                format!("{:?}", setup.builder),
+                format!("{b:?}"),
+                "flags {flags}"
             );
             assert_eq!(
-                opts.get_numeric_value("obj_scaling_factor", "").unwrap(),
-                (opt.objective_factor, true)
+                format!("{:?}", setup.feral),
+                format!("{feral:?}"),
+                "flags {flags}"
             );
-            assert_eq!(b.linear_solver, LinearSolverChoice::Feral);
-            assert_eq!(b.linear_system_scaling, LinearSystemScalingChoice::None);
-            assert!(b.resto.start_with_resto);
-            let c = &b.conv_check;
-            assert_eq!([c.tol, c.acceptable_tol, c.constr_viol_tol], [opt.tol; 3]);
-            assert_eq!(c.dual_inf_tol, if limited { 1e-8 } else { 4e-8 });
+            let numeric = |name| app.options().get_numeric_value(name, "").unwrap().0;
+            assert_eq!(setup.relax, numeric("bound_relax_factor"));
+            assert_eq!(setup.objective_factor, numeric("obj_scaling_factor"));
             assert_eq!(
-                (c.acceptable_iter, c.max_iter, c.max_wall_time),
-                (0, 71, 2.5)
+                setup.builder.line_search.watchdog_shortened_iter_trigger == 0,
+                !l.free_amounts.is_empty()
             );
-            if limited {
-                assert!(b.recalc_y);
-                assert_eq!(b.hessian_approximation, HessianApproxChoice::LimitedMemory);
-                assert_eq!(b.limited_memory_update_type, UpdateType::Bfgs);
-                assert_eq!(c.compl_inf_tol, opt.tol);
-            } else {
-                assert_eq!(b.hessian_approximation, HessianApproxChoice::Exact);
-                assert_eq!(c.compl_inf_tol, 1e-4);
-            }
+            let alg = pounce::tests::configured_algorithm(setup);
+            assert_eq!(alg.max_iter, b.conv_check.max_iter);
+            assert_eq!(alg.kappa_sigma, b.kappa_sigma);
+            assert_eq!(alg.ftb_centrality_floor, b.ftb_centrality_floor);
             assert_eq!(
-                b.mu_strategy,
-                if !warm && (limited || restart) {
-                    MuStrategyChoice::Adaptive
-                } else {
-                    MuStrategyChoice::Monotone
-                }
+                alg.slack_based_scaling,
+                b.linear_system_scaling == LinearSystemScalingChoice::SlackBased
             );
-            assert_eq!(b.warm_start_init_point, warm);
-            if warm {
-                let w = b.warm;
-                assert_eq!(
-                    [
-                        w.bound_push,
-                        w.bound_frac,
-                        w.mult_bound_push,
-                        w.slack_bound_push,
-                        w.slack_bound_frac,
-                        b.mu.mu_init
-                    ],
-                    [1e-6; 6]
-                );
-            }
+            assert_eq!(alg.recalc_y, b.recalc_y);
+            assert_eq!(alg.recalc_y_feas_tol, b.recalc_y_feas_tol);
+            assert_eq!(alg.start_with_resto, b.resto.start_with_resto);
+            assert_eq!(alg.tiny_step_tol, b.tiny_step_tol);
+            assert_eq!(alg.tiny_step_y_tol, b.tiny_step_y_tol);
+            assert_eq!(alg.diverging_iterates_tol, b.diverging_iterates_tol);
+            assert_eq!(alg.dual_diverging_streak, b.dual_diverging_streak as usize);
+            assert_eq!(
+                alg.dual_divergence_retry_step_tol,
+                b.dual_divergence_retry_step_tol
+            );
+            assert_eq!(
+                alg.dual_divergence_retry_du_floor,
+                b.dual_divergence_retry_du_floor
+            );
+            assert_eq!(
+                alg.tiny_stall.max_iters,
+                b.tiny_step_dual_stall_iters as usize
+            );
+            assert_eq!(
+                alg.resto_decline_deferrals,
+                b.resto_decline_deferrals as usize
+            );
+            assert_eq!(
+                alg.resto_decline_progress_ratio,
+                b.resto_decline_progress_ratio
+            );
+            assert_eq!(alg.neg_curv_escapes, b.neg_curv_escapes as usize);
+            assert_eq!(
+                alg.lbfgs_ls_failure_restarts,
+                b.limited_memory_ls_failure_restarts as usize
+            );
+            assert_eq!(alg.kkt_fidelity_tol, b.kkt_fidelity_tol);
+            assert_eq!(
+                alg.live_iterate_fixed_var_duals,
+                app.reports_fixed_var_duals()
+            );
+            assert_eq!(
+                alg.print_iter_output,
+                app.options()
+                    .get_integer_value("print_level", "")
+                    .unwrap()
+                    .0
+                    >= 1
+            );
+            assert!(
+                alg.debug_hook().is_some() && alg.restoration.is_some() && alg.search_dir.is_some()
+            );
+            let data = alg.data.borrow();
+            assert_eq!(data.tol, b.conv_check.tol);
+            let deadline = data.deadline.as_ref().unwrap();
+            assert_eq!(deadline.max_wall(), b.conv_check.max_wall_time);
+            assert_eq!(deadline.max_cpu(), b.conv_check.max_cpu_time);
+            let cq = alg.cq.borrow();
+            assert_eq!(cq.kappa_d, b.kappa_d);
+            assert_eq!(cq.s_max, b.s_max);
+            assert_eq!(cq.obj_scaling_factor(), numeric("obj_scaling_factor"));
         }
     }
 

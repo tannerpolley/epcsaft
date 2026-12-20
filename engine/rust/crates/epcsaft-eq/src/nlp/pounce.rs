@@ -1,29 +1,37 @@
 use super::{
     Cause, Curvature, DriverDefect, Dual, Endpoint, Evidence, Iteration, IterationObservation,
     Layout, Mode, NlpBackend, NlpProblem, Operation, Options, Rejection, SolveOutcome, Start, Stop,
-    Trial, TrialOutcome, outcome::application_status, problem::step_admitted,
+    Trial, TrialOutcome, options::Setup, outcome::application_status, problem::step_admitted,
 };
 use pounce_rs::{
-    AlgorithmMode, BoundsInfo, Index, IndexStyle, IpoptApplication, IpoptCq, IpoptData, IterStats,
-    NlpInfo, Solution, SparsityRequest, StartingPoint, TNLP,
+    AlgorithmMode, ApplicationReturnStatus as Code, BoundsInfo, Index, IndexStyle, IpoptCq,
+    IpoptData, IterStats, NlpInfo, Solution, SparsityRequest, StartingPoint, TNLP,
     pounce_algorithm::{
-        application::{
-            default_backend_factory, default_backend_factory_with_sink, feral_config_from_options,
-            ma57_config_from_options,
-        },
+        IpoptCalculatedQuantities, IpoptData as AlgData, IteratesVector,
+        alg_builder::{HessianApproxChoice, LinearSystemScalingChoice},
+        application::{default_backend_factory, default_backend_factory_with_sink},
         debug::{Checkpoint, DebugAction, DebugCtx, DebugHook, DebugState},
+        infeasibility_refutation::starting_point_refutes_infeasibility,
+        ipopt_alg::IpoptAlgorithm,
+        tiny_step_stall::TinyStepDualStall,
+    },
+    pounce_common::{
+        timing::Deadline,
+        utils::{cpu_time, wallclock_time},
     },
     pounce_nlp::{
+        ConstObjScaling, IpoptNlp, OrigIpoptNlp, SolverReturn, TNLPAdapter,
+        constant_derivatives::reconcile,
         live_iterate::with_current_user_iterate,
+        orig_ipopt_nlp::ScalingMethod,
         tnlp_adapter::{
             DEFAULT_NLP_LOWER_BOUND_INF as LOWER_INF, DEFAULT_NLP_UPPER_BOUND_INF as UPPER_INF,
         },
     },
+    pounce_presolve::{PresolveOptions, PresolveTnlp},
     pounce_restoration::{
         resto_alg_builder::RestoAlgorithmBuilder,
-        resto_inner_solver::{
-            InnerBackendFactoryFactory, make_default_restoration_factory_provider,
-        },
+        resto_inner_solver::make_default_restoration_factory,
     },
 };
 use std::{
@@ -62,15 +70,12 @@ impl NlpBackend for PounceBackend {
             })?;
         let driver = Rc::new(RefCell::new(Adapter::new(problem, layout, start.clone())));
         let result = guarded("solve", || {
-            let mut app = {
+            let setup = {
                 let adapter = driver.borrow();
                 adapter.layout.validate(start)?;
-                let mut app = options.application(&adapter.layout, start.warm.is_some())?;
-                install_restoration(&mut app, !adapter.layout.free_amounts.is_empty())?;
-                app
+                options.setup(&adapter.layout, start.warm.is_some())?
             };
-            app.set_debug_hook(Rc::new(RefCell::new(Observer(driver.clone()))));
-            Ok(app.optimize_tnlp(driver.clone()))
+            run_algorithm(driver.clone(), setup)
         })
         .flatten();
 
@@ -95,37 +100,254 @@ impl NlpBackend for PounceBackend {
     }
 }
 
-// Freeze the same configured line search for the inner IPM. The factory
-// supplies a fresh backend per restoration and shares only this solve's sink.
-fn install_restoration(app: &mut IpoptApplication, amounts: bool) -> Result<(), Cause> {
-    let builder = app.algorithm_builder_from_options();
-    if amounts && builder.line_search.watchdog_shortened_iter_trigger != 0 {
+fn run_algorithm(driver: Rc<RefCell<Adapter>>, setup: Setup) -> Result<Code, Cause> {
+    if !driver.borrow().layout.free_amounts.is_empty()
+        && setup.builder.line_search.watchdog_shortened_iter_trigger != 0
+    {
         return Err(Cause::Initialization(
             "restoration watchdog remains enabled".into(),
         ));
     }
-    // Small KKT systems run inside an outer solve. Keep both the main
-    // and restoration factors serial without changing process-wide settings.
-    let mut feral = feral_config_from_options(app.options());
-    feral.parallel = Some(false);
-    app.set_linear_backend_factory(default_backend_factory(
-        feral.clone(),
-        ma57_config_from_options(app.options(), ""),
-    ));
-    let ma57 = ma57_config_from_options(app.options(), "resto.");
-    let sink = app.restoration_summary_sink();
-    let mint = move || -> InnerBackendFactoryFactory {
-        let (feral, ma57, sink) = (feral.clone(), ma57.clone(), sink.clone());
-        Box::new(move || {
-            default_backend_factory_with_sink(feral.clone(), ma57.clone(), sink.clone())
-        })
+    pounce_feral::clear_budget_refusal();
+    let status = match algorithm(driver, setup) {
+        Ok(alg) => optimize(alg),
+        Err(status) => status,
     };
-    app.set_restoration_factory_provider(make_default_restoration_factory_provider(
-        RestoAlgorithmBuilder::new(),
-        builder,
-        mint,
+    if pounce_feral::budget_refusal().is_some()
+        && !matches!(
+            status,
+            Code::SolveSucceeded | Code::SolvedToAcceptableLevel | Code::FeasiblePointFound
+        )
+    {
+        return Ok(Code::InsufficientMemory);
+    }
+    Ok(status)
+}
+
+// Mirror Pounce 0.20 application.rs::optimize_constrained for the Engine's
+// fixed IPM path (no presolve, automatic scaling, crossover or retries).
+fn algorithm(driver: Rc<RefCell<Adapter>>, setup: Setup) -> Result<IpoptAlgorithm, Code> {
+    let Setup {
+        mut builder,
+        feral,
+        relax,
+        objective_factor,
+    } = setup;
+    let clock = (wallclock_time(), cpu_time());
+    let tnlp: Rc<RefCell<dyn TNLP>> = driver.clone();
+    let adapter = Rc::new(RefCell::new(
+        TNLPAdapter::new(tnlp.clone()).map_err(|_| Code::InvalidProblemDefinition)?,
     ));
-    Ok(())
+    let mut nlp = OrigIpoptNlp::new(adapter.clone(), Rc::new(ConstObjScaling(objective_factor)))
+        .map_err(|_| Code::InternalError)?;
+    let mut data = AlgData::new();
+    data.timing.set_detailed_enabled(false);
+    nlp.set_timing_stats(data.timing.clone());
+    let (_, derivatives) = reconcile(nlp.derivative_proofs(), [false; 4]);
+    nlp.set_constant_derivatives(derivatives);
+    let c = &builder.conv_check;
+    let n = nlp.x_space().dim();
+    if n > 0 && n < nlp.c_space().dim() {
+        // Even with presolve disabled, Pounce checks whether bound propagation
+        // certifies infeasibility before reporting too few degrees of freedom.
+        let opts = PresolveOptions {
+            enabled: true,
+            redundant_constraint_removal: false,
+            licq_check: false,
+            warm_z_bounds: false,
+            certify_tol: c.tol,
+            certify_viol_tol: c.constr_viol_tol.max(c.acceptable_constr_viol_tol),
+            ..PresolveOptions::defaults()
+        };
+        let mut probe = PresolveTnlp::new(tnlp, opts).probing_without_a_solve();
+        return Err(
+            if probe.get_nlp_info().is_some() && probe.certified_infeasible().is_some() {
+                Code::InfeasibleProblemDetected
+            } else {
+                Code::NotEnoughDegreesOfFreedom
+            },
+        );
+    }
+    nlp.relax_bounds(relax, c.constr_viol_tol);
+    nlp.set_honor_original_bounds(false);
+    nlp.determine_scaling_from_starting_point(ScalingMethod::None, 100., 1e-8, 0., 0.);
+    data.set_curr(IteratesVector::new(
+        Rc::new(nlp.x_space().make_new_dense()),
+        Rc::new(nlp.d_space().make_new_dense()),
+        Rc::new(nlp.c_space().make_new_dense()),
+        Rc::new(nlp.d_space().make_new_dense()),
+        Rc::new(nlp.x_l_space().make_new_dense()),
+        Rc::new(nlp.x_u_space().make_new_dense()),
+        Rc::new(nlp.d_l_space().make_new_dense()),
+        Rc::new(nlp.d_u_space().make_new_dense()),
+    ));
+    let nlp: Rc<RefCell<dyn IpoptNlp>> = Rc::new(RefCell::new(nlp));
+    // Freeze the restoration builder before applying the main IPM's
+    // nonlinear-variable mask and inertia sink. Each factorization is serial.
+    let sink = builder.kkt_schur_summary_sink.clone().unwrap();
+    let factory = default_backend_factory(feral.clone(), Default::default());
+    let mut resto = make_default_restoration_factory(
+        RestoAlgorithmBuilder::new(),
+        builder.clone(),
+        Box::new(move || {
+            default_backend_factory_with_sink(feral.clone(), Default::default(), sink.clone())
+        }),
+    )();
+    resto.set_print_iter_output(false);
+    if builder.hessian_approximation == HessianApproxChoice::LimitedMemory {
+        builder.limited_memory_nonlinear_vars = adapter
+            .borrow()
+            .quasi_newton_nonlinear_vars(0)
+            .map_err(|_| Code::InvalidProblemDefinition)?;
+    }
+    builder.inertia_sink = Some(Default::default());
+    let bundle = builder.build_with_backend(factory);
+    data.deadline = Some(Deadline::starting_at(
+        c.max_wall_time,
+        c.max_cpu_time,
+        clock.0,
+        clock.1,
+    ));
+    data.tol = c.tol;
+    let data = Rc::new(RefCell::new(data));
+    let mut cq = IpoptCalculatedQuantities::new(data.clone(), nlp.clone());
+    cq.kappa_d = builder.kappa_d;
+    cq.s_max = builder.s_max;
+    let mut alg = IpoptAlgorithm::new(data, Rc::new(RefCell::new(cq)), bundle)
+        .with_nlp(nlp)
+        .with_tnlp(tnlp)
+        .with_restoration(resto)
+        .with_debug_hook(Rc::new(RefCell::new(Observer(driver))));
+    alg.last_iter_stats_sink = Some(Default::default());
+    alg.live_iterate_fixed_var_duals = true;
+    alg.print_iter_output = false;
+    alg.max_iter = c.max_iter;
+    alg.kappa_sigma = builder.kappa_sigma;
+    alg.ftb_centrality_floor = builder.ftb_centrality_floor;
+    alg.slack_based_scaling =
+        builder.linear_system_scaling == LinearSystemScalingChoice::SlackBased;
+    alg.recalc_y = builder.recalc_y;
+    alg.recalc_y_feas_tol = builder.recalc_y_feas_tol;
+    alg.start_with_resto = builder.resto.start_with_resto;
+    alg.tiny_step_tol = builder.tiny_step_tol;
+    alg.tiny_step_y_tol = builder.tiny_step_y_tol;
+    alg.diverging_iterates_tol = builder.diverging_iterates_tol;
+    alg.dual_diverging_streak = builder.dual_diverging_streak.max(0) as usize;
+    alg.dual_divergence_retry_step_tol = builder.dual_divergence_retry_step_tol;
+    alg.dual_divergence_retry_du_floor = builder.dual_divergence_retry_du_floor;
+    alg.tiny_stall = TinyStepDualStall::new(builder.tiny_step_dual_stall_iters.max(0) as usize);
+    alg.resto_decline_deferrals = builder.resto_decline_deferrals.max(0) as usize;
+    alg.resto_decline_progress_ratio = builder.resto_decline_progress_ratio;
+    alg.neg_curv_escapes = builder.neg_curv_escapes.max(0) as usize;
+    alg.lbfgs_ls_failure_restarts = builder.limited_memory_ls_failure_restarts.max(0) as usize;
+    alg.kkt_fidelity_tol = builder.kkt_fidelity_tol;
+    Ok(alg)
+}
+
+fn optimize(mut alg: IpoptAlgorithm) -> Code {
+    let mut status = alg.optimize();
+    if status == SolverReturn::InvalidProblemDefinition {
+        return Code::InvalidProblemDefinition;
+    }
+    let nlp = alg.nlp.as_ref().unwrap();
+    let tnlp = alg.tnlp.as_ref().unwrap();
+    let tol = alg.data.borrow().tol;
+    let Some(curr) = alg.data.borrow().curr.clone() else {
+        return app_status(status);
+    };
+    // Keep Pounce's final model evaluations, including after an early stop.
+    nlp.borrow_mut().eval_f(&*curr.x);
+    let cq = alg.cq.borrow();
+    cq.curr_dual_infeasibility_max();
+    cq.curr_primal_infeasibility_max();
+    let dual = cq.curr_unscaled_dual_infeasibility_max();
+    let scale = cq.curr_unscaled_dual_infeasibility_scale_max();
+    drop(cq);
+    if status == SolverReturn::LocalInfeasibility
+        && starting_point_refutes_infeasibility(tnlp, LOWER_INF, UPPER_INF, tol).is_some()
+    {
+        status = SolverReturn::ErrorInStepComputation;
+    }
+    let nlp = nlp.borrow();
+    let x = nlp.finalize_solution_x(&*curr.x);
+    let mut z_l = nlp.finalize_solution_z_l(&*curr.z_l);
+    let mut z_u = nlp.finalize_solution_z_u(&*curr.z_u);
+    let mut lambda = nlp.finalize_solution_lambda(&*curr.y_c, &*curr.y_d);
+    let m = tnlp.borrow_mut().get_nlp_info().unwrap().m as usize;
+    if z_l.is_empty() {
+        z_l.resize(x.len(), 0.);
+    }
+    if z_u.is_empty() {
+        z_u.resize(x.len(), 0.);
+    }
+    if lambda.is_empty() {
+        lambda.resize(m, 0.);
+    }
+    nlp.complete_fixed_var_bound_multipliers(&x, &lambda, &mut z_l, &mut z_u);
+    drop(nlp);
+    let mut t = tnlp.borrow_mut();
+    let mut g = vec![0.; m];
+    t.eval_g(&x, true, &mut g);
+    let obj_value = t.eval_f(&x, true).unwrap_or(f64::NAN);
+    t.finalize_solution(
+        Solution {
+            status,
+            x: &x,
+            z_l: &z_l,
+            z_u: &z_u,
+            g: &g,
+            lambda: &lambda,
+            obj_value,
+        },
+        &IpoptData::default(),
+        &IpoptCq::default(),
+    );
+    // Pounce 0.20 solve_quality_audit evaluates the reported gradient.
+    // With nlp_scaling_method=none only finalize_quality_verdict can
+    // downgrade success. Keep both constants from application.rs together.
+    const UNSCALED_DUAL_WARN: f64 = 1e-3;
+    const UNSCALED_DUAL_ROUNDOFF_ULPS: f64 = 64.;
+    if matches!(
+        status,
+        SolverReturn::Success | SolverReturn::StopAtAcceptablePoint
+    ) {
+        t.eval_grad_f(&x, true, &mut vec![0.; x.len()]);
+    }
+    let roundoff = scale.is_finite()
+        && scale > 0.
+        && dual <= UNSCALED_DUAL_ROUNDOFF_ULPS * f64::EPSILON * scale;
+    if status == SolverReturn::Success
+        && alg.dual_divergence_signature()
+        && dual.is_finite()
+        && dual > tol.max(UNSCALED_DUAL_WARN)
+        && !roundoff
+    {
+        return Code::SolvedToAcceptableLevel;
+    }
+    app_status(status)
+}
+
+fn app_status(s: SolverReturn) -> Code {
+    match s {
+        SolverReturn::Success => Code::SolveSucceeded,
+        SolverReturn::StopAtAcceptablePoint => Code::SolvedToAcceptableLevel,
+        SolverReturn::FeasiblePointFound => Code::FeasiblePointFound,
+        SolverReturn::MaxiterExceeded => Code::MaximumIterationsExceeded,
+        SolverReturn::CpuTimeExceeded => Code::MaximumCpuTimeExceeded,
+        SolverReturn::WallTimeExceeded => Code::MaximumWallTimeExceeded,
+        SolverReturn::StopAtTinyStep => Code::SearchDirectionBecomesTooSmall,
+        SolverReturn::LocalInfeasibility => Code::InfeasibleProblemDetected,
+        SolverReturn::UserRequestedStop => Code::UserRequestedStop,
+        SolverReturn::DivergingIterates => Code::DivergingIterates,
+        SolverReturn::RestorationFailure => Code::RestorationFailed,
+        SolverReturn::ErrorInStepComputation => Code::ErrorInStepComputation,
+        SolverReturn::InvalidNumberDetected => Code::InvalidNumberDetected,
+        SolverReturn::TooFewDegreesOfFreedom => Code::NotEnoughDegreesOfFreedom,
+        SolverReturn::InvalidProblemDefinition => Code::InvalidProblemDefinition,
+        SolverReturn::InvalidOption => Code::InvalidOption,
+        SolverReturn::OutOfMemory => Code::InsufficientMemory,
+        SolverReturn::InternalError | SolverReturn::Unassigned => Code::InternalError,
+    }
 }
 
 #[derive(Default)]
@@ -587,9 +809,9 @@ fn expand_restoration(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
-    use crate::nlp::Purpose;
+    use crate::nlp::{Purpose, options::tests::options};
 
     struct Quadratic;
 
@@ -641,6 +863,10 @@ mod tests {
         }
     }
 
+    pub(in crate::nlp) fn configured_algorithm(setup: Setup) -> IpoptAlgorithm {
+        algorithm(Rc::new(RefCell::new(adapter())), setup).unwrap()
+    }
+
     fn adapter() -> Adapter {
         Adapter::new(
             Rc::new(RefCell::new(Quadratic)),
@@ -650,6 +876,66 @@ mod tests {
                 warm: None,
             },
         )
+    }
+
+    #[test]
+    fn factor_budget_refusal_is_terminal_for_one_solve_only() {
+        let opts = Options {
+            max_iter: 100,
+            ..options()
+        };
+        let run = |budget| {
+            let mut setup = opts.setup(&Quadratic.layout(), false).unwrap();
+            setup.feral.max_factor_bytes = budget;
+            run_algorithm(Rc::new(RefCell::new(adapter())), setup).unwrap()
+        };
+        assert_eq!(run(Some(1)), Code::InsufficientMemory);
+        assert_eq!(pounce_feral::budget_refusal().unwrap().budget, 1);
+        assert_eq!(run(None), Code::SolveSucceeded);
+        assert!(pounce_feral::budget_refusal().is_none());
+    }
+
+    #[test]
+    fn direct_path_preserves_application_work_and_finalization() {
+        use pounce_rs::pounce_algorithm::application::feral_config_from_options;
+        for (max_iter, start_with_resto) in [(0, false), (100, false), (100, true)] {
+            let opts = Options {
+                max_iter,
+                start_with_resto,
+                objective_factor: 0.25,
+                ..options()
+            };
+            let mut app = opts.application(&Quadratic.layout(), false).unwrap();
+            let mut feral = feral_config_from_options(app.options());
+            feral.parallel = Some(false);
+            app.set_linear_backend_factory(default_backend_factory(
+                feral.clone(),
+                Default::default(),
+            ));
+            let sink = app.restoration_summary_sink();
+            app.set_restoration_factory(make_default_restoration_factory(
+                RestoAlgorithmBuilder::new(),
+                app.algorithm_builder_from_options(),
+                Box::new(move || {
+                    default_backend_factory_with_sink(
+                        feral.clone(),
+                        Default::default(),
+                        sink.clone(),
+                    )
+                }),
+            ));
+            let reference = Rc::new(RefCell::new(adapter()));
+            app.set_debug_hook(Rc::new(RefCell::new(Observer(reference.clone()))));
+            let expected = app.optimize_tnlp(reference.clone());
+            let direct = Rc::new(RefCell::new(adapter()));
+            let actual = run_algorithm(
+                direct.clone(),
+                opts.setup(&Quadratic.layout(), false).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(actual, expected);
+            assert_eq!(direct.borrow().evidence, reference.borrow().evidence);
+        }
     }
 
     #[test]
@@ -754,17 +1040,7 @@ mod tests {
                 z_u: vec![3e-6, 2e-6],
             }),
         };
-        let options = Options {
-            tol: 1e-8,
-            max_iter: 0,
-            seconds: None,
-            objective_factor: 1.,
-            feasibility: false,
-            free_pressure: false,
-            nonreacting_multiphase: false,
-            positive_liquid_restart: false,
-            start_with_resto: false,
-        };
+        let options = options();
         let outcome = PounceBackend
             .solve(Rc::new(RefCell::new(Quadratic)), &start, &options)
             .unwrap();
