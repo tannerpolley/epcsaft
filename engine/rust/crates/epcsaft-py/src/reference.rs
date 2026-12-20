@@ -181,15 +181,11 @@ fn mixing_with_model(
     for quantity in quantities {
         if !quantity
             .bind(py)
-            .is_instance(&py.import("epcsaft._core")?.getattr("MixingQuantity")?)?
+            .is_instance(enum_table(py, "MixingQuantity")?.class.bind(py))?
         {
             return Err(ParameterError::new_err("expected MixingQuantity"));
         }
-        let value = match quantity
-            .getattr(py, "name")?
-            .extract::<String>(py)?
-            .as_str()
-        {
+        let value = match quantity.bind(py).getattr("name")?.extract::<&str>()? {
             "ExcessGibbs" => v.excess_gibbs,
             "ExcessEntropy" => v.excess_entropy,
             "ExcessEnthalpy" => v.excess_enthalpy,

@@ -81,14 +81,14 @@ class Coordinate:
     upper: float = float("inf")
 
 
-@_data(slots=True)
+@_data()
 class DenseAffineBlock:
     targets: list[CoordinateTarget] = _field(default_factory=list)
     offset: list[float] = _field(default_factory=list)
     matrix: list[float] = _field(default_factory=list)
 
 
-@_data(slots=True)
+@_data()
 class CoordinateSet:
     coordinates: list[Coordinate] = _field(default_factory=list)
     dense: Optional[DenseAffineBlock] = None
@@ -108,13 +108,13 @@ class CoordinateSet:
         return _start(parameters, self, observations, thermochemistry, calibration_laws)
 
 
-@_data(slots=True)
+@_data()
 class FitLoss:
     kind: LossKind = LossKind.None_
     scale: float = 0.0
 
 
-@_data(slots=True)
+@_data()
 class GaussianPrior:
     coordinates: list[int] = _field(default_factory=list)
     mean: list[float] = _field(default_factory=list)
@@ -158,7 +158,7 @@ class MeasurementUncertainty:
     correlation: list[float] | None = None
 
 
-@_data(frozen=True, slots=True)
+@_data(frozen=True)
 class DifferentialEvolution:
     population: int
     generations: int
@@ -166,7 +166,7 @@ class DifferentialEvolution:
     crossover: float
 
 
-@_data(frozen=True, slots=True)
+@_data(frozen=True)
 class GlobalFitControls:
     sampler: GlobalSampler
     sample_count: int
@@ -179,19 +179,19 @@ class GlobalFitControls:
     maximum_elapsed_time_seconds: float
 
 
-@_data(frozen=True, slots=True)
+@_data(frozen=True)
 class EpsilonConstraint:
     primary: int
     levels: list[float]
 
 
-@_data(frozen=True, slots=True)
+@_data(frozen=True)
 class AugmentedChebyshev:
     weights: list[list[float]]
     augmentation: float
 
 
-@_data(frozen=True, slots=True)
+@_data(frozen=True)
 class DesignCandidate:
     observation: Observation
     weight: float = 1.0

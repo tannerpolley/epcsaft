@@ -1,23 +1,132 @@
 """Passive Python declarations and owned read-only projections of native records."""
 from copy import deepcopy as _snapshot
-from dataclasses import dataclass as _data, field as _field, make_dataclass as _make, KW_ONLY as _kw
+from dataclasses import (
+    Field as _Field, FrozenInstanceError as _FrozenInstanceError, KW_ONLY as _kw,
+    MISSING as _missing, _DataclassParams, _FIELD, _HAS_DEFAULT_FACTORY,
+    field as _field, replace as _replace,
+)
+from reprlib import recursive_repr as _recursive_repr
+
+
+@_recursive_repr()
+def _repr(self):
+    values = ", ".join(f"{key}={getattr(self, key)!r}" for key in self.__dataclass_fields__)
+    return f"{type(self).__qualname__}({values})"
+
+
+def _equal(self, other):
+    if type(self) is not type(other):
+        return NotImplemented
+    return self is other or all(getattr(self, k) == getattr(other, k) for k in self.__dataclass_fields__)
+
+
+def _state(self):
+    return [getattr(self, key) for key in self.__dataclass_fields__]
+
+
+def _restore(self, values):
+    for key, value in zip(self.__dataclass_fields__, values):
+        object.__setattr__(self, key, value)
+
+
+def _frozen(self, name, *args):
+    raise _FrozenInstanceError(f"cannot {'assign to' if args else 'delete'} field {name!r}")
+
+
+class _Signature:
+    """Build introspection metadata only when a caller requests it."""
+    def __get__(self, obj, cls):
+        if "__dataclass_fields__" not in vars(cls):
+            raise AttributeError("__signature__")
+        from inspect import Parameter, Signature
+        parameters = []
+        for key, field in cls.__dataclass_fields__.items():
+            if not field.init:
+                continue
+            kind = Parameter.KEYWORD_ONLY if field.kw_only else Parameter.POSITIONAL_OR_KEYWORD
+            default = field.default if field.default is not _missing else Parameter.empty
+            if field.default_factory is not _missing:
+                default = _HAS_DEFAULT_FACTORY
+            parameters.append(Parameter(key, kind, default=default, annotation=field.type))
+        return Signature(parameters, return_annotation=None)
+
+
+def _slots(name, base, ns, *, frozen=False, kw_only=False, declaration=False):
+    """Share methods across the binding records instead of compiling each class."""
+    ns["__dataclass_params__"] = _DataclassParams(
+        init=True, repr=True, eq=True, order=False, unsafe_hash=False, frozen=frozen,
+        match_args=True, kw_only=kw_only, slots=True, weakref_slot=False,
+    )
+    if not declaration and "__new__" not in ns:
+        ns["__signature__"] = _Signature()
+    fields = getattr(base, "__dataclass_fields__", {}).copy()
+    slots = []
+    for key, annotation in ns["__annotations__"].items():
+        if annotation is _kw:
+            kw_only = True
+            continue
+        default = ns.pop(key, _missing)
+        field = default if isinstance(default, _Field) else _field(default=default)
+        # dataclasses.fields and replace identify ordinary fields by this marker.
+        field.name, field.type, field.kw_only, field._field_type = key, annotation, kw_only, _FIELD
+        fields[key] = field
+        slots.append(key)
+
+    positional = tuple(k for k, f in fields.items() if f.init and not f.kw_only)
+    assign = object.__setattr__ if frozen else setattr
+
+    def initialize(self, *args, **kwargs):
+        if len(args) > len(positional):
+            raise TypeError(f"{name} takes at most {len(positional)} positional arguments")
+        for key, value in zip(positional, args):
+            if key in kwargs:
+                raise TypeError(f"multiple values for {key!r}")
+            kwargs[key] = value
+        for key, field in fields.items():
+            if field.init and key in kwargs:
+                value = kwargs.pop(key)
+            elif field.default_factory is not _missing:
+                value = field.default_factory()
+            elif field.default is not _missing:
+                value = field.default
+            else:
+                raise TypeError(f"missing required argument {key!r}")
+            assign(self, key, value)
+        if kwargs:
+            raise TypeError(f"unexpected argument {next(iter(kwargs))!r}")
+
+    def defaults(self):
+        for key, field in fields.items():
+            value = field.default if field.default_factory is _missing else field.default_factory()
+            setattr(self, key, value)
+
+    ns.update(__module__=__name__, __slots__=tuple(slots), __dataclass_fields__=fields,
+              __match_args__=positional, __init__=defaults if declaration else initialize,
+              __repr__=_repr, __eq__=_equal, __replace__=_replace)
+    if frozen:
+        ns.update(__setattr__=_frozen, __delattr__=_frozen, __getstate__=_state,
+                  __setstate__=_restore, __hash__=lambda self: hash(tuple(_state(self))))
+    return type(name, (base,), ns)
 
 
 def _record(name, fields, base=object):
-    return _make(name, [(key, object, _field(default=None)) for key in fields.split()],
-                 bases=(base,), frozen=True, slots=True, module=__name__)
+    keys = fields.split()
+    return _slots(name, base, dict.fromkeys(keys) | {"__annotations__": dict.fromkeys(keys, object)},
+                  frozen=True)
 
 
-def _declaration(cls):
-    """Public declarations use a zero-argument constructor and field setters."""
-    cls = _data(slots=True)(cls)
-    initialize = cls.__init__
+def _data(*, frozen=False, kw_only=False, declaration=False):
+    def decorate(cls):
+        ns = dict(vars(cls))
+        ns.pop("__dict__", None)
+        ns.pop("__weakref__", None)
+        ns["__annotations__"] = cls.__annotations__
+        return _slots(cls.__name__, cls.__base__, ns, frozen=frozen, kw_only=kw_only,
+                      declaration=declaration)
+    return decorate
 
-    def __init__(self):
-        initialize(self)
 
-    cls.__init__ = __init__
-    return cls
+_declaration = _data(declaration=True)
 
 
 @_declaration
@@ -55,6 +164,18 @@ class FeedSpec:
     values: list = _field(default_factory=list)
     solvent: list = _field(default_factory=list)
     solvent_mass_kg: float = 1.0
+
+
+# The native constructor starts in Amounts mode despite the field metadata.
+_feed_initialize = FeedSpec.__init__
+
+
+def _feed_init(self):
+    _feed_initialize(self)
+    self.kind = FeedKind.Amounts
+
+
+FeedSpec.__init__ = _feed_init
 
 
 @_declaration
@@ -165,7 +286,7 @@ for _name in ("phases", "reactions", "solids"):
 _copied(StabilityOptions, "trials")
 
 
-@_data(slots=True, kw_only=True)
+@_data(kw_only=True)
 class ContinuationOptions:
     def __new__(cls, **kwargs):
         required = {"initial_step", "minimum_step", "max_steps", "max_retries_per_step"}
@@ -205,7 +326,7 @@ class CharacteristicRequest:
     tolerance: float = _field(default_factory=lambda: _row_options(None)[0]["value"])
 
 
-@_data(slots=True, kw_only=True)
+@_data(kw_only=True)
 class EquilibriumStart:
     coordinates: list = _field(default_factory=list)
     amounts: list = _field(default_factory=list)
@@ -216,7 +337,7 @@ class EquilibriumStart:
     previous: object = None
 
 
-@_data(slots=True, kw_only=True)
+@_data(kw_only=True)
 class EquilibriumWorkLimits:
     attempts: int | None = None
     iterations: int | None = None
@@ -225,7 +346,7 @@ class EquilibriumWorkLimits:
     attempt_seconds: float | None = None
 
 
-@_data(slots=True)
+@_data()
 class SolvedStateActionDirection:
     temperature_k: float
     pressure_pa: float
@@ -249,20 +370,20 @@ class SolvedStateActionDirection:
         object.__setattr__(self, name, value)
 
 
-@_data(slots=True, frozen=True)
+@_data(frozen=True)
 class SolvedStateActionRequest:
     observables: list
     directions: list
 
 
-@_data(slots=True, frozen=True)
+@_data(frozen=True)
 class BoundaryControls:
     temperature_k: float
     pressure_pa: float
     feed_amounts_mol: list
 
 
-@_data(slots=True, frozen=True)
+@_data(frozen=True)
 class BoundaryBranch:
     declaration: object = None
     indicator: object = None
@@ -270,7 +391,7 @@ class BoundaryBranch:
     path_rate: object = None
 
 
-@_data(slots=True, frozen=True)
+@_data(frozen=True)
 class BoundaryPath:
     direction: SolvedStateActionDirection
     uncertainty: object = None
@@ -278,7 +399,7 @@ class BoundaryPath:
     arclength: float | None = None
 
 
-@_data(slots=True, frozen=True)
+@_data(frozen=True)
 class BoundaryEvent:
     kind: BoundaryKind
     name: str
@@ -296,7 +417,7 @@ class BoundaryEvent:
     center_radii: object = _field(default=None, init=False)
 
 
-@_data(slots=True, frozen=True)
+@_data(frozen=True)
 class BoundaryLocation:
     coordinate: str
     lambda_: BoundaryPath
@@ -375,7 +496,7 @@ DensityPathologyReport = _record("DensityPathologyReport", "probe_pressure_pa is
 # The Rust driver has no Ipopt diagnostics. Preserve unavailable records as None.
 EquilibriumResult.ipopt_diagnostics = property(lambda self: None)
 EquilibriumResult.recovered_ipopt_diagnostics = property(lambda self: None)
-EquilibriumResult.critical_search = property(lambda self: None)
+EquilibriumResult.critical_search = property(lambda self: self.__dict__.get("_critical_search"))
 EquilibriumResult.rejected_reduction = property(lambda self: None)
 EquilibriumResult.recovery_stability = property(lambda self: self.__dict__.get("_recovery_stability"))
 EquilibriumResult.vanished_phase_stability = property(lambda self: self.__dict__.get("_vanished_phase_stability"))
@@ -387,3 +508,28 @@ ContinuationResult.cause_convergence = property(lambda self: None)
 ContinuationResult.rank_records = property(lambda self: [r for s in self.states for r in s.rank_records])
 StabilityReport.first_numerical_failure = property(lambda self: None)
 StabilityReport.last_rank = property(lambda self: None)
+
+
+CriticalSearch = _record("CriticalSearch", "seeds results added_work scheduled selected budget_exhausted")
+
+# These leaf declarations have only plain slots. Avoid pickle reconstruction
+# on every value-copying getter, keeping deepcopy's per-snapshot alias memo.
+def _slot_copy(cls):
+    def copy_fields(self):
+        if type(self) is not cls:  # Subclasses may have extra state or a custom reducer.
+            return None
+        def copy(memo):
+            result = cls.__new__(cls)
+            memo[id(self)] = result
+            for name in cls.__slots__:
+                try:
+                    value = getattr(self, name)
+                except AttributeError:
+                    continue
+                setattr(result, name, _snapshot(value, memo))
+            return result
+        return copy
+    cls.__deepcopy__ = property(copy_fields)
+
+for _cls in (PhaseSpec, ReactionSpec, FeedSpec, FreeValue):
+    _slot_copy(_cls)

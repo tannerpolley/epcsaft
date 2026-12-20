@@ -163,7 +163,7 @@ impl CompiledSystem {
         self.solve_inner(py, "solve_saturation")
     }
     fn at_temperature(&self, py: Python<'_>, temperature: f64) -> PyResult<Self> {
-        let p = py.import("copy")?.call_method1("copy", (&self.1,))?;
+        let p = copy_module(py)?.call_method1("copy", (&self.1,))?;
         p.setattr(
             "temperature",
             class(py, "FreeValue")?.call_method1("fixed", (temperature,))?,
@@ -538,8 +538,7 @@ pub(super) fn warn_domains(py: Python<'_>, rows: &[props::surface::OutsideDomain
         return Ok(py.None());
     }
     let list = rows.view(py)?;
-    py.import("epcsaft.parameters")?
-        .call_method1("_warn_domains", (&list,))?;
+    parameters_module(py)?.call_method1("_warn_domains", (&list,))?;
     Ok(list)
 }
 pub(super) fn report_states<'a>(
@@ -1759,7 +1758,7 @@ fn mode_record(py: Python<'_>, r: &driver::EquilibriumResult) -> Output {
         driver::NullMode::Spinodal(v) => {
             let d = v.diagnostics;
             let s = v.search;
-            let core = py.import("epcsaft._core")?;
+            let core = core_module(py)?;
             let bracket = core.getattr("SpinodalBracket")?;
             let brackets = s
                 .brackets

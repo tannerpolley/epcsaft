@@ -27,6 +27,10 @@ def stage_package(root: Path) -> Path:
     shutil.copytree(source, package, ignore=shutil.ignore_patterns(
         "__pycache__", "*.pyc", "*.so", "*.pyd",
     ))
+    # Let Python cache the declaration bytecode alongside the package.
+    for group in ("equilibrium", "regression"):
+        shutil.copy2(HERE.parent / "src" / group / "declarations.py",
+                     package / f"_{group}_declarations.py")
     subprocess.run([sys.executable, "-B", ENGINE / "tools/stage_bundled_packets.py", "stage", package / "data"], check=True)
     example = package / "examples/li_bicarbonate"
     example.mkdir(parents=True, exist_ok=True)

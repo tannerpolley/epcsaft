@@ -71,20 +71,38 @@ domain_record!(
     [second, third, second_action, third_action]
 );
 
-macro_rules! output_enum {
-    ($t:ty,$name:literal) => {
-        impl View for $t {
-            fn view(&self, py: Python<'_>) -> Output {
-                member(py, $name, &format!("{self:?}"))
-            }
-        }
-    };
-}
-output_enum!(props::StateStatus, "StateStatus");
-output_enum!(props::VirialParameterStatus, "VirialParameterStatus");
-output_enum!(props::ThermochemistryStatus, "ThermochemistryStatus");
-output_enum!(props::PropertyActionStatus, "PropertyActionStatus");
-
+output_enum!(
+    register_state_status,
+    props::StateStatus,
+    "StateStatus",
+    Available,
+    ParameterError,
+    DeclarationError,
+    ConvergenceError,
+    DensityStructureError,
+    EosError,
+    DomainError,
+    PressurePrecisionLimited
+);
+output_enum!(
+    register_virial_parameter_status,
+    props::VirialParameterStatus,
+    "VirialParameterStatus",
+    Available,
+    DipolarChainCap,
+    UnlikeEnergyRoot,
+    UndefinedLoading,
+    Nonfinite
+);
+output_enum!(
+    register_thermochemistry_status,
+    props::ThermochemistryStatus,
+    "ThermochemistryStatus",
+    MissingRecord,
+    Available,
+    OutsideInterval,
+    Nonfinite
+);
 #[pyclass(module = "epcsaft._core", dict)]
 struct State(props::State);
 view_as!(props::State, State);
@@ -129,7 +147,7 @@ fn owned_array(
     width: Option<usize>,
 ) -> Output {
     let py = slf.py();
-    let np = py.import("numpy")?;
+    let np = numpy_module(py)?;
     let shape = if let Some(w) = width {
         vec![count, w]
     } else {
@@ -234,21 +252,9 @@ mass_total_isobaric_heat_capacity=r.mass_specific(r.caloric(O::TotalIsobaricHeat
 total_isochoric_heat_capacity=r.caloric(O::TotalIsochoricHeatCapacity),
 mass_total_isochoric_heat_capacity=r.mass_specific(r.caloric(O::TotalIsochoricHeatCapacity))],[molar_volume,mass_density,mass_residual_helmholtz,returned_density_branch,density_branch_mismatch]);
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    enumeration(
-        m,
-        "StateStatus",
-        "Available ParameterError DeclarationError ConvergenceError DensityStructureError EosError DomainError PressurePrecisionLimited",
-    )?;
-    enumeration(
-        m,
-        "ThermochemistryStatus",
-        "MissingRecord Available OutsideInterval Nonfinite",
-    )?;
-    enumeration(
-        m,
-        "VirialParameterStatus",
-        "Available DipolarChainCap UnlikeEnergyRoot UndefinedLoading Nonfinite",
-    )?;
+    register_state_status(m)?;
+    register_thermochemistry_status(m)?;
+    register_virial_parameter_status(m)?;
     classes!(
         m,
         State,

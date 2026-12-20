@@ -152,7 +152,7 @@ pub fn estimates(
             if v == 0. && d != 0. {
                 return unresolved("prescribed composition uncertainty changes support");
             }
-            if !(d >= 0.) || d > 0. && d >= v {
+            if d.is_nan() || d < 0. || d > 0. && d >= v {
                 return unresolved("prescribed composition uncertainty reaches support boundary");
             }
         }

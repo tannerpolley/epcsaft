@@ -130,15 +130,20 @@ fn fitted_document(start: ParameterDocument, fitted: &Parameters) -> PyResult<Pa
         .map_err(errors::native)
 }
 
+static FAMILY_NAMES: std::sync::LazyLock<[String; Family::ALL.len()]> =
+    std::sync::LazyLock::new(|| Family::ALL.map(|v| format!("{v:?}")));
+
 impl NativeEnum for Family {
     const CLASS: &'static str = "ParameterFamily";
     fn parse(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|v| format!("{v:?}") == name)
+        Self::ALL
+            .into_iter()
+            .find(|v| FAMILY_NAMES[*v as usize] == name)
     }
 }
 impl View for Family {
     fn view(&self, py: Python<'_>) -> Output {
-        member(py, "ParameterFamily", &format!("{self:?}"))
+        member(py, "ParameterFamily", &FAMILY_NAMES[*self as usize])
     }
 }
 #[pyclass(module = "epcsaft._core", from_py_object)]
@@ -549,11 +554,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "GAS_CONSTANT_J_PER_MOL_K",
         epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K,
     )?;
-    enumeration(
-        m,
-        "ParameterFamily",
-        &Family::ALL.map(|v| format!("{v:?}")).join(" "),
-    )?;
+    enumeration(m, "ParameterFamily", &FAMILY_NAMES.join(" "))?;
     enumeration(m, "DipoleChainPolicy", "CapMixedAtTwo RequireAtMostTwo")?;
     enumeration(
         m,
