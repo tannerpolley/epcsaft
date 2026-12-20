@@ -748,6 +748,7 @@ pub(super) fn refine_bubble(
         let residual = rows::bubble_residual(c, &p.at, &y)?;
         let n = y.len();
         let jac = rows::jacobian_at(c, &p.at, false)?;
+        let scale = p.scale(c);
         let scaled = Matrix::from_fn(n, n, |i, j| jac[i * n + j] * scale[j]);
         let lu = FullPivLU::factor(&scaled, lu_controls(&scaled)).map_err(refusal)?;
         require(lu.rank() == n, "singular mixture correction")?;

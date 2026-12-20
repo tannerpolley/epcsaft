@@ -798,10 +798,19 @@ pub(crate) fn boundary_start_with_failure(
             for (j, &k) in block.composition.clone().zip(&c.phases()[i].support) {
                 y[j] = x[i][k].ln()
             }
-            y[block.volume.unwrap()] =
-                (s.molar_density * m.packing_fraction_coefficient(t, &x[i]).map_err(refused)?).ln();
+            if !mixture_loop {
+                y[block.volume.unwrap()] = (s.molar_density
+                    * m.packing_fraction_coefficient(t, &x[i]).map_err(refused)?)
+                .ln();
+            }
         }
         y[pcol] = pressure;
+        if mixture_loop {
+            // The fugacity pass used the previous pressure and incipient
+            // composition. Close both densities at the settled seed.
+            partition_densities(c, &mut y, pressure, first)?;
+            break;
+        }
         if settled {
             break;
         }
