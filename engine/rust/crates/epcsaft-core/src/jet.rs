@@ -1,9 +1,9 @@
 //! Labelled mixed derivatives in the algebra of square-zero directions.
 
-use crate::implicit::{Lanes, sealed};
+use crate::implicit::{ChartKind, Lanes, sealed};
 use crate::scalar::{Coefficients, Convolution};
 use crate::{Base, Failure, Scalar};
-use core::ops::Div;
+use core::ops::{AddAssign, Div, SubAssign};
 
 /// Lane `s` holds the derivative for the subset of labels in that bit mask.
 /// Repeated directions still have distinct labels.
@@ -111,6 +111,110 @@ impl<B: Base, const N: usize> Div for Jet<B, N> {
     }
 }
 
+/// One center followed by independent physical first derivatives. All
+/// products of two directions vanish, including distinct directions.
+///
+/// ```compile_fail
+/// use epcsaft_core::{Scalar, jet::FirstJet};
+/// const BAD: FirstJet<f64, 12> = FirstJet::ZERO;
+/// ```
+#[derive(Clone, Copy, Debug)]
+pub struct FirstJet<B: Base, const N: usize>([B; N]);
+
+impl<B: Base, const N: usize> FirstJet<B, N> {
+    pub const WIDTH: usize = N - 1;
+
+    pub const fn from_lanes(lanes: [B; N]) -> Self {
+        const { assert!(matches!(Self::WIDTH, 1..=7 | 10)) };
+        Self(lanes)
+    }
+
+    pub fn lanes(&self) -> &[B; N] {
+        &self.0
+    }
+
+    pub fn seed(value: B, axis: usize) -> Self {
+        let mut result = Self::constant(value);
+        result.0[Self::first_lane(axis)] = B::ONE;
+        result
+    }
+}
+
+impl<B: Base, const N: usize> sealed::Sealed for FirstJet<B, N> {}
+
+impl<B: Base, const N: usize> Lanes for FirstJet<B, N> {
+    const COUNT: usize = N;
+    const DEGREE: usize = 1;
+    const CHART: ChartKind = ChartKind::FirstChart;
+    const AXES: usize = Self::WIDTH;
+
+    fn degree(index: usize) -> usize {
+        usize::from(index != 0)
+    }
+    fn get(self, index: usize) -> B {
+        self.0[index]
+    }
+    fn set(&mut self, index: usize, value: B) {
+        self.0[index] = value;
+    }
+}
+
+impl<B: Base, const N: usize> AddAssign<&Self> for FirstJet<B, N> {
+    fn add_assign(&mut self, rhs: &Self) {
+        for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
+            *a += b;
+        }
+    }
+}
+
+impl<B: Base, const N: usize> SubAssign<&Self> for FirstJet<B, N> {
+    fn sub_assign(&mut self, rhs: &Self) {
+        for (a, &b) in self.0.iter_mut().zip(&rhs.0) {
+            *a -= b;
+        }
+    }
+}
+
+impl<B: Base, const N: usize> Convolution for FirstJet<B, N> {
+    #[inline(always)]
+    fn product(self, rhs: Self, increment: bool) -> Self {
+        let (a, b) = (&self.0, &rhs.0);
+        let mut out = [B::ZERO; N];
+        if !increment {
+            out[0] = a[0] * b[0];
+        }
+        for i in 1..N {
+            let start = if increment { B::ZERO } else { a[i] * b[0] };
+            out[i] = start + a[0] * b[i];
+        }
+        Self(out)
+    }
+
+    fn compose_increment(mut self, h: Coefficients<B>, scale: B) -> Self {
+        self.0[0] = h[0];
+        for x in &mut self.0[1..] {
+            // Scale the direction first, as in Jet's Horner step. Retain
+            // the initial zero addition for the sign of a zero derivative.
+            let dx = if scale == B::ONE { *x } else { *x / scale };
+            *x = B::ZERO + h[1] * dx;
+        }
+        self
+    }
+}
+
+impl<B: Base, const N: usize> Div for FirstJet<B, N> {
+    type Output = Self;
+
+    fn div(mut self, rhs: Self) -> Self {
+        self.0[0] /= rhs.0[0];
+        for i in 1..N {
+            let sum = B::ZERO + rhs.0[i] * self.0[0];
+            self.0[i] = (self.0[i] - sum) / rhs.0[0];
+        }
+        self
+    }
+}
+
 /// Pack the center, first derivatives and lower triangle in row order.
 /// The partial state chart (9, 12 or 15 lanes) retains just the T and V
 /// columns of the triangle. Full charts use (width + 1)(width + 2)/2 lanes.
@@ -142,10 +246,17 @@ impl<B: Base, const N: usize> StateJet<B, N> {
     }
 
     pub fn seed(value: B, axis: usize) -> Self {
-        assert!(axis < Self::WIDTH);
         let mut result = Self::constant(value);
-        result.0[axis + 1] = B::ONE;
+        result.0[Self::first_lane(axis)] = B::ONE;
         result
+    }
+
+    fn row_start(i: usize) -> usize {
+        if Self::PARTIAL && i > 0 {
+            Self::WIDTH + 2 * i
+        } else {
+            Self::WIDTH + 1 + i * (i + 1) / 2
+        }
     }
 
     #[inline(always)]
@@ -154,7 +265,7 @@ impl<B: Base, const N: usize> StateJet<B, N> {
             // Expose the static row lengths to the vectorizer.
             let mut row = |i: usize| {
                 if i < Self::WIDTH {
-                    let start = Self::WIDTH + 1 + i * (i + 1) / 2;
+                    let start = Self::row_start(i);
                     for j in 0..i + 1 {
                         visit(start + j, i, j);
                     }
@@ -172,10 +283,10 @@ impl<B: Base, const N: usize> StateJet<B, N> {
             row(9);
             return;
         }
-        visit(Self::WIDTH + 1, 0, 0);
+        visit(Self::row_start(0), 0, 0);
         for i in 1..Self::WIDTH {
-            visit(Self::WIDTH + 2 * i, i, 0);
-            visit(Self::WIDTH + 2 * i + 1, i, 1);
+            visit(Self::row_start(i), i, 0);
+            visit(Self::row_start(i) + 1, i, 1);
         }
     }
 }
@@ -185,6 +296,22 @@ impl<B: Base, const N: usize> sealed::Sealed for StateJet<B, N> {}
 impl<B: Base, const N: usize> Lanes for StateJet<B, N> {
     const COUNT: usize = N;
     const DEGREE: usize = 2;
+    const CHART: ChartKind = if Self::PARTIAL {
+        ChartKind::PartialStateChart
+    } else {
+        ChartKind::FullStateChart
+    };
+    const AXES: usize = Self::WIDTH;
+
+    fn pair_lane(i: usize, j: usize) -> Option<usize> {
+        let (row, col) = (i.max(j), i.min(j));
+        (row < Self::WIDTH && (!Self::PARTIAL || col < 2)).then(|| Self::row_start(row) + col)
+    }
+
+    #[inline(always)]
+    fn pairs(visit: impl FnMut(usize, usize, usize)) {
+        Self::pairs(visit);
+    }
 
     fn degree(index: usize) -> usize {
         usize::from(index != 0) + usize::from(index > Self::WIDTH)
@@ -303,6 +430,86 @@ impl<B: Base, const N: usize> StateJet<B, N> {
 mod tests {
     use super::*;
 
+    fn first_columns<B: Base, const N: usize, T: Eq + core::fmt::Debug>(bits: fn(B) -> T) {
+        fn expressions<S: Scalar>(a: S, b: S) -> [S; 16] {
+            let flat = a - S::constant(a.center());
+            [
+                a + b,
+                a - b,
+                -a,
+                a * b,
+                a / b,
+                a / (b * S::from_f64(1e-150)),
+                a.exp(),
+                a.expm1(),
+                a.log(),
+                a.log1p(),
+                a.sqrt(),
+                a.powi(-3),
+                a.pow(S::from_f64(1.25)),
+                a.sin(),
+                a.cos(),
+                flat * flat,
+            ]
+        }
+        let a = FirstJet::<B, N>::from_lanes(core::array::from_fn(|i| {
+            B::from_f64(i as f64 + 2.25) / B::from_f64(3.)
+        }));
+        let b = FirstJet::from_lanes(core::array::from_fn(|i| {
+            B::from_f64(1.125 - i as f64) / B::from_f64(7.)
+        }));
+        assert_eq!(FirstJet::<B, N>::CHART, ChartKind::FirstChart);
+        assert_eq!(FirstJet::<B, N>::AXES, N - 1);
+        assert_eq!(FirstJet::<B, N>::pair_lane(0, 0), None);
+        for (x, y) in [
+            (a, b),
+            (FirstJet::constant(a.center()), b),
+            (a, FirstJet::ONE),
+        ] {
+            let packed = expressions(x, y);
+            let mut sum = x;
+            sum += &y;
+            assert_eq!(sum.lanes(), packed[0].lanes());
+            let mut diff = x;
+            diff -= &y;
+            assert_eq!(diff.lanes(), packed[1].lanes());
+            for i in 1..N {
+                let project = |v: FirstJet<B, N>| Jet::from_lanes([v.center(), v.get(i)]);
+                for (v, reference) in packed.iter().zip(expressions(project(x), project(y))) {
+                    assert_eq!(
+                        project(*v).lanes().map(bits),
+                        reference.lanes().map(bits),
+                        "N={N}, lane {i}"
+                    );
+                }
+            }
+        }
+        for i in 0..N - 1 {
+            let seed = FirstJet::<B, N>::seed(a.center(), i);
+            assert_eq!(seed.get(i + 1), B::ONE);
+            assert_eq!(
+                seed.lanes()[1..].iter().filter(|&&v| v != B::ZERO).count(),
+                1
+            );
+        }
+    }
+
+    #[test]
+    fn first_charts_match_independent_labelled_sweeps() {
+        fn charts<B: Base, T: Eq + core::fmt::Debug>(bits: fn(B) -> T) {
+            first_columns::<B, 2, _>(bits);
+            first_columns::<B, 3, _>(bits);
+            first_columns::<B, 4, _>(bits);
+            first_columns::<B, 5, _>(bits);
+            first_columns::<B, 6, _>(bits);
+            first_columns::<B, 7, _>(bits);
+            first_columns::<B, 8, _>(bits);
+            first_columns::<B, 11, _>(bits);
+        }
+        charts(f64::to_bits);
+        charts(crate::WiderFloat::parts);
+    }
+
     // Walk the chart independently of pairs(), including both copies of a
     // repeated label and a nonzero input Hessian.
     fn compare<B: Base, const N: usize>() {
@@ -320,6 +527,17 @@ mod tests {
             ]
         }
         let width = StateJet::<B, N>::WIDTH;
+        let partial = matches!(N, 9 | 12 | 15);
+        let kind = if partial {
+            ChartKind::PartialStateChart
+        } else {
+            ChartKind::FullStateChart
+        };
+        assert_eq!(StateJet::<B, N>::CHART, kind);
+        assert_eq!(StateJet::<B, N>::AXES, width);
+        let mut lanes = Vec::new();
+        <StateJet<B, N> as Lanes>::pairs(|k, i, j| lanes.push((k, i, j)));
+        assert_eq!(lanes.len(), N - width - 1);
         let varying = StateJet::<B, N>::from_lanes(core::array::from_fn(|i| {
             B::from_f64((i as f64 + 2.25) / 3.)
         }));
@@ -334,12 +552,16 @@ mod tests {
             let packed = expressions(a, b);
             let mut k = width + 1;
             for i in 1..=width {
-                let columns = if matches!(N, 9 | 12 | 15) {
-                    i.min(2)
-                } else {
-                    i
-                };
-                for j in 1..=columns {
+                assert_eq!(StateJet::<B, N>::first_lane(i - 1), i);
+                for j in 1..=i {
+                    let lane = StateJet::<B, N>::pair_lane(i - 1, j - 1);
+                    assert_eq!(lane, StateJet::<B, N>::pair_lane(j - 1, i - 1));
+                    if partial && j > 2 {
+                        assert_eq!(lane, None);
+                        continue;
+                    }
+                    assert_eq!(lane, Some(k));
+                    assert_eq!(lanes[k - width - 1], (k, i - 1, j - 1));
                     let project =
                         |v: StateJet<B, N>| Jet::from_lanes([v.0[0], v.0[i], v.0[j], v.0[k]]);
                     for (state, pair) in packed.iter().zip(expressions(project(a), project(b))) {
