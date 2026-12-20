@@ -106,20 +106,45 @@ pub(crate) fn packing<S: Scalar>(model: &HelmholtzModel, t: S, x: &[S], theta: &
 
 impl<S: Lanes<Real = f64>> Geometry<S> {
     pub fn new(c: &CompiledSystem, y: &[S], control: &[S]) -> Result<Self> {
+        Self::with_storage(c, y, control, None)
+    }
+
+    pub(super) fn with_storage(
+        c: &CompiledSystem,
+        y: &[S],
+        control: &[S],
+        storage: Option<Self>,
+    ) -> Result<Self> {
         let k = S::from_f64;
         let delta = |i| control.get(i).copied().unwrap_or(S::ZERO);
         let col = |co| c.layout().column(co).map(|j| y[j]);
-        let t = col(Coordinate::Temperature).unwrap_or(k(c.seed_temperature()) + delta(0));
-        let p = col(Coordinate::Pressure).unwrap_or(k(c.seed_pressure()) + delta(1));
+        let spec = &c.inputs().specification;
+        let t = match spec.temperature {
+            Intensive::Fixed(t) => k(t) + delta(0),
+            Intensive::Free(_) => col(Coordinate::Temperature).unwrap(),
+        };
+        let p = match spec.pressure {
+            Intensive::Fixed(p) => k(p) + delta(1),
+            Intensive::Free(_) => col(Coordinate::Pressure).unwrap(),
+        };
         require(
             positive(t.center()) && positive(p.center()),
             "invalid temperature or pressure",
         )?;
         let n = c.inputs().species.len();
-        let mut feed = vec![];
+        let (mut feed, mut theta, mut phases) = storage
+            .map(|g| (g.feed, g.theta, g.phases))
+            .unwrap_or_default();
+        feed.clear();
+        feed.reserve(c.n_feed().len());
+        let loading = c
+            .inputs()
+            .loading
+            .as_ref()
+            .map(|a| (a, col(Coordinate::Loading).unwrap()));
         for (i, &base) in c.n_feed().iter().enumerate() {
-            let v = if let Some(a) = &c.inputs().loading {
-                k(a.initial[i]) + col(Coordinate::Loading).unwrap() * k(a.direction[i])
+            let v = if let Some((a, amount)) = loading {
+                k(a.initial[i]) + amount * k(a.direction[i])
             } else {
                 k(base)
             };
@@ -131,20 +156,26 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
             sum(&feed)
         };
         require(positive(total.center()), "invalid feed amount")?;
-        let theta = c
-            .model()
-            .helmholtz()
-            .map(|m| {
+        theta.clear();
+        if let Some(m) = c.model().helmholtz() {
+            theta.extend(
                 m.active_parameter_values()
                     .into_iter()
                     .enumerate()
-                    .map(|(i, v)| k(v) + delta(2 + n + i))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let mut phases = vec![];
+                    .map(|(i, v)| k(v) + delta(2 + n + i)),
+            );
+        }
+        phases.resize_with(c.phases().len(), || Fluid {
+            x: Vec::with_capacity(n),
+            amount: S::ZERO,
+            v: S::ZERO,
+            eta: S::ZERO,
+        });
         for (pidx, (block, spec)) in c.layout().phases().iter().zip(c.phases()).enumerate() {
-            let mut x = vec![S::ZERO; n];
+            let phase = &mut phases[pidx];
+            let x = &mut phase.x;
+            x.clear();
+            x.resize(n, S::ZERO);
             for (j, &i) in block.composition.clone().zip(&spec.support) {
                 x[i] = y[j].exp();
                 require(positive(x[i].center()), "invalid phase fraction")?;
@@ -173,7 +204,7 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
                         eta.center() < policy::CLOSE_PACKING_FRACTION.value,
                         "packing exceeds close packing",
                     )?;
-                    packing(m, t, &x, &theta)
+                    packing(m, t, x, &theta)
                 } else {
                     S::ONE
                 };
@@ -181,14 +212,16 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
                 require(positive(v.center()), "invalid phase volume")?;
                 (amount, v, eta)
             } else {
-                let q = sum(&x);
+                let q = sum(x);
                 require(positive(q.center()), "invalid relative amounts")?;
-                for a in &mut x {
+                for a in x {
                     *a /= q;
                 }
                 (q * total, S::ZERO, S::ZERO)
             };
-            phases.push(Fluid { x, amount, v, eta });
+            phase.amount = amount;
+            phase.v = v;
+            phase.eta = eta;
         }
         Ok(Self {
             t,
@@ -228,7 +261,7 @@ pub fn prepare_point(
         (_, false, true) => IsothermalPhaseGradient,
         (_, false, false) => IsothermalPhaseHessian,
     };
-    let mut phases = vec![];
+    let mut phases = Vec::with_capacity(geo.phases.len());
     for f in geo.phases {
         let mut derivative = HelmholtzDerivatives::default();
         if let Some(m) = c.model().helmholtz() {

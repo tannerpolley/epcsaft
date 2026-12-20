@@ -1088,4 +1088,25 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn reused_geometry_clears_absent_species_after_insertion() {
+        let m = model(&[0, 0]);
+        let c = compile(&m, one(2), inputs(&m, vec![2., 0.]));
+        let y = c
+            .generic_point()
+            .unwrap()
+            .into_iter()
+            .map(Jet::<f64, 2>::from_f64)
+            .collect::<Vec<_>>();
+        let mut control = vec![Jet::ZERO; control_width(&c)];
+        control[3] = Jet::seed(0., &[1.]);
+        let insertion = Geometry::new(&c, &y, &control).unwrap();
+        assert_eq!(
+            insertion.phases[0].x[1].mixed(),
+            1. / insertion.phases[0].amount.center()
+        );
+        let state = Geometry::with_storage(&c, &y, &[], Some(insertion)).unwrap();
+        assert_eq!(state.phases[0].x[1].mixed(), 0.);
+        assert_eq!(state.phases[0].v.mixed(), 0.);
+    }
 }
