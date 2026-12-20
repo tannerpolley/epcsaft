@@ -119,16 +119,12 @@ impl ThermalAxis {
         ) {
             return None;
         }
-        // Keep direct arithmetic through ternary support, including
-        // padded and insertion states. Regrouping these small sums also
-        // changes cancellation in the aqueous osmotic pressure difference.
-        // Ordinary neutral mixtures require bitwise labelled Hessians,
-        // which the regrouped composition and contact sums cannot promise.
-        if x.iter()
-            .filter(|v| v.center() != S::Real::ZERO)
-            .take(4)
-            .count()
-            <= 3
+        // Preserve direct summation on reduced support: regrouping
+        // perturbs trace equilibrium and osmotic pressure cancellation.
+        // Retain all transverse derivatives at zero amounts in the direct path.
+        // Ordinary neutral mixtures require bitwise labelled Hessians.
+        if x.len() <= 3
+            || x.iter().any(|v| v.center() == S::Real::ZERO)
             || (p.fixed.groups.is_none() && p.fixed.charge_number.iter().all(|&z| z == 0))
         {
             return None;

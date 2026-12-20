@@ -679,17 +679,22 @@ mod tests {
 
     fn check_chart<S: Lanes>() {
         let f = S::from_f64;
-        for (rho, grouped) in [(1e-12, false), (45000., false), (45000., true)] {
+        for (rho, grouped, last) in [
+            (1e-12, false, 0.125),
+            (45000., false, 0.125),
+            (45000., true, 0.125),
+            (45000., false, 0.),
+        ] {
             // Axis 1 scales V and every n together at fixed T. The last
-            // component has zero amount but a live transverse direction.
+            // component retains a transverse direction even at zero amount.
             let mut point = [
                 f(310.),
                 f(1. / rho),
-                f(0.5),
+                f(0.5 - last),
                 f(0.125),
                 f(0.125),
                 f(0.25),
-                S::ZERO,
+                f(last),
             ];
             point[0].set(S::first_lane(0), S::Real::ONE);
             for y in &mut point[1..] {
