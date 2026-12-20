@@ -43,7 +43,7 @@ from pyomo.network import Port
 CAMPAIGN = Path(__file__).resolve().parents[1]
 REPO = CAMPAIGN.parents[3]
 sys.path.insert(0, str(REPO / "tools"))
-from engine_identity import asl_library, loaded_identity
+from engine_identity import asl_library, loaded_identity  # noqa: E402
 SOURCE_PACKET = REPO / "data/packets/gross-2001-propane/3"
 PACKET = CAMPAIGN / "inputs/data/gross-2001-propane/3"
 PARAMETERS = PACKET / "parameters/parameters.json"
@@ -204,8 +204,8 @@ def materialized_packet_identity() -> dict[str, object]:
     }
 
 
-def installed_identity() -> tuple[Path | None, str | None, Path]:
-    identity = loaded_identity()
+def installed_identity(identity=None) -> tuple[Path | None, str | None, Path]:
+    identity = identity or loaded_identity()
     return Path(identity["wheel"]) if identity["wheel"] else None, identity["wheel_sha256"], asl_library(identity)
 
 
@@ -226,7 +226,8 @@ def shared_library_identity(path: Path) -> dict[str, object]:
 def campaign_identity(ipopt: Path) -> dict[str, object]:
     if not ipopt.is_file() or not os.access(ipopt, os.X_OK):
         raise RuntimeError(f"selected Ipopt executable is unavailable: {ipopt}")
-    wheel, wheel_hash, library = installed_identity()
+    identity = loaded_identity()
+    wheel, wheel_hash, library = installed_identity(identity)
     ipopt_identity = ipopt_preflight(ipopt)
     return {
         "source_commit": subprocess.check_output(
@@ -237,7 +238,7 @@ def campaign_identity(ipopt: Path) -> dict[str, object]:
         ).strip()),
         "wheel": str(wheel) if wheel else None,
         "wheel_sha256": wheel_hash,
-        "prepared_environment": loaded_identity(),
+        "prepared_environment": identity,
         "asl_library": str(library),
         "asl_library_sha256": sha256(library),
         "asl_library_identity": shared_library_identity(library),
@@ -1914,7 +1915,8 @@ def numerical_child(
 ) -> dict[str, object]:
     target = output_dir / ("lagrangian.csv" if stage == "whole-nlp" else "derivatives.csv")
     try:
-        wheel, wheel_hash, library = installed_identity()
+        identity = loaded_identity()
+        wheel, wheel_hash, library = installed_identity(identity)
         print(json.dumps({"e": "start", "p": stage, "t": time.monotonic()}), flush=True)
         if stage == "whole-nlp":
             if nl_path is None or not nl_path.is_file():
@@ -2004,7 +2006,7 @@ def numerical_child(
         return {
             "status": "ok",
             "wheel": str(wheel) if wheel else None, "wheel_sha256": wheel_hash,
-            "prepared_environment": loaded_identity(),
+            "prepared_environment": identity,
             "library": str(library), "library_identity": library_identity,
             "library_sha256": sha256(library), "ipopt_identity": ipopt_identity,
             "derivatives": derivative_summary,

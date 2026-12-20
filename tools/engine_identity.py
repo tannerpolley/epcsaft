@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 from email.parser import Parser
+from functools import lru_cache
 from importlib import import_module, metadata
 from pathlib import Path
 from urllib.parse import urlparse
@@ -107,7 +108,7 @@ def _build_source(build):
     return roots.pop()
 
 
-def _build_identity(build, source):
+def _build_identity(build, source, digest):
     if build is None:
         return None, None, None
     names = ("meson-info/intro-buildoptions.json", "meson-info/intro-compilers.json",
@@ -131,7 +132,7 @@ def _build_identity(build, source):
     return build, configuration, hashlib.sha256(json.dumps(locked, sort_keys=True).encode()).hexdigest() if locked else None
 
 
-def _verify_products(core, native, asl, build):
+def _verify_products(core, native, asl, build, digest):
     products = {}
     for target in json.loads((build / "meson-info/intro-targets.json").read_text()):
         for filename in target.get("filename", []):
@@ -218,31 +219,62 @@ def _backend(core_module, distribution):
     return "rust" if "rust" in markers else "cpp"
 
 
-def _verify_rust_install(distribution, package, core, asl, wheel, direct):
+def _file_key(path):
+    stat = path.stat()
+    return stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size
+
+
+@lru_cache(maxsize=1)
+def _verify_wheel_images(wheel, wheel_sha256, key, images):
+    # Only reuse a successful byte-level check for the same freshly hashed
+    # archive and installed images. ZIP metadata alone cannot prove equality.
+    with ZipFile(wheel) as archive:
+        for name, expected in images:
+            if archive.namelist().count(name) != 1:
+                raise RuntimeError(f"Rust wheel image mismatch: {name}")
+            with archive.open(name) as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                    raise RuntimeError(f"Rust wheel image mismatch: {name}")
+    if _file_key(wheel) != key:
+        raise RuntimeError("Rust wheel changed during verification")
+
+
+def _verify_rust_install(distribution, package, core, asl, wheel, direct, digest):
     if not distribution or not package or package.parent != core.parent or asl.parent != core.parent:
         raise RuntimeError("Rust Engine requires one installed package with adjacent _core and ASL")
     files = distribution.files or []
     if any("epcsaft_native" in row.name.lower() or "epcsaft_ipopt_lock" in row.name.lower() for row in files):
         raise RuntimeError("legacy native image in Rust RECORD")
+    images = []
     for path in (package, core, asl):
         name = "epcsaft/" + path.name
         rows = [row for row in files if str(row) == name]
-        expected = base64.urlsafe_b64encode(bytes.fromhex(digest(path))).decode().rstrip("=")
+        sha256 = digest(path)
+        images.append((name, sha256))
+        expected = base64.urlsafe_b64encode(bytes.fromhex(sha256)).decode().rstrip("=")
         if (len(rows) != 1 or rows[0].locate().resolve() != path or not rows[0].hash
                 or rows[0].hash.mode != "sha256" or rows[0].hash.value != expected):
             raise RuntimeError(f"missing or mismatched Rust RECORD entry: {name}")
     if wheel:
         expected_hash = direct.get("archive_info", {}).get("hashes", {}).get("sha256")
+        key = _file_key(wheel)
         if expected_hash != digest(wheel):
             raise RuntimeError("Rust wheel does not match direct_url SHA256")
-        with ZipFile(wheel) as archive:
-            for path in (package, core, asl):
-                name = "epcsaft/" + path.name
-                if archive.namelist().count(name) != 1 or hashlib.sha256(archive.read(name)).hexdigest() != digest(path):
-                    raise RuntimeError(f"Rust wheel image mismatch: {name}")
+        _verify_wheel_images(wheel, expected_hash, key, tuple(images))
 
 
 def loaded_identity():
+    hashes = {}
+
+    def capture(path):
+        key = _file_key(path)
+        if path not in hashes or hashes[path][0] != key:
+            value = digest(path)
+            if _file_key(path) != key:
+                raise RuntimeError(f"Engine file changed during hashing: {path}")
+            hashes[path] = key, value
+        return hashes[path][1]
+
     epcsaft = import_module("epcsaft")
     _core = import_module("epcsaft._core")
 
@@ -263,7 +295,7 @@ def loaded_identity():
     if build_source and source != build_source:
         raise RuntimeError("selected Meson build was configured from a different source tree")
     revision, source_diff = _source_identity(source)
-    build, build_hash, lock_hash = _build_identity(build, source)
+    build, build_hash, lock_hash = _build_identity(build, source, capture)
     # dyld names images by path only, so on macOS a replaced image is not detected as on Linux.
     modules = loaded_images()
     if core not in modules:
@@ -286,21 +318,21 @@ def loaded_identity():
         for image in {core, numerical, asl}.intersection(modules):
             _mapped(image, mappings)
     if build:
-        _verify_products(core, numerical, asl, build)
+        _verify_products(core, numerical, asl, build, capture)
     options = build / "meson-info/intro-buildoptions.json" if build else None
     if version is None and build:
         version = json.loads((build / "meson-info/intro-projectinfo.json").read_text()).get("version")
     url = urlparse(direct.get("url", ""))
     wheel = Path(url2pathname(url.path)) if url.scheme == "file" and url.path.endswith(".whl") else None
     if backend == "rust":
-        _verify_rust_install(distribution, package, core, asl, wheel, direct)
+        _verify_rust_install(distribution, package, core, asl, wheel, direct, capture)
     return {"backend": backend, "prepared_stage": "editable" if direct.get("dir_info", {}).get("editable") else "prepared",
             "linear_solver": _core.linear_solver() if backend == "cpp" or hasattr(_core, "linear_solver") else None,
             "interpreter": sys.executable, "python": sys.version, "version": version, "direct_url": direct,
             "wheel": str(wheel) if wheel else None,
-            "wheel_sha256": digest(wheel) if wheel and wheel.is_file() else None,
+            "wheel_sha256": capture(wheel) if wheel and wheel.is_file() else None,
             "conda_package": [json.loads(p.read_text()) for p in (Path(sys.prefix) / "conda-meta").glob("epcsaft-*.json")],
-            "loaded_dlls": [{"path": str(p), "sha256": digest(p), "file_id": [p.stat().st_dev, p.stat().st_ino]}
+            "loaded_dlls": [{"path": str(p), "sha256": capture(p), "file_id": [p.stat().st_dev, p.stat().st_ino]}
                             for p in modules if p.is_file() and any(n in p.name.lower() for n in ("epcsaft", "ipopt", "mumps", "openblas"))]
                             if os.name == "nt" or sys.platform == "darwin" else [],
             "source_root": str(source) if source else None, "source_revision": revision,
@@ -310,12 +342,12 @@ def loaded_identity():
             "lock_sha256": lock_hash, "meson_build_dir": str(build) if build else None,
             "meson_configuration_sha256": build_hash,
             "build_configuration": str(options) if options and options.is_file() else None,
-            "build_configuration_sha256": digest(options) if options and options.is_file() else None,
+            "build_configuration_sha256": capture(options) if options and options.is_file() else None,
             "epcsaft": str(package) if package else None,
-            "epcsaft_sha256": digest(package) if package and package.is_file() else None,
-            "extension": str(core), "extension_sha256": digest(core),
-            "native_library": str(numerical), "native_library_sha256": digest(numerical),
-            "asl_library": str(asl) if asl else None, "asl_library_sha256": digest(asl) if asl else None}
+            "epcsaft_sha256": capture(package) if package and package.is_file() else None,
+            "extension": str(core), "extension_sha256": capture(core),
+            "native_library": str(numerical), "native_library_sha256": capture(numerical),
+            "asl_library": str(asl) if asl else None, "asl_library_sha256": capture(asl) if asl else None}
 
 
 def asl_library(identity=None):

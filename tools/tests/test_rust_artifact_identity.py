@@ -64,6 +64,79 @@ def test_maturin_identity(installed):
     assert result["wheel_sha256"] == identity.digest(wheel)
 
 
+def test_capture_reads_each_file_once_and_reuses_verified_archive(
+    installed, monkeypatch
+):
+    _, modules, asl, wheel = installed
+    hashed = []
+    opened = []
+    digest = identity.digest
+
+    def track_hash(path):
+        hashed.append(path)
+        return digest(path)
+
+    def track_archive(path):
+        opened.append(path)
+        return ZipFile(path)
+
+    monkeypatch.setattr(identity, "digest", track_hash)
+    monkeypatch.setattr(identity, "ZipFile", track_archive)
+    for _ in range(2):
+        hashed.clear()
+        identity.loaded_identity()
+        assert sorted(hashed) == sorted(
+            [asl.with_name("__init__.py"), modules[0], asl, wheel]
+        )
+    assert opened == [wheel]
+
+
+@pytest.mark.parametrize(
+    "fault", ["member", "duplicate", "missing_row", "installed", "rehashed"]
+)
+def test_tampering_after_capture(installed, fault):
+    info, _, asl, wheel = installed
+    identity.loaded_identity()
+    name = "epcsaft/" + asl.name
+    if fault in ("member", "duplicate"):
+        with ZipFile(wheel) as archive:
+            members = {key: archive.read(key) for key in archive.namelist()}
+        if fault == "member":
+            members[name] = bytes(len(members[name]))
+        with ZipFile(wheel, "w") as archive:
+            for key, data in members.items():
+                archive.writestr(key, data)
+            if fault == "duplicate":
+                with pytest.warns(UserWarning, match="Duplicate name"):
+                    archive.writestr(name, members[name])
+        direct = info / "direct_url.json"
+        record = json.loads(direct.read_text(encoding="utf-8"))
+        record["archive_info"]["hashes"]["sha256"] = identity.digest(wheel)
+        direct.write_text(json.dumps(record), encoding="utf-8")
+        message = "Rust wheel image mismatch"
+    else:
+        message = "missing or mismatched Rust RECORD entry"
+        if fault in ("installed", "rehashed"):
+            asl.write_bytes(bytes(asl.stat().st_size))
+            if fault == "rehashed":
+                record = info / "RECORD"
+                rows = record.read_text(encoding="utf-8").splitlines()
+                sha = (
+                    base64.urlsafe_b64encode(hashlib.sha256(asl.read_bytes()).digest())
+                    .decode()
+                    .rstrip("=")
+                )
+                rows[-1] = f"{name},sha256={sha},{asl.stat().st_size}"
+                record.write_text("\n".join(rows), encoding="utf-8")
+                message = "Rust wheel image mismatch"
+        else:
+            record = info / "RECORD"
+            rows = record.read_text(encoding="utf-8").splitlines()
+            record.write_text("\n".join(rows[:-1]), encoding="utf-8")
+    with pytest.raises(RuntimeError, match=message):
+        identity.loaded_identity()
+
+
 def test_explicit_backend_and_incumbent(installed, monkeypatch):
     info, modules, asl, _ = installed
     (info / "WHEEL").write_bytes(b"Generator: meson-python\n")
