@@ -737,15 +737,14 @@ pub(crate) fn boundary_start_with_failure(
         }
         Ok(s)
     };
+    let mixture_loop = !pure && iterate && can_partition_boundary(c);
     for pass in 0..p::EQUILIBRIUM_START_PRESSURE_PASSES.value as usize {
         let mut gas = phase(&x[v], DensityBranch::Vapor, pressure)?;
         // With one vapor-side feed root both branches can start at the
         // same density (Z_V - Z_L = 0). As in phase_start, move an unseeded
         // pressure iteration inside the observed loop before taking a step.
         if pass == 0
-            && !pure
-            && iterate
-            && can_partition_boundary(c)
+            && mixture_loop
             && gas.density_side() != epcsaft_props::density::DensitySide::Liquid
             && let Some(p) = loop_pressure(m, t, &x[v], &gas)
         {
@@ -788,7 +787,10 @@ pub(crate) fn boundary_start_with_failure(
             break;
         }
         x[pin] = next;
-        if ideal {
+        // Do not publish an intermediate pressure if the mixture loop
+        // runs out of passes. Both composition and log pressure must settle.
+        let settled = change < p::EQUILIBRIUM_START_PRESSURE_STEP.value;
+        if ideal || (mixture_loop && !settled) {
             continue;
         }
         for (i, s) in [(v, &gas), (l, &liquid)] {
@@ -800,7 +802,7 @@ pub(crate) fn boundary_start_with_failure(
                 (s.molar_density * m.packing_fraction_coefficient(t, &x[i]).map_err(refused)?).ln();
         }
         y[pcol] = pressure;
-        if change < p::EQUILIBRIUM_START_PRESSURE_STEP.value {
+        if settled {
             break;
         }
     }
