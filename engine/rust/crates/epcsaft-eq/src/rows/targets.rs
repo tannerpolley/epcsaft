@@ -295,6 +295,10 @@ pub(crate) fn ideal_calorics<S: Lanes<Real = f64>>(
     Ok(result)
 }
 
+fn caloric_scale<S: Scalar>(total: S, t: S, entropy: bool) -> S {
+    total * S::from_f64(R) * if entropy { S::ONE } else { t }
+}
+
 pub(super) fn row<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     row: &Row,
@@ -377,14 +381,7 @@ pub(super) fn row<S: Lanes<Real = f64>>(
             if kind == TargetKind::Volume {
                 actual / v - S::ONE
             } else {
-                (actual - v)
-                    / (g.total
-                        * k(R)
-                        * if kind == TargetKind::Entropy {
-                            S::ONE
-                        } else {
-                            g.t
-                        })
+                (actual - v) / caloric_scale(g.total, g.t, kind == TargetKind::Entropy)
             }
         }
         SaturationPressure => {
@@ -500,6 +497,38 @@ pub(super) fn row_kernel<S: Lanes<Real = f64>>(
     Ok(result)
 }
 
+/// Coefficients of (A_T, A_V, A_n, A_theta) in H + λᵀR. Only the
+/// center coefficients multiply D³A. Derivatives of these coefficients
+/// are already included by the row kernel with the prepared Hessian.
+fn energy_weights(c: &CompiledSystem, at: &PhasePoint, lambda: &[f64]) -> Vec<Vec<f64>> {
+    let mut weights = at
+        .phases
+        .iter()
+        .map(|f| vec![0.; f.derivative.gradient.len()])
+        .collect::<Vec<_>>();
+    let (mut h, mut u, mut s) = (1., 0., 0.);
+    for (i, (row, &l)) in c.layout().rows().iter().zip(lambda).enumerate() {
+        if at.clamped[i].is_some() {
+            continue;
+        }
+        let scale = |entropy| caloric_scale(at.feed_total, at.temperature, entropy);
+        match row.kind {
+            RowKind::Chemical => weights[row.phase][2 + row.index] += l,
+            RowKind::Pressure => weights[row.phase][1] -= l * at.phases[row.phase].volume,
+            RowKind::Enthalpy => h += l / scale(false),
+            RowKind::InternalEnergy => u += l / scale(false),
+            RowKind::Entropy => s += l / scale(true),
+            _ => {}
+        }
+    }
+    let rt = R * at.temperature;
+    for (w, f) in weights.iter_mut().zip(&at.phases) {
+        w[0] = -f.amount * rt * (at.temperature * (h + u) + s);
+        w[1] -= f.amount * rt * h * f.volume;
+    }
+    weights
+}
+
 /// Apparent-Cp hook. Return (directional derivative of gradient, gradient)
 /// interleaved in state then control order, with the supplied adjoint frozen.
 pub fn enthalpy_adjoint(
@@ -532,24 +561,47 @@ pub fn enthalpy_adjoint(
                 )
             })
             .collect::<Vec<_>>();
-        actions.push(kernel(c, &center, &path[..n], &path[n..], true, true)?);
+        // Retain the first-order enthalpy lane and all mixed terms
+        // through D²A in one pass. Defer D³A until λ is known.
+        let (y, control) = path.split_at(n);
+        let geo = Geometry::new(c, y, control)?;
+        let a = kernel_at(c, &center, y, control, &geo, false, true)?;
+        actions.push((a, geo));
     }
     let gradient = actions
         .iter()
-        .map(|a| a.enthalpy.lanes()[1])
+        .map(|(a, _)| a.enthalpy.get(1))
         .collect::<Vec<_>>();
     let lambda = multipliers(&gradient)?;
     require(
         lambda.len() == c.layout().rows().len(),
         "enthalpy adjoint multiplier width",
     )?;
-    Ok(actions
-        .into_iter()
-        .flat_map(|a| {
-            let q = a.enthalpy + dot(&lambda, &a.rows);
-            [q.mixed(), q.lanes()[1]]
-        })
-        .collect())
+    let weights = energy_weights(c, &center, &lambda);
+    let mut result = Vec::with_capacity(2 * width);
+    for (a, geo) in actions {
+        let q = a.enthalpy + dot(&lambda, &a.rows);
+        let mut mixed = q.mixed();
+        if let Some(model) = c.model().helmholtz() {
+            for (p, w) in weights.iter().enumerate() {
+                let lane = |j| {
+                    series::coordinates(&geo, p)
+                        .map(|v| v.get(j))
+                        .collect::<Vec<_>>()
+                };
+                let axis = lane(1);
+                if axis.iter().all(|&x| x == 0.) {
+                    continue;
+                }
+                let thermal = lane(2);
+                if thermal.iter().any(|&x| x != 0.) {
+                    mixed += series::energy_action(model, &center, p, &[w.clone(), axis, thermal])?;
+                }
+            }
+        }
+        result.extend([mixed, q.get(1)]);
+    }
+    Ok(result)
 }
 
 fn anchor<S: Lanes<Real = f64>>(
@@ -766,4 +818,236 @@ fn log_partials<S: Lanes<Real = f64>>(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        compile::compile_declared,
+        declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
+        sensitivity::{
+            QualifiedState, SolvedStateActionDirection as Direction, SolvedStateCaloricCenter,
+            SolvedStateObservable as Observable, solved_state_actions, solved_state_first_actions,
+        },
+    };
+    use AmountKind::Free;
+    use PhaseKind::{Liquid, Vapor};
+    use epcsaft_props::{
+        ActiveParameter, HelmholtzModel, ParameterFamily, ThermochemistryRecord,
+        ideal::{Anchor, Correlation, Form, Interval},
+    };
+    mod fixture {
+        include!("../../tests/common/gibbs.rs");
+    }
+    use fixture::*;
+
+    fn fluid(z: &[i32]) -> HelmholtzModel {
+        let interval = Interval {
+            lower: 200.,
+            upper: 500.,
+            lower_inclusive: true,
+            upper_inclusive: true,
+            correlation: Correlation {
+                source_pressure: 1e5,
+                form: Form::Polynomial(
+                    vec![35., 0.1],
+                    Anchor {
+                        t: 300.,
+                        h: 1000.,
+                        s: 40.,
+                    },
+                ),
+            },
+        };
+        HelmholtzModel::with_options(
+            model(z).parameters().clone(),
+            vec![ActiveParameter {
+                family: ParameterFamily::SigmaConstant,
+                indices: vec![0],
+            }],
+            Some(ThermochemistryRecord {
+                standard_pressure: 1e5,
+                component_intervals: vec![vec![interval]; z.len()],
+                formation_references: vec![],
+            }),
+            Default::default(),
+        )
+        .unwrap()
+    }
+
+    fn close(x: f64, y: f64) {
+        assert!(
+            (x - y).abs() <= 1e-12 * y.abs().max(1.),
+            "{x:.16e} vs {y:.16e}"
+        );
+    }
+
+    #[test]
+    fn solved_cp_batches_match_mixed_enthalpy() {
+        use SolvedStateObservableKind::{EquilibriumIsobaricHeatCapacity, SystemEnthalpy};
+        let m = fluid(&[0, 0]);
+        let mut inputs = inputs(&m, vec![1., 3.]);
+        inputs.specification.temperature = Intensive::Fixed(330.);
+        inputs.specification.pressure = Intensive::Fixed(1.5e6);
+        let c = compile(&m, one(2), inputs);
+        let solution = crate::driver::solve_compiled(&c).unwrap();
+        assert!(solution.success, "{:?}", solution.residual_norm);
+        let at = solution.state.unwrap();
+        let s = QualifiedState::new(&c, &at.point);
+        let t = Direction {
+            temperature_k: 1.,
+            ..Default::default()
+        };
+        let ds = [
+            Direction {
+                feed_amounts_mol: vec![1., 0.],
+                ..Default::default()
+            },
+            Direction {
+                active_parameters: vec![1.],
+                ..Default::default()
+            },
+            t.clone(),
+        ];
+        let cp = [Observable::new(EquilibriumIsobaricHeatCapacity)];
+        let batches =
+            solved_state_first_actions(&s, &cp, &ds, &mut SolvedStateCaloricCenter::default())
+                .unwrap();
+        let h = [Observable::new(SystemEnthalpy)];
+        let value = solved_state_actions(&s, &h, std::slice::from_ref(&t))
+            .unwrap()
+            .results[0]
+            .action
+            .unwrap()
+            / c.feed_total();
+        assert_eq!(batches.len(), ds.len());
+        for (i, (b, d)) in batches.iter().zip(ds).enumerate() {
+            assert_eq!(b.used_adjoint, i != 2, "{b:?}");
+            let feed = d.feed_amounts_mol.iter().sum::<f64>();
+            let mixed = solved_state_actions(&s, &h, &[t.clone(), d])
+                .unwrap()
+                .results[0]
+                .action
+                .unwrap();
+            close(b.results[0].value.unwrap(), value);
+            close(
+                b.results[0].action.unwrap(),
+                (mixed - feed * value) / c.feed_total(),
+            );
+        }
+    }
+
+    #[test]
+    fn contracted_adjoint_matches_each_explicit_partial() {
+        let m = fluid(&[0, 0]);
+        let target = |kind| {
+            let mut a = inputs(&m, vec![1., 3.]);
+            a.specification.temperature = Intensive::Free(Some(280.));
+            a.specification
+                .targets
+                .push((kind, TargetValue::Molar(-250.)));
+            if kind == TargetKind::InternalEnergy {
+                a.specification.pressure = Intensive::Free(Some(2e6));
+                a.specification
+                    .targets
+                    .push((TargetKind::Volume, TargetValue::Molar(0.003)));
+            } else {
+                // Both species have the same ideal caloric record.
+                a.reactions.push(reaction(&[1., -1.], 1.));
+            }
+            compile(&m, one(2), a)
+        };
+        // Per phase: two log fractions, packing, T and active sigma.
+        // The absent neutral replaces one log fraction by its feed insertion.
+        for (c, active, explicit) in [
+            (compile(&m, vle(2, Free), inputs(&m, vec![1., 3.])), 10, 40),
+            (compile(&m, one(2), inputs(&m, vec![0., 3.])), 5, 15),
+            (target(TargetKind::Enthalpy), 5, 20),
+            (target(TargetKind::Entropy), 5, 20),
+            (target(TargetKind::InternalEnergy), 5, 20),
+        ] {
+            let clamp = c
+                .layout()
+                .rows()
+                .iter()
+                .position(|r| r.kind == RowKind::Chemical)
+                .unwrap();
+            let at = prepare_point(
+                &c,
+                &c.generic_point().unwrap(),
+                PrepareOptions {
+                    thermal: true,
+                    parameter_actions: true,
+                    clamped_rows: vec![clamp],
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let n = at.point.len();
+            let width = n + control_width(&c);
+            let mut thermal = vec![0.; width];
+            thermal[c.layout().column(Coordinate::Temperature).unwrap_or(n)] = 1.;
+            thermal[0] = 0.003;
+            thermal[width - 1] = -0.002;
+            let lambda: Vec<_> = c
+                .layout()
+                .rows()
+                .iter()
+                .enumerate()
+                .map(|(i, row)| {
+                    // Cancel the volume-gradient term of H on the first phase.
+                    if row.kind == RowKind::Pressure && row.phase == 0 {
+                        -R * at.temperature * at.phases[0].amount
+                    } else {
+                        1.3 * (i + 1) as f64
+                    }
+                })
+                .collect();
+            let before = m.counters().directional_paths;
+            let mut gradient = Vec::new();
+            let mut expected = Vec::new();
+            for j in 0..width {
+                let y: Vec<_> = (0..width)
+                    .map(|i| {
+                        Jet::<f64, 4>::seed(
+                            at.point.get(i).copied().unwrap_or(0.),
+                            &[f64::from(i == j), thermal[i]],
+                        )
+                    })
+                    .collect();
+                let a = kernel(&c, &at, &y[..n], &y[n..], true, true).unwrap();
+                gradient.push(a.enthalpy.get(1));
+                let q = a.enthalpy + dot(&lambda, &a.rows);
+                expected.extend([q.mixed(), q.get(1)]);
+            }
+            let after = m.counters().directional_paths;
+            assert_eq!(after - before, explicit);
+            let actual = enthalpy_adjoint(&c, &at, &thermal, |g| {
+                assert_eq!(g, gradient);
+                Ok(lambda)
+            })
+            .unwrap();
+            assert_eq!(actual.len(), expected.len());
+            for (x, y) in actual.into_iter().zip(expected) {
+                close(x, y);
+            }
+            assert_eq!(m.counters().directional_paths - after, active);
+        }
+    }
+
+    #[test]
+    fn dry_ionic_insertion_still_refuses_the_third_action() {
+        let m = fluid(&[0, 1, -1]);
+        let c = compile(&m, one(3), inputs(&m, vec![1., 0., 0.]));
+        let at = prepare_point(&c, &c.generic_point().unwrap(), Default::default()).unwrap();
+        let mut thermal = vec![0.; at.point.len() + control_width(&c)];
+        thermal[at.point.len()] = 1.;
+        let failure =
+            enthalpy_adjoint(&c, &at, &thermal, |_| Ok(vec![0.; c.layout().rows().len()]))
+                .unwrap_err();
+        assert!(
+            matches!(failure, DeclaredError::RefusedOperation { detail, .. } if detail == "energy order 3: IonicInsertion")
+        );
+    }
 }

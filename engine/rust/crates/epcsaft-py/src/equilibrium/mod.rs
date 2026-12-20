@@ -57,10 +57,14 @@ macro_rules! get {
         $v.getattr(stringify!($f))?.extract::<$t>()?
     };
 }
-macro_rules! output {($py:expr,$name:ident,$($key:ident=$value:expr),* $(,)?)=>{{
+macro_rules! output {
+ ($py:expr,$name:ident,$($fields:tt)*) => {
+    output!($py, (class($py,stringify!($name))?), $($fields)*)
+ };
+ ($py:expr,($constructor:expr),$($key:ident=$value:expr),* $(,)?)=>{{
  let kw=PyDict::new($py);
  $(kw.set_item(stringify!($key),$value)?;)*
- class($py,stringify!($name))?.call((),Some(&kw)).map(Bound::unbind)
+ $constructor.call((),Some(&kw)).map(Bound::unbind)
 }}}
 #[path = "types.rs"]
 mod bindings;
@@ -121,7 +125,50 @@ def _feed_init(self):
     _feed_initialize(self)
     self.kind = FeedKind.Amounts
 FeedSpec.__init__ = _feed_init
+
+# These leaf declarations have only plain slots. Avoid pickle reconstruction
+# on every value-copying getter, keeping deepcopy's per-snapshot alias memo.
+def _slot_copy(cls):
+    def copy_fields(self):
+        if type(self) is not cls:  # Subclasses may have extra state or a custom reducer.
+            return None
+        def copy(memo):
+            result = cls.__new__(cls)
+            memo[id(self)] = result
+            for name in cls.__slots__:
+                try:
+                    value = getattr(self, name)
+                except AttributeError:
+                    continue
+                setattr(result, name, _snapshot(value, memo))
+            return result
+        return copy
+    cls.__deepcopy__ = property(copy_fields)
+
+for _cls in (PhaseSpec, ReactionSpec, FeedSpec, FreeValue):
+    _slot_copy(_cls)
 EquilibriumResult.critical_search = property(lambda self: self.__dict__.get("_critical_search"))"#,
         Some(&m.dict()), None,
     )
+}
+
+#[cfg(test)]
+pub(crate) fn binding_test(script: &std::ffi::CStr) {
+    static INTERPRETER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = INTERPRETER.lock().unwrap();
+    Python::initialize();
+    Python::attach(|py| {
+        let modules = py.import("sys")?.getattr("modules")?;
+        let package = PyModule::new(py, "epcsaft")?;
+        let module = PyModule::new(py, "epcsaft._core")?;
+        package.add("_core", &module)?;
+        modules.set_item("epcsaft", package)?;
+        modules.set_item("epcsaft._core", &module)?;
+        let result =
+            crate::_core(&module).and_then(|()| py.run(script, Some(&module.dict()), None));
+        modules.del_item("epcsaft._core")?;
+        modules.del_item("epcsaft")?;
+        result
+    })
+    .unwrap();
 }

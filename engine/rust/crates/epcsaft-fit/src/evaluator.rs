@@ -1038,7 +1038,8 @@ impl ObservationEvaluator {
                     }
                     value
                 };
-                let mut values = vec![center.clone()];
+                let mut values = Vec::with_capacity(members.len());
+                values.push(center);
                 for member in &members[1..] {
                     let p = if obs::is_direct(member.kind) {
                         obs::predict_with(
@@ -1054,7 +1055,7 @@ impl ObservationEvaluator {
                             Some(&mut limits),
                         )
                     } else {
-                        let mut p = center.clone();
+                        let mut p = values[0].clone();
                         obs::project_prediction_with(&model, member, &mut p, &chart.reaction_laws);
                         p
                     };
@@ -1073,11 +1074,12 @@ impl ObservationEvaluator {
                         indices.push(count + j);
                     }
                 }
+                let center = &values[0];
                 let actions = if columns && center.status == Status::Available {
                     obs::differentiate_group_with(
                         &model,
                         &members,
-                        &center,
+                        center,
                         Some(&self.coordinates),
                         &inputs,
                         Some(&chain),

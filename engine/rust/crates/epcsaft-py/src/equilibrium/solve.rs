@@ -489,12 +489,11 @@ fn report_phases(py: Python<'_>, model: &Any<'_>, answer: Object) -> Output {
             )?;
             answer.setattr(py, "_critical_search", record)?;
         }
-    }
-    if let Ok(h) = model.extract::<PyRef<HelmholtzModel>>() {
-        let r = answer.bind(py).extract::<PyRef<EquilibriumResult>>()?;
-        report_states(py, &h, &answer, [(0, &r.0)])?;
-    } else {
-        answer.setattr(py, "_origin_model", model)?;
+        if let Ok(h) = model.extract::<PyRef<HelmholtzModel>>() {
+            report_states(py, &h, &answer, [(0, &r.0)])?;
+        } else {
+            answer.setattr(py, "_origin_model", model)?;
+        }
     }
     Ok(answer)
 }
@@ -1453,14 +1452,21 @@ impl EquilibriumResult {
     }
     #[getter]
     fn neutral_reference_diagnostics(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
-        self.0
+        let Some(rows) = self
+            .0
             .state
-            .iter()
-            .flat_map(|a| &a.standard.reference_diagnostics)
+            .as_ref()
+            .map(|s| &s.standard.reference_diagnostics)
+            .filter(|rows| !rows.is_empty())
+        else {
+            return Ok(Vec::new());
+        };
+        let constructor = class(py, "NeutralReferenceReactionDiagnostic")?;
+        rows.iter()
             .map(|r| {
                 output!(
                     py,
-                    NeutralReferenceReactionDiagnostic,
+                    (constructor),
                     reaction_index = r.reaction_index,
                     reference_pressure_pa = r.reference.reference_pressure_pa,
                     terminal_contraction = r.partial(0, 0),
@@ -1473,13 +1479,17 @@ impl EquilibriumResult {
     }
     #[getter("held_species")]
     fn clamped_species(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
+        if self.0.clamped_species.is_empty() {
+            return Ok(Vec::new());
+        }
+        let constructor = class(py, "HeldSpecies")?;
         self.0
             .clamped_species
             .iter()
             .map(|v| {
                 output!(
                     py,
-                    HeldSpecies,
+                    (constructor),
                     phase = v.phase,
                     species = v.species,
                     fraction = v.fraction,
@@ -1749,13 +1759,15 @@ fn mode_record(py: Python<'_>, r: &driver::EquilibriumResult) -> Output {
         driver::NullMode::Spinodal(v) => {
             let d = v.diagnostics;
             let s = v.search;
+            let core = py.import("epcsaft._core")?;
+            let bracket = core.getattr("SpinodalBracket")?;
             let brackets = s
                 .brackets
                 .iter()
                 .map(|b| {
                     output!(
                         py,
-                        SpinodalBracket,
+                        (bracket),
                         lower = b.lower,
                         upper = b.upper,
                         lower_eigenvalue = b.lower_eigenvalue,
@@ -1765,7 +1777,7 @@ fn mode_record(py: Python<'_>, r: &driver::EquilibriumResult) -> Output {
                 .collect::<PyResult<Vec<_>>>()?;
             let search = output!(
                 py,
-                SpinodalSearch,
+                (core.getattr("SpinodalSearch")?),
                 brackets = brackets,
                 finite_limits = s.finite_limits.view(py)?,
                 unresolved_densities = s.unresolved_densities,
@@ -1778,7 +1790,7 @@ fn mode_record(py: Python<'_>, r: &driver::EquilibriumResult) -> Output {
             )?;
             output!(
                 py,
-                SpinodalRecord,
+                (core.getattr("SpinodalRecord")?),
                 eigenvalues = d.eigenvalues,
                 mode = d.mode,
                 zero_band = d.zero_band,
@@ -1790,4 +1802,40 @@ fn mode_record(py: Python<'_>, r: &driver::EquilibriumResult) -> Output {
             )
         }
     }
+}
+
+#[test]
+fn prepared_solve_owns_snapshot_and_rechecks_mutations() {
+    crate::equilibrium::binding_test(
+        cr#"
+class ExtendedPhase(PhaseSpec):
+    pass
+extended = ExtendedPhase()
+extended.extra = [extended]
+clone = _snapshot(extended)
+assert clone is not extended and clone.extra[0] is clone
+phase = PhaseSpec()
+phase.support = phase.composition_guess = [0]
+clone = _snapshot(phase)
+assert clone.support is clone.composition_guess and clone.support is not phase.support
+
+model = IdealMoleFraction(["a", "b"], [0, 0])
+p = EquilibriumProblem()
+p.temperature, p.pressure = FreeValue.fixed(300.), FreeValue.fixed(1e5)
+p.feed.values = [1., 1.]
+phase = PhaseSpec()
+phase.name = "L"
+p.phases = [phase]
+prepared = compile_problem(model, p, [])
+first = solve_equilibrium(model, p, prepared=prepared)
+assert first.success and first.coordinates == prepared.solve().coordinates
+p.temperature.value = 305.
+p.feed.values[0] = 2.
+second = solve_equilibrium(model, p, prepared=prepared)
+assert second.success and second.temperature == 305.
+assert second.coordinates == solve_equilibrium(model, p).coordinates
+assert first.declaration.temperature.value == prepared.solve().temperature == 300.
+assert first.declaration.feed.values == prepared.solve().declaration.feed.values == [1., 1.]
+"#,
+    );
 }

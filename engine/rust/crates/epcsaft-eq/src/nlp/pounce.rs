@@ -14,7 +14,7 @@ use pounce_rs::{
         debug::{Checkpoint, DebugAction, DebugCtx, DebugHook, DebugState},
     },
     pounce_nlp::{
-        live_iterate::current_user_iterate,
+        live_iterate::with_current_user_iterate,
         tnlp_adapter::{
             DEFAULT_NLP_LOWER_BOUND_INF as LOWER_INF, DEFAULT_NLP_UPPER_BOUND_INF as UPPER_INF,
         },
@@ -128,6 +128,7 @@ fn install_restoration(app: &mut IpoptApplication, amounts: bool) -> Result<(), 
     Ok(())
 }
 
+#[derive(Default)]
 struct Point {
     x: Vec<f64>,
     lower: Vec<f64>,
@@ -344,8 +345,12 @@ impl TNLP for Adapter {
         {
             return Some(*value);
         }
+        // Take the entry before evaluation so a rejected trial invalidates it.
+        let mut point = self.objective.take().map(|(x, _)| x).unwrap_or_default();
         let value = self.evaluate(Operation::F, x, |p| p.f(x))?;
-        self.objective = Some((x.to_vec(), value));
+        point.clear();
+        point.extend_from_slice(x);
+        self.objective = Some((point, value));
         Some(value)
     }
 
@@ -363,10 +368,15 @@ impl TNLP for Adapter {
             out.copy_from_slice(value);
             return true;
         }
+        let (mut point, mut values) = self.constraints.take().unwrap_or_default();
         if self.evaluate(Operation::G, x, |p| p.g(x, out)).is_none() {
             return false;
         }
-        self.constraints = Some((x.to_vec(), out.to_vec()));
+        point.clear();
+        point.extend_from_slice(x);
+        values.clear();
+        values.extend_from_slice(out);
+        self.constraints = Some((point, values));
         true
     }
 
@@ -450,20 +460,25 @@ impl TNLP for Adapter {
             alpha_pr: stats.alpha_pr,
             ls_trials: stats.ls_trials,
         });
-        self.base = None;
         if mode == Mode::Restoration {
+            self.base = None;
             self.pending = Some(stats.iter);
             return true;
         }
-        // This returns an owned copy and releases the TLS borrow before user code runs.
-        let point = current_user_iterate().map(|it| {
-            self.in_algorithm = it.scaling.map(|s| s.x_in_alg).unwrap_or_default();
-            Point {
-                x: it.x,
-                lower: it.x_l_alg,
-                z_l: it.z_l,
-                z_u: it.z_u,
+        // Retain only the required fields and release the TLS borrow before user code.
+        let previous = self.base.take();
+        let point = with_current_user_iterate(|it| {
+            if let Some(scaling) = &it.scaling {
+                self.in_algorithm.clone_from(&scaling.x_in_alg);
+            } else {
+                self.in_algorithm.clear();
             }
+            let mut point = previous.unwrap_or_default();
+            point.x.clone_from(&it.x);
+            point.lower.clone_from(&it.x_l_alg);
+            point.z_l.clone_from(&it.z_l);
+            point.z_u.clone_from(&it.z_u);
+            point
         });
         self.observe(point)
     }
@@ -599,6 +614,9 @@ mod tests {
             Ok(None)
         }
         fn f(&mut self, x: &[f64]) -> Trial<f64> {
+            if !x[0].is_finite() {
+                return Ok(TrialOutcome::RejectBacktrack("invalid objective".into()));
+            }
             Ok(TrialOutcome::Accept(
                 (x[0] - 2.).powi(2) + (x[1] - 0.5).powi(2),
             ))
@@ -609,6 +627,9 @@ mod tests {
         }
         fn g(&mut self, x: &[f64], out: &mut [f64]) -> Trial {
             out[0] = x[0].powi(2) - x[1];
+            if !out[0].is_finite() {
+                return Ok(TrialOutcome::RejectBacktrack("invalid constraint".into()));
+            }
             Ok(TrialOutcome::Accept(()))
         }
         fn jac_g(&mut self, x: &[f64], out: &mut [f64]) -> Trial {
@@ -635,12 +656,24 @@ mod tests {
     fn final_reporting_reuses_only_bit_identical_values() {
         let mut a = adapter();
         let mut g = [0.];
-        for x in [[0., 0.5], [0., 0.5], [-0., 0.5], [1., 0.5]] {
+        for x in [[0., 0.5], [0., 0.5], [-0., 0.5], [1., 0.5], [0., 0.5]] {
+            g.fill(f64::NAN);
             assert_eq!(a.eval_f(&x, true), Some((x[0] - 2.).powi(2)));
             assert!(a.eval_g(&x, false, &mut g));
             assert_eq!(g[0], x[0] * x[0] - x[1]);
         }
-        assert_eq!(a.evidence.evals, [3, 0, 3, 0, 0]);
+        assert_eq!(a.evidence.evals, [4, 0, 4, 0, 0]);
+        let bad = [f64::NAN, 0.5];
+        let last = [0., 0.5];
+        assert_eq!(a.eval_f(&bad, true), None);
+        assert!(a.eval_g(&last, false, &mut g));
+        assert_eq!(a.eval_f(&last, true), Some(4.));
+        assert!(!a.eval_g(&bad, true, &mut g));
+        assert_eq!(a.eval_f(&last, false), Some(4.));
+        assert!(a.eval_g(&last, true, &mut g));
+        assert_eq!(g, [-0.5]);
+        assert_eq!(a.evidence.evals, [6, 0, 6, 0, 0]);
+        assert_eq!(a.evidence.rejected.len(), 2);
     }
     #[test]
     fn hessian_reassembles_at_fixed_x() {
@@ -763,10 +796,9 @@ mod tests {
         assert_eq!([point.z_u[0], point.z_u[2]], [4., 0.]);
     }
 
-    #[test]
-    fn missing_restoration_observation_never_reuses_regular_base() {
-        let stats = IterStats {
-            mode: AlgorithmMode::RestorationPhaseMode,
+    fn stats(mode: AlgorithmMode) -> IterStats {
+        IterStats {
+            mode,
             iter: 3,
             obj_value: 0.,
             inf_pr: 0.,
@@ -777,7 +809,39 @@ mod tests {
             alpha_du: 0.,
             alpha_pr: 0.,
             ls_trials: 0,
-        };
+        }
+    }
+
+    #[test]
+    fn regular_base_owns_each_snapshot_after_the_callback() {
+        use pounce_rs::pounce_nlp::live_iterate::{UserIterate, UserIterateGuard};
+        let mut a = adapter();
+        for v in [0.5, 1.5] {
+            let guard = UserIterateGuard::install(UserIterate {
+                x: vec![v, 1.],
+                x_l_alg: vec![-v, 0.],
+                z_l: vec![2., v],
+                z_u: vec![v, 3.],
+                ..Default::default()
+            });
+            assert!(a.intermediate_callback(
+                stats(AlgorithmMode::RegularMode),
+                &IpoptData::default(),
+                &IpoptCq::default()
+            ));
+            drop(guard);
+            assert!(a.eval_f(&[1., 0.5], true).is_some());
+            let base = a.base.as_ref().unwrap();
+            assert_eq!(base.x, [v, 1.]);
+            assert_eq!(base.lower, [-v, 0.]);
+            assert_eq!(base.z_l, [2., v]);
+            assert_eq!(base.z_u, [v, 3.]);
+        }
+    }
+
+    #[test]
+    fn missing_restoration_observation_never_reuses_regular_base() {
+        let stats = stats(AlgorithmMode::RestorationPhaseMode);
         for missing_hook in [false, true] {
             let mut tnlp = adapter();
             tnlp.base = Some(Point {

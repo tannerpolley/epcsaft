@@ -40,6 +40,28 @@ pub fn extended_control_width(c: &CompiledSystem) -> usize {
             .count()
 }
 
+pub(super) fn coordinates<S: Scalar>(g: &Geometry<S>, p: usize) -> impl Iterator<Item = S> + '_ {
+    let f = &g.phases[p];
+    [g.t, f.v]
+        .into_iter()
+        .chain(f.x.iter().copied())
+        .chain(g.theta.iter().copied())
+}
+
+pub(super) fn energy_action(
+    model: &epcsaft_props::HelmholtzModel,
+    at: &PhasePoint,
+    p: usize,
+    dirs: &[Vec<f64>],
+) -> Result<f64> {
+    let f = &at.phases[p];
+    let v = model
+        .residual_energy_action(at.temperature, f.volume, &f.composition, dirs)
+        .map_err(invalid)?;
+    v.action
+        .ok_or_else(|| unavailable(format!("energy order {}: {:?}", dirs.len(), v.status)))
+}
+
 /// Extend the property gradient and energy along the physical phase path.
 /// Terms beyond the stored Hessian are contractions, never dense E3 or E4.
 pub(super) fn energy<S: Lanes<Real = f64>>(
@@ -51,7 +73,6 @@ pub(super) fn energy<S: Lanes<Real = f64>>(
     thermal: bool,
 ) -> Result<(S, Vec<S>)> {
     let k = S::from_f64;
-    let f = &g.phases[p];
     let d = &at.phases[p].derivative;
     let mut value = k(d.value);
     let mut gradient = d.gradient.iter().copied().map(k).collect::<Vec<_>>();
@@ -63,10 +84,7 @@ pub(super) fn energy<S: Lanes<Real = f64>>(
         d.hessian.len() == w * w,
         "complete phase Hessian before differentiating",
     )?;
-    let delta = [g.t, f.v]
-        .into_iter()
-        .chain(f.x.iter().copied())
-        .chain(g.theta.iter().copied())
+    let delta = coordinates(g, p)
         .map(|a| a - k(a.center()))
         .collect::<Vec<_>>();
     for (i, &x) in delta.iter().enumerate() {
@@ -86,18 +104,7 @@ pub(super) fn energy<S: Lanes<Real = f64>>(
     if a.iter().all(|&v| v == 0.) || mixed && b.iter().all(|&v| v == 0.) {
         return Ok((value, gradient));
     }
-    let action = |dirs: &[Vec<f64>]| -> Result<f64> {
-        let v = m
-            .residual_energy_action(
-                at.temperature,
-                at.phases[p].volume,
-                &at.phases[p].composition,
-                dirs,
-            )
-            .map_err(invalid)?;
-        v.action
-            .ok_or_else(|| unavailable(format!("energy order {}: {:?}", dirs.len(), v.status)))
-    };
+    let action = |dirs: &[Vec<f64>]| energy_action(m, at, p, dirs);
     let third = S::DEGREE == 3;
     if third && thermal {
         value.set(
