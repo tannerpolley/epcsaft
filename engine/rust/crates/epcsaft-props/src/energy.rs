@@ -8,11 +8,15 @@ use crate::{
 use epcsaft_core::{
     Failure, Jet, Parameters, Scalar,
     convergence::{Convergence, NumericalRank},
-    jet::StateJet,
+    implicit::Lanes,
+    jet::{FirstJet, StateJet},
+    numerical_policy::SolverOption,
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 use epcsaft_eos::{
-    State, Terms, Workspace as Scratch, association::SiteBase, charge_graph, energy,
+    State, Terms, Workspace as Scratch,
+    association::{AcceptedCenter, SiteBase},
+    charge_graph, energy,
     helmholtz::energy_ref,
 };
 use std::sync::{Arc, Weak};
@@ -42,6 +46,7 @@ struct Completion {
     v: f64,
     amounts: Vec<f64>,
     columns: Vec<usize>,
+    center: Option<AcceptedCenter>,
 }
 #[derive(Clone, Debug)]
 pub struct HelmholtzDerivatives<B = f64> {
@@ -96,14 +101,21 @@ impl<'a, B: SiteBase> Point<'a, B> {
             theta: model.active_parameter_values(),
         }
     }
+    fn configure<S: Scalar>(&self, work: &mut Scratch<S>) {
+        work.association.criterion = Some(
+            self.model
+                .solver_options()
+                .criterion(SolverOption::Association),
+        );
+    }
     fn width(&self) -> usize {
         2 + self.n.len() + self.theta.len()
     }
     fn sweep<'w, const N: usize>(
         &self,
         seed: impl Fn(usize, usize) -> B,
-        scratch: &'w mut Scratch<Jet<B, N>>,
-        fixed: Option<&Parameters<Jet<B, N>>>,
+        chart: &'w mut Chart<Jet<B, N>>,
+        fixed: bool,
     ) -> Result<&'w Terms<Jet<B, N>>, Failure> {
         let seeded = |i, value| {
             let mut lanes = [B::ZERO; N];
@@ -113,18 +125,19 @@ impl<'a, B: SiteBase> Point<'a, B> {
             }
             Jet::from_lanes(lanes)
         };
-        let s = State::new(
-            seeded(0, self.t),
-            seeded(1, self.v),
-            self.n
-                .iter()
-                .enumerate()
-                .map(|(i, &v)| seeded(i + 2, v))
-                .collect(),
-        );
+        let state = &mut chart.state;
+        state.temperature = seeded(0, self.t);
+        state.volume = seeded(1, self.v);
+        state.touched.clear();
+        for (i, (amount, &value)) in state.amounts.iter_mut().zip(self.n).enumerate() {
+            *amount = seeded(i + 2, value);
+            if amount.lanes()[1..].iter().any(|&x| x != B::ZERO) {
+                state.touched.push(i);
+            }
+        }
         let lifted;
-        let p = if let Some(fixed) = fixed {
-            fixed
+        let p = if fixed {
+            &chart.parameters
         } else {
             let theta = self
                 .theta
@@ -139,12 +152,8 @@ impl<'a, B: SiteBase> Point<'a, B> {
             );
             &lifted
         };
-        scratch.association.criterion = Some(
-            self.model
-                .solver_options()
-                .criterion(epcsaft_core::numerical_policy::SolverOption::Association),
-        );
-        let terms = energy_ref(&s, p, scratch)?;
+        self.configure(&mut chart.work);
+        let terms = energy_ref(state, p, &mut chart.work)?;
         if !terms.residual.is_finite() {
             return Err(Failure::Arithmetic(
                 "nonfinite residual Helmholtz derivative",
@@ -156,13 +165,12 @@ impl<'a, B: SiteBase> Point<'a, B> {
         &self,
         i: usize,
         j: usize,
-        scratch: &'w mut Scratch<Jet<B, 4>>,
-        fixed: &Parameters<Jet<B, 4>>,
+        chart: &'w mut Chart<Jet<B, 4>>,
     ) -> Result<&'w Terms<Jet<B, 4>>, Failure> {
         self.sweep(
             |axis, bit| if axis == [i, j][bit] { B::ONE } else { B::ZERO },
-            scratch,
-            (i.max(j) < 2 + self.n.len()).then_some(fixed),
+            chart,
+            i.max(j) < 2 + self.n.len(),
         )
     }
 }
@@ -178,7 +186,8 @@ enum StateData {
 #[derive(Default)]
 pub(crate) struct StateChart {
     data: Option<StateData>,
-    first: Option<Box<dyn std::any::Any + Send + Sync>>,
+    labelled: [Slot; 5],
+    gradients: [Slot; 8],
     owner: Weak<()>,
     three: Option<Box<Packed<10>>>,
     five: Option<Box<Packed<21>>>,
@@ -187,9 +196,12 @@ pub(crate) struct StateChart {
     ten: Option<Box<Packed<66>>>,
 }
 impl StateChart {
-    fn for_model<'a>(ws: &'a mut Workspace, model: &HelmholtzModel) -> &'a mut Self {
+    fn for_model<'a>(
+        density: &'a mut crate::density::DensityWorkspace,
+        model: &HelmholtzModel,
+    ) -> &'a mut Self {
         let owner = model.identity();
-        let chart = &mut ws.density.state_chart;
+        let chart = &mut density.state_chart;
         if chart.as_ref().is_none_or(|c| !c.owner.ptr_eq(&owner)) {
             *chart = Some(Self {
                 owner,
@@ -199,75 +211,100 @@ impl StateChart {
         chart.as_mut().unwrap()
     }
 
-    // Row uncertainty replays many independent first-order directions.
-    // Only immutable constants and scratch survive a change of point.
-    fn first<B: SiteBase>(&mut self, p: &Parameters) -> &mut First<B> {
-        if self.first.as_ref().is_none_or(|v| !v.is::<First<B>>()) {
-            self.first = Some(Box::new(First::<B> {
-                parameters: lift(p, &[], &[]),
-                work: Scratch::default(),
-            }));
-        }
-        self.first.as_mut().unwrap().downcast_mut().unwrap()
+    fn labelled<B: SiteBase, const N: usize>(&mut self, p: &Parameters) -> &mut Chart<Jet<B, N>> {
+        self.labelled[Jet::<B, N>::order() - 1].get(p)
     }
 }
-struct First<B: SiteBase> {
-    parameters: Parameters<Jet<B, 2>>,
-    work: Scratch<Jet<B, 2>>,
+
+// Each labelled order can alternate between binary64 and wider replay.
+// Each compact layout has its own slot, so changes in phase support stay warm.
+#[derive(Default)]
+struct Slot(Option<Box<dyn std::any::Any + Send + Sync>>);
+impl Slot {
+    fn get<S: Lanes>(&mut self, p: &Parameters) -> &mut Chart<S> {
+        if self.0.as_ref().is_none_or(|v| !v.is::<Chart<S>>()) {
+            self.0 = Some(Box::new(Chart::<S>::new(p)));
+        }
+        self.0.as_mut().unwrap().downcast_mut().unwrap()
+    }
 }
-struct Packed<const N: usize> {
-    parameters: Parameters<StateJet<f64, N>>,
-    state: State<StateJet<f64, N>>,
-    work: Scratch<StateJet<f64, N>>,
+
+struct Chart<S: Scalar> {
+    parameters: Parameters<S>,
+    state: State<S>,
+    work: Scratch<S>,
 }
-impl<const N: usize> Packed<N> {
+type Packed<const N: usize> = Chart<StateJet<f64, N>>;
+impl<S: Lanes> Chart<S> {
     fn new(p: &Parameters) -> Self {
         Self {
             parameters: lift(p, &[], &[]),
-            state: State::new(
-                StateJet::ZERO,
-                StateJet::ZERO,
-                vec![StateJet::ZERO; p.component_count()],
-            ),
+            state: State::new(S::ZERO, S::ZERO, vec![S::ZERO; p.component_count()]),
             work: Scratch::default(),
         }
     }
+}
 
+#[derive(Clone, Copy)]
+enum Sites<'a> {
+    Full,
+    EnergyOnly(Option<&'a AcceptedCenter>),
+}
+impl<S: Lanes<Real = f64>> Chart<S> {
+    fn seed(&mut self, point: &Point<'_, f64>, axes: &[usize]) {
+        point.configure(&mut self.work);
+        self.state.temperature = S::constant(point.t);
+        self.state.volume = S::constant(point.v);
+        self.state.touched.clear();
+        for (v, &n) in self.state.amounts.iter_mut().zip(point.n) {
+            *v = S::constant(n);
+        }
+        for (i, &axis) in axes.iter().enumerate() {
+            let value = match axis {
+                0 => &mut self.state.temperature,
+                1 => &mut self.state.volume,
+                _ => {
+                    self.state.touched.push(axis - 2);
+                    &mut self.state.amounts[axis - 2]
+                }
+            };
+            value.set(S::first_lane(i), 1.);
+        }
+    }
+}
+impl<const N: usize> Packed<N> {
     fn full(
         &mut self,
         point: &Point<'_, f64>,
         columns: &[usize],
         result: &mut [f64],
         mut gradients: Option<&mut HelmholtzDerivatives>,
+        sites: Sites<'_>,
     ) -> Result<usize, Failure> {
         let width = point.width();
         let capacity = StateJet::<f64, N>::WIDTH;
         let mut sweep = |axes: &[usize]| -> Result<(), Failure> {
-            self.state.temperature = StateJet::constant(point.t);
-            self.state.volume = StateJet::constant(point.v);
-            self.state.touched.clear();
-            for (v, &n) in self.state.amounts.iter_mut().zip(point.n) {
-                *v = StateJet::constant(n);
+            self.seed(point, axes);
+            if let Sites::EnergyOnly(center) = sites {
+                self.work.association.request_energy_only(
+                    point.model.identity(),
+                    point.t,
+                    point.v,
+                    point.n,
+                    center,
+                );
             }
-            for (i, &axis) in axes.iter().enumerate() {
-                match axis {
-                    0 => self.state.temperature = StateJet::seed(point.t, i),
-                    1 => self.state.volume = StateJet::seed(point.v, i),
-                    _ => {
-                        self.state.amounts[axis - 2] = StateJet::seed(point.n[axis - 2], i);
-                        self.state.touched.push(axis - 2);
-                    }
+            let terms = match energy_ref(&self.state, &self.parameters, &mut self.work) {
+                Ok(terms) => terms,
+                Err(err) => {
+                    // A refusal before association must not arm the next full sweep.
+                    self.work.association = Default::default();
+                    return Err(err);
                 }
-            }
-            let terms = energy_ref(&self.state, &self.parameters, &mut self.work)?;
+            };
             let f = terms.residual.lanes();
             if let Some(out) = &mut gradients {
-                for (i, &axis) in axes.iter().enumerate() {
-                    out.gradient[axis] = f[i + 1];
-                    for (site, fraction) in terms.site_fraction.iter().enumerate() {
-                        out.site_sensitivity[site * width + axis] = fraction.lanes()[i + 1];
-                    }
-                }
+                out.record_columns(axes, terms);
             }
             StateJet::<f64, N>::pairs(|lane, i, j| {
                 if i < axes.len() {
@@ -306,6 +343,7 @@ impl<const N: usize> Packed<N> {
         out: &mut HelmholtzDerivatives,
     ) -> Result<(), Failure> {
         let width = point.width();
+        point.configure(&mut self.work);
         let block = StateJet::<f64, N>::WIDTH - 2;
         self.state.temperature = StateJet::seed(point.t, 0);
         self.state.volume = StateJet::seed(point.v, 1);
@@ -344,6 +382,105 @@ impl<const N: usize> Packed<N> {
             });
         }
         Ok(())
+    }
+}
+
+impl<const N: usize> Chart<FirstJet<f64, N>> {
+    fn first(
+        &mut self,
+        point: &Point<'_, f64>,
+        axes: &[usize],
+        out: &mut HelmholtzDerivatives,
+        center: &mut Scratch<f64>,
+        capture: bool,
+    ) -> Result<Option<AcceptedCenter>, Failure> {
+        self.seed(point, axes);
+        if capture {
+            self.work.association.request_capture(
+                point.model.identity(),
+                point.t,
+                point.v,
+                point.n,
+            );
+        }
+        let terms = energy_ref(&self.state, &self.parameters, &mut self.work)?;
+        out.record_columns(axes, terms);
+        // Only the leading block contains T or V. Retain its primal record
+        // for the Newton trace, uncertainty and first-failure reporting.
+        if axes[0] < 2 {
+            out.value = terms.residual.center();
+            out.site_fractions
+                .extend(terms.site_fraction.iter().map(|s| s.center()));
+            center
+                .association
+                .diagnostics
+                .clone_from(&self.work.association.diagnostics);
+        }
+        Ok(self.work.association.accepted_center())
+    }
+}
+impl Point<'_, f64> {
+    // Keep the full site lift on the three- and five-axis charts. Changing
+    // its last-bit rounding moves caloric backward errors and reactive TP
+    // cancellation outside the independently qualified replay bounds.
+    fn phase_energy_only(&self, columns: &[usize]) -> bool {
+        columns.len() > StateJet::<f64, 21>::WIDTH
+            && self.model.parameters().site_count() != 0
+            && !self.n.contains(&0.)
+    }
+    fn first_block(
+        &self,
+        ws: &mut Workspace,
+        axes: &[usize],
+        out: &mut HelmholtzDerivatives,
+        capture: bool,
+    ) -> Result<Option<AcceptedCenter>, Failure> {
+        let slot = &mut StateChart::for_model(&mut ws.density, self.model).gradients
+            [axes.len().min(8) - 1];
+        macro_rules! block {
+            ($n:literal) => {
+                slot.get::<FirstJet<f64, $n>>(self.model.parameters())
+                    .first(self, axes, out, &mut ws.center, capture)?
+            };
+        }
+        let token = match axes.len() {
+            1 => block!(2),
+            2 => block!(3),
+            3 => block!(4),
+            4 => block!(5),
+            5 => block!(6),
+            6 => block!(7),
+            7 => block!(8),
+            _ => block!(11),
+        };
+        ws.counters.forward += 1;
+        Ok(token)
+    }
+    // A packed refusal can precede a different scalar or earlier label failure.
+    // Replay in the original order to retain the authoritative cause.
+    fn center(
+        &self,
+        ws: &mut Workspace,
+        axes: &[usize],
+        out: &mut HelmholtzDerivatives,
+        capture: bool,
+    ) -> Result<(usize, Option<AcceptedCenter>), Failure> {
+        let p = self.model.parameters();
+        if !axes.is_empty()
+            && let Ok(token) = self.first_block(ws, axes, out, capture)
+        {
+            return Ok((axes.len(), token));
+        }
+        self.configure(&mut ws.center);
+        let center = energy(
+            &State::new(self.t, self.v, self.n.to_vec()),
+            p,
+            &mut ws.center,
+        )?;
+        out.value = center.residual;
+        out.site_fractions = center.site_fraction;
+        ws.counters.forward += 1;
+        Ok((0, None))
     }
 }
 
@@ -419,23 +556,33 @@ impl HelmholtzModel {
                 Some(&touched),
             )?;
         }
-        ws.center.association.criterion = Some(
-            self.solver_options()
-                .criterion(epcsaft_core::numerical_policy::SolverOption::Association),
-        );
-        let center_state = State::new(t, v, n.to_vec());
-        let center = if p.site_count() == 0 {
-            energy(&center_state, p, &mut ws.center)?
+        let stationary = p.fixed.site_pathway.is_empty() && p.fixed.site_correction.is_empty();
+        let mut out = HelmholtzDerivatives::default();
+        if order != Value {
+            out.gradient.resize(width, 0.);
+            out.site_sensitivity.resize(width * p.site_count(), 0.);
+        }
+        // Keep zero-amount insertion checks on individual labelled directions.
+        let occupied = columns
+            .iter()
+            .take_while(|&&i| i < physical && (i < 2 || n[i - 2] > 0.))
+            .count();
+        let first = if gradient {
+            &columns[..occupied.min(10)]
+        } else {
+            &[]
+        };
+        let capture = deferred && stationary && point.phase_energy_only(&columns);
+        let (packed, center) = if p.site_count() == 0 {
+            point.center(ws, first, &mut out, false)?
         } else {
             crate::workspace::with_trace_span_convergence("association_newton", || {
-                let result = energy(&center_state, p, &mut ws.center);
+                let result = point.center(ws, first, &mut out, capture);
                 let record = &ws.center.association.diagnostics.record;
-                if let Ok(center) = &result
-                    && record.stop == epcsaft_core::convergence::Stop::Converged
-                {
+                if result.is_ok() && record.stop == epcsaft_core::convergence::Stop::Converged {
                     crate::workspace::trace_probe_values(
                         "site_fractions",
-                        &center.site_fraction,
+                        &out.site_fractions,
                         0,
                         "",
                     );
@@ -443,53 +590,44 @@ impl HelmholtzModel {
                 (result, Some(record))
             })?
         };
-        ws.counters.forward += 1;
         let diagnostics = &ws.center.association.diagnostics;
-        let mut out = HelmholtzDerivatives {
-            value: center.residual,
-            site_fractions: center.site_fraction,
-            first_numerical_failure: diagnostics.first.clone(),
-            rank_records: diagnostics.record.rank.iter().cloned().collect(),
-            ..Default::default()
-        };
+        out.first_numerical_failure = diagnostics.first.clone();
+        out.rank_records
+            .extend(diagnostics.record.rank.iter().cloned());
         if !out.value.is_finite() {
             return Err(Failure::Arithmetic("nonfinite residual Helmholtz value"));
         }
         if order == Value {
             return Ok(out);
         }
-        out.gradient.resize(width, 0.);
-        out.site_sensitivity
-            .resize(width * out.site_fractions.len(), 0.);
-        let stationary = p.fixed.site_pathway.is_empty() && p.fixed.site_correction.is_empty();
         let defect = diagnostics
             .record
             .residual
             .max(diagnostics.record.floor.unwrap_or(0.));
-        let second = !gradient || (deferred && !stationary);
-        // A balanced binary center can solve its first-order tangent in
-        // reduced coordinates. Preserve that arithmetic on the gradient chart.
-        let reduced = diagnostics
-            .accepted
-            .is_some_and(|a| a.strategy == epcsaft_eos::association_plan::Strategy::BalancedBinary);
-        if !second || reduced {
-            let fixed = lift(self.parameters(), &[], &[]);
-            for &i in &columns {
-                let first = point.sweep(
-                    |axis, _| f64::from(axis == i),
-                    &mut ws.first,
-                    (i < physical).then_some(&fixed),
-                )?;
-                out.record_gradient(i, first);
-                ws.counters.forward += 1;
+        if gradient {
+            let mut next = packed;
+            if packed != 0 {
+                for axes in columns[packed..occupied].chunks(10) {
+                    if point.first_block(ws, axes, &mut out, false).is_err() {
+                        break;
+                    }
+                    next += axes.len();
+                }
+            }
+            if next < columns.len() {
+                let chart = StateChart::for_model(&mut ws.density, self).labelled::<f64, 2>(p);
+                for &i in &columns[next..] {
+                    let first = point.sweep(|axis, _| f64::from(axis == i), chart, i < physical)?;
+                    out.record_gradient(i, first);
+                    ws.counters.forward += 1;
+                }
             }
             ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(1);
-        }
-        if second {
-            // Zero amounts have directional support checks. Balanced binary
-            // association uses a reduced first-order tangent on the labelled chart.
-            if state && !reduced && width == physical && (occupied_state || !n.contains(&0.)) {
-                let chart = StateChart::for_model(ws, self);
+        } else {
+            // Zero amounts have directional support checks. Association owns
+            // the reduced balanced-binary tangent on both packed and labelled charts.
+            if state && width == physical && (occupied_state || !n.contains(&0.)) {
+                let chart = StateChart::for_model(&mut ws.density, self);
                 match chart.data.get_or_insert_with(|| match n.len() {
                     1 => StateData::Pure(Box::new(Packed::new(p))),
                     2 => StateData::Binary(Box::new(Packed::new(p))),
@@ -503,7 +641,12 @@ impl HelmholtzModel {
                 ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(2);
                 ws.counters.hessian_calls += 1;
             } else {
-                out.hessian = hessian(&point, &columns, state, ws, (!reduced).then_some(&mut out))?;
+                let sites = if phase && point.phase_energy_only(&columns) {
+                    Sites::EnergyOnly(None)
+                } else {
+                    Sites::Full
+                };
+                out.hessian = hessian(&point, &columns, state, ws, Some(&mut out), sites)?;
             }
 
             out.volume_second_derivative = out.hessian[width + 1];
@@ -520,13 +663,14 @@ impl HelmholtzModel {
                 out.gradient_floor = out.gradient_floor.max(sensitivity * defect);
             }
         }
-        if deferred && stationary {
+        if deferred {
             out.completion = Some(Completion {
                 owner: self.identity(),
                 t,
                 v,
                 amounts: n.to_vec(),
                 columns,
+                center,
             });
         }
         Ok(out)
@@ -542,7 +686,20 @@ impl HelmholtzModel {
         {
             return Err(mismatch());
         }
-        result.hessian = with_workspace(self, |ws| hessian(&point, &c.columns, false, ws, None))?;
+        result.hessian = with_workspace(self, |ws| {
+            hessian(
+                &point,
+                &c.columns,
+                false,
+                ws,
+                None,
+                if point.phase_energy_only(&c.columns) {
+                    Sites::EnergyOnly(c.center.as_ref())
+                } else {
+                    Sites::Full
+                },
+            )
+        })?;
         result.volume_second_derivative = result.hessian[point.width() + 1];
         result.completion = None;
         Ok(())
@@ -575,7 +732,8 @@ impl HelmholtzModel {
             site_sensitivity: vec![B::ZERO; width * self.parameters().site_count()],
             ..Default::default()
         };
-        let mut scratch: Scratch<Jet<B, 4>> = Scratch::default();
+        let chart =
+            StateChart::for_model(&mut ws.density, self).labelled::<B, 4>(self.parameters());
         let mut columns = vec![1];
         let f = &self.parameters().fixed;
         let charged = amounts
@@ -596,7 +754,6 @@ impl HelmholtzModel {
             }
             columns.push(i + 2);
         }
-        let fixed = lift(self.parameters(), &[], &[]);
         // Seed a relative volume change so the implicit site equations
         // see comparable volume and composition perturbations.
         // Binary64 must still agree bit for bit with deferred completion.
@@ -612,8 +769,8 @@ impl HelmholtzModel {
                             B::ZERO
                         }
                     },
-                    &mut scratch,
-                    Some(&fixed),
+                    chart,
+                    true,
                 )?;
                 if i == j {
                     out.value = terms.residual.center();
@@ -628,6 +785,7 @@ impl HelmholtzModel {
                 ws.counters.forward += 1;
             }
         }
+
         ws.counters.hessian_calls += 1;
         ws.counters.maximum_energy_order = ws.counters.maximum_energy_order.max(2);
         out.volume_second_derivative = out.hessian[width + 1];
@@ -649,8 +807,8 @@ impl HelmholtzModel {
             let amounts = [n];
             let point = Point::new(self, t, v, &amounts);
             let width = point.width();
-            let mut scratch = Scratch::default();
-            let terms = point.second(1, 1, &mut scratch, &lift(self.parameters(), &[], &[]))?;
+            let chart = StateChart::for_model(&mut ws.density, self).labelled::<B, 4>(p);
+            let terms = point.second(1, 1, chart)?;
             let e = terms.residual;
             let mut derivative = HelmholtzDerivatives {
                 value: e.center(),
@@ -703,22 +861,17 @@ impl HelmholtzModel {
                 "invalid energy direction",
             )?;
             let seed = |i: usize, j: usize| directions[j][i];
+            let fixed = directions
+                .iter()
+                .all(|d| d[n.len() + 2..].iter().all(|&v| v == B::ZERO));
             macro_rules! sweep {
-                ($width:literal) => {
-                    point
-                        .sweep::<$width>(seed, &mut Scratch::default(), None)?
-                        .residual
-                        .mixed()
-                };
+                ($width:literal) => {{
+                    let chart = StateChart::for_model(&mut ws.density, self)
+                        .labelled::<B, $width>(self.parameters());
+                    point.sweep(seed, chart, fixed)?.residual.mixed()
+                }};
             }
             let value = match directions.len() {
-                1 if directions[0][n.len() + 2..].iter().all(|&v| v == B::ZERO) => {
-                    let fixed = StateChart::for_model(ws, self).first::<B>(self.parameters());
-                    point
-                        .sweep(seed, &mut fixed.work, Some(&fixed.parameters))?
-                        .residual
-                        .mixed()
-                }
                 1 => sweep!(2),
                 2 => sweep!(4),
                 3 => sweep!(8),
@@ -735,6 +888,15 @@ impl HelmholtzModel {
     }
 }
 impl HelmholtzDerivatives {
+    fn record_columns<S: Lanes<Real = f64>>(&mut self, axes: &[usize], terms: &Terms<S>) {
+        for (i, &axis) in axes.iter().enumerate() {
+            let lane = S::first_lane(i);
+            self.gradient[axis] = terms.residual.get(lane);
+            for (site, fraction) in terms.site_fraction.iter().enumerate() {
+                self.site_sensitivity[site * self.gradient.len() + axis] = fraction.get(lane);
+            }
+        }
+    }
     fn record_gradient<const N: usize>(&mut self, i: usize, terms: &Terms<Jet<f64, N>>) {
         self.gradient[i] = terms.residual.lanes()[1];
         for (site, fraction) in terms.site_fraction.iter().enumerate() {
@@ -748,6 +910,7 @@ fn hessian(
     state: bool,
     ws: &mut Workspace,
     gradients: Option<&mut HelmholtzDerivatives>,
+    sites: Sites<'_>,
 ) -> Result<Vec<f64>, Failure> {
     // Keep labelled directions for active parameters and zero-amount
     // insertions. Their support can depend on the individual label pair.
@@ -757,14 +920,14 @@ fn hessian(
             .iter()
             .all(|&i| i < 2 || point.n.get(i - 2).is_some_and(|&n| n > 0.))
     {
-        let chart = StateChart::for_model(ws, point.model);
+        let chart = StateChart::for_model(&mut ws.density, point.model);
         let mut result = vec![0.; point.width() * point.width()];
         macro_rules! packed {
             ($slot:ident) => {
                 chart
                     .$slot
                     .get_or_insert_with(|| Box::new(Packed::new(point.model.parameters())))
-                    .full(point, columns, &mut result, gradients)?
+                    .full(point, columns, &mut result, gradients, sites)?
             };
         }
         ws.counters.forward += match columns.len() {
@@ -788,7 +951,9 @@ fn labelled_hessian(
     mut gradients: Option<&mut HelmholtzDerivatives>,
 ) -> Result<Vec<f64>, Failure> {
     let width = point.width();
-    let fixed = lift(point.model.parameters(), &[], &[]);
+    let chart = StateChart::for_model(&mut ws.density, point.model)
+        .labelled::<f64, 4>(point.model.parameters());
+
     let mut result = vec![0.; width * width];
     let amount = |i: usize| (2..point.n.len() + 2).contains(&i);
     for (k, &i) in columns.iter().enumerate() {
@@ -796,7 +961,7 @@ fn labelled_hessian(
             if state && amount(i) && amount(j) {
                 continue;
             }
-            let terms = point.second(i, j, &mut ws.second, &fixed)?;
+            let terms = point.second(i, j, chart)?;
             // The first label of each row already carries the corresponding
             // gradient and site sensitivities, even for a partial state Hessian.
             if j == columns[0]
@@ -818,80 +983,297 @@ fn labelled_hessian(
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn packed_hessians_match_labelled_pairs_across_model_changes() {
-        use crate::surface::{ParameterDocument, ParameterEntry, build_parameters};
-        let mut ws = Box::<Workspace>::default();
-        for count in [4, 2, 1, 3, 5, 6, 9, 15] {
-            let mut document = ParameterDocument {
-                component_ids: (0..count).map(|i| format!("c{i}")).collect(),
-                base_choice: "pc-saft".into(),
-                association_choice: "none".into(),
-                electrolyte_choice: "none".into(),
-                permittivity_choice: "none".into(),
-                polar_choice: "none".into(),
-                ..Default::default()
-            };
-            if count == 2 {
-                document.polar_choice = "dipole-quadrupole".into();
-                document.dipole_chain_policy = Some("cap-mixed-at-two".into());
-            }
-            for i in 0..count {
-                for (field, magnitude, unit) in [
-                    ("charge_number", 0., "elementary-charge"),
-                    ("molar_mass", 18., "gram / mole"),
-                    ("segment_count", 1.5, "dimensionless"),
-                    ("sigma_constant", 3. + i as f64 / 10., "angstrom"),
-                    ("dispersion_energy_over_k", 180., "kelvin"),
+    use crate::surface::{ParameterDocument, ParameterEntry, build_parameters};
+    fn document(count: usize, association: bool) -> ParameterDocument {
+        let mut document = ParameterDocument {
+            component_ids: (0..count).map(|i| format!("c{i}")).collect(),
+            base_choice: "pc-saft".into(),
+            association_choice: "none".into(),
+            electrolyte_choice: "none".into(),
+            permittivity_choice: "none".into(),
+            polar_choice: "none".into(),
+            ..Default::default()
+        };
+        if count == 2 {
+            document.polar_choice = "dipole-quadrupole".into();
+            document.dipole_chain_policy = Some("cap-mixed-at-two".into());
+        }
+        for i in 0..count {
+            for (field, magnitude, unit) in [
+                ("charge_number", 0., "elementary-charge"),
+                ("molar_mass", 18., "gram / mole"),
+                ("segment_count", 1.5, "dimensionless"),
+                ("sigma_constant", 3. + i as f64 / 10., "angstrom"),
+                ("dispersion_energy_over_k", 180., "kelvin"),
+            ]
+            .into_iter()
+            .chain(
+                [
+                    ("dipole_moment", 1.1, "debye"),
+                    ("dipole_count", 1., "dimensionless"),
+                    ("quadrupole_moment", 2.2, "debye * angstrom"),
+                    ("quadrupole_count", 1., "dimensionless"),
                 ]
                 .into_iter()
-                .chain(
-                    [
-                        ("dipole_moment", 1.1, "debye"),
-                        ("dipole_count", 1., "dimensionless"),
-                        ("quadrupole_moment", 2.2, "debye * angstrom"),
-                        ("quadrupole_count", 1., "dimensionless"),
-                    ]
-                    .into_iter()
-                    .filter(|_| count == 2),
-                ) {
+                .filter(|_| count == 2),
+            ) {
+                document.entries.push(ParameterEntry {
+                    field: field.into(),
+                    identity: format!("{field}/{i}"),
+                    magnitude,
+                    unit: unit.into(),
+                    index: vec![i],
+                });
+            }
+            for j in 0..i {
+                document.entries.push(ParameterEntry {
+                    field: "k_ij".into(),
+                    identity: format!("k/{i}/{j}"),
+                    magnitude: 0.04,
+                    unit: "dimensionless".into(),
+                    index: vec![i, j],
+                });
+            }
+        }
+        if association {
+            document.association_choice = "general-site".into();
+            document.site_component = vec![0, 0, 1, 1];
+            document.site_multiplicity = vec![1; 4];
+            for (i, j) in [(0, 1), (0, 3), (1, 2), (2, 3)] {
+                for (field, magnitude, unit) in [
+                    ("association_energy_over_k", 2000., "kelvin"),
+                    ("association_volume", 0.04, "dimensionless"),
+                ] {
                     document.entries.push(ParameterEntry {
                         field: field.into(),
-                        identity: format!("{field}/{i}"),
+                        identity: format!("{field}/{i}/{j}"),
                         magnitude,
                         unit: unit.into(),
-                        index: vec![i],
-                    });
-                }
-                for j in 0..i {
-                    document.entries.push(ParameterEntry {
-                        field: "k_ij".into(),
-                        identity: format!("k/{i}/{j}"),
-                        magnitude: 0.04,
-                        unit: "dimensionless".into(),
                         index: vec![i, j],
                     });
                 }
             }
-            if count == 2 {
-                document.association_choice = "general-site".into();
-                document.site_component = vec![0, 0, 1, 1];
-                document.site_multiplicity = vec![1; 4];
-                for (i, j) in [(0, 1), (0, 3), (1, 2), (2, 3)] {
-                    for (field, magnitude, unit) in [
-                        ("association_energy_over_k", 2000., "kelvin"),
-                        ("association_volume", 0.04, "dimensionless"),
-                    ] {
-                        document.entries.push(ParameterEntry {
-                            field: field.into(),
-                            identity: format!("{field}/{i}/{j}"),
-                            magnitude,
-                            unit: unit.into(),
-                            index: vec![i, j],
-                        });
-                    }
-                }
+        }
+        document
+    }
+
+    fn labelled_column(point: &Point<'_, f64>, axis: usize) -> Result<Terms<Jet<f64, 2>>, Failure> {
+        let seed = |i, v| Jet::seed(v, &[f64::from(i == axis)]);
+        let state = State::new(
+            seed(0, point.t),
+            seed(1, point.v),
+            point
+                .n
+                .iter()
+                .enumerate()
+                .map(|(i, &a)| seed(i + 2, a))
+                .collect(),
+        );
+        let theta = point
+            .theta
+            .iter()
+            .enumerate()
+            .map(|(i, &x)| seed(i + 2 + point.n.len(), x))
+            .collect::<Vec<_>>();
+        let p = lift(
+            point.model.parameters(),
+            point.model.active_parameters(),
+            &theta,
+        );
+        let mut work = Scratch::default();
+        point.configure(&mut work);
+        energy(&state, &p, &mut work)
+    }
+
+    fn compare_columns(
+        model: &HelmholtzModel,
+        n: &[f64],
+        order: DerivativeOrder,
+        axes: &[usize],
+        sweeps: usize,
+    ) -> HelmholtzDerivatives {
+        let point = Point::new(model, 315., 0.001, n);
+        let before = model.counters();
+        let out = model.evaluate(point.t, point.v, n, order).unwrap();
+        let after = model.counters();
+        assert_eq!(after.forward - before.forward, sweeps);
+        assert_eq!(after.hessian_calls, before.hessian_calls);
+        assert!(out.hessian.is_empty());
+        let scalar = model.evaluate(point.t, point.v, n, Value).unwrap();
+        assert_eq!(out.value, scalar.value);
+        assert_eq!(out.site_fractions, scalar.site_fractions);
+        for axis in 0..point.width() {
+            let terms = labelled_column(&point, axis).unwrap();
+            let expected = |j: Jet<f64, 2>| if axes.contains(&axis) { j.mixed() } else { 0. };
+            assert_eq!(out.gradient[axis], expected(terms.residual), "axis {axis}");
+            for (site, &fraction) in terms.site_fraction.iter().enumerate() {
+                assert_eq!(
+                    out.site_sensitivity[site * point.width() + axis],
+                    expected(fraction),
+                    "site {site}, axis {axis}"
+                );
             }
+        }
+        out
+    }
+
+    #[test]
+    fn first_blocks_match_independent_labels_on_changing_support() {
+        use crate::{ActiveParameter, ParameterFamily};
+        let model = document(10, true)
+            .model(
+                vec![ActiveParameter {
+                    family: ParameterFamily::SigmaConstant,
+                    indices: vec![0],
+                }],
+                None,
+                Default::default(),
+                None,
+            )
+            .unwrap();
+        // Eleven physical axes exercise a ten-axis block and a one-axis tail.
+        for count in [10, 2, 3, 4, 5, 6, 9, 1, 10] {
+            let mut n = [0.; 10];
+            n[..count].fill(1. / count as f64);
+            if count > 1 {
+                n[count - 1] = 1e-24;
+            }
+            for (start, order) in [(1, IsothermalPhaseGradient), (0, PhaseGradient)] {
+                let axes = (start..count + 2).collect::<Vec<_>>();
+                compare_columns(&model, &n, order, &axes, axes.len().div_ceil(10));
+            }
+        }
+        let n = [0.1; 10];
+        compare_columns(
+            &model,
+            &n,
+            FixedParameterGradient,
+            &(0..12).collect::<Vec<_>>(),
+            2,
+        );
+        compare_columns(&model, &n, Gradient, &(0..13).collect::<Vec<_>>(), 3);
+        compare_columns(
+            &model,
+            &n,
+            PhaseParameterGradient,
+            &(0..13).collect::<Vec<_>>(),
+            3,
+        );
+    }
+
+    #[test]
+    fn center_failure_precedes_an_unavailable_ionic_insertion() {
+        let mut d = document(3, false);
+        d.electrolyte_choice = "fully-dissociated-debye-huckel".into();
+        d.ionic_dispersion_choice = "all-ion-pairs".into();
+        d.permittivity_choice = "ion-specific-suppression".into();
+        d.entries
+            .retain(|e| e.field != "molar_mass" || e.index == [0]);
+        for e in &mut d.entries {
+            if e.field == "charge_number" {
+                e.magnitude = [0., 1., -1.][e.index[0]];
+            }
+        }
+        for (i, field, magnitude, unit) in [(0, "relative_permittivity", 78., "dimensionless")]
+            .into_iter()
+            .chain([1, 2].into_iter().flat_map(|i| {
+                [
+                    (i, "packing_diameter", 2.6, "angstrom"),
+                    (i, "debye_huckel_diameter", 2.7, "angstrom"),
+                    (i, "ion_suppression_coefficient", 1.7, "dimensionless"),
+                ]
+            }))
+        {
+            d.entries.push(ParameterEntry {
+                field: field.into(),
+                identity: format!("{field}/{i}"),
+                index: vec![i],
+                magnitude,
+                unit: unit.into(),
+            });
+        }
+        let model = d.model(vec![], None, Default::default(), None).unwrap();
+        let n = [1., 0., 0.];
+        for v in [1e-9, 0.001] {
+            let point = Point::new(&model, 315., v, &n);
+            let expected = (0..point.width())
+                .find_map(|axis| labelled_column(&point, axis).err())
+                .unwrap();
+            if v == 1e-9 {
+                assert!(matches!(expected, Failure::Domain(_)));
+            } else {
+                assert!(
+                    matches!(expected,Failure::Unavailable{ref cause,..} if cause=="IonicInsertion")
+                );
+            }
+            assert_eq!(
+                model.evaluate(point.t, v, &n, Gradient).unwrap_err(),
+                expected
+            );
+        }
+    }
+    #[test]
+    fn private_completion_reuses_only_the_matching_accepted_center() {
+        let mut options = epcsaft_core::numerical_policy::SolverOptions::default();
+        options.set(SolverOption::Association, 1e-5).unwrap();
+        let doc = document(5, true);
+        let model = doc.model(vec![], None, options, None).unwrap();
+        let other = doc.model(vec![], None, Default::default(), None).unwrap();
+        let n = [0.1, 0.2, 0.3, 0.25, 0.15];
+        let axes = [1, 2, 3, 4, 5, 6];
+        let mut result = compare_columns(&model, &n, IsothermalPhaseGradient, &axes, 1);
+        let point = Point::new(&model, 315., 0.001, &n);
+        let mut ws = Box::<Workspace>::default();
+        let reference = labelled_hessian(&point, &axes, false, &mut ws, None).unwrap();
+        let direct = model
+            .evaluate_point(&mut ws, point.t, point.v, &n, IsothermalPhaseHessian)
+            .unwrap();
+        assert_eq!(direct.site_sensitivity, result.site_sensitivity);
+        let intervening = model
+            .evaluate(320., 0.002, &n, IsothermalPhaseGradient)
+            .unwrap();
+        assert!(other.complete_phase_hessian(&mut result).is_err());
+        result.site_fractions.fill(f64::NAN);
+        result.site_sensitivity.fill(f64::NAN);
+        result.gradient.fill(f64::NAN);
+        let mut mismatched = result.clone();
+        mismatched.completion.as_mut().unwrap().center = intervening.completion.unwrap().center;
+        for (mut phase, reused) in [(mismatched, false), (result, true)] {
+            model.complete_phase_hessian(&mut phase).unwrap();
+            with_workspace(&model, |ws| {
+                let d = &ws
+                    .density
+                    .state_chart
+                    .as_ref()
+                    .unwrap()
+                    .six
+                    .as_ref()
+                    .unwrap()
+                    .work
+                    .association
+                    .diagnostics;
+                assert_eq!(d.reused_center, reused);
+                assert_eq!(d.reused_tangents, reused);
+                assert_eq!(d.available_order, 1);
+                assert_eq!(
+                    d.record.criterion,
+                    Some(model.solver_options().criterion(SolverOption::Association))
+                );
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(direct.hessian, phase.hessian);
+            for (&a, &b) in phase.hessian.iter().zip(&reference) {
+                assert!((a - b).abs() <= 1e-12 * a.abs().max(b.abs()), "{a} vs {b}");
+            }
+        }
+    }
+
+    #[test]
+    fn packed_hessians_match_labelled_pairs_across_model_changes() {
+        let mut ws = Box::<Workspace>::default();
+        for count in [4, 2, 1, 3, 5, 6, 9, 15] {
+            let document = document(count, count == 2);
             let model = HelmholtzModel::new(build_parameters(&document).unwrap(), vec![]).unwrap();
             if count == 2 {
                 assert!(matches!(model.evaluate(315., 0.001, &[1., 0.], Hessian),
@@ -906,7 +1288,7 @@ mod tests {
                     ws.center.association.diagnostics.accepted.unwrap().strategy,
                     epcsaft_eos::association_plan::Strategy::BalancedBinary
                 );
-                let first = model.evaluate(315., 0.001, &n, Gradient).unwrap();
+                let first = compare_columns(&model, &n, Gradient, &[0, 1, 2, 3], 1);
                 assert_eq!(first.site_sensitivity, full.site_sensitivity);
             }
             let check = |ws: &mut Workspace, amounts: &[f64], axes: &[usize], actual: &[f64]| {
