@@ -15,10 +15,9 @@ build_wheel() {
     printf '%s\n' "${wheels[0]}"
 }
 
-install=(uv pip install --python "$python" --no-deps --reinstall-package epcsaft)
 case "${1:-}" in
 "")
-    "${install[@]}" -e engine
+    uv pip install --python "$python" --no-deps --reinstall-package epcsaft -e engine
     rm -f "$records"/*.whl "$records/wheel.sha256" "$records/preparation.json"
     ;;
 --wheel)
@@ -30,15 +29,19 @@ case "${1:-}" in
     ;;
 --install-wheel)
     rm -f "$records"/*.whl "$records/wheel.sha256" "$records/preparation.json"
+    # The prepared analysis environment uses the audited distribution ABI.
+    if [[ $(uname -s) == Linux ]]; then export EPCSAFT_LINUX_DISTRIBUTION=1; fi
     wheel="$(build_wheel "$records")"
-    "${install[@]}" "$wheel"
+    # pip records the archive SHA-256 in PEP 610 metadata for verification.
+    "$python" -m pip install --no-index --no-deps --force-reinstall "$wheel"
     "$python" tools/verify-installed-wheel.py --wheel "$wheel"
-    sha256sum "$wheel" | cut -d ' ' -f 1 >"$records/wheel.sha256"
     "$python" - "$wheel" "$records" <<'PY'
-import json, sys
+import hashlib, json, sys
 from pathlib import Path
-records = Path(sys.argv[2])
-data = dict(wheel=sys.argv[1], wheel_sha256=(records / "wheel.sha256").read_text().strip())
+wheel, records = map(Path, sys.argv[1:])
+digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
+(records / "wheel.sha256").write_text(digest + "\n")
+data = dict(wheel=str(wheel), wheel_sha256=digest)
 (records / "preparation.json").write_text(json.dumps(data) + "\n")
 PY
     ;;
