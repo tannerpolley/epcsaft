@@ -116,7 +116,7 @@ jobs:
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends coinor-libipopt-dev
+          sudo apt-get install -y --no-install-recommends coinor-libipopt-dev libblas-dev liblapack-dev gfortran
           uv pip install --python source/.venv/bin/python --no-deps cyipopt==1.7.0
           source/.venv/bin/python -c 'import cyipopt'
       - name: Provision external IDAES tools

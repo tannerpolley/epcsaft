@@ -84,6 +84,8 @@ def test_private_qualification_inputs(tmp_path: Path) -> None:
     archive = subprocess.check_output(["git", "archive", "HEAD"], cwd=root)
     subprocess.run(["tar", "-x", "-C", tmp_path], input=archive, check=True)
     assert (tmp_path / retained).is_file() and not (tmp_path / private).exists()
+    assert (tmp_path / "tools/report.py").is_file()
+    assert not (tmp_path / "tools/report").is_symlink()
     fixtures = tmp_path / "engine/tests/packets.py"
     assert run_path(str(fixtures))["PUBLIC_ARCHIVE"]
     cases = json.loads((tmp_path / "engine/tests/cases/competitor-cross-check/inputs/cases.json").read_bytes())

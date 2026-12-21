@@ -33,6 +33,8 @@ CLAUDE.md export-ignore
 /.agents export-ignore
 /.claude export-ignore
 /.serena export-ignore
+# Keep report.py and omit the symlink that Windows tar cannot create.
+/tools/report export-ignore
 /validation export-ignore
 /build export-ignore
 /docs/scientific/latex export-ignore

@@ -805,7 +805,7 @@ pub(crate) fn boundary_start_with_failure(
             }
         }
         y[pcol] = pressure;
-        if mixture_loop {
+        if mixture_loop || (pure && settled) {
             // The fugacity pass used the previous pressure and incipient
             // composition. Close both densities at the settled seed.
             partition_densities(c, &mut y, pressure, first)?;

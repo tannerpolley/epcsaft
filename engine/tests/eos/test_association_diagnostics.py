@@ -40,16 +40,15 @@ def test_nonassociating_conditioning_is_absent() -> None:
 
 
 def test_asl_thermochemistry_interval_message(capfd: pytest.CaptureFixture[str]) -> None:
-    from pathlib import Path
     from pyomo.environ import ExternalFunction  # type: ignore[import-untyped]
-    from epcsaft import ThermochemistryPacket, _core
+    from epcsaft import ThermochemistryPacket
+    from epcsaft.idaes import asl_library
     from epcsaft.eos import property_asl_record
 
     params = Parameters.from_packets(PACKETS, [("gross-2001-methane-ethane/3", ["methane"])])
     thermal = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-hda-species/1/parameters/nasa9-records.json").select(["methane"])
     record = property_asl_record(Pure(params, thermochemistry=thermal))
-    library = str(Path(_core.__file__).with_name("libepcsaft_asl.so"))
-    fn = ExternalFunction(library=library, function="epcsaft_pressure_property")
+    fn = ExternalFunction(library=str(asl_library()), function="epcsaft_pressure_property")
     fn.evaluate_fgh((20000.0, 1e5, 1.0, record, "1", "1"), fgh=2)
     message = capfd.readouterr().err
     assert "OutsideInterval" in message and "thermochemistry interval" in message

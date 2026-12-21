@@ -1,10 +1,14 @@
-//! Gross methane/ethane and the native MEA bubble fixture.
+//! Gross methane/ethane/propane and the native MEA bubble fixture.
 use epcsaft_eq::{driver::*, nlp::*, pure_saturation::*};
 use epcsaft_props::{
     HelmholtzModel,
     surface::{ParameterDocument, ParameterEntry, build_parameters},
 };
 fn fluid(n: usize) -> HelmholtzModel {
+    gross(&[[1., 3.7039, 150.03, 16.04], [1.6069, 3.5206, 191.42, 30.07]][..n])
+}
+fn gross(components: &[[f64; 4]]) -> HelmholtzModel {
+    let n = components.len();
     let mut d = ParameterDocument {
         component_ids: (0..n).map(|i| format!("s{i}")).collect(),
         base_choice: "pc-saft".into(),
@@ -14,7 +18,7 @@ fn fluid(n: usize) -> HelmholtzModel {
         permittivity_choice: "none".into(),
         ..Default::default()
     };
-    for i in 0..n {
+    for (i, &[m, sigma, epsilon, mass]) in components.iter().enumerate() {
         let mut add = |field: &str, magnitude: f64, unit: &str| {
             d.entries.push(ParameterEntry {
                 field: field.into(),
@@ -26,10 +30,10 @@ fn fluid(n: usize) -> HelmholtzModel {
         };
 
         add("charge_number", 0., "elementary-charge");
-        add("segment_count", [1., 1.6069][i], "dimensionless");
-        add("sigma_constant", [3.7039, 3.5206][i], "angstrom");
-        add("dispersion_energy_over_k", [150.03, 191.42][i], "kelvin");
-        add("molar_mass", [16.04, 30.07][i], "gram / mole");
+        add("segment_count", m, "dimensionless");
+        add("sigma_constant", sigma, "angstrom");
+        add("dispersion_energy_over_k", epsilon, "kelvin");
+        add("molar_mass", mass, "gram / mole");
     }
     if n == 2 {
         d.entries.push(ParameterEntry {
@@ -1023,6 +1027,52 @@ fn mixture_bubble_recovers_at_first_cooled_source() {
     let state = r.state.unwrap();
     assert!((state.pressure / 6_753_518.165_566_306 - 1.).abs() <= 1e-12);
     assert!(state.phases[0].volume < state.phases[1].volume);
+}
+
+#[test]
+fn near_critical_propane() {
+    let m = gross(&[[2.002, 3.6184, 208.11, 44.096]]);
+    // Independent binary128 roots, packaging/conda-forge/qualification/binary128-roots.csv.
+    for (t, roots) in [
+        (375.13, [4809.482439692921, 4655.762178456596]),
+        (375.139, [4757.041268928623, 4707.832649623987]),
+    ] {
+        let mut a = inputs(&m, vec![1.]);
+        a.specification.temperature = Intensive::Fixed(t);
+        a.specification.pressure = Intensive::Free(None);
+        a.policy.tolerances.row = 1e-12;
+        let c = compile(&m, vle(1, Pinned(0.)), a);
+        let r = try_solve_compiled(
+            &c,
+            &StartPoint::default(),
+            &mut PounceBackend,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        let diagnostics = r.linear_solve_diagnostics.expect("two-density endpoint");
+        assert_eq!(diagnostics.precision_bits, 64);
+        assert!(diagnostics.refinement_iterations > 0);
+        assert!(diagnostics.forward_error_estimate() <= 1e-10);
+        assert!(r.success && r.requested_tolerance_met);
+        let state = epcsaft_eq::sensitivity::QualifiedState::new(&c, r.coordinates());
+        let estimates = epcsaft_eq::sensitivity::equilibrium_numerical_estimates(&state).unwrap();
+        for (i, (phase, root)) in r
+            .state
+            .as_ref()
+            .unwrap()
+            .phases
+            .iter()
+            .zip(roots)
+            .enumerate()
+        {
+            let error = (phase.volume.recip() / root).ln().abs();
+            let log_packing = c.layout().phases()[i].volume.unwrap();
+            assert!(
+                error <= 1e-10 && error <= estimates.coordinates.radius[log_packing],
+                "{t} {error}"
+            );
+        }
+    }
 }
 
 #[test]

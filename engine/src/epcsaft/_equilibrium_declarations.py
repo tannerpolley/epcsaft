@@ -500,7 +500,6 @@ EquilibriumResult.critical_search = property(lambda self: self.__dict__.get("_cr
 EquilibriumResult.rejected_reduction = property(lambda self: None)
 EquilibriumResult.recovery_stability = property(lambda self: self.__dict__.get("_recovery_stability"))
 EquilibriumResult.vanished_phase_stability = property(lambda self: self.__dict__.get("_vanished_phase_stability"))
-EquilibriumResult.linear_solve_diagnostics = property(lambda self: None)
 ContinuationResult.ipopt_diagnostics = property(lambda self: None)
 ContinuationResult.recovered_ipopt_diagnostics = property(lambda self: None)
 ContinuationResult.first_numerical_failure = property(lambda self: None)
