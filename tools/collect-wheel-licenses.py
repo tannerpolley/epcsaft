@@ -3,6 +3,7 @@ import argparse
 import csv
 import json
 import os
+import re
 import time
 from io import StringIO
 from pathlib import Path
@@ -18,6 +19,16 @@ from wheel_compliance import (
 )
 
 
+def release_sbom(data: bytes, commit: str) -> bytes:
+    """Give local CycloneDX component IDs and dependency references stable source URLs."""
+    source = f"https://github.com/tannerpolley/epcsaft/tree/{commit}/engine/rust/crates/"
+    normalized = re.sub(r'path\+file://[^"]+/engine/rust/crates/', source, data.decode())
+    report = json.loads(normalized)
+    epoch = int(os.environ["SOURCE_DATE_EPOCH"])
+    report["metadata"]["timestamp"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(epoch))
+    return json.dumps(report, sort_keys=True).encode()
+
+
 def collect(wheel: Path, *, inventory: Path) -> None:
     with TemporaryDirectory(dir=wheel.parent) as tmp:
         with ZipFile(wheel) as source:
@@ -31,7 +42,10 @@ def collect(wheel: Path, *, inventory: Path) -> None:
             record = f"{info}/RECORD"
             headers, body = source.read(metadata).replace(b"\r\n", b"\n").split(b"\n\n", 1)
             additions = {f"{info}/licenses/third-party/{name}": data for name, data in licenses.items()}
-            additions[f"{info}/epcsaft-native.json"] = json.dumps(json.loads(inventory.read_bytes()), sort_keys=True).encode()
+            provenance = json.loads(inventory.read_bytes())
+            additions[f"{info}/epcsaft-native.json"] = json.dumps(provenance, sort_keys=True).encode()
+            sbom = f"{info}/sboms/epcsaft-py.cyclonedx.json"
+            additions[sbom] = release_sbom(source.read(sbom), provenance["commit"])
             additions[metadata] = b"\n".join([headers, *(f"License-File: third-party/{n}".encode()
                                                            for n in sorted(licenses))]) + b"\n\n" + body
             output = Path(tmp) / wheel.name
