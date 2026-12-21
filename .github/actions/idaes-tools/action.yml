@@ -26,5 +26,7 @@ runs:
         nice -n 10 tar -xzf idaes-lib-ubuntu2204-x86_64.tar.gz -C "$IDAES_DATA/bin"
         test -x "$IDAES_DATA/bin/ipopt"
         test -f "$IDAES_DATA/bin/libpynumero_ASL.so"
-        ! ldd "$IDAES_DATA/bin/ipopt" | grep 'not found' >/dev/null
+        if ldd "$IDAES_DATA/bin/ipopt" | grep 'not found'; then
+          exit 1
+        fi
         echo "$IDAES_DATA/bin" >> "$GITHUB_PATH"
