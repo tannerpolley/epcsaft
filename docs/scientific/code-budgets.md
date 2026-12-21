@@ -12,71 +12,16 @@ numerical evidence still apply.
 
 ## Counting and scope
 
-Count the lines of each runtime file as one pinned formatter lays it out,
-without changing the file: C++ with `clang-format-18` and the style
-`tools/line-count.clang-format`, Python with the `.venv` ruff (`uv.lock`
-version) at 120 columns, where a trailing comma does not choose the layout. The
-counter's `formatted_lines` holds the exact commands. Format original source
-before excluding documentation or comments; comments are not reflowed.
-For Python, mask only first-statement module, class, sync-function and
-async-function string docstrings using their exact AST UTF-8 byte spans, then
-count the union of lines occupied by retained tokens. Comments, whitespace,
-layout and blank lines do not count. Other string expressions, assigned strings
-(including blank-looking multiline data), annotations and declarations count;
-code sharing a docstring line remains counted. Attribute prose belongs in its
-class's NumPy Attributes section.
-For C++, scan literals and preprocessing tokens after backslash-newline
-continuation: exclude comments outside literals and whitespace-only lines.
-Preserve ordinary/character/raw strings, raw-string data, header names and digit
-separators. Declarations, braces, directives, macros and inactive branches count;
-no preprocessing or compilation changes the count. Unterminated or unrecognised
-lexical input fails visibly. This is formatted source size, not executed
-instructions. The original-source formatter-disable refusal still runs first.
-Count the
-complete working `engine/native/` and `engine/src/epcsaft/` trees, except the
-type stub `engine/src/epcsaft/_core.pyi`. The stub declares the compiled
-extension's types and holds no Python logic; `tools/check-engine-architecture.py`
-checks that its top-level names and class members match the installed
-extension. Count tracked and untracked source alike, regardless of diff
-attributes. Report native layers and Python separately, plus their total.
-Reject unknown native layers, runtime file types and symlinks rather than
-silently dropping them from the count. Tests, documentation, source data, build
-outputs and third-party dependencies are outside this runtime budget. They
-remain subject to scope/ownership review; none may hide runtime logic to evade
-a ceiling.
+The runtime scope comprises the seven numerical and binding crates under
+`engine/rust/crates/` and the Python implementation in `engine/src/epcsaft/`.
+The `epcsaft-architecture` checker is tooling. The `_core.pyi` interface is
+checked against the installed extension by `tools/check-engine-architecture.py`.
+Tests, documentation, source data, build outputs and third-party dependencies
+are outside the runtime budget. None may hide runtime logic.
 
-The total ceiling may be tighter than the sum of the layer ceilings, never
-looser: a layer ceiling bounds that layer, and the total independently bounds
-the whole.
-
-Formatted lines are a reproducible size proxy, not a measure of scientific
-complexity. The formatter splits statements packed onto one line, and the
-counter refuses a runtime file holding a formatter-disable directive
-(`clang-format off`/`on`, `# fmt: off`/`on`/`skip`, `# yapf: disable`/`enable`),
-naming its file and line. Packing still gains lines where the formatter keeps
-the packed form: comma-joined C++ declarations such as `int a = 1, b = 2;`, and
-a C++ braced list, which shares lines without a trailing comma and takes one
-line per element with it. Removing useful comments, hiding code in generated
-strings, relocating runtime code, or splitting/renaming files to
-evade a budget is unacceptable. Spare lines never justify a second
-thermodynamic or solver owner.
-
-## Ceilings and the band (paused policy reference)
-
-This section records how ceilings were adjusted for possible re-enablement.
-
-The band of a layer, or of the total, is 1% of its current count, rounded up.
-
-1. **Raise to count plus band.** An overrun was reported in the PR with its
-   count. The lead approved a raise to exactly the count plus the band or
-   asked for a reduction. The issue body recorded the raise in the same change.
-2. **Lower after consolidation.** A ceiling more than one band above the count
-   was lowered to count plus band (capped at the sum of layer ceilings for the
-   total). Lowering needed no approval.
-3. **Approve once per issue.** Under the 2026-11-18 owner delegation, the lead
-   approved a per-layer allowance from the measured design count at readiness.
-   The issue body recorded the allowance. Growth beyond it required a new lead
-   decision with the scientific requirement and alternatives.
+Use `tools/diffstat.py` for the current counting rules. Compare layers and the
+total separately. Source size is a review aid and cannot establish scientific
+complexity or rule out duplicated calculations.
 
 ## History
 
@@ -92,5 +37,5 @@ Python maps inputs/outputs; applications supply chemistry and specifications as
 data. All equilibrium specifications use one driver; association, density,
 fitting and discovery retain their distinct numerical operations using the
 shared owners. Existing architecture checks cover known
-include/constant/call patterns; size and regex checks cannot establish absence
+crate dependencies and restricted calls; size and regex checks cannot establish absence
 of semantic duplication. Scientific/code review must inspect the actual calls.

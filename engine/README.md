@@ -7,18 +7,13 @@ import epcsaft
 from epcsaft import equilibrium
 ```
 
-Consumers import `epcsaft` from their environment. They do not run Meson or
-load modules from this source tree.
+Consumers import `epcsaft` from their environment.
 
 ## Build and installation
 
-The supported development environment is Linux with Python 3.13, `uv`, a
-C and C++ compiler, Ninja, CMake, pkg-config, and `flock`. The locked root
-environment supplies Meson, meson-python, nanobind, and `patchelf`. The native
-graph also needs the environment-provided Ipopt, Eigen and Ceres development
-packages, at the versions in [the native dependency graph](#native-dependency-graph).
-The first build needs network access for the two checksum-pinned Meson
-subproject archives (CppAD and HiGHS). `ccache` is optional.
+For development on Linux, use Python 3.13, `uv`, a system linker and Rust
+1.96.1 with Cargo. Install the pinned toolchain via rustup from `engine/`.
+The first build needs access to the locked dependencies.
 
 Public releases are source releases from the public release repository. Download
 and unpack the release source archive, then run these commands from its root.
@@ -29,7 +24,7 @@ are excluded from the archive. The conda-forge recipe is in
 
 ```bash
 uv sync --python 3.13 --locked --all-packages --no-install-workspace
-uv pip install --python .venv/bin/python --no-build-isolation ./engine
+uv pip install --python .venv/bin/python ./engine
 .venv/bin/python -c 'import epcsaft; from importlib.metadata import version; print(version("epcsaft")); print(epcsaft._core.__file__)'
 ```
 
@@ -37,17 +32,19 @@ For an editable development installation, run from the source root after
 installing the prerequisites above:
 
 ```bash
-nice -n 10 bash tools/setup.sh
-bash tools/status.sh
+bash tools/setup.sh
 ```
+
+After native changes repeat setup or run
+`uv pip install --no-deps -e engine` from the root. Imports do not rebuild
+the extension or the ASL adapter.
 
 See [Checks](#checks) for environment ownership and the gate commands.
 
 `tools/build-engine.sh --wheel <directory>` builds a wheel; `--install-wheel`
 replaces the editable installation for a wheel-based run, and setup restores
-the editable environment afterwards. A wheel supplies the Engine, not the
-repository's parameter packets or example data; record its origin with the
-calculation's inputs.
+the editable environment afterwards. Wheels include the [bundled packets](../docs/site/installation.md#conda-package).
+Record the wheel origin and all additional data with the calculation inputs.
 
 For pure parameter screening, `Pure.density_pathology_report(temperature_nodes, P)`
 retains the fixed-composition spinodal pairs, raw pressure crossings and any
@@ -61,71 +58,11 @@ Build, test and docs commands are in [docs/agents/checks.md](../docs/agents/chec
 
 ## Native development
 
-Set `EPCSAFT_IPOPT_LINEAR_SOLVER` to select `dense`, `mumps`, `ma27`, `ma57`,
-`ma77`, `ma86`, `ma97`, or `pardiso`. The `pardisomkl`, `spral`, and `wsmp`
-choices require an Ipopt build linked with the corresponding solver. By default,
-the Engine uses dense for exact Gibbs solves through 131 augmented rows. Above
-that cutoff, or when the formulation or options require the sparse policy, it
-uses MA57 when available and MUMPS otherwise. A `linear_solver` entry in
-`EPCSAFT_IPOPT_OPTIONS_FILE` takes precedence over
-`EPCSAFT_IPOPT_LINEAR_SOLVER`. Both take precedence over automatic selection.
-Logging options leave automatic solver selection in effect.
-
-Supply your own compatible CoinHSL shared library via `EPCSAFT_HSL_LIBRARY` or
-Panua/Basel Pardiso library via `EPCSAFT_PARDISO_LIBRARY`. The Linux loader
-defaults are `libhsl.so` and `libpardiso.so`. MA77 also needs MC68 and a writable
-working directory. Run concurrent MA77 solves in processes with separate
-working directories because Ipopt uses fixed scratch filenames.
-
-`tools/native-run <program> [case|--list]` rebuilds one native program in the
-checkout's Meson build directory (configured by setup with the shared HiGHS) and
-runs it without building the wheel. In a checkout with no build directory it first runs
-`tools/setup.sh --native`, which configures Meson without building the Python module. Do not use `meson install`; the wheel is the
-installation boundary.
-
-`bash engine/tools/run-native-tests.sh` compiles and runs the fast suites
-`contributions`, `properties`, `diagnostics`, `specification`, `surface_example`
-and `regression`; name other tests to run them. `regression` reads the committed `tests/native/fixtures/mea_capped_addition.inc`, so no `_core` is built; `tools/check-affected.sh --python` regenerates it when its inputs change and fails if it differs.
-`tools/check-affected.sh` selects
-the equilibrium, boundary and Explicit tests when their code changes (see [Checks](#checks)).
-
-## C++ usage and debugging
-
-Native property calls can share a live `HelmholtzModel` across threads. Keep
-the model alive through each invocation and finish those calls before destroying
-it on any thread. Each calling thread records, reuses and destroys its own
-tapes. The library assigns a CppAD slot to each calling thread until it exits,
-with 256 slots including the loading thread. Exhaustion raises
-`CppAD thread slots exhausted`; slots become reusable after thread-local
-destruction. Keep mutable caller-owned outputs and pressure-root slots
-confined to the call or thread that uses them. Keep each compiled equilibrium
-problem on one worker.
-
-`tests/native/surface_example.cpp` is an ordinary Python-free caller of the
-native shared library. It includes only `surface/parameter_builder.hpp` and
-`equilibrium/problem.hpp` and shows, in order: a `ParameterDocument` with
-explicit units (species index = position in `component_ids`), one reusable
-`HelmholtzModel`, a full `State` in the T-P and T-rho charts, selected
-observables with first- and second-order actions, a bubble point and a
-two-phase flash, exact solved-state actions with the caller-formed fugacity
-`a_i R T (1 mol/m^3)`, a partial result without thermochemistry, and two
-inspectable failures. Its mixture is manufactured. It returns nonzero when one
-of its identities fails, and it links `epcsaft_native`; there is no installed
-SDK or ABI.
-
-```bash
-tools/native-run surface_example   # prints every value with its unit
-```
-
-For a debugger, configure an unstripped debug tree once from the repository root
-(the first build also compiles HiGHS, about 2 minutes) and run the same target:
-
-```bash
-export PATH="$PWD/.venv/bin:$PATH"   # Meson and the nanobind it finds live in the .venv
-meson setup build/engine-debug engine -Dbuildtype=debug -Dstrip=false
-meson compile -C build/engine-debug -j "$(tools/build-jobs)" surface_example
-gdb --args build/engine-debug/surface_example
-```
+The [native dependency graph](#native-dependency-graph) identifies the Rust
+owners. From `engine/rust/`, run `cargo test --locked -p epcsaft-eq` for
+equilibrium or substitute the owning crate and add a test filter. From the
+repository root run `bash tools/check-rust.sh` for the workspace checks and
+`bash tools/check-affected.sh --python --all` for the full checkout gate.
 
 ## Python counterpart
 
@@ -476,11 +413,8 @@ preparation retains no prepared record. An evaluation failure invalidates every 
 cached response, and each record recomputes at its next call.
 Failed central/branch/action checks return nonfinite values
 and derivatives with an observable-specific typed error, never a surrogate
-fallback. Linux development, CI and wheel builds hide static Ipopt and MUMPS
-in the native library and ASL adapter. An outer Ipopt can load the ASL adapter
-and run a nested MUMPS solve across differing Ipopt or MUMPS ABIs. Linux
-conda-forge builds hide static Ipopt and share the environment's ABI-pinned
-`mumps-seq`. The retained live campaign uses the official IDAES executable
+fallback. The standalone Rust ASL adapter performs nested equilibrium
+solves independently of the outer process solver. The retained live campaign uses the official IDAES executable
 and verifies exact option-file readback.
 
 `eos.property_asl_record(mixture)` constructs the immutable record of the installed
@@ -546,7 +480,7 @@ charge-free native direction; a single-ion column is the derivative of `f(Pw)`
 `ln(phi_i)` rows are physical. `epcsaft.idaes.property_configuration` declares
 such a record as one `AqueousPhase` with `Cation`, `Anion` and `Solvent`
 components and refuses vapor or VLE phases; it passes weights and rows in record
-order. A start with an ion fraction within Ipopt's `bound_push` of zero is no
+order. A start with an ion fraction within the optimizer's `bound_push` of zero is no
 longer neutral after the push and is refused.
 
 The solid row is `l_s(T, P; theta) = ln K_s^rho(T, P°) + V_s (P - P°)/RT - Δν ln(P/(RT rho0))`,
@@ -580,32 +514,26 @@ reduced-energy balance and charge coordinates of the solution;
 constraints (the non-chemical, non-pressure entries of `rows` in order, or every
 row when a phase amount is pinned). Neither is a chemical or electric potential.
 Read `requested_tolerance_met` independently of `success` (ALG-EQUILIBRIUM,
-ALG-TERMINATION). A floor-limited point that Ipopt reports as successful is accepted
+ALG-TERMINATION). A floor-limited point that the optimizer reports as successful is accepted
 and keeps its state with `success = True` and `requested_tolerance_met = False`. A
 tiny-step floor-limited point is rejected: `success = False`, finite row residuals, the
 convergence record and the stopping cause remain, and the candidate state vectors are
 cleared: in Python, `success` (equivalently non-empty state vectors) is the availability
 predicate, the native `has_state()`.
 
-Root setup installs this package editable; `tools/build-engine.sh` owns every
-Engine build, including the wheels for application pins; A/B comparisons use prepared environments.
+Root setup installs this package editable. A/B comparisons use prepared environments.
 
 ## Native dependency graph
 
-The package owns one Meson graph and no installed cross-module SDK. Data
-packet materializations are explicit and hash-bound. Installed-wheel analyses
-live in the private validation repository. See `../AGENTS.md`, `../ARCHITECTURE.yaml`, and
-`../docs/scientific/CONTEXT.md`.
-
-Meson discovers threads natively; Ipopt exactly 3.14.20 and Eigen >=3.4,<3.5
-through pkg-config; Ceres 2.2 through its CMake package metadata. Exact
-archive wraps own CppAD 20250000.3 and HiGHS 1.15.1. CMake only resolves the
-Ceres imported target; the Engine has no CMake build route.
-
-The HiGHS tag archive replaces its same-version source release asset because
-that asset embeds Git metadata. All archive URLs and SHA-256 values are pinned.
-Downloads and extracted trees stay ignored under `engine/build/subprojects/`
-and never enter the wheel.
+`tools/build_backend.py` implements PEP 517 and PEP 660 with
+`maturin==1.16.0`. The workspace under `rust/crates/` shares core numerical
+policy, EOS terms, properties and equilibrium between `epcsaft-py` and
+`epcsaft-asl`. Only the Python extension also exposes `epcsaft-fit`.
+The ASL ABI uses `epcsaft-asl/include/funcadd.h` and `stdio1.h`.
+`epcsaft-architecture` checks crate boundaries. The shared nonlinear
+optimizer is `pounce-rs` 0.20.0 (EPL-2.0). See the [notices](NOTICE)
+for third-party terms. The Engine computes mixed derivatives with tape-free
+`Jet<B, N>` arithmetic and differentiates implicit equations at their solutions.
 
 ## Conda package
 
@@ -644,14 +572,14 @@ the native point readers) accept the association, density and row names.
 For example, `Pure(parameters, solver_options={"DENSITY_ROOT_RESIDUAL": 1e-8})`
 requests less density refinement. Model settings are immutable. A declaration
 inherits its model's row setting; an explicit default value resets an inherited
-custom value. Fit settings reach every constructed model and in-process C++
+custom value. Fit settings reach every constructed model and in-process Rust
 worker thread. Individual observation declarations can still override their own
 row target.
 Changing association stopping does not change the independent density default.
 
 Values must be finite positive numbers, at most the largest representable
 `double`. Unknown or fixed policies, names outside the owning input's scope,
-booleans and nonnumeric values are rejected. A derived Ipopt target that
+booleans and nonnumeric values are rejected. A derived optimizer target that
 underflows or overflows is also rejected. There is no universal observable-error
 bound or guaranteed speedup: reduced pressure error can amplify near a spinodal,
 and loose central equilibrium states can fail the fixed derivative-admission
@@ -659,9 +587,8 @@ check. Search geometry, physical admission and derivative checks stay fixed.
 
 `epcsaft.tolerances()` reports immutable source defaults. Each owning result's
 `solver_options` lists effective names, values, units and defaults. Equilibrium
-results also report consumed Ipopt `solver_settings`, including `bound_push`,
-and the diagnostic options-file path when supplied. Newton-only solves have no
-consumed Ipopt settings. Fit results' common
+results expose `solver_settings` for the optimizer, including `bound_push`.
+Fit results' common
 options do not replace heterogeneous row overrides retained by observations.
 Achieved residuals, numerical floors and conditioning remain the evidence for
 assessing a returned value; requested tolerances alone are not error estimates.

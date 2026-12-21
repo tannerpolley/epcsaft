@@ -5,6 +5,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tarfile
 from collections.abc import Iterator
 from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path, PurePath, PureWindowsPath
@@ -93,21 +94,19 @@ def test_validate_packets_handles_cp1252_environment() -> None:
 
 
 def test_dist_stamps_copied_and_generated_members(
-    tmp_path: Path, stager: ModuleType, monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    source = tmp_path / "source"
-    stager.stage(source)
-    monkeypatch.setattr(stager, "DATA", source)
-    monkeypatch.setattr(sys, "argv", [str(STAGER), "dist"])
+    spec = spec_from_file_location("build_backend", STAGER.with_name("build_backend.py"))
+    assert spec is not None and spec.loader is not None
+    backend = module_from_spec(spec)
+    spec.loader.exec_module(backend)
+    # Exercise the real sdist writer without invoking a compiler for package metadata.
+    (tmp_path / "METADATA").write_text("Name: epcsaft\n")
+    monkeypatch.setattr(backend, "prepare_metadata_for_build_wheel", lambda *_: tmp_path)
     epoch = 1704067200
     monkeypatch.setenv("SOURCE_DATE_EPOCH", str(epoch))
-    for mtime in (epoch - 86400, epoch + 86400):
-        os.utime(source / ETHANOL / "packet.toml", (mtime, mtime))
-        dist = tmp_path / str(mtime)
-        (dist / "tools").mkdir(parents=True)
-        monkeypatch.setenv("MESON_PROJECT_DIST_ROOT", str(dist))
-        stager.main()
-        files = {p.relative_to(dist).as_posix(): p.stat().st_mtime for p in dist.rglob("*") if p.is_file()}
+    with tarfile.open(tmp_path / backend.build_sdist(tmp_path)) as archive:
+        files = {member.name.split("/", 1)[1]: member.mtime for member in archive if member.isfile()}
         assert {
             "tools/validate_packets.py", "data/bundled/packet-index.json", f"data/bundled/{ETHANOL}/packet.toml",
         } <= files.keys()

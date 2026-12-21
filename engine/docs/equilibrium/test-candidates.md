@@ -13,18 +13,16 @@ for the bounded gap before inventing another test campaign.
 
 ## Focused falsifiers retained before producer corrections
 
-These two native checks protect the identified producer corrections. They test independent differential identities. F1 passes after the 2026-09-08
-caloric correction; F5 passes and runs in `Automatic_fast`. A failure is diagnostic evidence, not a qualified
-Engine result. The native checks print their ladder values and maximum errors to
-ordinary process output. Run `properties_checks F1` and `equilibrium_checks F5`
-from the configured build directory recorded in
-`build/environment-wheel/meson-build-dir`. The retained pre-cutover tables
+The original F1 and F5 checks tested independent differential identities.
+F1 passed after the 2026-09-08 caloric correction and F5 passed in the
+historical fast suite. Current Rust tests run with `bash tools/check-rust.sh`.
+The retained pre-cutover tables
 preserve source, wheel, executable, and physical-input provenance; they are
 historical evidence, not a current-code pass.
 
 ### F1 residual internal energy
 
-`engine/tests/native/properties_p1_m3_checks.cpp` evaluates the Gross 2001 revision-2
+`engine/tests/native/properties_p1_m3_checks.cpp` evaluated the Gross 2001 revision-2
 ethane packet at `T=300 K`, `rho=10000 mol/m^3`, `x=(1)`. At fixed density and
 composition it compares the state field with the independent relation
 
@@ -37,12 +35,12 @@ the largest relative discrepancy in the retained historical refinement rows,
 with a roundoff margin. The `1e-10` scaled identity allowance is a provisional
 same-state detection bar for the direct relation. Neither number is a
 cross-model or universal caloric accuracy limit. The historical wheel probe
-and its rows are stale evidence; the focused current native run is recorded
+and its rows are stale evidence; the corresponding historical native run was recorded
 separately with its wheel and executable identity.
 
 ### F5 weighted Hessian and gradient
 
-`engine/tests/native/equilibrium_s6_e2_checks.cpp` differentiates the full weighted
+`engine/tests/native/equilibrium_s6_e2_checks.cpp` differentiated the full weighted
 gradient independently of the callback Hessian for both a named `regular`
 two-phase neutral ternary problem and a named `pinned`/free-intensive neutral
 binary boundary problem. For every full primal coordinate, including embedded
@@ -50,7 +48,7 @@ chemical multipliers and free intensive coordinates where present, it checks
 
 $$\frac{\partial}{\partial\mathbf y}\left[\alpha\nabla f(\mathbf y)+\sum_j\lambda_j\nabla g_j(\mathbf y)\right]$$
 
-against the lower triangle returned by the Ipopt callback. The cases use
+against the lower triangle returned by the historical Ipopt callback. The cases use
 nonzero callback multipliers and `alpha=(0, 0.5, 1)`, so objective weighting
 and constraint curvature cannot cancel. The callback row ordering follows
 the same active-row selection as the driver; optimizer callback multipliers

@@ -18,11 +18,11 @@ source archives and any wheels attached to a release.
 On x86-64 Linux with glibc 2.39 or newer (including Ubuntu 24.04+),
 `python -m pip install epcsaft` selects a public release wheel for CPython
 3.12, 3.13 or 3.14 when available. PyPI also carries the source distribution.
-Building it on Linux requires Python
-3.12 or later, a C and C++17 toolchain, Ninja, CMake, pkg-config, static-only
-Ipopt 3.14.20, Eigen 3.4.x, and Ceres 2.2.x. Set `PKG_CONFIG_PATH` to the
-Ipopt pkg-config directory before installing. Meson downloads the
-checksum-pinned CppAD and HiGHS sources during configuration. See the
+Building this source distribution requires Python 3.12 or later, Rust 1.96.1,
+Cargo and a system linker. The PEP 517/660 backend uses `maturin==1.16.0`
+and the locked Cargo graph to build the PyO3 extension and standalone ASL
+adapter. The Engine uses `pounce-rs` 0.20.0 (EPL-2.0) for nonlinear optimization.
+See the
 [installation guide](https://tannerpolley.github.io/epcsaft/installation.html)
 and [Engine build instructions](https://github.com/tannerpolley/epcsaft/blob/main/engine/README.md#build-and-installation)
 for details.

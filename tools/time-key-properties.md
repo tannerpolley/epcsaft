@@ -11,8 +11,9 @@ tools/time-key-properties A B --pairs 1 --out build/property-comparison \
 
 A and B can name interpreters, virtual environments or prepared roots accepted
 by the Engine identity tool. Use new or empty output directories. Each worker
-checks Engine provenance against its prepared identity, including a clean Engine
-tree for editable installs. The controller compares the loaded image hashes and
+checks Engine provenance against its prepared identity, including the
+source checkout and build fingerprint for editable installs or the source
+archive and wheel or Conda digest for packaged runs. The controller compares the loaded image hashes and
 source records with an independent probe and records packet and harness hashes.
 Linux runs hold the shared timing lock and use taskset on one CPU with nice +10.
 OpenMP, OpenBLAS, MKL and native batch workers use one thread.

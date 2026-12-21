@@ -10,7 +10,7 @@
 
 Calculate fluid properties, phase and reaction equilibrium, exact derivatives
 and fitted parameters with PC-SAFT and electrolyte PC-SAFT. Python declares
-inputs and reads results from the C++ Engine.
+inputs and reads results from the Rust Engine.
 
 ## Install
 

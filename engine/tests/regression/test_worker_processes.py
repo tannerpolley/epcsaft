@@ -58,7 +58,7 @@ def test_worker_numerical_agreement(failure: bool) -> None:
         assert a["status"] == "converged"
 
 
-def _check_saturated_cppad_slots() -> None:
+def _check_workers_with_concurrent_states() -> None:
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, Event
 
@@ -66,11 +66,11 @@ def _check_saturated_cppad_slots() -> None:
     from tests.native_inputs import ETHANE, parameters
 
     model = Pure(parameters((ETHANE,)))
-    # The importing caller owns one of the 256 slots. Keep all remaining
-    # property callers alive after a distinct state evaluation on each thread.
+    # Keep the same 255 property callers alive while the fit workers run.
+    # Each caller evaluates a distinct state before waiting.
     ready, release = Barrier(256, timeout=30), Event()
 
-    def hold_slot(i: int) -> None:
+    def hold_state(i: int) -> None:
         try:
             model.state(300.0 + i, rho=100.0).pressure
             ready.wait()
@@ -80,7 +80,7 @@ def _check_saturated_cppad_slots() -> None:
             raise
 
     with ThreadPoolExecutor(255) as pool:
-        holders = [pool.submit(hold_slot, i) for i in range(255)]
+        holders = [pool.submit(hold_state, i) for i in range(255)]
         try:
             ready.wait()
             test_worker_numerical_agreement(False)
@@ -90,9 +90,9 @@ def _check_saturated_cppad_slots() -> None:
                 holder.result()
 
 
-def test_worker_cppad_slot_saturation() -> None:
-    command = ("from tests.regression.test_worker_processes import _check_saturated_cppad_slots;"
-               " _check_saturated_cppad_slots()")
+def test_workers_with_concurrent_states() -> None:
+    command = ("from tests.regression.test_worker_processes import _check_workers_with_concurrent_states;"
+               " _check_workers_with_concurrent_states()")
     process = subprocess.run([sys.executable, "-c", command], capture_output=True, text=True, timeout=60,
                              cwd=Path(__file__).resolve().parents[2])
     assert process.returncode == 0, process.stderr

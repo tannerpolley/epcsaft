@@ -12,12 +12,10 @@ The status report answers three questions from existing owners:
    failures, and build provenance.
 
 These owners do not depend on the report. Tests and checks never import
-report code or change their verdicts for presentation. Python and native
-numerical checks may emit `EPCSAFT_COMPARE_JSON` lines to their ordinary
+report code or change their verdicts for presentation. Python numerical checks may emit `EPCSAFT_COMPARE_JSON` lines to their ordinary
 captured output; those lines are useful on their own and retain
-model/reference operands, units and inputs. A native line also retains its
-criterion and limitations; for a Python line the adjacent assertion owns the
-criterion.
+model/reference operands, units and inputs. The adjacent assertion owns the criterion. Rust workspace
+tests run through `tools/check-rust.sh`.
 
 ## One-way flow
 
@@ -41,7 +39,7 @@ Each section states the commit and time of its data:
 
 | Section | Source | Commit and time |
 |---|---|---|
-| Tests | `build/test-results/native.xml`, `pytest.xml` | The `.source` line written beside each XML (commit, `engine/` clean or dirty); file modification time |
+| Tests | `build/test-results/pytest.xml` | The `.source` line written beside each XML (commit, `engine/` clean or dirty); file modification time |
 | Key solves | main checkout `build/wheels/key-solves-*/summary.json`, written by `tools/refresh-main-wheel` | `source_commit`; the directory's timestamp |
 
 Data from a commit other than HEAD, or from a dirty tree, is flagged. A flag

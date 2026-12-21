@@ -1,6 +1,6 @@
 # ePC-SAFT
 
-A native C++ implementation of the PC-SAFT and electrolyte PC-SAFT (ePC-SAFT)
+A native Rust implementation of the PC-SAFT and electrolyte PC-SAFT (ePC-SAFT)
 equations of state. It computes fluid properties, declared phase and reaction
 equilibrium, phase stability tests, exact derivatives of solved states and
 parameter estimates. Python supplies the physical declarations and reads

@@ -73,15 +73,11 @@ Reviewers apply `CODING_STANDARDS.md`.
 
 ## Development method
 
-Use `tools/build-engine.sh` and `tools/native-run` to build the Engine.
-`tools/locked-ninja` and the `.venv/bin/ninja` shim enforce the cap from
-`tools/build-jobs`.
-
-Develop with `nice -n 10 tools/native-run <program> [case]`, the native test
-programs, or small C++ drivers that write CSV. Python declares inputs and reads
-results. The runner prepares missing dependencies automatically; native iteration
-needs no wheel or binding management. Use one-thread numerical pools only for
-timing measurements.
+Run `bash tools/setup.sh` from the root. Develop with focused Cargo tests
+from `engine/rust/`. Python declares inputs and reads results. Reinstall
+the editable Engine after native changes with `uv pip install --no-deps -e engine`
+before checking Python or ASL. See [build and checks](checks.md).
+Use one-thread numerical pools only for timing measurements.
 
 Adapt justified existing native fitting and evaluator logic through the plan's
 adoption gate, and implement only observation forms consumed by current scope;
@@ -106,8 +102,8 @@ the limit is unresolved.
 A diagnosed harness or script defect may be fixed and rerun with the fix logged;
 reuse results that already passed. Publication gates still apply.
 
-Verify internal Engine changes locally with `tools/native-run`, the native
-`*_checks` programs, or a small C++ driver. Keep the issue's numerical acceptance
+Verify internal Engine changes locally with focused Rust tests,
+`bash tools/check-rust.sh` and `bash tools/check-affected.sh`. Keep the issue's numerical acceptance
 evidence. GitHub Actions owns the machine-independent merge checks. The lead
 runs the local timing checks on the frozen downstream wheel candidate. Compare
 prepared Engine environments with verified source and loaded-library identities.
@@ -121,14 +117,10 @@ the supported release targets and archive contract.
 
 | Owner | When | Run |
 |---|---|---|
-| Lead | Lead's batch, when it contains a change to Engine runtime code (`engine/native` or `engine/src`) | `tools/time-key-solves <prepared-A> <prepared-B> --pairs 1 --out build/<dir>` and an A=A control (two workers from A). Exit 0 is the gate. `tools/time-key-solves.md` owns its work-count, value and CPU limits. Falling counts pass and appear as `WORK CHANGE`. Use `--expect-change` only when a slice in the batch declares an intended change in native work. Report the printed A and B counts to the owner alongside the intended change and its slice. Every other count increase the option admits still needs its own explanation. The option preserves the existing value limits, CPU ceilings, and requirements for complete and repeatable evidence. If a batch comparison fails, narrow it down commit by commit using prepared environments for the revisions compared. |
+| Lead | Lead's batch, when it contains a change to Engine runtime code (`engine/rust/crates` or `engine/src`) | `tools/time-key-solves <prepared-A> <prepared-B> --pairs 1 --out build/<dir>` and an A=A control (two workers from A). Exit 0 is the gate. `tools/time-key-solves.md` owns its work-count, value and CPU limits. Falling counts pass and appear as `WORK CHANGE`. Use `--expect-change` only when a slice in the batch declares an intended change in native work. Report the printed A and B counts to the owner alongside the intended change and its slice. Every other count increase the option admits still needs its own explanation. The option preserves the existing value limits, CPU ceilings, and requirements for complete and repeatable evidence. If a batch comparison fails, narrow it down commit by commit using prepared environments for the revisions compared. |
 | Lead | Lead's batch, when it contains a change to fit scheduling, caching, optimizer work, observation composition or derivatives, reference computations, equilibrium solve work, or density algorithms | Add `--fit --control <A=A-summary.json>` to the same key-solve command. First run A=A with `--fit` from the previous qualified batch environment to retain the same-host control. `tools/time-key-solves.md` owns the fit limits and measurement boundaries |
 
-Run steps that share a Meson tree sequentially. Publish the downstream wheel
-after the applicable checks pass.
-
-Native tests use `MALLOC_PERTURB_=0`; set a nonzero byte to restore
-random heap fill.
+Publish the downstream wheel after the applicable checks pass.
 
 Work counts are the key-solve gate; `--pairs` above 1 is only for a timing
 claim, run back to back with the A=A control and judged against its spread.

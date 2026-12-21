@@ -20,7 +20,7 @@ def dist(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Mock:
     return dist
 
 
-@pytest.mark.parametrize("changes", ["", " M meson.build\n"])
+@pytest.mark.parametrize("changes", ["", " M rust/crates/epcsaft-eq/src/lib.rs\n"])
 def test_editable_provenance(dist: Mock, monkeypatch: pytest.MonkeyPatch, changes: str) -> None:
     dist.read_text.side_effect = {"direct_url.json": json.dumps({"dir_info": {"editable": True}})}.__getitem__
     commit = "a" * 40

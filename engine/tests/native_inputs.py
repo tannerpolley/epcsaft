@@ -1,6 +1,7 @@
 """Explicit inputs of the retained native fixtures, restated through the public package (#59).
 
-`ROWS` holds the C++ values stored by oracle/record_native_rows.py for these same inputs.
+`ROWS` holds the C++ values stored by the historical native checks identified in
+fixtures/native-rows.json for these same inputs.
 """
 import gzip
 import hashlib
@@ -35,7 +36,7 @@ from tests.packets import PUBLIC_ARCHIVE, parameters_json
 
 ROWS = {
     line.split("\t")[1]: float(line.split("\t")[3])
-    for line in (Path(__file__).parent / "oracle" / "native-rows.tsv").read_text().splitlines()[1:]
+    for line in (Path(__file__).parent / "fixtures" / "native-rows.tsv").read_text().splitlines()[1:]
 }
 def same(evidence: Any, name: str, model: float | None, reference: float | None = None,
          atol: float = 1e-12, rtol: float = 1e-12, **inputs: Any) -> None:
