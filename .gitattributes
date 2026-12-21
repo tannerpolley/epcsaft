@@ -18,6 +18,15 @@ data/packets/**/parameters/parameters.json                      -diff linguist-g
 # Keep line endings sane and let git detect text properly.
 * text=auto
 engine/rust/Cargo.lock text eol=lf linguist-generated=true
+engine/rust-toolchain.toml text eol=lf
+
+# Distribution license and notice bytes are verified verbatim against release archives on Windows.
+/LICENSE -text
+/NOTICE -text
+/engine/LICENSE -text
+/engine/NOTICE -text
+/engine/data/superancillary/LICENSE-NIST.md -text
+/engine/rust/crates/epcsaft-asl/include/** -text
 
 # Packet manifests bind the exact bytes, including in Windows checkouts.
 data/packets/** -text

@@ -205,7 +205,7 @@ def write(packet_id: str, admitted: dict[str, PureRecord], pairs: list[Record], 
     files["sources/record-accounting.csv"] = table.getvalue()
     for relative, text in files.items():
         (root / relative).parent.mkdir(parents=True, exist_ok=True)
-        (root / relative).write_text(text, encoding="utf-8")
+        (root / relative).write_text(text, encoding="utf-8", newline="\n")
     payloads = [("parameters/parameters.json", "parameters", "application/json", meta["units_basis"]),
                 ("sources/record-accounting.csv", "source", "text/csv", "Non-numeric source indices, identities and dispositions.")]
     write_manifest(packet_id, meta, {p: meta["file"] for p in files}, payloads)
@@ -218,8 +218,12 @@ def write_manifest(packet_id: str, meta: Record, origins: dict[str, str], payloa
                        f'origin_commit = "{COMMIT}"\norigin_tree = "{TREE}"\norigin_path = "parameters/pcsaft/{name}"\n'
                        f'origin_sha256 = "{pins[name]}"\nrecipe = "data/tools/import_feos.py"' for p, name in origins.items())
     (root / "provenance").mkdir(exist_ok=True)
-    (root / "provenance/source-origin.toml").write_text(f'provenance_kind = "source-record-provenance-v1"\nschema_version = 1\n'
-                                                         f'transformations = {json.dumps(meta["transformations"])}\n{origin}\n')
+    (root / "provenance/source-origin.toml").write_text(
+        f'provenance_kind = "source-record-provenance-v1"\nschema_version = 1\n'
+        f'transformations = {json.dumps(meta["transformations"])}\n{origin}\n',
+        encoding="utf-8",
+        newline="\n",
+    )
     q = json.dumps
     toml = [f"schema_version = 2\npacket_id = {q(packet_id)}\npacket_version = \"1\""] + [f"{k} = {q(meta[k])}" for k in (
         "title", "description", "license_or_use_basis", "attribution", "tolerance_rationale")]
@@ -230,7 +234,7 @@ def write_manifest(packet_id: str, meta: Record, origins: dict[str, str], payloa
     for path, role, media, units in payloads:
         toml.append(f"\n[[files]]\npath = {q(path)}\nrole = {q(role)}\nmedia_type = {q(media)}\nsha256 = {q(sha256(root / path))}\n"
                     f"source_refs = {ids}\ndomain_refs = [{q(packet_id)}]\nunits_basis = {q(units)}")
-    (root / "packet.toml").write_text("\n".join(toml) + "\n", encoding="utf-8")
+    (root / "packet.toml").write_text("\n".join(toml) + "\n", encoding="utf-8", newline="\n")
 
 
 def import_groups(directory: Path) -> None:
