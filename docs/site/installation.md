@@ -1,6 +1,6 @@
 # Installation
 
-The Engine performs the thermodynamic calculations in C++; Python declares
+The Engine performs the thermodynamic calculations in Rust; Python declares
 inputs and reads results. The notebooks read parameter packets and observation
 files under `data/` and `engine/tests/cases/` of the source release. Run the notebooks
 from the root of the unpacked source archive of the same
@@ -37,9 +37,9 @@ conda activate epcsaft
 python -c 'import epcsaft; print(epcsaft.__file__)'
 ```
 
-The package contains the Python interface, the native extension and its
-property library, a private Ipopt build with MUMPS, and the third-party
-notices. Published release `0.2.2` includes the FeOs Gross–Sadowski 2001 and
+Current builds include the Python interface, PyO3 extension, standalone Rust
+ASL adapter and third-party notices. The Engine uses `pounce-rs` 0.20.0
+(EPL-2.0) for nonlinear optimization. Published release `0.2.2` includes the FeOs Gross–Sadowski 2001 and
 2002 packets in Conda packages only (wheels do not carry the packet tree).
 Builds from this source tree include the FeOs Gross–Sadowski 2001 and 2002
 pure-component packets, the 2002 binary interaction packet, both NASA Glenn
@@ -57,13 +57,11 @@ installed packets. The NaCl example gives the download command for its packet.
 
 ## Build from source
 
-Building from source is supported on Linux with Python 3.13, `uv`, a C and C++
-compiler, Ninja, CMake and pkg-config. Install the native development
-libraries for Eigen 3.4, BLAS and LAPACK, and install gfortran. The build
-scripts compile the pinned Ceres, Ipopt and sequential MUMPS sources. The locked Python
-environment supplies Meson, meson-python, nanobind and `patchelf`. The first
-build downloads the checksum-pinned CppAD and HiGHS archives, so it needs
-network access. From the root of the unpacked source archive:
+On Linux, install Python 3.13, `uv`, a system linker and Rust 1.96.1
+with Cargo. The toolchain is pinned in `engine/rust-toolchain.toml`.
+The PEP 517/660 backend uses `maturin==1.16.0` and the locked Cargo graph.
+The first build needs network access for dependencies.
+Run these commands from the unpacked source root.
 
 ```bash
 bash tools/setup.sh
@@ -71,8 +69,9 @@ bash tools/setup.sh
 ```
 
 Activate the environment with `source .venv/bin/activate` before interactive
-Python or Jupyter work. For an editable development installation, which
-rebuilds changed native sources on import, follow the
+Python or Jupyter work. After native changes, run `bash tools/setup.sh`
+again or use `uv pip install --no-deps -e engine`. Imports use the last built
+images. See the
 [Engine build instructions](https://github.com/tannerpolley/epcsaft/blob/main/engine/README.md#build-and-installation).
 
 ## Optional process calculations

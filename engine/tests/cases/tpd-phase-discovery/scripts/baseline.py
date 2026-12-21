@@ -11,7 +11,6 @@ import math
 import os
 from pathlib import Path
 import struct
-import subprocess
 import sys
 import time
 
@@ -274,13 +273,23 @@ def main():
     sys.path.insert(0, str(ROOT / 'tools'))
     from engine_identity import loaded_identity
     prepared_environment = loaded_identity()
+    crates = ROOT / 'engine/rust/crates'
+    sources = (
+        crates / 'epcsaft-eq/src/compile.rs',
+        crates / 'epcsaft-eq/src/driver/attempt.rs',
+        crates / 'epcsaft-eq/src/driver/recovery.rs',
+        crates / 'epcsaft-eq/src/stability/discovery.rs',
+        crates / 'epcsaft-eq/src/stability/tpd.rs',
+        crates / 'epcsaft-py/src/equilibrium/solve.rs',
+    )
     identity = dict(**prepared_environment, engine_import=epcsaft.__file__,
                     source_head=prepared_environment['source_revision'],
                     thread_environment={name: os.environ.get(name) for name in ('OMP_NUM_THREADS', 'OPENBLAS_NUM_THREADS')},
                     dependencies={name: prepared_environment['version'] if name == 'epcsaft' else metadata.version(name)
                                   for name in ('epcsaft', 'numpy', 'scipy', 'pyomo', 'idaes-pse')},
                     physical_inputs={str(p.relative_to(ROOT)): digest(p) for p in (KH_PACKET, MEA_PACKET, GROSS_PACKET, FIT_PACKET)},
-                    script_sha256=digest(__file__), source_mtimes={str(p.relative_to(ROOT)): p.stat().st_mtime_ns for p in (ROOT/'engine/native/equilibrium/gibbs_minimizer.cpp', ROOT/'engine/native/equilibrium/request_compile.cpp')})
+                    script_sha256=digest(__file__),
+                    source_hashes={str(p.relative_to(ROOT)): digest(p) for p in sources})
     failure = None
     captured = None
     try:

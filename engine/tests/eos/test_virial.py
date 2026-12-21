@@ -13,7 +13,7 @@ import pytest
 from epcsaft import ActiveParameter, Mixture, ParameterFamily, Pure, VirialParameterStatus
 from tests.native_inputs import aqueous_electrolyte, parameters
 
-ROWS = list(csv.DictReader((Path(__file__).parents[1] / "oracle/neutral-virial.csv").open()))
+ROWS = list(csv.DictReader((Path(__file__).parents[1] / "fixtures/neutral-virial.csv").open()))
 SPECIES = {"Methane": (16.04, 1., 3.7039, 150.03), "Propane": (44.1, 2.002, 3.6184, 208.11),
            "Water2B": (18.01528, 1.0656, 3.0007, 366.51)}
 

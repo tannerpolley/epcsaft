@@ -22,9 +22,9 @@ python3 engine/data/superancillary/convert.py /path/to/SAFTsuperanc engine/data/
 
 Every coefficient passes through a binary64 value and its round-trip decimal
 representation. The 166,526 upstream numeric values and retained values agree
-bit for bit. Meson generates hexadecimal C++ literals in its build directory;
-no calculation reads a file at runtime. The generator checks interval and
-coefficient dimensions and contiguous temperature segments.
+bit for bit. The generated Rust constants in
+`engine/rust/crates/epcsaft-props/src/density/table.rs` embed the table.
+No calculation reads a file at runtime.
 
 The table uses $w=1/m$, $\tilde T=T/(\varepsilon/k)$ and
 $\tilde\rho=\rho N_A\sigma^3$ (molecular density, not segment density).
@@ -35,5 +35,5 @@ The algorithm and its narrower start domain are owned by ALG-EQUILIBRIUM.
 `LICENSE-NIST.md` is the verbatim upstream notice. NIST employee work is in the
 United States public domain; use elsewhere is permitted when the notice and
 warranty disclaimer accompany copies. No paper text or figures are copied.
-The table is source data, outside the runtime line budget. The wheel is not
-distributed; distribution would require including the notice with its licence files.
+The table is source data, outside the runtime line budget. Distributions
+include the NIST notice with their license files.

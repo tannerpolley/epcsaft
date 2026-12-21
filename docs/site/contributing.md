@@ -16,12 +16,14 @@ repository root. The
 describe the commands and what each covers.
 
 ```bash
+bash tools/setup.sh
+bash tools/check-rust.sh
 nice -n 10 bash tools/check-affected.sh origin/main
 nice -n 10 bash tools/build-docs.sh
 ```
 
 The documentation command installs the locked optional documentation packages,
-uses the checkout's Engine with MUMPS, renders the gallery notebooks' stored
+uses the checkout's Rust Engine, renders the gallery notebooks' stored
 outputs, and builds HTML and cheap doctests with warnings treated as errors.
 Logs, rendered pages and timing are under `build/docs/`; the HTML home is
 `build/docs/html/index.html`. `EPCSAFT_NOTEBOOK_EXECUTION=force` executes every
@@ -53,7 +55,7 @@ The [quickstart](quickstart.md) shows the short declaration style.
 
 State the physical question, source locators, conditions and units before
 calling the Engine. Resolve the checkout root and read canonical parameter
-packets or observation inputs; the wheel does not contain those data.
+packets or observation inputs; identify any packets outside the bundled selection.
 Retain the source's use restrictions. Use original model-output plots and
 small factual comparisons only where their source basis permits that use.
 A code licence does not grant redistribution rights over every source table.
@@ -89,9 +91,8 @@ external temporary directory. For local execution, point `IDAES_DATA` and
 `PYOMO_CONFIG_DIR` to an equivalent prepared directory outside the checkout,
 with the tools under `bin/`. Preserve upstream notices.
 
-The Engine documentation build selects MUMPS with `EPCSAFT_HSL_LIBRARY` and
-`EPCSAFT_IPOPT_OPTIONS_FILE` unset. The optional outer Ipopt also selects
-MUMPS. The upstream Ipopt executable contains HSL even under that selection;
+The optional outer Ipopt selects MUMPS independently of the Rust Engine.
+The upstream Ipopt executable contains HSL even under that selection;
 solver selection does not remove the embedded code.
 
 These tools are build-time only. Keep every solver executable, library,

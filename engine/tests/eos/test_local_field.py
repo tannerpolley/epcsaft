@@ -289,19 +289,19 @@ def test_odd_override_orientation(tmp_path: Any) -> None:
         "0x1.e7e8f79a45941p+5", "0x1.7ba9aad999ca0p+14", "-0x1.6cbe00b898814p+2",
         "-0x1.4f8e998e95012p-11", "-0x1.6b6e8cace2531p+2")),
     ("ion-fraction-suppression", 55000.0, (
-        "0x1.e7e8f79a45941p+5", "-0x1.62ce10b7d5542p+26", "-0x1.e54cacc997b6cp+3",
+        "0x1.e7e8f79a45941p+5", "-0x1.62ce10b7d5564p+26", "-0x1.e54cacc997b6cp+3",
         "-0x1.ce93afa00191ap-6", "-0x1.6b6e8cace2531p+2")),
     ("density-temperature", 10.0, (
         "0x1.0370935b83843p+0", "0x1.36d0d490fabd8p+14", "-0x1.06d3ef7f38414p+1",
         "-0x1.1f641b94ba85fp-2", "-0x1.c0baf9bd9afb0p+0")),
     ("density-temperature", 55000.0, (
-        "0x1.2b9a77887631ep+6", "-0x1.6f1916d9134f1p+26", "-0x1.e57b376dbcfb4p+3",
+        "0x1.2b9a77887631ep+6", "-0x1.6f1916d913513p+26", "-0x1.e57b376dbcfb4p+3",
         "-0x1.61c9edc5939a2p-6", "-0x1.6c386bb7074a0p+2")),
     ("dipolar-perturbation", 10.0, (
         "0x1.00cf101cd7117p+0", "0x1.440beee460406p+14", "-0x1.02222cdaca6f8p+1",
         "-0x1.23b715f48f226p-2", "-0x1.b642b5dcca306p+0")),
     ("dipolar-perturbation", 55000.0, (
-        "0x1.2d7b7acb69723p+6", "-0x1.7129f07260474p+26", "-0x1.e57c87d21df9ep+3",
+        "0x1.2d7b7acb69723p+6", "-0x1.7129f07260498p+26", "-0x1.e57c87d21df9ep+3",
         "-0x1.5ee6bd64bfc9ap-6", "-0x1.6c3defb02a1b2p+2")),
 ])
 def test_legacy_document_bitwise_replay(choice: str, density: float, expected: tuple[str, ...]) -> None:

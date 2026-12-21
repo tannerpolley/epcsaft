@@ -223,6 +223,21 @@ def shared_library_identity(path: Path) -> dict[str, object]:
     return {"exports": symbols, "needed": needed, "runpaths": runpaths}
 
 
+def adapter_source_hashes() -> dict[str, str]:
+    crates = REPO / "engine/rust/crates"
+    sources = [
+        *sorted((crates / "epcsaft-asl/src").glob("*.rs")),
+        crates / "epcsaft-eq/src/asl_record.rs",
+        crates / "epcsaft-eq/src/driver/attempt.rs",
+        crates / "epcsaft-py/src/records.rs",
+        crates / "epcsaft-py/src/equilibrium/records.rs",
+        crates / "epcsaft-py/src/equilibrium/solve.rs",
+        REPO / "engine/rust-toolchain.toml",
+        REPO / "engine/rust/Cargo.lock",
+    ]
+    return {str(path.relative_to(REPO)): sha256(path) for path in sources}
+
+
 def campaign_identity(ipopt: Path) -> dict[str, object]:
     if not ipopt.is_file() or not os.access(ipopt, os.X_OK):
         raise RuntimeError(f"selected Ipopt executable is unavailable: {ipopt}")
@@ -242,7 +257,7 @@ def campaign_identity(ipopt: Path) -> dict[str, object]:
         "asl_library": str(library),
         "asl_library_sha256": sha256(library),
         "asl_library_identity": shared_library_identity(library),
-        "adapter_source_sha256": sha256(REPO / "engine/native/bindings/asl_adapter.cpp"),
+        "source_hashes": adapter_source_hashes(),
         "ipopt": str(ipopt),
         "ipopt_sha256": ipopt_identity["sha256"],
         "ipopt_version": ipopt_identity["version"],
@@ -2285,11 +2300,6 @@ def run_campaign(args, attempt: CampaignAttempt) -> int:
     write_rows(args.output_dir / "process.csv", process_rows)
     ipopt_version = str(ipopt_identity["version"])
     asl_version = str(ipopt_identity["asl_version"])
-    compiler = subprocess.check_output(("c++", "--version"), text=True).splitlines()[0]
-    cppad = next(
-        (path.name.removeprefix("CppAD-") for path in (REPO / "engine/build/subprojects").glob("CppAD-*") if path.is_dir()),
-        "unavailable",
-    )
     summary = {
         "status": "bounded numerical prototype passed",
         "stage": "completed",
@@ -2299,7 +2309,7 @@ def run_campaign(args, attempt: CampaignAttempt) -> int:
         "prepared_environment": loaded_identity(),
         "asl_library": str(library), "asl_library_sha256": sha256(library),
         "asl_library_identity": library_identity,
-        "adapter_source_sha256": sha256(REPO / "engine/native/bindings/asl_adapter.cpp"),
+        "source_hashes": adapter_source_hashes(),
         "idaes_version": importlib.metadata.version("idaes-pse"),
         "pyomo_version": importlib.metadata.version("pyomo"),
         "ipopt": str(ipopt), "ipopt_sha256": ipopt_identity["sha256"],
@@ -2310,8 +2320,7 @@ def run_campaign(args, attempt: CampaignAttempt) -> int:
             "result": process_rows[0]["derivative_check"],
             "passed": process_rows[0]["derivative_check"] == "passed",
         },
-        "cppad_version": cppad, "compiler": compiler,
-        "build_mode": "Meson C++17 installed wheel" if wheel else "Meson C++17 prepared environment", "python": sys.version,
+        "python": sys.version,
         "platform": platform.platform(), "parameter_strings": PARAMETER_STRINGS,
         "conditioning_grid": {
             "temperatures_k": GRID_TEMPERATURES, "density_count": 9,

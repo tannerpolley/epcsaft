@@ -158,8 +158,9 @@ and its supported platform selection, outside the checkout. The normal Ipopt
 path is `Path(idaes.bin_directory) / "ipopt"`; the example uses the upstream
 IDAES Ipopt 3.13.2 with MUMPS. The wheel and Python extra do not install this
 executable. See [optional tools](../contributing.md#optional-process-example-tools)
-for external installation and notices. Keep `EPCSAFT_HSL_LIBRARY` and
-`EPCSAFT_IPOPT_OPTIONS_FILE` unset for this example. Upstream binaries may
+for external installation and notices. The standalone Rust ASL adapter
+uses the Engine's own optimizer for nested equilibrium calculations.
+Upstream binaries may
 contain Coin-HSL even with MUMPS selected; never redistribute them or copy them
 into Engine wheels, documentation outputs or shared caches.
 
@@ -248,7 +249,7 @@ PyNumero support. The repository locks the Python packages used by the full
 docs build. Obtain IDAES extension tools directly from upstream and preserve
 their notices, as described in
 [optional process-example tools](../contributing.md#optional-process-example-tools).
-Both the Engine and outer Ipopt select MUMPS for these examples.
+The external Ipopt process uses MUMPS for these examples.
 
 The upstream executable contains HSL even when MUMPS is selected. It is an
 external build-time tool: do not put it, its libraries, archives or environment

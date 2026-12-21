@@ -64,7 +64,7 @@ this intended architecture.
 | `docs/scientific/` | This map, accepted decisions, review evidence and writing guidance |
 | `engine/docs/` | Canonical equations, conventions, formulation and algorithms |
 | `data/` | Reusable scientific inputs, provenance and explicit materialization |
-| `engine/native/` | All ePC-SAFT numerical calculations and solves, including the `libepcsaft_asl` callbacks |
+| `engine/rust/crates/` | All ePC-SAFT numerical calculations and solves, including the `libepcsaft_asl` callbacks |
 | `engine/src/epcsaft/` | Python input/output mapping, record serializers and the frozen `epcsaft.idaes` and `epcsaft.pynumero` hooks |
 | `engine/tests/` | Compact numerical falsifiers of Engine claims |
 | Private `tannerpolley/epcsaft-validation` repository | One-question calculations, retained results and interpretation using the installed wheel |
@@ -87,8 +87,8 @@ When available, the private repository is checked out at `validation/` inside
 the Engine checkout. Validation paths below are relative to that private
 repository.
 
-The Engine ships its native Pyomo/IDAES adapter, `libepcsaft_asl.so`, in the
-non-editable Engine wheel. Its neutral functions transport shared Helmholtz
+Wheel and editable installations place the Rust Pyomo/IDAES adapter
+(`libepcsaft_asl.so` on Linux) beside `_core`. Its neutral functions transport shared Helmholtz
 pressure derivatives. The analysis in `benchmarks/2026-idaes-asl-adapter/README.md`
 owns that qualification. Its equilibrium functions transport E5 phase-component amounts and the system enthalpy
 with exact first/second temperature, pressure, feed and active EOS-parameter actions on a declared two-liquid or liquid-vapor branch,
@@ -118,13 +118,13 @@ Native dependencies run downward in `ARCHITECTURE.yaml`; the root
 
 | Layer | Owns | Boundary |
 |---|---|---|
-| core | Common constants, parameter coordinates, numerical policy and diagnostics | Small shared foundations; no phase or application selection |
-| Contributions | Ideal-gas and residual Helmholtz terms, including multipoles, association and electrolytes | Preserve thermal correlations, ideal mixing and their derivative dependencies |
-| Properties | State evaluation, density closure, reference conversions, EOS-coupled transport and planar interfacial tension | One native calculation; governing definitions determine assembly and derivative chains |
-| equilibrium | Specification compilation, continuation, loci, diagrams, stability tests, discovery and solved-state actions | One driver and shared rows for all equilibrium specifications |
-| `regression` | Observation composition, weighted fitting and fit diagnostics | Consumes model/equilibrium values and actions; does not implement them again |
-| surface | Physical input resolution and admission | Explicit parameters, units, choices and applicability |
-| bindings | The Python/native boundary | One extension; follow the [native calculation rule](../../AGENTS.md#native-calculation-rule) |
+| `epcsaft-core` | Common constants, parameter coordinates, numerical policy and diagnostics | Small shared foundations; no phase or application selection |
+| `epcsaft-eos` | Ideal-gas and residual Helmholtz terms, including multipoles, association and electrolytes | Preserve thermal correlations, ideal mixing and their derivative dependencies |
+| `epcsaft-props` | State evaluation, density closure, reference conversions, EOS-coupled transport and planar interfacial tension | One native calculation; governing definitions determine assembly and derivative chains |
+| `epcsaft-eq` | Specification compilation, continuation, loci, diagrams, stability tests, discovery and solved-state actions | One driver and shared rows for all equilibrium specifications |
+| `epcsaft-fit` | Observation composition, weighted fitting and fit diagnostics | Consumes model/equilibrium values and actions; does not implement them again |
+| `epcsaft-props/src/surface` | Physical input resolution and admission | Explicit parameters, units, choices and applicability |
+| `epcsaft-py` and `epcsaft-asl` | Python and ASL boundaries | PyO3 extension and standalone ASL library. Follow the [native calculation rule](../../AGENTS.md#native-calculation-rule) |
 
 Equilibrium retains local checks and explicit tangent-plane testing.
 The general and prepared pure-fluid entries share one two-density reduction
@@ -133,50 +133,47 @@ specifications share the driver across applications.
 
 ### Dependency view and scientific owners
 
-Includes run only downward, in the `ARCHITECTURE.yaml` `layers` order; an arrow
-below is an include edge present in the source, and every layer also includes
-core. The execution order of one equilibrium solve is a
-different view, kept in [ALG-EQUILIBRIUM](../../engine/docs/science/algorithms.md#execution-of-one-solve).
+The arrows show direct Cargo dependencies among the seven runtime crates.
+`epcsaft-architecture` checks the boundaries, including the restricted
+equilibrium interface available to fitting. See
+[ALG-EQUILIBRIUM](../../engine/docs/science/algorithms.md#execution-of-one-solve)
+for the execution order of one solve.
 
 ```mermaid
 flowchart LR
-  S[surface: parameter admission] --> P
-  B[bindings and Python] --> S
-  B --> R[regression: observations and fits]
-  B --> Q[equilibrium: compile, rows, driver, actions]
-  B --> P
+  B[epcsaft-py] --> R[epcsaft-fit]
+  B --> Q[epcsaft-eq]
+  B --> P[epcsaft-props]
+  B --> K[epcsaft-core]
+  A[epcsaft-asl] --> Q
+  A --> P
+  A --> K
   R --> Q
   R --> P
-  Q --> P[properties: state, density, tapes, packing]
-  Q --> C
-  P --> C[contributions: Helmholtz terms and correlations]
-  C --> K[core: constants, coordinates, policy]
+  R --> K
+  Q --> P
+  Q --> K
+  P --> C[epcsaft-eos]
+  P --> K
+  C --> K
 ```
 
-Paths are under `engine/native/`. Equations keep their IDs in
-[`equations.md`](../../engine/docs/equations.md); each owner below names the
-symbol that evaluates them or identifies a planned owner explicitly.
+Paths are relative to `engine/rust/crates/`. Equations keep their IDs in
+[`equations.md`](../../engine/docs/equations.md).
 
-| Question | Owner | Symbols |
+| Question | Crate | Source under `src/` |
 |---|---|---|
-| Which parameter document is admitted, and with what structure? | `surface/parameter_builder.cpp` | `build_parameters` |
-| Which parameter values are admitted for a model? | `properties/helmholtz_model.cpp` | `HelmholtzModel` constructor |
-| Segment sigma and diameter, including their temperature dependence | `contributions/helmholtz.hpp` | `segment_sigma`, `segment_diameter` |
-| Residual and ideal Helmholtz terms | `contributions/` | `helmholtz.hpp`, `association.hpp`, `electrolyte.hpp`, `born.hpp`, `ideal.hpp` |
-| State properties and their derivative tapes | `properties/helmholtz_model.cpp`, `properties/helmholtz_tape.hpp`, `properties/helmholtz_kernels.hpp` | `HelmholtzModel::state`, `HelmholtzTape`, `admitted_segment_geometry` |
-| Packing coefficient read by compiled rows | `properties/helmholtz_kernels.hpp`, `properties/helmholtz_model.hpp` | `packing_terms`, `PackingTermsValues` |
-| Density closure at T, P, x | `properties/density.cpp` | `solve_density` |
-| Specification compilation | `equilibrium/request_compile.cpp` | `compile_problem` |
-| Row values, Jacobians and Hessians | `equilibrium/row_evaluation.cpp` | `CompiledSystem::prepare`, `CompiledSystem::jacobian`, `CompiledSystem::hessian` |
-| The one equilibrium driver | `equilibrium/gibbs_minimizer.cpp` | `solve_equilibrium`, `try_solve_compiled`, `run_driver` |
-| Recovery and branch admission | `equilibrium/phase_boundary.cpp` | `recover_from_source`, `check_density_branches` |
-| Equilibrium continuation | `equilibrium/continuation.cpp`, `equilibrium/continuation.hpp` | `continue_equilibrium` |
-| Phase diagrams and critical loci (planned in [#473](https://github.com/tannerpolley/epcsaft/issues/473)) | `equilibrium/phase_diagram.cpp`, `equilibrium/critical_loci.cpp` | Diagram builders and critical-line searches |
-| Stability testing and phase discovery | `equilibrium/phase_stability.cpp` | `stability_test`, `discover_phases` |
-| Solved-state actions | `equilibrium/implicit_sensitivity.cpp` | `sensitivity` |
-| Reaction activities of a returned state | `equilibrium/reaction_activities.cpp` | `reaction_activities` |
-| Weighted fitting | `regression/fit.cpp` | `fit` |
-| Python/native boundary | `bindings/`, `engine/src/epcsaft/` | `module.cpp`; `eos_bindings.cpp`, `equilibrium_bindings.cpp`, `regression_bindings.cpp`, `diagnostics_bindings.cpp`; `asl_adapter.cpp` |
+| Parameter admission and model construction | `epcsaft-props` | `parameters.rs`, `model.rs` |
+| Segment geometry and residual and ideal Helmholtz terms | `epcsaft-eos` | `geometry.rs`, `helmholtz.rs`, `association.rs`, `electrolyte.rs`, `born.rs`, `ideal.rs` |
+| Exact mixed derivatives and implicit chains | `epcsaft-core` | `jet.rs`, `taylor.rs`, `implicit.rs` |
+| States, actions and density closure | `epcsaft-props` | `state.rs`, `actions/`, `density/` |
+| Compilation and row derivatives | `epcsaft-eq` | `compile.rs`, `rows/`, `nlp_view.rs` |
+| Optimizer, recovery and branch admission | `epcsaft-eq` | `nlp/`, `driver/`, `boundary.rs` |
+| Continuation, phase boundaries and critical states | `epcsaft-eq` | `continuation.rs`, `envelope.rs`, `critical.rs` |
+| Stability and phase discovery | `epcsaft-eq` | `stability/` |
+| Solved-state actions and reaction activities | `epcsaft-eq` | `sensitivity/`, `activities.rs` |
+| Weighted fitting | `epcsaft-fit` | `fit.rs`, `lm.rs`, `minimax.rs` |
+| Python extension and standalone ASL callbacks | `epcsaft-py`, `epcsaft-asl` | respective `lib.rs` entry points |
 
 Issue #225's reactive caloric actions, their numerical record and delivered review
 are in `benchmarks/2026-reactive-caloric-actions/README.md`.
@@ -236,9 +233,8 @@ properties with explicit unavailability for missing required inputs, not invente
 ideal thermal data. Missing ideal calorics must not disable valid residual work.
 Python exposes these capabilities; native owners perform the science and reuse.
 
-Contributions and Properties are the layer names; `engine/native/contributions/`
-and `engine/native/properties/` implement their dependency boundary under the
-same names. Callable names, output
+`epcsaft-eos` owns contributions and `epcsaft-props` owns properties.
+Callable names, output
 container shape, default evaluation policy and pure-fluid/mixture interface
 unification remain bounded design decisions. The plan distinguishes the accepted
 Ideal/Residual/Total organization from currently implemented outputs.
@@ -268,7 +264,7 @@ driver. The Engine then owns only those properties; the external model owns its
 equations, solve and claims, and no Engine equilibrium equation or solver is
 copied into it.
 
-The owner requires a single Ipopt driver with exact curvature, including bubble
+The owner requires a single `pounce-rs` driver with exact curvature, including bubble
 and dew specifications, with the scoped Newton attempt in the
 [ADR 0009 amendment](decisions/0009-general-platform-one-driver.md).
 This does not certify the current implementation or
@@ -331,7 +327,7 @@ remaining work.
 - Public state quantities use K, Pa, mol, m³, mol/m³, J/mol and J/(mol·K), with
   dimensionless mole fractions. Source-unit and reaction-convention conversions
   are explicit and never silently reinterpret parameter records.
-- The single Ipopt driver uses exact curvature for admitted TP, bubble/dew and
+- The single `pounce-rs` driver uses exact curvature for admitted TP, bubble/dew and
   vapor-fraction specifications at fixed T or P, with the scoped Newton attempt
   in the [ADR 0009 amendment](decisions/0009-general-platform-one-driver.md). Phase fractions and absolute
   phase amounts are distinct. PH/PS and declared nonreacting UV use the same driver; explicit native
@@ -448,11 +444,11 @@ recovery question. Historical stage completion is never current acceptance.
 | Current implementation plan, prerequisites and acceptance | GitHub issues ([ADR 0010](decisions/0010-github-issue-roadmap-authority.md)) |
 | Current code owners and required scientific evidence | This scientific context, canonical Engine documents, tests, analyses and dated reviews |
 | Project structure: components, Engine layers, path ownership and file roles | `ARCHITECTURE.yaml` (`project_map`), resolved by `tools/project-map.py` |
-| Runtime implementation and executable topology | `engine/native/`, `engine/src/epcsaft/`, `ARCHITECTURE.yaml` |
+| Runtime implementation and executable topology | `engine/rust/crates/`, `engine/src/epcsaft/`, `ARCHITECTURE.yaml` |
 | Accepted decisions | [decisions/](decisions/README.md), sole sequence |
 | Reusable source packets and source applicability | `data/packets/`, `data/docs/packet-contract.md` |
 | Numerical claims and retained evidence | `engine/tests/`, studies in the private validation repository, dated reviews |
-| Numerical policy values | `engine/native/core/numerical_policy.hpp`; algorithm requirements explain their meaning |
+| Numerical policy values | `engine/rust/crates/epcsaft-core/src/numerical_policy.rs`; algorithm requirements explain their meaning |
 | Runtime source-size budgets (paused) | `ARCHITECTURE.yaml:code_budgets`; [counting and status](code-budgets.md) |
 | Execution and check selection | root `AGENTS.md`, `tools/check-affected.sh` |
 
@@ -514,7 +510,7 @@ compiled coordinates for one unchanged thermodynamic problem (ALG-EQUILIBRIUM).
 optimizer iterations and elapsed seconds; `EquilibriumStartsResult` records ordered
 attempts, residual-bearing results, initialization causes, consumed work and the
 first admitted index. `DriverLimits` passes the remaining work into the existing
-Ipopt driver and the start's seed sub-solves. An empty or partial start uses the
+`pounce-rs` driver and the start's seed sub-solves. An empty or partial start uses the
 cold start of `solve_equilibrium`; limits bound the work and never choose the start (#350). These names describe inputs, quantities and operations, not new
 thermodynamic models.
 

@@ -33,11 +33,15 @@ filename but has its own digest and contents.
 
 - The [Python build](../../.github/workflows/python-distributions.yml)
   crosses CPython 3.12–3.14 with the five wheel targets. Each runner
+  builds with the pinned Rust toolchain and `engine/tools/build_backend.py`,
   checks a clean install and retains its evidence separately. Keep the
   fifteen wheel artifacts separate until their target keys match. Supply
   extra corresponding sources under `wheel-sources/` by archive basename.
   Identical copies can share a cache entry. Conflicting bytes fail assembly.
-- Inspect ELF, PE and Mach-O dependencies, licenses, packet bytes and
+- Run `tools/audit_wheel.py` on each wheel and verify fresh installations with
+  `tools/verify-installed-wheel.py --wheel <wheel>`. Check that only the PyO3
+  extension and standalone ASL image ship as Engine binaries. Inspect ELF,
+  PE and Mach-O dependencies, licenses, packet bytes and
   corresponding sources on the assembly host. Require a complete
   `wheels.json` keyed by `version/ABI/platform` both inside the source set
   and beside it. The draft also includes every wheel and its SHA-256

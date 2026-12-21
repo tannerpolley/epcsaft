@@ -170,13 +170,11 @@ def test_a7_liquid_split_after_disappearance(
 
 
 @pytest.mark.application
-def test_a7_seeded_optimizer_error(solve: Flash, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a7_seeded_optimizer_refusal(solve: Flash) -> None:
     start = solve(a7_flash(353.15, 25145.45289322468, 0.5), "cold")
-    options = tmp_path / "ipopt.opt"
-    options.write_text("diverging_iterates_tol 0.1\n")
-    monkeypatch.setenv("EPCSAFT_IPOPT_OPTIONS_FILE", str(options))
+    # A local solver refusal gives no physical evidence of a vanished phase.
     result = solve({"inputs": (353.15, 8381.817631074895, 5e7, 1e8, 7.929776437398854e8)}, start)
-    assert result.solver_status == "DIVERGING_ITERATES" and result.topology_phase == 0
+    assert result.solver_status == "LOCAL_INFEASIBILITY" and result.topology_phase is None
     assert not result.success and result.vanished_phase_stability is None
 
 

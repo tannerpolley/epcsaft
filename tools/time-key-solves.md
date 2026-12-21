@@ -186,8 +186,10 @@ the current interpreter, then `--compare-only <collection-A> <collection-B>
 retain their input hashes and accepted inventories; key-solve collections retain
 the same work, states and input hashes as the two-interpreter command. Add
 `--fit` during key-solve collection to retain the full fit. Comparison refuses
-failed collections and mismatched input inventories. Development identities
-require the source, Meson products and lock; installed identities require the
-source identity plus the conda package record or wheel hash and loaded libraries.
+failed collections and mismatched input inventories. Editable identities bind the checkout, Git revision and diff, Python
+and Cargo locks, and the backend build fingerprint to both installed images.
+Packaged runs require the source archive identity and wheel or Conda digest.
+The shared verifier checks the loaded `_core` and ASL images.
+
 The Windows production recipe retains independent development and installed
 collections and their A=A controls; these are test inputs, outside the package.

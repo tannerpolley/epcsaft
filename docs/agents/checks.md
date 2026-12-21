@@ -6,78 +6,35 @@
 
 Each checkout or extracted source tree owns its `.venv`. `uv.lock` locks Python
 dependencies and `engine/rust/Cargo.lock` locks Rust dependencies. Land
-declarations and lock changes together. Rerun setup for Python changes.
-
-Run Cargo from `engine/rust/` so `rust-toolchain.toml` selects Rust 1.96.1
-with the minimal profile, `rustfmt` and `clippy`.
-
-- `bash tools/setup.sh --native`: internal Engine work; locked environment and
-  `build/engine-meson/shared`, no Python extension.
-- `bash tools/setup.sh`: the lead's downstream batch; editable `engine/`
-  (imports rebuild native changes).
-
-Setup rebuilds after a compiler or HiGHS change; after another system library
-upgrade, remove `build/engine-meson/shared` first. `epcsaft.provenance()`
-identifies the loaded Engine.
-
-Checks need `clang-format-18` and the locked Ruff; native reuse needs
-`clang++-18` and `libclang1-18`; `check-pr-native` needs `clang-18`,
-`clang++-18`, `clang-tidy-18`, `run-clang-tidy-18`, `file` and `nm`.
+declarations and lock changes together. Run `bash tools/setup.sh` at the root to install the
+locked dependencies, restore and check packets, and install the editable Engine.
+Run Cargo from `engine/rust/` so `engine/rust-toolchain.toml` selects Rust
+1.96.1 with the minimal profile, rustfmt and Clippy.
 
 ## Build
 
-Use `tools/build-engine.sh` or `tools/native-run`; never `meson install`.
-`tools/locked-ninja` takes its job cap from `tools/build-jobs` (free memory and
-CPU allowance); new Ninja trees link one target at a time.
-
-- `EPCSAFT_BUILD_JOBS`: requested maximum for unlocked builds.
-- `EPCSAFT_LOCKED_BUILD_JOBS`: maximum for the single build holding
-  `EPCSAFT_GLOBAL_NINJA_LOCK`.
-- Worktrees share `ccache`: `max_size >= 25G`, `hash_dir = false`,
-  `compiler_check = content`, `CCACHE_NOHASHDIR=1`, `CCACHE_BASEDIR` = tree root.
+`engine/tools/build_backend.py` owns PEP 517/660 builds with
+`maturin==1.16.0`. After changing Rust or build inputs, repeat setup or run
+`uv pip install --no-deps -e engine`. Imports do not rebuild native code.
+`bash tools/build-engine.sh --wheel <empty-directory>` creates a wheel.
+`bash tools/setup.sh --install-wheel` prepares a wheel installation for analysis.
+`epcsaft.provenance()` identifies the loaded Engine.
 
 ## Check
 
-- Run `bash tools/check-rust.sh` from the repository root after native setup
-  for the Rust workspace checks and live comparison with the C++ oracle.
-- `bash tools/check-affected.sh [base]`: source checks and affected C++ cases,
-  with a `clang-18` pre-check of changed native files. `--all` for source
-  archives; `--python` adds PR-tier Python tests and linked-image checks.
-  `EPCSAFT_VERBOSE=1` prints full build logs.
-- `bash engine/tools/run-native-tests.sh [name...]`: no names runs the fast
-  suites (`contributions`, `properties`, `diagnostics`, `specification`,
-  `surface_example`, `regression`). `check-affected.sh --python` regenerates the
-  `regression` fixture `mea_capped_addition.inc` when its inputs change and fails
-  if it differs.
-- `tools/check-pr-native`: instrumented native checks.
-- Revision comparisons need a Git checkout with history; setup and status also
-  work from an extracted source tree.
+- `bash tools/check-rust.sh` checks locked metadata, formatting, Clippy,
+  workspace tests, doctests, crate architecture and dependency policy.
+- `bash tools/check-affected.sh [base]` selects checks for changed inputs.
+  Use `--all` for source archives and `--python` for Python tests.
+- For a focused native check, run `cargo test --locked -p epcsaft-eq <filter>`
+  from `engine/rust/`, choosing the crate that owns the calculation.
+- `env -C engine ../.venv/bin/python -m pytest -q` runs the full Python suite,
+  including tests marked `release` and `application`.
+- `python3 engine/tools/sync_equation_registry.py --check` verifies the equation index.
+- Use `tools/audit_wheel.py` for binary and dependency inspection and
+  `tools/verify-installed-wheel.py --wheel <wheel>` for a fresh installation.
 
-`tools/native-run` rebuilds one program in the checkout's Meson directory and
-runs it without Python (running `setup.sh --native` first if needed):
-
-```bash
-tools/native-run equilibrium_checks --list        # test ids, arguments, aliases
-tools/native-run equilibrium_checks caloric-admission
-tools/native-run equilibrium/Automatic_fast/e5-neutral   # Meson test name
-```
-
-Find a case by claim prefix (`grep -n '"e5-9/' engine/tests/native/*.cpp`).
-Case families are separate units (e.g. `equilibrium_e5_checks.cpp`);
-`<program>.cpp` holds only the registry.
-
-`tools/native-isolated` builds in a temporary detached worktree:
-
-```bash
-tools/native-isolated falsify equilibrium_checks E2-2 plant.diff  # passes only if the planted case fails
-tools/native-isolated compare regression_checks ionic-addition origin/main  # rows at 1e-10
-```
-
-Test tiers: Python `pytest.mark.release` or `pytest.mark.application`
-(`pytest.param` for single rows); native `Release` or `Application` beside
-`Automatic_fast` and `Explicit`.
-[Release qualification](../../.github/workflows/qualification.yml) runs pytest
-unfiltered and `bash engine/tools/run-native-tests.sh '*'`. See
+See [release qualification](../../.github/workflows/qualification.yml) and
 [automatic and on-demand checks](../site/contributing.md#automatic-and-on-demand-checks).
 
 ## Public source archive
@@ -88,7 +45,7 @@ From the unpacked root:
 bash tools/setup.sh
 env -C engine ../.venv/bin/python -m pytest --collect-only -q
 env -C engine ../.venv/bin/python -m pytest -q -rs tests/equilibrium/test_neutral_coexistence.py tests/eos/test_neutral_properties.py tests/eos/test_nacl_cross_check.py
-tools/native-run properties_checks TemperatureLaws
+bash tools/check-rust.sh
 ```
 
 The archive keeps all 99 cross-check requests; the 52 C3 requests need the
