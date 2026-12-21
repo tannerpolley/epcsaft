@@ -852,8 +852,9 @@ fn local_integrals<S: Lanes>(g: &Geometry<S>, result: &mut [S; 3]) -> bool {
             lift(v, e, m, out);
         }
     }
-    // The pressure tangent must round exactly as in a labelled volume
-    // sweep, including the divisions in C1 and Horner accumulation.
+    // Pressure and enthalpy use the V and T tangents at fixed composition.
+    // Keep Horner and C1 division order on both: tiny endpoint differences
+    // are amplified when computing apparent properties by subtraction.
     for axis in 0..S::AXES + S::LABELS {
         let k = if S::LABELS == 0 {
             S::first_lane(axis)
@@ -862,12 +863,11 @@ fn local_integrals<S: Lanes>(g: &Geometry<S>, result: &mut [S; 3]) -> bool {
         };
         if e.get(k) != S::Real::ZERO
             && m.get(k) == S::Real::ZERO
-            && g.t.get(k) == S::Real::ZERO
             && g.x.iter().all(|x| x.get(k) == S::Real::ZERO)
         {
-            let density = |v: &S| Jet::from_lanes([v.get(0), v.get(k)]);
+            let tangent = |v: &S| Jet::from_lanes([v.get(0), v.get(k)]);
             let mut ordered = [Jet::ZERO; 3];
-            integrals(density(e), density(m), None, &mut ordered);
+            integrals(tangent(e), tangent(m), None, &mut ordered);
             for (v, d) in result.iter_mut().zip(ordered) {
                 v.set(k, d.get(1));
             }
@@ -1199,6 +1199,31 @@ mod tests {
             .sum();
         for m in moments(S::constant(300.), &x, &p, &g).unwrap() {
             assert_eq!(m.get(1).to_bits(), expected.to_bits());
+        }
+    }
+
+    #[test]
+    fn thermal_tangent_preserves_direct_horner_rounding() {
+        // Simultaneous T and composition columns trigger the two-axis
+        // contraction. A T-only sweep has the original fixed-m table.
+        type S = FirstJet<f64, 3>;
+        let g = Geometry {
+            t: S::seed(293.15, 0),
+            eta: S::from_lanes([0.42, -0.0001, 0.2]),
+            mean_count: S::seed(1.3, 1),
+            ..Default::default()
+        };
+        let mut packed = [S::ZERO; 3];
+        assert!(local_integrals(&g, &mut packed));
+        let mut direct = [Jet::ZERO; 3];
+        integrals(
+            Jet::from_lanes([g.eta.get(0), g.eta.get(1)]),
+            Jet::constant(g.mean_count.center()),
+            Some(&coefficients(g.mean_count.center())),
+            &mut direct,
+        );
+        for (a, b) in packed.iter().zip(direct) {
+            assert_eq!(a.get(1), b.get(1));
         }
     }
 

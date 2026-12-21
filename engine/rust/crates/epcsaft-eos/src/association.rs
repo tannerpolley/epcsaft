@@ -2049,9 +2049,14 @@ where
         && center.mode == Mode::Physical
         && g.pathway_weights.is_none()
         && plan.stationary(p);
-    // Absent species and higher jet orders still need the complete implicit
-    // lift and its support checks. Only the primal solve and LU are shared.
+    // Property values and their Jacobians use one- and two-label partials.
+    // Each has just one top lane: solve it with the shared LU in the same
+    // order as a full lift. An adjoint solve instead changes the rounding of
+    // the published value or the Jacobian used to close a phase balance.
+    let property_partial =
+        matches!(S::LABELS, 1 | 2) && (capture || matches!(request, Request::EnergyOnly(Some(_))));
     let eligible = reusable
+        && !property_partial
         && x.iter().all(|&v| v > 0.)
         && ((binary && S::AXES != 0)
             || (S::CHART == ChartKind::GeneralJet && (1..=3).contains(&S::DEGREE)));
@@ -2245,6 +2250,25 @@ mod tests {
             w,
             false,
         )
+    }
+
+    #[test]
+    fn property_jacobian_keeps_full_lift_rounding_across_center_reuse() {
+        let (p, mut g, _) = mixture::<Jet<f64, 4>>(2);
+        g.t.set(1, 1.);
+        g.r.set(2, -g.r.center() / 1e-4);
+        let mut w = Work::default();
+        let full = run(&p, &g, &mut w).unwrap();
+        let owner = Arc::new(());
+        let amounts = [1. / 3., 2. / 3.];
+        w.request_capture(Arc::downgrade(&owner), 300., 1e-4, &amounts);
+        let first = run(&p, &g, &mut w).unwrap();
+        let token = w.accepted_center().unwrap();
+        w.request_energy_only(Arc::downgrade(&owner), 300., 1e-4, &amounts, Some(&token));
+        let reused = run(&p, &g, &mut w).unwrap();
+        assert!(w.diagnostics.reused_center);
+        assert_eq!(first.mixed(), full.mixed());
+        assert_eq!(reused.mixed(), full.mixed());
     }
 
     fn compare_chart<S: Lanes<Real = f64>>() {
