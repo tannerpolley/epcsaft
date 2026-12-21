@@ -81,17 +81,13 @@ cached_modules!(
 
 // Run both files in _core's namespace so declarations see the registered
 // native types and keep their public module identity. The package loader
-// handles bytecode caching. Direct extension builds have no staged files.
-fn declarations(m: &Bound<'_, PyModule>, name: &str, source: &str) -> PyResult<()> {
+// handles bytecode caching.
+fn declarations(m: &Bound<'_, PyModule>, name: &str) -> PyResult<()> {
     use pyo3::types::{PyCode, PyCodeMethods};
     let spec = m
         .py()
         .import("importlib.util")?
         .call_method1("find_spec", (name,))?;
-    if spec.is_none() {
-        let source = std::ffi::CString::new(source).expect("binding declarations");
-        return m.py().run(&source, Some(&m.dict()), None);
-    }
     spec.getattr("loader")?
         .call_method1("get_code", (name,))?
         .cast::<PyCode>()?

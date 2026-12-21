@@ -1,4 +1,4 @@
-"""Exercise the installed candidate without importing the checkout or its editable build."""
+"""Exercise the installed wheel without importing the checkout or its editable build."""
 
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ def verify_install() -> None:
     wheel = Path(sys.argv[2])
     extension = Path(_core.__file__).resolve()
     assert extension.is_relative_to(Path(sys.prefix))
-    assert _core.__backend__ == "rust-candidate"
+    assert _core.__backend__ == "rust"
     assert _core.__version__ == epcsaft.__version__ == sys.argv[3]
     assert _core.provenance() == epcsaft.provenance() == (wheel, sha256(wheel.read_bytes()).hexdigest())
     for error, base in (
@@ -50,7 +50,10 @@ def isolated(script: Path, *, arrays: bool = False) -> None:
         if supplied := os.environ.get("EPCSAFT_TEST_WHEEL"):
             wheel = Path(supplied).resolve(strict=True)
         else:
-            subprocess.run([sys.executable, "-I", CRATE / "candidate/build.py", "--out", root], cwd=root, check=True)
+            subprocess.run(
+                ["uv", "build", "--wheel", "--python", sys.executable, "--out-dir", root, CRATE.parents[2]],
+                cwd=root, check=True,
+            )
             (wheel,) = root.glob("*.whl")
         venv.create(root / "env", with_pip=True)
         python = root / "env" / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
