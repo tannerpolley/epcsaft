@@ -527,110 +527,18 @@ fn ideal_molarity_requires_absolute_volume_and_present_solvent() {
     assert_eq!(c.layout().rows()[0].kind, RowKind::ReactionMolarity);
 }
 
-// Read the retained nine-species bubble fixture directly. No duplicated
-// parameter table or dependency on a C++ build.
-const MEA: &str = include_str!("../../../../tests/native/fixtures/mea-313-bubble.inc");
-fn field(name: &str) -> &'static str {
-    MEA.lines()
-        .find_map(|s| s.strip_prefix(name)?.strip_prefix('='))
-        .unwrap()
-        .trim_end_matches(';')
-        .trim_matches('"')
-}
-fn numbers(name: &str) -> Vec<f64> {
-    field(name)
-        .trim_matches(['{', '}'])
-        .split(',')
-        .map(|s| s.parse().unwrap())
-        .collect()
-}
-fn mea() -> HelmholtzModel {
-    let mut d = ParameterDocument {
-        component_ids: field("d.component_ids")
-            .trim_matches(['{', '}'])
-            .split(',')
-            .map(|s| s.trim_matches('"').to_owned())
-            .collect(),
-        site_component: numbers("d.site_component")
-            .iter()
-            .map(|v| *v as i32)
-            .collect(),
-        site_multiplicity: numbers("d.site_multiplicity")
-            .iter()
-            .map(|v| *v as i32)
-            .collect(),
-        base_choice: field("d.base_choice").into(),
-        association_choice: field("d.association_choice").into(),
-        electrolyte_choice: field("d.electrolyte_choice").into(),
-        ionic_dispersion_choice: field("d.ionic_dispersion_choice").into(),
-        permittivity_choice: field("d.permittivity_choice").into(),
-        polar_choice: field("d.polar_choice").into(),
-        ..Default::default()
-    };
-    for line in MEA
-        .lines()
-        .filter_map(|s| s.strip_prefix("d.entries.push_back({"))
-    {
-        let (labels, rest) = line.split_once(",{").unwrap();
-        let (id, field) = labels.split_once("\",\"").unwrap();
-        let (indices, values) = rest.split_once("},").unwrap();
-        let (value, unit) = values.split_once(",\"").unwrap();
-        d.entries.push(ParameterEntry {
-            identity: id.trim_start_matches('"').into(),
-            field: field.trim_end_matches('"').into(),
-            index: indices
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.parse().unwrap())
-                .collect(),
-            magnitude: value.parse().unwrap(),
-            unit: unit.strip_suffix("\"});").unwrap().into(),
-        });
-    }
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
-}
+#[path = "common/mea.rs"]
+mod mea;
+use mea::model as mea;
 
 #[test]
 fn mea_bubble_standards_transfer_once_on_both_source_bases() {
     let m = mea();
-    let mut a = inputs(&m, numbers("v8.values"));
-    let t = 313.15;
-    a.specification.temperature = Intensive::Fixed(t);
-    a.specification.pressure = Intensive::Free(Some(1734000.));
-    a.source_reference = Some(NeutralReference {
-        solvent_index: Some(2),
-        solute_molality_ratios: numbers("v24.solute_molality_ratios"),
-        standard_molality_mol_per_kg: 1.,
-        species_reference: vec![],
-    });
-    for i in [9, 12, 15, 18, 21] {
-        let law = |name: &str| field(&format!("v{}.{name}", i + 1)).parse::<f64>().unwrap();
-        let common = matches!(i, 12 | 18 | 21);
-        a.reactions.push(ReactionSpec {
-            name: field(&format!("v{i}.name")).into(),
-            stoichiometry: numbers(&format!("v{i}.stoichiometry")),
-            law: ReactionLaw::Correlation(ReactionLogPolynomial {
-                coefficients: [law("a"), law("b"), law("c"), law("d"), 0., 0.],
-                reference_temperature: law("reference_temperature"),
-                temperature_min: law("temperature_min"),
-                temperature_max: law("temperature_max"),
-                standard_state_id: field(&format!("v{}.standard_state_id", i + 1)).into(),
-            }),
-            reference: Some(ReactionReference {
-                reference_pressure_pa: (i >= 18).then_some(1e5),
-                source_basis: if common {
-                    ReferenceSourceBasis::CommonMolalityInfiniteDilution
-                } else {
-                    ReferenceSourceBasis::RawMoleFractionInfiniteDilution
-                },
-            }),
-        });
-    }
-    let topology = DeclaredTopology::new(
-        phase(Liquid, Free, &[0, 1, 2, 3, 4, 5, 6, 7, 8]),
-        vec![phase(Vapor, Pinned(0.), &[0, 1, 2])],
-    )
-    .unwrap();
+    let t = mea::TEMPERATURE;
+    let (a, mut l, mut v) = mea::bubble(&m);
+    l.composition_guess.clear();
+    v.composition_guess.clear();
+    let topology = DeclaredTopology::new(l, vec![v]).unwrap();
     let c = compile(&m, topology, a);
     assert_eq!(c.rank(), 4);
     assert_eq!(c.reference_diagnostics().len(), 5);

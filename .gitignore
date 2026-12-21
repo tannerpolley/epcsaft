@@ -10,7 +10,6 @@
 .serena/*
 !.serena/.gitignore
 !.serena/project.yml
-/compile_commands.json
 
 # Independent application clones/worktrees; only their setup guide is tracked
 /downstream/*

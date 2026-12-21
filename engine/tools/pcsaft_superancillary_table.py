@@ -1,4 +1,4 @@
-"""Compile the retained PC-SAFT source data to bit-exact C++ or Rust arrays; no evaluation logic."""
+"""Compile the retained PC-SAFT source data to bit-exact Rust arrays; no evaluation logic."""
 
 import argparse
 import json
@@ -8,11 +8,8 @@ from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("source", type=Path)
-parser.add_argument("cpp_out", type=Path, nargs="?")
-parser.add_argument("--rust-out", type=Path)
+parser.add_argument("--rust-out", type=Path, required=True)
 args = parser.parse_args()
-if not (args.cpp_out or args.rust_out):
-    parser.error("provide cpp_out or --rust-out")
 
 doc = json.loads(args.source.read_text())
 assert len(doc["intervals"]) == 10 and len(doc["w_edges"]) == 11
@@ -48,15 +45,6 @@ for i, interval in enumerate(doc["intervals"]):
 offsets.append(len(segments))
 
 
-def cpp_array(name: str, rows: list[list[float]]) -> str:
-    values = ["{" + ",".join(float(v).hex() for v in row) + "}" for row in rows]
-    return (
-        f"inline constexpr double {name}[][{len(rows[0])}] = {{\n"
-        + ",\n".join(values)
-        + "};\n"
-    )
-
-
 def rust_array(name: str, rows: list[list[float]]) -> str:
     lines = [f"pub static {name.upper()}: [[f64; {len(rows[0])}]; {len(rows)}] = ["]
     for row in rows:
@@ -75,24 +63,13 @@ tables = {
     "w_edges": [doc["w_edges"]],
     "lower_temperature": [doc["Ttilde_min_coefficients"]],
 }
-if args.cpp_out:
-    text = notice + "#pragma once\nnamespace epcsaft::superancillary {\n"
-    text += "".join(cpp_array(name, rows) for name, rows in tables.items())
-    text += (
-        "inline constexpr unsigned offsets[] = {"
-        + ",".join(map(str, offsets))
-        + "};\n}\n"
-    )
-    args.cpp_out.write_text(text)
-
-if args.rust_out:
-    text = notice + "#![forbid(unsafe_code)]\n\n"
-    text += "".join(rust_array(name, rows) for name, rows in tables.items())
-    text += f"pub static OFFSETS: [usize; {len(offsets)}] = [\n"
-    text += ", ".join(map(str, offsets)) + ","
-    args.rust_out.write_text(text + "\n];\n")
-    subprocess.run(
-        ["rustfmt", "--edition", "2024", args.rust_out.resolve()],
-        check=True,
-        cwd=Path(__file__).resolve().parents[1] / "rust",
-    )
+text = notice + "#![forbid(unsafe_code)]\n\n"
+text += "".join(rust_array(name, rows) for name, rows in tables.items())
+text += f"pub static OFFSETS: [usize; {len(offsets)}] = [\n"
+text += ", ".join(map(str, offsets)) + ","
+args.rust_out.write_text(text + "\n];\n")
+subprocess.run(
+    ["rustfmt", "--edition", "2024", args.rust_out.resolve()],
+    check=True,
+    cwd=Path(__file__).resolve().parents[1] / "rust",
+)

@@ -8,7 +8,7 @@ members = [
     "crates/epcsaft-fit",
     "crates/epcsaft-py",
     "crates/epcsaft-asl",
-    "crates/epcsaft-oracle",
+    "crates/epcsaft-architecture",
 ]
 
 [workspace.package]
