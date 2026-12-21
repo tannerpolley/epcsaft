@@ -10,6 +10,7 @@ Every native enum provides name (the symbolic string) and value (the native
 integer code). These introspection properties have no physical unit. Individual
 enum declarations link here rather than duplicating this convention.
 """
+from pathlib import Path as _Path
 from typing import Any, Mapping, Optional, Self, Sequence, Union, overload
 
 from numpy import float64
@@ -139,6 +140,8 @@ class Tolerance:
     """Declared amplification factor, dimensionless."""
     upstream: Optional[Tolerance]
     """Parent criterion from which this value derives, or None for an independent criterion."""
+
+def provenance() -> tuple[_Path, str] | tuple[str, bool] | tuple[str, str]: ...
 
 def tolerances() -> list[Tolerance]:
     """Read immutable source defaults for numerical policies.
@@ -1448,18 +1451,12 @@ class ThermochemistryStatus:
 class PropertyActionDiagnostics:
     site_conditioning: Optional[NumericalRank]
     """Numerical work and conditioning for one property-action batch."""
-    site_rank: int
-    """Rank of the association-site Jacobian, a count."""
-    site_factorizations: int
-    """Number of association Jacobian factorizations."""
-    site_solves: int
-    """Number of association linear solves."""
-    site_pivot_ratio: float
-    """Dimensionless largest/smallest absolute association pivot ratio when the
-    smallest pivot is positive. Zero when not computed or when the smallest pivot
-    is zero; inspect the action status before interpreting conditioning."""
-    association_residual: float
-    """Dimensionless association mass-action residual magnitude."""
+    site_rank: int | None
+    """Rank of the association-site Jacobian when available."""
+    site_pivot_ratio: float | None
+    """Association conditioning estimate when available."""
+    association_residual: float | None
+    """Dimensionless association mass-action residual magnitude when available."""
     pressure_density_derivative: float
     """Pressure-chart central dP/drho at fixed T and composition, Pa m^3/mol.
     Zero when no pressure root was supplied; the density chart does not compute
@@ -1467,22 +1464,8 @@ class PropertyActionDiagnostics:
     pressure_residual: float
     """Pressure-chart EOS pressure minus prescribed pressure, Pa. Zero when no
     pressure root was supplied; this default does not establish pressure closure."""
-    stability_determinant: float
-    """Pressure-chart dimensionless slope (dP/drho)/(RT); mechanical regularity
-    evidence rather than global stability. Zero when no pressure root was
-    supplied; this default does not identify a spinodal."""
-    pressure_factorizations: int
-    """Number of implicit pressure factorizations."""
-    pressure_solves: int
-    """Number of implicit pressure linear solves."""
-    thermal_evaluations: int
-    """Number of thermal-correlation evaluations."""
-    recordings: int
-    """Number of automatic-differentiation recordings."""
-    directional_paths: int
-    """Number of polarized directional paths."""
-    forward_sweeps: int
-    """Number of forward derivative sweeps."""
+    stability_determinant: float | None
+    """Dimensionless pressure slope (dP/drho)/(RT) when available."""
     branch: DensityBranch
     """Established density-branch label, or Unspecified."""
     returned_branch: DensityBranch
@@ -1843,6 +1826,31 @@ class State:
     first_numerical_failure: Optional[Convergence]
     """Earliest observed numerical refusal, separate from final convergence."""
 
+class DensityInterval:
+    lower: float
+    upper: float
+
+class DensityDomain:
+    geometric_cap: float
+    packing_coefficient: float
+    offered: DensityInterval
+    intervals: list[DensityInterval]
+    unresolved: Convergence | None
+    minimum_b: float
+
+class DensityRoot:
+    molar_density: float
+    pressure_residual: float
+    pressure_density_derivative: float
+    stable_root_count: int | None
+    branch: DensityBranch
+    requested_branch: DensityBranch
+    convergence: Convergence
+    first_numerical_failure: Convergence | None
+    rank_records: list[NumericalRank]
+    pressure_closure: DensityPressureClosure
+    pressure_replayed: bool
+
 class DensityDiagnosticPoint:
     """One sampled or refined point on a fixed-composition isotherm."""
     molar_density: float
@@ -2136,6 +2144,23 @@ class HelmholtzModel:
     -----
     Parameters and optional thermochemistry remain fixed for this model. Active parameters declare exact derivative coordinates; no finite differences are used for calculation. See ALG-DENSITY and ALG-ACTIONS in engine/docs/science/algorithms.md.
     """
+    def bulk_relative_permittivity_series(
+        self, temperature: Sequence[float], molar_density: Sequence[float],
+        composition: Sequence[Sequence[float]], direction: Sequence[float],
+    ) -> list[float]: ...
+    def density_bounds(self, temperature: float, pressure: float, composition: Sequence[float]) -> DensityDomain: ...
+    def density_root(self, temperature: float, pressure: float, composition: Sequence[float],
+                     branch: DensityBranch, anchor_density: float | None = None) -> DensityRoot: ...
+    def residual_energy_action(self, temperature: float, volume: float, amounts: Sequence[float],
+                               directions: Sequence[Sequence[float]]) -> ResidualEnergyAction: ...
+    def contracted_energy_hessian(
+        self, temperature: float, volume: float, amounts: Sequence[float],
+        fixed: Sequence[Sequence[float]], axes: Sequence[Sequence[float]],
+    ) -> tuple[PropertyActionStatus, list[float]]: ...
+    def repeated_direction_energy_gradient(
+        self, temperature: float, volume: float, amounts: Sequence[float],
+        direction: Sequence[float], coordinates: Sequence[int],
+    ) -> ResidualEnergyGradient: ...
     def charge_form_factor(self, k: float, rho: float, x: Sequence[float], order: int) -> ChargeFormFactor:
         """Evaluate charge response at k in inverse angstroms and rho in mol/m³."""
     def virial_coefficients(self, temperature: float, composition: Sequence[float], fourth: bool = False, parameter_columns: bool = False) -> VirialCoefficients:
@@ -2900,6 +2925,15 @@ class StabilityPhaseComparison:
     volume_log_distance: float
     """Absolute logarithm of trial/candidate molar volume, dimensionless; original retained volume."""
 
+class StabilityOptimizer:
+    """Numerical evidence reconstructed when the complete trial solve is unavailable."""
+    success: bool
+    convergence: Convergence
+    iterations: int
+    evaluations: int
+    hessian_calls: int
+    message: str
+
 class StabilityTrial:
     """One tangent-plane trial, numerical diagnostics and finite-split evidence."""
     phase: PhaseSpec
@@ -2919,8 +2953,8 @@ class StabilityTrial:
     """Native classification of the observed trial evidence."""
     message: str
     """Trial explanation, including unresolved or refused work."""
-    optimizer: EquilibriumResult
-    """Retained trial solve and numerical evidence; a solve success alone does not prove descent."""
+    optimizer: EquilibriumResult | StabilityOptimizer
+    """Retained trial solve or reconstructed diagnostics. Success alone does not prove descent."""
     raw_coordinates: list[float]
     """Native trial chart coordinates in its compiled order; dimensionless logarithms and scaled
     coordinates are not mole fractions.
@@ -4034,6 +4068,7 @@ class CoexistenceEnthalpyGap:
     unit: str
 
 class EquilibriumResult:
+    def base_message(self) -> str: ...
     def to_dict(self) -> dict[str, Any]: ...
     def to_json(self) -> str: ...
     def to_numpy(self) -> dict[str, Any]: ...
@@ -5186,6 +5221,10 @@ def solve_equilibrium(
     start: Optional[EquilibriumResult] = ...,
 ) -> EquilibriumResult: ...
 
+class ResidualEnergyGradient:
+    gradient: list[float]
+    status: PropertyActionStatus
+
 class ResidualEnergyAction:
     action: float | None
     status: PropertyActionStatus
@@ -5276,13 +5315,72 @@ class MixingStatus:
     MissingReference: MixingStatus
     PropertyUnavailable: MixingStatus
 
+class ReferenceState:
+    temperature: float
+    pressure: float
+    composition: list[float]
+    root: DensityRoot
+    residual_enthalpy: float | None
+    requested_pressure: float
+    pressure_density_derivative: float
+    requested_density_branch: DensityBranch
+    density_branch: DensityBranch
+    returned_density_branch: DensityBranch
+    density_branch_mismatch: bool
+    molar_volume: float
+    total_enthalpy: float | None
+    molar_density: float
+    log_fugacity_coefficient: list[float | None]
+    density_pressure_closure: DensityPressureClosure
+    density_convergence: Convergence
+
+class ReferenceDerivative:
+    temperature_order: int
+    pressure_order: int
+    parameters: list[int]
+    value: float | None
+    status: PropertyActionStatus
+
+class ReactionDiagnostic:
+    reference_pressure_pa: float
+    derivatives: list[ReferenceDerivative]
+    species: list[float | None]
+    log_scale: float
+
+class ReferenceTaylor:
+    volume: list[float | None]
+    contraction: list[float | None]
+    status: list[PropertyActionStatus]
+
+class ElectrolyteInputAction:
+    mean_ionic: float
+    osmotic: float | None
+    reference_column: list[float]
+
+def reaction_references(
+    model: HelmholtzModel, temperature: float, pressure: float, declaration: NeutralReferenceDeclaration,
+    rows: Sequence[tuple[Sequence[float], ReactionReference]], order: int,
+) -> list[ReactionDiagnostic]: ...
+def reference_taylor(model: HelmholtzModel, state: ReferenceState, weights: Sequence[float],
+                     direction: PressureActionDirection, order: int) -> ReferenceTaylor: ...
+def species_activities(model: HelmholtzModel, state: ReferenceState, references: Sequence[float | None],
+                       declaration: NeutralReferenceDeclaration, basis: ReferenceSourceBasis) -> SpeciesActivities: ...
+def pure_reference(model: HelmholtzModel, temperature: float, pressure: float, component_index: int,
+                   branch: DensityBranch) -> MixingReference: ...
+def electrolyte_input_action(
+    model: HelmholtzModel, reference: InfiniteDilutionReference, activity: ElectrolyteActivity,
+    molality: float, temperature_direction: float, pressure_direction: float, molality_direction: float,
+) -> ElectrolyteInputAction: ...
+def insert_probes(model: HelmholtzModel, temperature: float, pressure: float, solvent_fractions: Sequence[float],
+                  solute_indices: Sequence[int], full: bool) -> list[HenryConstant]: ...
+
 class MixingReference:
     """Pressure-closed operand and any alternate pure root examined."""
     requested: DensityBranch
     status: MixingStatus
     cause: str
-    state: State | None
-    sibling: State | None
+    state: ReferenceState | None
+    sibling: ReferenceState | None
     log_phi_gap: float | None
     """Dimensionless selected minus sibling ln phi for the occupied component."""
 
@@ -5579,6 +5677,12 @@ def apparent_properties(model: HelmholtzModel, temperature: float, pressure: flo
                         final_increment_mol: float | None = None) -> ApparentProperties:
     """Evaluate a neutral formula increment at the same liquid T in K and P in Pa."""
     ...
+
+def apparent_formula_properties(
+    model: HelmholtzModel, temperature: float, pressure: float, background_moles: Sequence[float],
+    ion_indices: tuple[int, int], stoichiometry: tuple[int, int], increment_mol: float,
+    final_increment_mol: float | None = None,
+) -> ApparentProperties: ...
 
 class AqueousPH:
     """Convention-dependent model pH and dimensionless hydrogen-ion activity."""
