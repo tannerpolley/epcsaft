@@ -39,8 +39,12 @@ def native_image(name: str, magic: bytes) -> bool:
 
 
 def dependencies(data: bytes, platform: str, name: str) -> list[str]:
+    if platform.startswith(("manylinux", "linux_")) and not re.fullmatch(
+        r"(manylinux_2_28|linux)_(x86_64|aarch64)", platform
+    ):
+        raise ValueError(f"unsupported Linux target: {platform}")
     arm = platform.endswith(("arm64", "aarch64"))
-    if platform.startswith("manylinux") and data.startswith(b"\x7fELF"):
+    if platform.startswith(("manylinux_", "linux_")) and data.startswith(b"\x7fELF"):
         from elftools.elf.dynamic import DynamicSection
         from elftools.elf.elffile import ELFFile
 
@@ -77,8 +81,9 @@ def dependencies(data: bytes, platform: str, name: str) -> list[str]:
         with TemporaryDirectory() as tmp:
             path = Path(tmp) / "library"
             path.write_bytes(data)
-            headers = [h for h in MachO(str(path)).headers if h.header.cputype == (0x100000C if arm else 0x1000007)]
-        if len(headers) != 1 or headers[0].header.filetype not in (mach.MH_BUNDLE, mach.MH_DYLIB):
+            headers = MachO(str(path)).headers
+        if (len(headers) != 1 or headers[0].header.cputype != (0x100000C if arm else 0x1000007)
+                or headers[0].header.filetype not in (mach.MH_BUNDLE, mach.MH_DYLIB)):
             raise ValueError(f"wrong Mach-O architecture or type: {name}")
         return [path for _, _, path in headers[0].walkRelocatables()]
     raise ValueError(f"wrong native format for {platform}: {name}")
@@ -98,8 +103,8 @@ def system_library(dep: str, platform: str, abi: str) -> bool:
 def rust_wheel(archive: ZipFile) -> bool:
     """Use the same backend markers as runtime identity, before loading any code."""
     headers = [name for name in archive.namelist() if name.endswith(".dist-info/WHEEL")]
-    if not headers:
-        return False  # Historical binary inventories may have no distribution metadata.
+    if len(headers) != 1:
+        raise ValueError("missing or ambiguous Engine wheel metadata")
     (header,) = headers
     wheel = archive.read(header).decode()
     fields = Parser().parsestr(wheel)
@@ -112,20 +117,21 @@ def rust_wheel(archive: ZipFile) -> bool:
     return bool(engine_identity._backend(None, info) == "rust")
 
 
-def engine_members(names: list[str], platform: str, abi: str, *, rust: bool = False) -> dict[str, str]:
+def engine_members(names: list[str], platform: str, abi: str, *, rust: bool = True) -> dict[str, str]:
     windows = platform == "win_amd64"
     darwin = platform.startswith("macosx")
     prefix = "epcsaft/" if windows else "epcsaft/lib"
     suffix = ".dll" if windows else ".dylib" if darwin else ".so"
-    parts = ("asl",) if rust else ("native", "asl", "ipopt_lock")
-    libraries = {part: f"{prefix}epcsaft_{part}{suffix}" for part in parts}
+    libraries = {"asl": f"{prefix}epcsaft_asl{suffix}"}
     if windows:
         core = f"_core.{abi}-win_amd64.pyd"
     else:
-        machine = "darwin" if darwin else platform.split("_", 3)[3] + "-linux-gnu"
+        machine = "darwin" if darwin else platform.removeprefix("manylinux_2_28_").removeprefix("linux_") + "-linux-gnu"
         core = f"_core.cpython-{abi[2:]}-{machine}.so"
     libraries["core"] = f"epcsaft/{core}"
-    if rust and (extra := set(names).difference(libraries.values())):
+    if not rust:
+        raise ValueError("only Rust Engine images are supported")
+    if extra := set(names).difference(libraries.values()):
         raise ValueError(f"unexpected Rust native members: {sorted(extra)}")
     if missing := set(libraries.values()).difference(names):
         raise ValueError(f"missing Engine native members: {sorted(missing)}")
@@ -134,7 +140,8 @@ def engine_members(names: list[str], platform: str, abi: str, *, rust: bool = Fa
 
 def native_inventory(archive: ZipFile, platform: str, abi: str, *, native_data=None) -> dict[str, dict[str, Any]]:
     """Both the Python extension and independently loaded ASL are graph roots."""
-    rust = rust_wheel(archive)
+    if not rust_wheel(archive):
+        raise ValueError("expected Rust Engine wheel")
     images = {}
     members = {}
     by_name = {}
@@ -150,8 +157,7 @@ def native_inventory(archive: ZipFile, platform: str, abi: str, *, native_data=N
                     continue
                 data = magic + stream.read()
             sha256 = hashlib.sha256(data).hexdigest()
-        if rust:
-            images[name] = data
+        images[name] = data
         if b"/wheel/platlib/lib" in data:
             raise ValueError(f"transient build runpath embedded in {name}")
         key = PurePosixPath(name).name
@@ -163,52 +169,16 @@ def native_inventory(archive: ZipFile, platform: str, abi: str, *, native_data=N
         members[name] = {"sha256": sha256,
                          "needed": sorted(dependencies(data, platform, name))}
 
-    engine = engine_members(list(members), platform, abi, rust=rust)
-    if rust:
-        audit = import_module("qualify-rust.audit")
-        with TemporaryDirectory() as tmp:
-            for name, member in members.items():
-                for dep in member["needed"]:
-                    if audit.FORBIDDEN.search(dep) or not system_library(dep, platform, abi):
-                        raise ValueError(f"{name} has forbidden dependency {dep}")
-                    if name == engine["asl"] and "python" in dep.lower():
-                        raise ValueError(f"{name} references Python ({dep})")
-                image = Path(tmp) / PurePosixPath(name).name
-                image.write_bytes(images[name])
-                audit.audit_image(image, platform, abi)
-        return members
-
-    edges: dict[str, set[str]] = {}
-    for name, member in members.items():
-        edges[name] = set()
-        for dep in member["needed"]:
-            if FORBIDDEN.search(dep):
-                raise ValueError(f"{name} requires forbidden {dep}")
-            if system_library(dep, platform, abi):
-                continue
-            path = by_name.get(PurePosixPath(dep).name)
-            if platform.startswith("macosx") and dep.startswith("@loader_path/"):
-                relative = posixpath.join(posixpath.dirname(name), dep.removeprefix("@loader_path/"))
-                if path != posixpath.normpath(relative):
-                    path = None
-            elif platform.startswith("macosx") and dep.startswith("@rpath/"):
-                if path and not path.endswith("/" + dep.removeprefix("@rpath/")):
-                    path = None
-            elif "/" in dep:
-                path = None
-            if not path:
-                raise ValueError(f"{name} requires missing or external library {dep}")
-            edges[name].add(path)
-
-    for parent, child in (("core", "native"), ("native", "ipopt_lock"), ("asl", "ipopt_lock")):
-        if engine[child] not in edges[engine[parent]]:
-            raise ValueError(f"{engine[parent]} does not link {engine[child]}")
-    pending = [engine["core"], engine["asl"]]
-    seen = set()
-    while pending:
-        name = pending.pop()
-        seen.add(name)
-        pending.extend(edges[name] - seen)
-    if extra := members.keys() - seen:
-        raise ValueError(f"unreferenced native members: {sorted(extra)}")
+    engine = engine_members(list(members), platform, abi)
+    audit = import_module("audit_wheel")
+    with TemporaryDirectory() as tmp:
+        for name, member in members.items():
+            for dep in member["needed"]:
+                if audit.FORBIDDEN.search(dep) or not system_library(dep, platform, abi):
+                    raise ValueError(f"{name} has forbidden dependency {dep}")
+                if name == engine["asl"] and "python" in dep.lower():
+                    raise ValueError(f"{name} references Python ({dep})")
+            image = Path(tmp) / PurePosixPath(name).name
+            image.write_bytes(images[name])
+            audit.audit_image(image, platform, abi)
     return members

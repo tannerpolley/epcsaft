@@ -60,7 +60,7 @@ else:
     if list(Path('build/wheels/main-current').glob('epcsaft-*.whl')):
         previous = os.environ['EPCSAFT_PREVIOUS_PREPARED']
         comparison = f'build/wheels/key-solves-{short}-{command("date", "+%Y%m%dT%H%M%S")}'
-        compared = run_timed(['tools/time-key-solves', previous, 'build/engine-meson/shared',
+        compared = run_timed(['tools/time-key-solves', previous, '.venv',
                               '--pairs', '1', '--out', comparison], timing_fd)
         if compared.returncode and 'gate_failures' not in json.loads(Path(comparison + '/summary.json').read_text()):
             raise SystemExit(compared.returncode)
@@ -78,7 +78,7 @@ else:
         tags = [line[5:] for line in archive.read(metadata).decode().splitlines() if line.startswith('Tag: ')]
     record = {'commit': commit, 'wheel': wheel.name, 'sha256': sha(wheel), 'tags': tags,
                   'prepared_identity': identity, 'numerical_evidence': evidence,
-                  'toolchain': json.loads((Path(identity['meson_build_dir']) / 'meson-info/intro-compilers.json').read_text())}
+                  'toolchain': identity['toolchain']}
     record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
 if timing_fd is not None:
     os.close(timing_fd)

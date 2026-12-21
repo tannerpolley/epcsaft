@@ -11,7 +11,7 @@ import pytest
 
 fixtures = import_module("test_wheel_inventory")
 verify = import_module("verify-installed-wheel")
-audit = import_module("qualify-rust.audit")
+audit = import_module("audit_wheel")
 identity = import_module("engine_identity")
 native = import_module("wheel_native")
 linux = "manylinux_2_28_x86_64"
@@ -67,6 +67,7 @@ def installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, li
                        ("epcsaft._core", core)]:
         module = SimpleNamespace(__file__=str(tmp_path / path))
         if name == "epcsaft._core":
+            module.__backend__ = "rust"
             for entry in verify.NATIVE_ENTRYPOINTS:
                 setattr(module, entry, int)
         monkeypatch.setitem(sys.modules, name, module)
@@ -86,7 +87,8 @@ def test_historical_install(installed: tuple[Path, list[Path]]) -> None:
     wheel, images = installed
     files = {core: fixtures.elf(62, ["libepcsaft_native.so"]), asl: fixtures.elf(62, []),
              "epcsaft/libepcsaft_native.so": fixtures.elf(62, [])}
-    archive_at(wheel.parent, files, marker="Generator: meson-python")
+    wheel = archive_at(wheel.parent, files, "manylinux_2_39_x86_64", marker="Generator: meson-python")
+    (wheel.parent / info / "direct_url.json").write_text(json.dumps({"url": wheel.as_uri()}))
     with ZipFile(wheel) as archive:
         archive.extractall(wheel.parent)
     verify.verify(wheel, public=False)
@@ -162,10 +164,9 @@ def test_install_fault(installed: tuple[Path, list[Path]], fault: str, message: 
 
 
 @pytest.mark.parametrize("marker", ["Generator: meson-python", "Backend: cpp"])
-def test_cpp_graph(tmp_path: Path, marker: str) -> None:
-    files = fixtures.binaries(linux)
-    with ZipFile(archive_at(tmp_path, files, marker=marker)) as archive:
-        assert set(native.native_inventory(archive, linux, "cp313")) == set(files)
+def test_reject_legacy_metadata(tmp_path: Path, marker: str) -> None:
+    with ZipFile(archive_at(tmp_path, {}, marker=marker)) as archive, pytest.raises(RuntimeError, match="inconsistent"):
+        native.native_inventory(archive, linux, "cp313")
 
 
 @pytest.mark.parametrize(("marker", "message"), [
@@ -252,3 +253,15 @@ def test_native_images_read_once(installed, monkeypatch):
     monkeypatch.setattr(ZipFile, "open", track)
     verify.verify(wheel)
     assert sorted(opened) == sorted([core, asl])
+
+@pytest.mark.parametrize(("platform", "machine"), [("linux_x86_64", 62), ("linux_aarch64", 183)])
+def test_local_wheels(tmp_path, monkeypatch, platform, machine):
+    monkeypatch.setattr(audit, "run", elf_output)
+    extension = core.replace("x86_64", platform.removeprefix("linux_"))
+    files = {extension: fixtures.elf(machine, []), asl: fixtures.elf(machine, [])}
+    with ZipFile(archive_at(tmp_path, files, platform)) as archive:
+        assert set(native.native_inventory(archive, platform, "cp313")) == set(files)
+    with ZipFile(archive_at(tmp_path, {extension: files[extension]}, platform)) as archive, pytest.raises(
+        ValueError, match="missing Engine native"
+    ):
+        native.native_inventory(archive, platform, "cp313")
