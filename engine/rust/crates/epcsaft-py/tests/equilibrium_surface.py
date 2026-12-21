@@ -1,4 +1,4 @@
-"""Exercise the equilibrium API through an installed candidate, without the source tree."""
+"""Exercise the equilibrium API through an installed wheel, without the source tree."""
 
 import ast
 from concurrent.futures import ThreadPoolExecutor

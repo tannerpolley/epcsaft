@@ -1,4 +1,4 @@
-//! Layouts follow build/subprojects/packagefiles/asl/funcadd.h.
+//! Layouts follow epcsaft-asl/include/funcadd.h.
 #![allow(unsafe_code, non_snake_case)]
 #![deny(unsafe_op_in_unsafe_fn)]
 

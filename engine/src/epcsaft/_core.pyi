@@ -10,11 +10,13 @@ Every native enum provides name (the symbolic string) and value (the native
 integer code). These introspection properties have no physical unit. Individual
 enum declarations link here rather than duplicating this convention.
 """
-from typing import Any, Mapping, Optional, Sequence, Union, overload
+from typing import Any, Mapping, Optional, Self, Sequence, Union, overload
 
 from numpy import float64
 from numpy.typing import NDArray
 
+__backend__: str
+__version__: str
 GAS_CONSTANT_J_PER_MOL_K: float
 """Molar gas constant in J/(mol K), fixed by the native physical_constants owner."""
 IDEAL_MOLE_FRACTION_STANDARD_STATE_ID: str
@@ -959,9 +961,9 @@ class ReactionLogPolynomial:
     """Inverse-square-temperature coefficient, K²; defaults to zero."""
     f: float
     """Square-temperature coefficient, 1/K²; defaults to zero."""
-    def __init__(self, a: float, b: float, c: float, d: float, reference_temperature: float,
+    def __new__(cls, a: float, b: float, c: float, d: float, reference_temperature: float,
                  temperature_min: float, temperature_max: float, standard_state_id: str,
-                 e: float = 0.0, f: float = 0.0) -> None:
+                 e: float = 0.0, f: float = 0.0) -> Self:
         """Initialize ReactionLogPolynomial from the declared inputs.
 
         Parameters
@@ -1244,7 +1246,7 @@ class ParameterActionDirection:
     """Physical increment in the selected family's native units, not a dimensionless derivative
     normalization.
     """
-    def __init__(self, family: ParameterFamily, indices: Sequence[int], value: float) -> None:
+    def __new__(cls, family: ParameterFamily, indices: Sequence[int], value: float) -> Self:
         """Initialize ParameterActionDirection from the declared inputs.
 
         Parameters
@@ -1280,9 +1282,9 @@ class DensityActionDirection:
     the native action readers. Increments must preserve normalization and charge balance."""
     parameter: list[ParameterActionDirection]
     """Physical parameter increments, in declaration order; empty means no parameter motion."""
-    def __init__(self, temperature: float = 0.0, molar_density: float = 0.0,
+    def __new__(cls, temperature: float = 0.0, molar_density: float = 0.0,
                  composition: Sequence[float] = (),
-                 parameter: Sequence[ParameterActionDirection] = ()) -> None:
+                 parameter: Sequence[ParameterActionDirection] = ()) -> Self:
         """Initialize DensityActionDirection from the declared inputs.
 
         Parameters
@@ -1320,9 +1322,9 @@ class PressureActionDirection:
     the native action readers. Increments must preserve normalization and charge balance."""
     parameter: list[ParameterActionDirection]
     """Physical parameter increments, in declaration order; empty means no parameter motion."""
-    def __init__(self, temperature: float = 0.0, pressure: float = 0.0,
+    def __new__(cls, temperature: float = 0.0, pressure: float = 0.0,
                  composition: Sequence[float] = (),
-                 parameter: Sequence[ParameterActionDirection] = ()) -> None:
+                 parameter: Sequence[ParameterActionDirection] = ()) -> Self:
         """Initialize PressureActionDirection from the declared inputs.
 
         Parameters
@@ -2736,8 +2738,8 @@ class ReactionReference:
     """Fixed source pressure in Pa, or None to use current system pressure; it does not silently
     become a fixed standard.
     """
-    def __init__(self, source_basis: ReferenceSourceBasis,
-                 reference_pressure_pa: Optional[float] = None) -> None:
+    def __new__(cls, source_basis: ReferenceSourceBasis,
+                 reference_pressure_pa: Optional[float] = None) -> Self:
         """Initialize ReactionReference from the declared inputs.
 
         Parameters

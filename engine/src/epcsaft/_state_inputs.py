@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Self, cast
 
 from . import _core
 from ._core import (
@@ -696,20 +696,20 @@ class _StateInputs:
 class ParameterActionDirection(_core.ParameterActionDirection):
     """Physical increment in the parameter family's native unit."""
 
-    def __init__(self, family: _core.ParameterFamily, indices: Sequence[int], value: float, *,
-                 parameters: Parameters | None = None) -> None:
+    def __new__(cls, family: _core.ParameterFamily, indices: Sequence[int], value: float, *,
+                 parameters: Parameters | None = None) -> Self:
         if hasattr(value, "m_as"):
             value = si(value, parameter_unit(family, parameters, indices), "parameter", increment=True)
-        super().__init__(family, indices, value)
+        return super().__new__(cls, family, indices, value)
 
 
 class DensityActionDirection(_core.DensityActionDirection):
     """Density-chart increments in K, mol/m³ and dimensionless composition."""
 
-    def __init__(self, temperature: float | None = None, molar_density: float | None = None,
+    def __new__(cls, temperature: float | None = None, molar_density: float | None = None,
                  composition: Sequence[float] | None = None,
-                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> None:
-        super().__init__(**_supplied(
+                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> Self:
+        return super().__new__(cls, **_supplied(
             temperature=si(temperature, "K", "temperature", increment=True),
             molar_density=si(molar_density, "mol/m**3", "molar_density"),
             composition=_values(composition, "", "composition"), parameter=parameter,
@@ -719,10 +719,10 @@ class DensityActionDirection(_core.DensityActionDirection):
 class PressureActionDirection(_core.PressureActionDirection):
     """Pressure-chart increments in K, Pa and dimensionless composition."""
 
-    def __init__(self, temperature: float | None = None, pressure: float | None = None,
+    def __new__(cls, temperature: float | None = None, pressure: float | None = None,
                  composition: Sequence[float] | None = None,
-                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> None:
-        super().__init__(**_supplied(
+                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> Self:
+        return super().__new__(cls, **_supplied(
             temperature=si(temperature, "K", "temperature", increment=True),
             pressure=si(pressure, "Pa", "pressure"),
             composition=_values(composition, "", "composition"), parameter=parameter,

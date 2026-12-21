@@ -16,6 +16,7 @@ from zipfile import ZipFile
 
 from check_wheel_sources import source_hashes, verify
 from wheel_compliance import ABIS, PLATFORMS, identity
+from wheel_native import rust_wheel
 
 builder = import_module("build-source-set")
 sha = builder.sha
@@ -52,6 +53,8 @@ def collect(inputs, version, cache):
         wheel, = files
         with ZipFile(wheel) as package:
             row = identity(package)
+            if not rust_wheel(package):
+                raise ValueError(f"legacy Engine wheel in current release: {wheel.name}")
         if (row["version"], row["abi"], row["platform"]) != (version, abi, platform):
             raise ValueError(f"{wheel.name} does not match {name}")
         wheels.append(wheel)
@@ -81,7 +84,7 @@ def assemble(inputs, version, commit, digest, tag):
             raise ValueError("tag build differs from reviewed release")
     else:
         builder.build(archive, commit, wheels, bundle, int(os.environ["SOURCE_DATE_EPOCH"]),
-                      None, Path("source-cache"))
+                      Path("source-cache"))
     # A standalone rebuild must match the exact wheel inventory inside the published set.
     rows = verify(source_set, wheels, complete=True)
     if any(row["commit"] != commit for row in rows.values()) or source_hashes(rows)[archive.name] != digest:
@@ -133,8 +136,8 @@ def stage(inputs, version, commit, digest, tag):
     rows = verify(source_set, list(dist.glob("*.whl")), complete=True)
     if json.loads((bundle / "wheels.json").read_text()) != rows:
         raise ValueError("published wheel inventory differs from source set")
-    legacy = rows[f"{version}/cp313/manylinux_2_28_x86_64"]
-    if legacy["commit"] != commit or source_hashes(rows)[archive.name] != digest:
+    primary = rows[f"{version}/cp313/manylinux_2_28_x86_64"]
+    if primary["commit"] != commit or source_hashes(rows)[archive.name] != digest:
         raise ValueError("release commit or archive differs from wheels")
     require_names(dist.iterdir(), {archive.name, *(r["wheel"] for r in rows.values())})
     assets.mkdir()
@@ -146,10 +149,10 @@ def stage(inputs, version, commit, digest, tag):
         shutil.copyfile(dist / name, assets / name)
         (assets / (name + ".sha256")).write_text(f"{row['sha256']}  {name}\n")
         wheels.append({k: row[k] for k in ("version", "abi", "platform", "wheel", "tags", "sha256")})
-    release = dict(commit=commit, tag=tag, wheels=wheels, conda=packages, archive_sha256=digest,
-                   source_set_sha256=source_set_digest, sdist_sha256=sha(dist / archive.name),
-                   qualification_toolchain=record["toolchain"])
-    release.update({k: legacy[k] for k in ("wheel", "tags", "sha256", "toolchain")})
+    release = {"commit": commit, "tag": tag, "wheels": wheels, "conda": packages, "archive_sha256": digest,
+                   "source_set_sha256": source_set_digest, "sdist_sha256": sha(dist / archive.name),
+                   "qualification_toolchain": record["toolchain"]}
+    release.update({k: primary[k] for k in ("wheel", "tags", "sha256", "toolchain")})
     (assets / "release.json").write_text(json.dumps(release, indent=2) + "\n")
 
 

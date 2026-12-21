@@ -48,7 +48,7 @@ class Regression(unittest.TestCase):
         from epcsaft import _core as core, regression
 
         self.assertTrue(Path(core.__file__).resolve().is_relative_to(sys.prefix))
-        self.assertEqual(core.__backend__, "rust-candidate")
+        self.assertEqual(core.__backend__, "rust")
         self.assertTrue(all(hasattr(regression, key) for key in regression.__all__))
         stub = ast.parse(Path(epcsaft.__file__).with_name("_core.pyi").read_text())
         nodes = [n for n in stub.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]

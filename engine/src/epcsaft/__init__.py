@@ -96,6 +96,7 @@ Convergence = _core.Convergence
 ConvergenceError = _core.ConvergenceError
 tolerances = _core.tolerances
 DeclarationError = _core.DeclarationError
+IonicReferenceBackground = _core.IonicReferenceBackground
 
 
 def trace(diagnostics: bool | None = None, ipopt_log: str | None = None, ipopt_print_level: int | None = None) -> _core.Capture:
@@ -152,7 +153,7 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
 
     Notes
     -----
-    The import rebuilds the editable extension when needed. Direct URL data
+    Native edits require an explicit editable rebuild. Direct URL data
     comes from ``direct_url.json``. Malformed JSON and file read errors propagate.
     """
     import hashlib
@@ -192,6 +193,7 @@ __all__ = (
     "Convergence",
     "ConvergenceError",
     "DeclarationError",
+    "IonicReferenceBackground",
     "DenseDensityActions",
     "DensePressureActions",
     "ThermodynamicFactor",

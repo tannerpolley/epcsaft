@@ -13,7 +13,7 @@ class Boundary(unittest.TestCase):
     def test_projection(self):
         import epcsaft as ep
 
-        self.assertEqual(core.__backend__, "rust-candidate")
+        self.assertEqual(core.__backend__, "rust")
         self.assertTrue(Path(ep.__file__).is_relative_to(sys.prefix))
         self.assertTrue(ep.installed_packet_root().is_dir())
         for name in ("regression", "capeopen"):
