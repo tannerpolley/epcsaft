@@ -13,7 +13,7 @@ evidence = Path(os.environ["EPCSAFT_QUALIFICATION_EVIDENCE"]).resolve()
 out = evidence / "engine"
 out.mkdir(parents=True, exist_ok=True)
 os.environ.update(
-    OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", EPCSAFT_SOURCE_ROOT=str(source)
+    OPENBLAS_NUM_THREADS="1", OMP_NUM_THREADS="1", PYTHONUTF8="1", EPCSAFT_SOURCE_ROOT=str(source)
 )
 runner = dict(
     platform=platform.platform(),

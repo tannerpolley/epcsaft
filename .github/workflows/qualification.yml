@@ -197,6 +197,7 @@ jobs:
     runs-on: ${{ fromJSON('{"linux-64":"ubuntu-24.04","win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
     env:
+      PYTHONUTF8: '1'
       PYTHON_VERSION: ${{ matrix.python }}
       EPCSAFT_QUALIFICATION_EVIDENCE: ${{ github.workspace }}${{ matrix.platform == 'win-64' && '\' || '/' }}evidence
       PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[matrix.python] }}

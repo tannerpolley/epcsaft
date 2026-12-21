@@ -23,7 +23,7 @@ class Boundary(unittest.TestCase):
         for name in ep.__all__:
             self.assertTrue(hasattr(ep, name), name)
         stub = Path(ep.__file__).with_name("_core.pyi")
-        names = {n.name for n in ast.parse(stub.read_text()).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        names = {n.name for n in ast.parse(stub.read_text(encoding="utf-8")).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
         self.assertEqual(names.difference(dir(core)), set())
         self.assertIn("FitResult", names)
         self.assertTrue({"EquilibriumProblem", "Superancillary", "ContinuationResult"} <= names)

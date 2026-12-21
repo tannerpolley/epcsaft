@@ -32,7 +32,7 @@ def vapor():
 
 class Equilibrium(unittest.TestCase):
     def test_contract(self):
-        stub = ast.parse(Path(core.__file__).with_name("_core.pyi").read_text())
+        stub = ast.parse(Path(core.__file__).with_name("_core.pyi").read_text(encoding="utf-8"))
         declared = [node for node in stub.body if isinstance(node, ast.FunctionDef) and node.name in FUNCTIONS]
         self.assertEqual({node.name for node in declared}, set(FUNCTIONS))
         # Both native numerical-estimate overloads share one union annotation.

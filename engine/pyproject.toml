@@ -97,3 +97,8 @@ mypy_path = "src"
 python_version = "3.13"
 strict = true
 exclude = ["tests/cases/", 'src/epcsaft/_(equilibrium|regression)_declarations\.py$', "src/epcsaft/examples/li_bicarbonate/"]
+
+[[tool.mypy.overrides]]
+module = "epcsaft.examples.li_bicarbonate.*"
+ignore_missing_imports = true
+follow_imports = "skip"

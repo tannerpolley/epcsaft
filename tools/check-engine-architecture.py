@@ -57,7 +57,7 @@ def rule_stub_matches_extension() -> list[str]:
                 findings.append(f"{where}{node.name}: stub arguments {arguments(node)}, extension {native}")
         return findings
 
-    tree = ast.parse((ROOT / "engine" / "src" / "epcsaft" / "_core.pyi").read_text())
+    tree = ast.parse((ROOT / "engine" / "src" / "epcsaft" / "_core.pyi").read_text(encoding="utf-8"))
     public = {name for name in dir(_core) if not name.startswith("_")
               and getattr(_core, name) is not __future__.annotations}
     findings = mismatch("_core", declared(tree.body), public)

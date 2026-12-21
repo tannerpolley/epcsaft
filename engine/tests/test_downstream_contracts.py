@@ -188,7 +188,7 @@ def test_fit_recovers_ethane_dispersion_energy(ethane: Parameters) -> None:
 
 
 def test_solid_calorics_and_installed_lithium_case() -> None:
-    from epcsaft.examples.li_bicarbonate.model import B, C, CL, GAS, H, K, LI, NA, OH, W, case  # type: ignore[import-not-found]
+    from epcsaft.examples.li_bicarbonate.model import B, C, CL, GAS, H, K, LI, NA, OH, W, case
 
     assert (W, LI, GAS, C, B, H, OH, NA, K, CL) == (
         "water", "lithium-cation", "carbon-dioxide", "carbonate-anion", "bicarbonate-anion",
