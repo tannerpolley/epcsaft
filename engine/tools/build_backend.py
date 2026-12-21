@@ -77,11 +77,9 @@ def sources(root):
             yield PACKAGE / rel
     workspace = tomllib.loads((root / "rust/Cargo.toml").read_text(encoding="utf-8"))["workspace"]
     for member in workspace["members"]:
-        if Path(member).name == "epcsaft-oracle":
-            continue
         crate = root / "rust" / member
         for path in crate.rglob("*"):
-            if set(path.relative_to(crate).parts) & {"candidate", "target", "__pycache__", "tests"}:
+            if set(path.relative_to(crate).parts) & {"target", "__pycache__", "tests"}:
                 continue
             if path.name == "Cargo.toml" or path.suffix in {".rs", ".map", ".def", ".h"}:
                 yield path.relative_to(root)
@@ -102,14 +100,6 @@ def stage(root):
     validator = ENGINE / "tools/validate_packets.py"
     shutil.copyfile(validator if validator.is_file() else ENGINE.parent / "data/tools/validate_packets.py",
                     root / "tools/validate_packets.py")
-    # Migration checkouts can still have the private oracle workspace member.
-    manifest = root / "rust/Cargo.toml"
-    if "crates/epcsaft-oracle" in manifest.read_text(encoding="utf-8"):
-        for path, pattern in (
-            (manifest, r'(?m)^ *"crates/epcsaft-oracle",\n'),
-            (root / "rust/Cargo.lock", r'(?s)\[\[package\]\]\nname = "epcsaft-oracle"\n.*?\n\n'),
-        ):
-            path.write_text(re.sub(pattern, "", path.read_text(encoding="utf-8")), encoding="utf-8", newline="\n")
 
 
 @contextmanager
