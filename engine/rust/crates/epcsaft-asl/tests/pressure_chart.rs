@@ -164,6 +164,43 @@ fn brine_density_and_neutral_salt_direction_match_cpp() {
 }
 
 #[test]
+fn brine_enthalpy_is_independent_of_pressure_action_order() {
+    let record = fixture();
+    let model = record.model.build_model().unwrap();
+    let x = [0.96, 0.02, 0.02];
+    let dt = PressureActionDirection {
+        temperature: 1.,
+        composition: vec![0.; 3],
+        ..Default::default()
+    };
+    // Same liquid feed at the property reference and isothermal flash pressures.
+    for p in [1e5, 3000.] {
+        let mut call = Call::new(
+            record.clone().encode().unwrap(),
+            vec![298.15, p, x[0], x[1], x[2]],
+            0,
+        );
+        let h = call.read(1, 0);
+        for order in 0..=2 {
+            let batch = model
+                .pressure_actions(
+                    298.15,
+                    p,
+                    &x,
+                    DensityBranch::Liquid,
+                    &[TotalEnthalpy, LogFugacityCoefficient],
+                    &vec![dt.clone(); order],
+                )
+                .unwrap();
+            assert_eq!(batch.results[0].value, Some(h));
+            for (i, row) in batch.results.iter().enumerate().skip(1) {
+                assert_eq!(row.value, Some(call.read(i + 1, 0)));
+            }
+        }
+    }
+}
+
+#[test]
 fn pressure_chart() {
     for msa in [false, true] {
         let mut call = Call::new(
