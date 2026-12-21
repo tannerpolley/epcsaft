@@ -183,6 +183,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "epcsaft-architecture"
+version = "0.0.0"
+dependencies = [
+ "proc-macro2",
+ "serde",
+ "serde_json",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "epcsaft-asl"
 version = "0.0.0"
 dependencies = [
@@ -219,21 +229,6 @@ dependencies = [
  "epcsaft-core",
  "epcsaft-eq",
  "epcsaft-props",
-]
-
-[[package]]
-name = "epcsaft-oracle"
-version = "0.0.0"
-dependencies = [
- "epcsaft-core",
- "epcsaft-eos",
- "epcsaft-eq",
- "epcsaft-fit",
- "epcsaft-props",
- "proc-macro2",
- "serde",
- "serde_json",
- "syn 2.0.119",
 ]
 
 [[package]]
