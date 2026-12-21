@@ -21,31 +21,34 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      - uses: ./.github/actions/toolchain
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          version: "0.11.28"
-          python-version: "3.13"
-          enable-cache: false
-      - name: Bind source distribution to the selected commit
+          name: candidate-source
+      - name: Bind the source archive to the selected commit
+        shell: bash
         env:
           COMMIT: ${{ inputs.commit }}
           VERSION: ${{ inputs.version }}
+          DIGEST: ${{ inputs.archive_sha256 }}
         run: |
           test "$(git rev-parse HEAD)" = "$COMMIT"
           test "$(cat engine/VERSION.txt)" = "$VERSION"
+          archive="epcsaft-$VERSION.tar.gz"
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            echo "$DIGEST  $archive" | shasum -a 256 -c -
+          else
+            echo "$DIGEST  $archive" | sha256sum -c -
+          fi
+          test "$(gzip -dc "$archive" | git get-tar-commit-id)" = "$COMMIT"
+          mkdir source
+          tar -xzf "$archive" --strip-components=1 -C source
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
-      - name: Install native configure prerequisites
-        run: |
-          sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
-          sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends build-essential cmake gfortran libceres-dev libeigen3-dev libblas-dev liblapack-dev ninja-build pkg-config
-          ipopt_pkg_path=$(bash tools/build-ipopt.sh 2)
-          echo "PKG_CONFIG_PATH=$ipopt_pkg_path" >> "$GITHUB_ENV"
       - name: Build and check source distribution
         run: |
-          uv build --sdist --out-dir dist engine
+          uv build --sdist --out-dir dist source/engine
           uvx twine check --strict "dist/epcsaft-$(cat engine/VERSION.txt).tar.gz"
-          python3 - <<'PY'
+          uv run --no-project --python 3.13 python - <<'PY'
           import tarfile
           import tomllib
           from email.parser import BytesParser
@@ -70,10 +73,20 @@ jobs:
               "LICENSE",
               "NOTICE",
               "data/superancillary/LICENSE-NIST.md",
-              "build/subprojects/packagefiles/asl/funcadd.h",
-              "build/subprojects/packagefiles/asl/stdio1.h",
-              "bindings/meson.build",
-              "meson.options",
+              "rust/crates/epcsaft-asl/include/funcadd.h",
+              "rust/crates/epcsaft-asl/include/stdio1.h",
+              "tools/build_backend.py",
+              "tools/stage_bundled_packets.py",
+              "tools/validate_packets.py",
+              "pyproject.toml",
+              "rust/Cargo.toml",
+              "rust/Cargo.lock",
+              "rust-toolchain.toml",
+              "rust/crates/epcsaft-asl/Cargo.toml",
+              "rust/crates/epcsaft-py/Cargo.toml",
+              "asl.def",
+              "data/bundled-packets.json",
+              "data/bundled/bundled-packets.json",
               "VERSION.txt",
               "PYPI_README.md",
           }
@@ -83,11 +96,13 @@ jobs:
           scratch=$(mktemp -d "$RUNNER_TEMP/sdist.XXXXXX")
           tar -xzf dist/*.tar.gz --strip-components=1 -C "$scratch"
           python3 -B engine/tools/stage_bundled_packets.py verify "$scratch/data/bundled" --archive-root "$scratch"
-          uv build --wheel --out-dir "$scratch/wheels" -C compile-args=-j2 "$scratch"
-          uv venv --python 3.13 "$scratch/venv"
-          uv pip install --offline --no-deps --python "$scratch/venv/bin/python" "$scratch"/wheels/*.whl
-          smoke="$PWD/tools/check-installed-packets.py"
-          (cd "$scratch" && "$scratch/venv/bin/python" "$smoke")
+          EPCSAFT_LINUX_DISTRIBUTION=1 uv build --python 3.13 --wheel --out-dir "$scratch/wheels" "$scratch"
+          uv venv --seed --python 3.13 "$scratch/venv"
+          python="$scratch/venv/bin/python"
+          "$python" -m pip install pyelftools==0.33
+          "$python" -m pip install --no-index --no-deps "$scratch"/wheels/*.whl
+          verify="$PWD/tools/verify-installed-wheel.py"
+          (cd "$scratch" && "$python" "$verify" --wheel "$scratch"/wheels/*.whl)
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: dist-sdist
@@ -106,45 +121,69 @@ jobs:
         with:
           ref: ${{ inputs.commit }}
           persist-credentials: false
+      - uses: ./.github/actions/toolchain
+        with:
+          python: ${{ matrix.python }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: candidate-source
-      - name: Verify checkout and archive before invoking the platform builder
+      - name: Bind the source archive to the selected commit
         shell: bash
         env:
           COMMIT: ${{ inputs.commit }}
-          ARCHIVE: epcsaft-${{ inputs.version }}.tar.gz
+          VERSION: ${{ inputs.version }}
           DIGEST: ${{ inputs.archive_sha256 }}
         run: |
-          set -euo pipefail
           test "$(git rev-parse HEAD)" = "$COMMIT"
+          test "$(cat engine/VERSION.txt)" = "$VERSION"
+          archive="epcsaft-$VERSION.tar.gz"
           if [[ "$RUNNER_OS" == macOS ]]; then
-            echo "$DIGEST  $ARCHIVE" | shasum -a 256 -c -
+            echo "$DIGEST  $archive" | shasum -a 256 -c -
           else
-            echo "$DIGEST  $ARCHIVE" | sha256sum -c -
+            echo "$DIGEST  $archive" | sha256sum -c -
           fi
+          test "$(gzip -dc "$archive" | git get-tar-commit-id)" = "$COMMIT"
+          mkdir source
+          tar -xzf "$archive" --strip-components=1 -C source
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
-      - uses: ./.github/actions/wheel-linux
-        if: runner.os == 'Linux'
-        with:
-          python: ${{ matrix.python }}
-          platform: ${{ matrix.platform }}
-          commit: ${{ inputs.commit }}
-          archive: epcsaft-${{ inputs.version }}.tar.gz
-      - uses: ./.github/actions/wheel-windows
-        if: runner.os == 'Windows'
-        with:
-          python: ${{ matrix.python }}
-          platform: ${{ matrix.platform }}
-          commit: ${{ inputs.commit }}
-          archive: epcsaft-${{ inputs.version }}.tar.gz
-      - uses: ./.github/actions/wheel-macos
-        if: runner.os == 'macOS'
-        with:
-          python: ${{ matrix.python }}
-          platform: ${{ matrix.platform }}
-          commit: ${{ inputs.commit }}
-          archive: epcsaft-${{ inputs.version }}.tar.gz
+      - name: Build, stage and verify the installed release wheel
+        shell: bash
+        env:
+          PYTHON_VERSION: ${{ matrix.python }}
+          ARCHIVE: epcsaft-${{ inputs.version }}.tar.gz
+          COMMIT: ${{ inputs.commit }}
+          PYTHONUTF8: '1'
+        run: |
+          mkdir -p wheel-evidence wheel-upload/dist
+          exec > >(tee wheel-evidence/build.log) 2>&1
+          case "$RUNNER_OS" in
+            Windows) inspector=pefile==2024.8.26 ;;
+            macOS) inspector=macholib==1.16.4 ;;
+            Linux) inspector=pyelftools==0.33; export EPCSAFT_LINUX_DISTRIBUTION=1 ;;
+          esac
+          uv build --python "$PYTHON_VERSION" --wheel --out-dir dist source/engine
+          wheels=(dist/*.whl)
+          test "${#wheels[@]}" = 1
+          wheel=${wheels[0]}
+          uv venv --seed --python "$PYTHON_VERSION" verify
+          python=verify/bin/python
+          if [[ $RUNNER_OS == Windows ]]; then python=verify/Scripts/python.exe; fi
+          "$python" -m pip install "$inspector"
+          (cd source/engine && rustc -vV && cargo -V) > wheel-evidence/toolchain.txt
+          "$python" source/tools/wheel_staging.py --wheel "$wheel" --archive "$ARCHIVE" --commit "$COMMIT" \
+            --toolchain "$(cat wheel-evidence/toolchain.txt)"
+          "$python" tools/audit_wheel.py "$wheel"
+          "$python" -m pip install --no-index --no-deps "$wheel"
+          "$python" tools/verify-installed-wheel.py --wheel "$wheel"
+          if [[ $RUNNER_OS == Linux ]]; then
+            case "$(uname -m)" in
+              x86_64) digest=a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e ;;
+              aarch64) digest=daedec8eee37001857cff8e048a301ccb6b70ac8e3c7200b6c431a8748028e96 ;;
+              *) exit 1 ;;
+            esac
+            bash tools/check-wheel-container.sh "$wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)@sha256:$digest" "$ARCHIVE"
+          fi
+          mv "$wheel" wheel-upload/dist/
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
@@ -154,9 +193,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: dist-wheel-${{ matrix.python }}-${{ matrix.platform }}
-          path: |
-            dist/*.whl
-            wheel-sources/
+          path: wheel-upload/
           if-no-files-found: error
 
   assemble:
@@ -195,10 +232,11 @@ jobs:
           TAG: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export SOURCE_DATE_EPOCH
           uv run --no-project --python 3.13 tools/release_assembly.py assemble --commit "$COMMIT" --digest "$DIGEST" --tag "$TAG"
           uvx twine check --strict dist/*
-          echo "digest=$(cd dist && sha256sum * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "digest=$(cd dist && sha256sum -- * | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: python-dist

@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import re
+import tarfile
 from pathlib import Path
 
 RECIPE = Path(__file__).with_name("recipe.yaml")
@@ -27,10 +28,11 @@ def render(
 ) -> str:
     if (local_archive is None) == (release_sha256 is None):
         raise ValueError("select one archive mode")
-    first = re.search(r"^source:\n(  - [^\n]+\n(?:    [^\n]*\n)*)", text, re.MULTILINE)
-    url_line = URL if first and first[1].startswith(URL) else URL.replace("  - ", "    ", 1)
-    if first is None or url_line not in first[1].splitlines(keepends=True):
-        raise ValueError("expected release URL as the first recipe source")
+    if (
+        "outputs:" in text
+        or text.count("\nsource:\n" + URL + "    sha256: ${{ source_sha256 }}\n\n") != 1
+    ):
+        raise ValueError("expected one release URL as the first recipe source")
     if local_archive is not None:
         with local_archive.open("rb") as stream:
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
@@ -38,15 +40,19 @@ def render(
             raise ValueError("archive SHA-256 mismatch")
         text = replace_once(
             text,
-            url_line,
-            url_line.partition("url:")[0] + f"path: {json.dumps(local_archive.resolve().as_posix())}\n",
+            URL,
+            f"  - path: {json.dumps(local_archive.resolve().as_posix())}\n",
         )
-        if revision is not None:
-            if not re.fullmatch("[0-9a-f]{40}", revision):
-                raise ValueError("expected a full commit SHA")
-            text = replace_once(
-                text, "EPCSAFT_SOURCE_REVISION: v${{ version }}\n", f'EPCSAFT_SOURCE_REVISION: "{revision}"\n'
-            )
+        if not re.fullmatch("[0-9a-f]{40}", revision or ""):
+            raise ValueError("expected a full commit SHA")
+        with tarfile.open(local_archive, "r:gz") as archive:
+            if archive.pax_headers.get("comment") != revision:
+                raise ValueError("archive revision mismatch")
+        text = replace_once(
+            text,
+            "EPCSAFT_SOURCE_REVISION: v${{ version }}\n",
+            f'EPCSAFT_SOURCE_REVISION: "{revision}"\n',
+        )
     else:
         if expected_sha256 is not None or revision is not None:
             raise ValueError("expected digest and revision require local archive mode")
@@ -54,7 +60,7 @@ def render(
         digest = release_sha256
     if not re.fullmatch("[0-9a-f]{64}", digest):
         raise ValueError("expected 64 lowercase SHA-256 hex digits")
-    return replace_once(text, PLACEHOLDER, f"  source_sha256: {digest}\n")
+    return replace_once(text, PLACEHOLDER, f'  source_sha256: "{digest}"\n')
 
 
 if __name__ == "__main__":

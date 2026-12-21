@@ -17,7 +17,7 @@ TOOLS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(TOOLS))
 identity = import_module("engine_identity")
 
-audit = import_module("qualify-rust.audit")
+audit = import_module("audit_wheel")
 
 
 @pytest.fixture
@@ -48,7 +48,7 @@ def installed(tmp_path, monkeypatch):
     monkeypatch.delenv("EPCSAFT_SOURCE_ROOT", raising=False)
     monkeypatch.setattr(metadata, "distribution", lambda name: metadata.PathDistribution(info))
     monkeypatch.setitem(sys.modules, "epcsaft", SimpleNamespace(__file__=str(init)))
-    monkeypatch.setitem(sys.modules, "epcsaft._core", SimpleNamespace(__file__=str(core)))
+    monkeypatch.setitem(sys.modules, "epcsaft._core", SimpleNamespace(__file__=str(core), __backend__="rust"))
     modules = [core]
     monkeypatch.setattr(identity, "loaded_images", lambda: modules)
     monkeypatch.setattr(identity, "_mapped", lambda path, mappings: path)
@@ -138,20 +138,18 @@ def test_tampering_after_capture(installed, fault):
         identity.loaded_identity()
 
 
-def test_explicit_backend_and_incumbent(installed, monkeypatch):
-    info, modules, asl, _ = installed
-    (info / "WHEEL").write_bytes(b"Generator: meson-python\n")
+@pytest.mark.parametrize("fault", ["metadata", "marker", "missing"])
+def test_backend_must_agree(installed, monkeypatch, fault):
+    info, _, _, _ = installed
     module = sys.modules["epcsaft._core"]
-    monkeypatch.setattr(module, "backend", "rust", raising=False)
-    assert identity.loaded_identity()["backend"] == "rust"
-    monkeypatch.delattr(module, "backend")
-    monkeypatch.setattr(module, "linear_solver", lambda: "mumps", raising=False)
-    native = asl.with_name(identity.NATIVE)
-    native.write_bytes(b"incumbent")
-    modules.append(native)
-    result = identity.loaded_identity()
-    assert result["backend"] == "cpp" and result["linear_solver"] == "mumps"
-    assert result["native_library_sha256"] == identity.digest(native)
+    if fault == "metadata":
+        (info / "WHEEL").write_bytes(b"Generator: meson-python\n")
+    elif fault == "marker":
+        monkeypatch.setattr(module, "__backend__", "rust-candidate")
+    else:
+        monkeypatch.delattr(module, "__backend__")
+    with pytest.raises(RuntimeError, match="backend"):
+        identity.loaded_identity()
 
 
 def test_prepared_requires_source_archive(installed, monkeypatch):
@@ -233,20 +231,18 @@ def test_real_elf(tmp_path, fault):
         return
     core = tmp_path / "_core.so"
     subprocess.run([*flags, "-o", core], input="void PyInit__core(void) {}", text=True, check=True)
-    wheel = tmp_path / f"epcsaft-1-cp313-cp313-manylinux_2_28_{platform.machine()}.whl"
-    with ZipFile(wheel, "w") as archive:
-        for member in (image, core):
-            archive.write(member, "epcsaft/" + member.name)
-    subprocess.run([sys.executable, audit.__file__, wheel], check=True)
+    fixture = import_module("test_wheel_verification_rust")
+
+    def build(arch, **extras):
+        files = {fixture.core.replace("x86_64", arch): core.read_bytes(), fixture.asl: image.read_bytes(), **extras}
+        return fixture.archive_at(tmp_path, files, f"manylinux_2_28_{arch}")
+
+    subprocess.run([sys.executable, audit.__file__, build(platform.machine())], check=True)
     wrong = "aarch64" if platform.machine() == "x86_64" else "x86_64"
-    other = wheel.with_name(wheel.name.replace(platform.machine(), wrong))
-    shutil.copyfile(wheel, other)
     with pytest.raises(ValueError, match="architecture"):
-        audit.audit(other)
-    with ZipFile(wheel, "a") as archive:
-        archive.write(core, "extra.bin")
-    with pytest.raises(ValueError, match="adjacent"):
-        audit.audit(wheel)
+        audit.audit(build(wrong))
+    with pytest.raises(ValueError, match="unexpected Rust"):
+        audit.audit(build(platform.machine(), **{"extra.bin": core.read_bytes()}))
 
 
 def test_macos_core_dylib_self_id_allowed(tmp_path, monkeypatch):
@@ -261,21 +257,6 @@ def test_macos_core_dylib_self_id_allowed(tmp_path, monkeypatch):
     }
     monkeypatch.setattr(audit, "run", lambda command, *args: outputs[args[0]])
     audit.audit_image(image, "macosx_15_0_arm64", "cp313")
-
-
-def test_windows_asl_delay_loaded_python_rejected(tmp_path, monkeypatch):
-    wheel = tmp_path / "epcsaft-0.2.2-cp313-cp313-win_amd64.whl"
-    with ZipFile(wheel, "w") as archive:
-        archive.writestr("epcsaft/_core.cp313-win_amd64.pyd", b"MZ\x00\x00")
-        archive.writestr("epcsaft/epcsaft_asl.dll", b"MZ\x00\x00")
-    monkeypatch.setattr(
-        audit.wheel_native,
-        "dependencies",
-        lambda data, platform, name: ["kernel32.dll", "python313.dll"] if name.endswith("epcsaft_asl.dll") else ["kernel32.dll"],
-    )
-    monkeypatch.setattr(audit, "audit_image", lambda image, platform, abi: None)
-    with pytest.raises(ValueError, match="references Python"):
-        audit.audit(wheel)
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX private bytecode cache")
@@ -302,3 +283,69 @@ def test_private_comparison_cache(installed, monkeypatch):
     identity._verify_wheel_images.cache_clear()
     assert identity.loaded_identity() == result
     assert opened == [wheel, wheel, wheel]
+
+
+def test_editable_fingerprint(installed, monkeypatch, tmp_path):
+    """A PEP 660 RECORD can contain only a .pth. The backend receipt authenticates the source images."""
+    info, modules, asl, _ = installed
+    monkeypatch.syspath_prepend(str(TOOLS.parent / "engine/tools"))
+    backend = import_module("build_backend")
+    source = tmp_path / "checkout"
+    root = source / "engine"
+    package = root / "src/epcsaft"
+    package.parent.mkdir(parents=True)
+    asl.parent.rename(package)
+    modules[0] = package / modules[0].name
+    for name, path in (("epcsaft", package / "__init__.py"), ("epcsaft._core", modules[0])):
+        monkeypatch.setattr(sys.modules[name], "__file__", str(path))
+    (info / "RECORD").write_text("epcsaft.pth,,\n")
+    direct = {"url": root.as_uri(), "dir_info": {"editable": True}}
+    (info / "direct_url.json").write_text(json.dumps(direct))
+    (source / "uv.lock").write_text("workspace")
+    (root / "rust").mkdir()
+    (root / "rust/Cargo.toml").write_text("[workspace]\nmembers=[]")
+    for rel in backend.sources(root):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text("test input")
+    (root / "rust-toolchain.toml").write_bytes((backend.ENGINE / "rust-toolchain.toml").read_bytes())
+    git = ["git", "-C", str(source), "-c", "user.email=test@example.com", "-c", "user.name=test"]
+    for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "fixture"]):
+        subprocess.run([*git, *args], check=True)
+    compiler = subprocess.check_output(["rustc", "-vV"], cwd=root, text=True)
+    target = next(line.split()[1] for line in compiler.splitlines() if line.startswith("host:"))
+    receipt = backend.fingerprint(root, compiler, target)
+    receipt["images"] = {p.name: identity.digest(p) for p in (modules[0], package / asl.name)}
+    path = package / "_editable_build.json"
+    path.write_text(json.dumps(receipt))
+    result = identity.loaded_identity()
+    identity.verify_identity(result)
+    assert result["prepared_stage"] == "editable" and result["native_library"] == str(modules[0])
+    for field in ("target", "rustc", "commit", "diff_sha256", "cargo_lock_sha256", "uv_lock_sha256", "profile", "features"):
+        path.write_text(json.dumps(receipt | {field: "wrong"}))
+        with pytest.raises(RuntimeError, match="stale editable"):
+            identity.loaded_identity()
+    path.write_text(json.dumps(receipt))
+    for changed in (modules[0], package / asl.name, root / "tools/build_backend.py", source / "uv.lock"):
+        original = changed.read_bytes()
+        changed.write_bytes(b"changed")
+        with pytest.raises(RuntimeError, match="stale editable"):
+            identity.loaded_identity()
+        changed.write_bytes(original)
+    monkeypatch.setenv("EPCSAFT_SOURCE_ROOT", str(tmp_path))
+    (tmp_path / "source-identity.json").write_text(json.dumps({"revision": "a" * 40, "sha256": "a" * 64}))
+    with pytest.raises(RuntimeError, match="one checkout"):
+        identity.loaded_identity()
+
+
+def test_prepared_conda_requires_one_matching_record(installed):
+    record = {"name": "epcsaft", "sha256": "a" * 64}
+    result = identity.loaded_identity() | {
+        "source_revision": "a" * 40, "source_archive_sha256": "b" * 64,
+        "wheel": None, "wheel_sha256": None, "direct_url": {}, "conda_package": [record],
+    }
+    identity.verify_identity(result)
+    for bad in ([], [record, record], [{"name": "epcsaft-pse", "sha256": "a" * 64}], [record | {"sha256": "invalid"}]):
+        with pytest.raises(ValueError, match="package digest"):
+            identity.verify_identity(result | {"conda_package": bad})

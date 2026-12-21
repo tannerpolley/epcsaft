@@ -66,7 +66,8 @@ jobs:
           mkdir source
           tar -xzf "$archive" --strip-components=1 -C source
           python3 data/tools/qualification_inputs.py check source
-          uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/validate-venv" \
+            uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: inputs.candidate_artifact == ''
         with:
@@ -80,9 +81,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      CC: ccache gcc
-      CXX: ccache g++
-      EPCSAFT_IPOPT_LINEAR_SOLVER: mumps
+      EPCSAFT_LINUX_DISTRIBUTION: '1'
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
       MKL_NUM_THREADS: '1'
@@ -91,9 +90,7 @@ jobs:
         with:
           ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        with:
-          cache: release
+      - uses: ./.github/actions/toolchain
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: ${{ inputs.candidate_artifact || 'candidate-source' }}
@@ -102,19 +99,24 @@ jobs:
           mkdir source
           archive="epcsaft-$(cat engine/VERSION.txt).tar.gz"
           echo "${{ needs.source.outputs.digest }}  $archive" | sha256sum -c -
+          test "$(gzip -dc "$archive" | git get-tar-commit-id)" = "$(git rev-parse HEAD)"
           tar -xzf "$archive" --strip-components=1 -C source
+          printf '{"revision":"%s","sha256":"%s"}\n' "$(git rev-parse HEAD)" "${{ needs.source.outputs.digest }}" > source/source-identity.json
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: Build and install candidate wheel
         id: build
         working-directory: source
-        run: bash tools/setup.sh --install-wheel
+        run: |
+          bash tools/setup.sh --install-wheel
+          .venv/bin/python tools/audit_wheel.py build/environment-wheel/*.whl
+          bash .github/actions/toolchain/inspect-asl.sh
       - name: Supply private test inputs from the candidate revision
         run: python3 data/tools/qualification_inputs.py restore source
       - name: Install cyipopt for the import-order test
         run: |
           sudo rm -f /etc/apt/sources.list.d/microsoft*.list /etc/apt/sources.list.d/microsoft*.sources
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends coinor-libipopt-dev
+          sudo apt-get install -y --no-install-recommends coinor-libipopt-dev libblas-dev liblapack-dev gfortran
           uv pip install --python source/.venv/bin/python --no-deps cyipopt==1.7.0
           source/.venv/bin/python -c 'import cyipopt'
       - name: Provision external IDAES tools
@@ -137,10 +139,13 @@ jobs:
           env -C engine ../build/pse-smoke/bin/python -m pytest -q \
             tests/test_release_compatibility.py::test_pse_wrapper_with_candidate_wheel \
             --junitxml=../build/test-results/pytest-pse-compatibility.xml
-      - name: Native tests
+      - name: Installed PyO3 interface tests
         working-directory: source
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
-        run: bash engine/tools/run-native-tests.sh '*'
+        run: |
+          for suite in installed surface equilibrium_surface regression_surface; do
+            .venv/bin/python "engine/rust/crates/epcsaft-py/tests/$suite.py" --verify
+          done
       - name: Verify and record the release wheel
         env:
           REVISION: ${{ inputs.commit || github.sha }}
@@ -156,15 +161,18 @@ jobs:
           wheel=(*.whl)
           sha256sum "${wheel[0]}" > "${wheel[0]}.sha256"
           python3 - <<'PYCODE'
-          import json, os, pathlib, zipfile
+          import hashlib, json, os, pathlib, subprocess, zipfile
           wheel, = pathlib.Path(".").glob("*.whl")
           with zipfile.ZipFile(wheel) as archive:
               member, = (p for p in archive.namelist() if p.endswith(".dist-info/WHEEL"))
               tags = [s[5:] for s in archive.read(member).decode().splitlines() if s.startswith("Tag: ")]
-          compilers = pathlib.Path("../source/build/engine-meson/shared/meson-info/intro-compilers.json")
+          engine = pathlib.Path("../source/engine")
+          toolchain = {name: subprocess.check_output([name, "-vV"], cwd=engine, text=True) for name in ("rustc", "cargo")}
+          toolchain["cargo_lock_sha256"] = hashlib.sha256((engine / "rust/Cargo.lock").read_bytes()).hexdigest()
+          toolchain["linux_distribution"] = "manylinux_2_28"
           record = dict(commit=os.environ["REVISION"], tag=os.environ["RELEASE_TAG"] or (os.environ["REF_NAME"] if os.environ["REF_TYPE"] == "tag" else None),
                         wheel=wheel.name, sha256=pathlib.Path(wheel.name + ".sha256").read_text().split()[0],
-                        tags=tags, toolchain=json.loads(compilers.read_text()))
+                        tags=tags, toolchain=toolchain)
           pathlib.Path("release.json").write_text(json.dumps(record, indent=2) + "\n")
           PYCODE
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -190,9 +198,9 @@ jobs:
     runs-on: ${{ fromJSON('{"linux-64":"ubuntu-24.04","win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
     env:
-      EPCSAFT_QUALIFICATION_TIMING: '0'
+      PYTHONUTF8: '1'
       PYTHON_VERSION: ${{ matrix.python }}
-      IPOPT_PROBE_EVIDENCE: ${{ github.workspace }}${{ matrix.platform == 'win-64' && '\' || '/' }}evidence
+      EPCSAFT_QUALIFICATION_EVIDENCE: ${{ github.workspace }}${{ matrix.platform == 'win-64' && '\' || '/' }}evidence
       PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[matrix.python] }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4

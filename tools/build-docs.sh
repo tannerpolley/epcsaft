@@ -3,8 +3,7 @@
 # Notebooks render their stored outputs; EPCSAFT_NOTEBOOK_EXECUTION=force re-runs them.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
-unset EPCSAFT_HSL_LIBRARY EPCSAFT_IPOPT_OPTIONS_FILE
-export EPCSAFT_IPOPT_LINEAR_SOLVER=mumps MPLBACKEND=Agg
+export MPLBACKEND=Agg
 export EPCSAFT_NOTEBOOK_EXECUTION="${EPCSAFT_NOTEBOOK_EXECUTION:-off}"
 started="$EPOCHREALTIME"
 mkdir -p build/docs
@@ -15,8 +14,8 @@ bash tools/build-engine.sh 2>&1 | tee build/docs/native-build.log
 .venv/bin/python - <<'PY'
 import epcsaft
 from epcsaft import _core
-assert _core.linear_solver() == "mumps", _core.linear_solver()
-print(f"Documentation Engine: {epcsaft.__file__}; linear solver: {_core.linear_solver()}")
+assert _core.__backend__ == "rust"
+print(f"Documentation Engine: {epcsaft.__file__}; backend: {_core.__backend__}")
 PY
 # When the process-example tools are supplied, verify them before any notebook.
 if [[ -n "${IDAES_DATA:-}" ]]; then
@@ -62,7 +61,7 @@ record = {"commit": subprocess.check_output(["git", "rev-parse", "HEAD"], text=T
           "build_seconds": end - start, "html_seconds": html_end - html_start,
           "doctest_seconds": end - html_end, "sphinx_warnings": 0,
           "notebooks": len(list(Path("docs/site/examples").glob("*.ipynb"))),
-          "notebook_execution": os.environ["EPCSAFT_NOTEBOOK_EXECUTION"], "engine_linear_solver": "mumps"}
+          "notebook_execution": os.environ["EPCSAFT_NOTEBOOK_EXECUTION"], "engine_backend": "rust"}
 Path("build/docs/timing.json").write_text(json.dumps(record, indent=2) + "\n")
 print(json.dumps(record, indent=2))
 PY

@@ -215,9 +215,9 @@
       ]
     },
     "domain": "All raw misses are 1 bar liquid states. The small positive Z amplifies the pressure derivative difference.",
-    "control_script": "engine/tests/cases/gc-pcsaft/scripts/run_coefficient_control.py",
+    "control_script": "engine/tests/cases/gc-pcsaft/archive/run_coefficient_control.py.txt",
     "control_script_sha256": "d4b0a9e90736aa5c3d64518076cfa2761309dad71c68bb27ce3f3fab7ecd0397",
-    "probe_source": "engine/tests/cases/gc-pcsaft/scripts/coefficient_control_probe.cpp",
+    "probe_source": "engine/tests/cases/gc-pcsaft/archive/coefficient_control_probe.cpp.txt",
     "probe_source_sha256": "3013ce43aae2b1fc1a22ad0ef62a0bbf4d17cf7b5ad345ee6d7f368a70c5a9af",
     "disposition": "Lead scientific disposition (#468 G4, docs/agents/workflow.md standing delegation): preserve all 18 raw 1e-6 FeOs 0.10.3 bulk comparisons unchanged and do not claim raw 1e-6 pass on the 5 liquid states (11 Z and ln_phi observables, peaking at 1.640e-5 in Z and 1.373e-5 in ln_phi). Retain epcsaft Gross-Sadowski universal dispersion/dipole tables and SI Debye conversion unchanged to preserve A1b bitwise identity across all existing models. G4 qualification is accepted on: (1) raw 1e-6 agreement on all 18 matched energy contributions, all 9 dilute bulk states, all 9 bubble equilibria (A7, max 1.26e-7), and A4 pressures (max 7.21e-12), plus (2) controlled-constant causal proof (coefficient-control.csv) reducing all 11 raw liquid misses below 2.92e-7 (FeOs universal coefficients only) and 9.48e-12 (universal coefficients plus FeOs Debye factor)."
   },

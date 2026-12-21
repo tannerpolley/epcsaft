@@ -11,7 +11,7 @@ from pathlib import Path, PurePosixPath
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from wheel_native import engine_members, native_image, native_inventory
+from wheel_native import engine_members, native_image, native_inventory, rust_wheel
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "engine/tools"))
 from stage_bundled_packets import notice_paths, selection, verify_staged
@@ -21,11 +21,39 @@ ABIS = ("cp312", "cp313", "cp314")
 PLATFORMS = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "win_amd64", "macosx_arm64", "macosx_x86_64")
 HISTORICAL = "manylinux_2_39_x86_64"
 SHARED = {"libblas3": "libblas", "liblapack3": "liblapack", "libgfortran5": "libgfortran"}
-STATIC = {
-    "NOTICE", "Ipopt", "MUMPS", "CeCILL-C_V1-en.txt", "CeCILL-C_V1-fr.txt", "PORD",
-    "MUMPS-AMD", "MUMPS-LAPACK", "HiGHS", "pdqsort", "filereaderlp", "CppAD", "CppAD-EPL",
-    "Eigen", "Eigen-MPL-2.0", "Ceres", "nanobind", "robin-map", "NIST", "ASL-funcadd", "ASL-stdio1",
-}
+
+
+def cargo_sources(lock: bytes) -> dict[str, str]:
+    """All registry inputs, including conditional dependencies, pinned by the shipped lock."""
+    crates = {}
+    for package in tomllib.loads(lock.decode())["package"]:
+        if "source" not in package:
+            if not package["name"].startswith("epcsaft-"):
+                raise ValueError("unexpected local Cargo dependency")
+            continue
+        name = f"{package['name']}-{package['version']}.crate"
+        if (package["source"] != "registry+https://github.com/rust-lang/crates.io-index"
+                or not re.fullmatch(r"[a-zA-Z0-9_.+-]+", name) or name in crates
+                or not re.fullmatch(r"[0-9a-f]{64}", package.get("checksum", ""))):
+            raise ValueError(f"unverified Cargo source: {name}")
+        crates[name] = package["checksum"]
+    if not crates:
+        raise ValueError("empty Cargo dependency inventory")
+    return crates
+
+
+def rust_inputs(lock: bytes, toolchain: bytes) -> dict:
+    return {
+        "cargo_lock_sha256": hashlib.sha256(lock).hexdigest(),
+        "toolchain_sha256": hashlib.sha256(toolchain).hexdigest(),
+        "rust_version": tomllib.loads(toolchain.decode())["toolchain"]["channel"],
+        "crates": cargo_sources(lock),
+    }
+
+
+def checkout_inputs() -> dict:
+    return rust_inputs((ROOT / "engine/rust/Cargo.lock").read_bytes(),
+                       (ROOT / "engine/rust-toolchain.toml").read_bytes())
 
 
 def identity(archive: ZipFile) -> dict:
@@ -51,7 +79,7 @@ def identity(archive: ZipFile) -> dict:
             if arch == "x86_64":
                 aliases.update({"manylinux1_x86_64", "manylinux2010_x86_64"})
             platforms -= aliases
-    if len(platforms) != 1 or abi not in ABIS or not platforms <= {*PLATFORMS, HISTORICAL}:
+    if len(platforms) != 1 or abi not in ABIS or not platforms <= {*PLATFORMS, HISTORICAL, "linux_x86_64", "linux_aarch64"}:
         raise ValueError(f"unsupported or mixed target: {wheel}")
     platform = platforms.pop()
     if platform.startswith("macosx") and platform in targets.split("."):
@@ -97,25 +125,15 @@ def historical_components(archive: ZipFile) -> list[dict]:
     return components
 
 
-def check_inventory(archive: ZipFile, target: dict) -> dict:
-    members = native_inventory(archive, target["platform"], target["abi"])
-    if target["platform"] == HISTORICAL:
-        historical_components(archive)
-        bundled = [PurePosixPath(n).name for n in archive.namelist() if n.startswith("epcsaft.libs/") and not n.endswith("/")]
-        for stem in SHARED.values():
-            if sum(bool(re.fullmatch(stem + r"-[0-9a-f]+\.so\.\d+(\.\d+)*", n)) for n in bundled) != 1:
-                raise ValueError(f"expected one bundled {stem} in {bundled}")
-        if len(bundled) != len(SHARED):
-            raise ValueError(f"unexpected bundled libraries: {bundled}")
-    return members
-
-
 def verify_provenance(target: dict, members: dict, provenance: dict, headers: list[str]) -> None:
     if not re.fullmatch("[0-9a-f]{40}", provenance["commit"]) or not provenance["toolchain"].strip():
         raise ValueError("missing source commit or toolchain")
     if members.keys() != provenance["members"].keys():
         raise ValueError("native inventory differs from repaired wheel")
-    engine = engine_members(list(members), target["platform"], target["abi"])
+    engine = engine_members(list(members), target["platform"], target["abi"], rust=True)
+    if provenance.get("rust") != checkout_inputs():
+        raise ValueError("wheel Cargo lock, toolchain or crate inventory differs from checkout")
+    target["rust"] = provenance["rust"]
     candidate = f"epcsaft-{target['version']}.tar.gz"
     for name, row in provenance["members"].items():
         source = row["source"]
@@ -125,12 +143,10 @@ def verify_provenance(target: dict, members: dict, provenance: dict, headers: li
             raise ValueError(f"missing origin, license or source for {name}")
         if row["sha256"] != members[name]["sha256"]:
             raise ValueError(f"repaired binary SHA-256 differs for {name}")
-        if (name in engine.values()) != (source == candidate):
+        if name not in engine.values() or source != candidate:
             raise ValueError(f"wrong corresponding source for {name}")
-        if source == candidate and row["license"] != "LICENSE":
+        if row["license"] != "LICENSE" or row["origin"] != f"epcsaft {provenance['commit']}":
             raise ValueError(f"wrong Engine license for {name}")
-        if source != candidate and not row["license"].startswith("third-party/"):
-            raise ValueError(f"missing third-party license for {name}")
         members[name].update({k: row[k] for k in ("origin", "license", "source", "source_sha256")})
     target.update(commit=provenance["commit"], toolchain=provenance["toolchain"], members=members)
 
@@ -138,6 +154,8 @@ def verify_provenance(target: dict, members: dict, provenance: dict, headers: li
 def verify_licenses(archive: ZipFile) -> tuple[dict, dict[str, str]]:
     record = verify_record(archive)
     target = identity(archive)
+    if target["platform"] not in PLATFORMS or not rust_wheel(archive):
+        raise ValueError("expected a current Rust distribution wheel")
     info = f"epcsaft-{target['version']}.dist-info"
     metadata = BytesParser().parsebytes(archive.read(f"{info}/METADATA"))
     project = tomllib.loads((ROOT / "engine/pyproject.toml").read_text())["project"]
@@ -148,13 +166,11 @@ def verify_licenses(archive: ZipFile) -> tuple[dict, dict[str, str]]:
         if archive.read(f"{info}/licenses/{name}") != (base / name).read_bytes():
             raise ValueError(f"wheel {name} differs from repository copy")
     headers = metadata.get_all("License-File", [])
-    required = STATIC | (SHARED.keys() if target["platform"] == HISTORICAL else set())
-    # wider_scalar.hpp uses Boost when LDBL_MANT_DIG differs from 64.
-    if target["platform"] in {"win_amd64", "macosx_arm64", "manylinux_2_28_aarch64"}:
-        required.add("Boost")
-    expected = {f"third-party/{name}" for name in required} | set(project["license-files"])
-    if missing := expected.difference(headers):
-        raise ValueError(f"missing License-File headers: {sorted(missing)}")
+    expected = set(project["license-files"]) | {
+        f"third-party/bundled-packets/{p.as_posix()}" for p in notice_paths(selection())
+    }
+    if sorted(headers) != sorted(expected):
+        raise ValueError("unexpected, duplicate or missing License-File headers")
     for name in headers:
         if not archive.read(f"{info}/licenses/{name}").strip():
             raise ValueError(f"empty license: {name}")
@@ -168,8 +184,7 @@ def verify_licenses(archive: ZipFile) -> tuple[dict, dict[str, str]]:
     with TemporaryDirectory() as tmp:
         archive.extractall(tmp, [p for p in archive.namelist() if p.startswith("epcsaft/data/")])
         verify_staged(Path(tmp) / "epcsaft/data")
-    members = check_inventory(archive, target)
-    if target["platform"] != HISTORICAL:
-        provenance = json.loads(archive.read(f"{info}/epcsaft-native.json"))
-        verify_provenance(target, members, provenance, headers)
+    members = native_inventory(archive, target["platform"], target["abi"])
+    provenance = json.loads(archive.read(f"{info}/epcsaft-native.json"))
+    verify_provenance(target, members, provenance, headers)
     return target, record

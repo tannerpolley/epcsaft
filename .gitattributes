@@ -8,10 +8,8 @@ engine/docs/equations_registry.yaml                             -diff linguist-g
 data/packets/**/parameters/parameters.json                      -diff linguist-generated=true
 
 # Language-aware diffs: hunk headers name the enclosing function instead of a stray
-# brace, so a C++ or Python diff reads as "what changed in solve_density" rather than
+# brace, so a Rust or Python diff reads as "what changed in solve_density" rather than
 # "@@ -180,7 +180,9 @@". Built-in drivers; no configuration needed.
-*.cpp   diff=cpp
-*.hpp   diff=cpp
 *.h     diff=cpp
 *.py    diff=python
 *.pyi   diff=python
@@ -20,6 +18,15 @@ data/packets/**/parameters/parameters.json                      -diff linguist-g
 # Keep line endings sane and let git detect text properly.
 * text=auto
 engine/rust/Cargo.lock text eol=lf linguist-generated=true
+engine/rust-toolchain.toml text eol=lf
+
+# Distribution license and notice bytes are verified verbatim against release archives on Windows.
+/LICENSE -text
+/NOTICE -text
+/engine/LICENSE -text
+/engine/NOTICE -text
+/engine/data/superancillary/LICENSE-NIST.md -text
+/engine/rust/crates/epcsaft-asl/include/** -text
 
 # Packet manifests bind the exact bytes, including in Windows checkouts.
 data/packets/** -text
@@ -35,6 +42,8 @@ CLAUDE.md export-ignore
 /.agents export-ignore
 /.claude export-ignore
 /.serena export-ignore
+# Keep report.py and omit the symlink that Windows tar cannot create.
+/tools/report export-ignore
 /validation export-ignore
 /build export-ignore
 /docs/scientific/latex export-ignore
@@ -57,8 +66,6 @@ CLAUDE.md export-ignore
 /data/packets/iron-iii-chloride-fixed-geometry export-ignore
 /data/packets/sodium-acetate-butanol-reacting-lle export-ignore
 /engine/tests/cases/sodium-acetate-butanol-reacting-lle/inputs/parameters-hmf.json export-ignore
-/engine/tests/native/fixtures/held-2014.inc export-ignore
-/engine/tests/native/properties_temperature_law_checks.cpp export-subst
 /engine/tests/cases/competitor-cross-check/inputs/held-2014.json export-ignore
 /engine/tests/cases/competitor-cross-check/results/clapeyron-nacl-activity-rows.csv export-ignore
 /engine/tests/cases/competitor-cross-check/results/feos-nacl-activity-rows.csv export-ignore

@@ -92,6 +92,25 @@ impl EquilibriumResult {
             .collect()
     }
 }
+/// Local infinity-norm estimates in the two log densities.
+#[derive(Clone, Copy, Debug)]
+pub struct LinearSolveDiagnostics {
+    pub residual_norm: f64,
+    pub evaluation_floor: f64,
+    pub jacobian_inverse_norm: f64,
+    pub condition_estimate: f64,
+    pub export_displacement: f64,
+    pub precision_bits: usize,
+    pub refinement_iterations: usize,
+    pub reason: &'static str,
+}
+impl LinearSolveDiagnostics {
+    pub fn forward_error_estimate(&self) -> f64 {
+        self.jacobian_inverse_norm * (self.residual_norm + self.evaluation_floor)
+            + self.export_displacement
+    }
+}
+
 struct Pair<T = f64> {
     u: [T; 2],
     residual: [T; 2],
@@ -169,7 +188,7 @@ fn refine(
     pressure_replay: bool,
     reference: bool,
     w: &mut DriverLimits,
-) -> Result<(polish::Point, f64, f64)> {
+) -> Result<(polish::Point, LinearSolveDiagnostics)> {
     let m = c.model().helmholtz().unwrap();
     let t = Wide::from_f64(c.seed_temperature());
     let evaluate = |u: [Wide; 2], w: &mut DriverLimits| -> Result<Pair<Wide>> {
@@ -181,6 +200,8 @@ fn refine(
     };
     let max = |[a, b]: [Wide; 2]| if a.abs() > b.abs() { a.abs() } else { b.abs() };
     let mut at = evaluate(u.map(Wide::from_f64), w)?;
+    let mut refinement_iterations = 0;
+    let mut reason = "";
     loop {
         let [a, b, d, e] = at.jacobian;
         let det = a * e - b * d;
@@ -218,12 +239,14 @@ fn refine(
             }
         }
         if let Some(candidate) = moved {
+            refinement_iterations += 1;
             at = candidate
         } else {
             require(
                 reference || (pressure_replay && small),
                 "two-density correction did not contract at working precision",
             )?;
+            reason = "no contracting wider correction";
             break;
         }
     }
@@ -282,8 +305,21 @@ fn refine(
         norm(&endpoint.classified) <= c.inputs().policy.tolerances.row,
         "two-density exported rows miss the caller criterion",
     )?;
+    // Check the densities actually exported by the packing chart. Reference
+    // solves estimate at the internal point to avoid counting correlated
+    // export residuals twice near coalescence.
+    let exported =
+        [liquid, 1 - liquid].map(|i| Wide::from_f64(endpoint.at.phases[i].volume.recip()).log());
+    let displacement = max([exported[0] - at.u[0], exported[1] - at.u[1]]);
+    if !reference {
+        at = evaluate(exported, w)?;
+    }
     let [a, b, d, e] = at.jacobian;
     let det = (a * e - b * d).abs();
+    require(
+        det.is_finite() && det != Wide::ZERO,
+        "two-density Jacobian rank",
+    )?;
     let inverse = ((e.abs() + b.abs()) / det)
         .checked_f64()
         .map_err(refusal)?
@@ -292,11 +328,19 @@ fn refine(
         * max([a.abs() + b.abs(), d.abs() + e.abs()])
             .checked_f64()
             .map_err(refusal)?;
-    let error = inverse
-        * (max(at.residual) + at.floor)
-            .checked_f64()
-            .map_err(refusal)?;
-    Ok((endpoint, error, condition))
+    Ok((
+        endpoint,
+        LinearSolveDiagnostics {
+            residual_norm: max(at.residual).checked_f64().map_err(refusal)?,
+            evaluation_floor: at.floor.checked_f64().map_err(refusal)?,
+            jacobian_inverse_norm: inverse,
+            condition_estimate: condition,
+            export_displacement: displacement.checked_f64().map_err(refusal)?,
+            precision_bits: u64::BITS as usize,
+            refinement_iterations,
+            reason,
+        },
+    ))
 }
 fn improve(
     c: &CompiledSystem,
@@ -378,7 +422,20 @@ pub(crate) fn run(
                     let x = lu.solve(&[1., 0.]).map_err(refusal)?;
                     let y = lu.solve(&[0., 1.]).map_err(refusal)?;
                     let inverse = (x[0].abs() + y[0].abs()).max(x[1].abs() + y[1].abs());
-                    let error = inverse * (norm(&pair.residual) + pair.floor);
+                    let mut diagnostics = LinearSolveDiagnostics {
+                        residual_norm: norm(&pair.residual),
+                        evaluation_floor: pair.floor,
+                        jacobian_inverse_norm: inverse,
+                        condition_estimate: inverse
+                            * (0..2)
+                                .map(|i| jac.row(i).iter().map(|v| v.abs()).sum::<f64>())
+                                .fold(0., f64::max),
+                        export_displacement: 0.,
+                        precision_bits: f64::MANTISSA_DIGITS as usize,
+                        refinement_iterations: 0,
+                        reason: "",
+                    };
+                    let error = diagnostics.forward_error_estimate();
                     let pressure_replay = replay(
                         &p,
                         l,
@@ -391,6 +448,7 @@ pub(crate) fn run(
                         method: "inverse action".into(),
                         controls: vec![c.seed_temperature()],
                         error,
+                        condition: diagnostics.condition_estimate,
                         criterion: policy::TWO_DENSITY_FORWARD_ERROR.name.into(),
                         criterion_value: policy::TWO_DENSITY_FORWARD_ERROR.value,
                         cause: String::new(),
@@ -401,19 +459,17 @@ pub(crate) fn run(
                         || pressure_replay
                     {
                         observe_conditioning(&mut rank, observation.clone(), &u);
-                        let (endpoint, error, condition) =
-                            refine(c, &p, u, l, pressure_replay, reference, w)?;
-                        observation.error = error;
-                        observation.condition = condition;
-                        observation.precision_bits = 64;
+                        let (endpoint, wide) = refine(c, &p, u, l, pressure_replay, reference, w)?;
+                        diagnostics = wide;
                         endpoint
                     } else {
-                        observation.condition = inverse
-                            * (0..2)
-                                .map(|i| jac.row(i).iter().map(|v| v.abs()).sum::<f64>())
-                                .fold(0., f64::max);
                         p
                     };
+                    observation.error = diagnostics.forward_error_estimate();
+                    observation.condition = diagnostics.condition_estimate;
+                    observation.precision_bits = diagnostics.precision_bits;
+                    observation.export_displacement = diagnostics.export_displacement;
+                    r.linear_solve_diagnostics = Some(diagnostics);
                     observation.point_kind = "endpoint".into();
                     observation.available = observation.error.is_finite();
                     observe_conditioning(&mut rank, observation, &u);

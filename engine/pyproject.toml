@@ -1,26 +1,41 @@
 [build-system]
-requires = ["meson-python>=0.18", "nanobind==2.12.0"]
-build-backend = "mesonpy"
+requires = ["maturin==1.16.0"]
+backend-path = ["tools"]
+build-backend = "build_backend"
+
+[tool.maturin]
+manifest-path = "rust/crates/epcsaft-py/Cargo.toml"
+python-source = "src"
+module-name = "epcsaft._core"
+bindings = "pyo3"
+features = ["extension-module"]
+locked = true
+profile = "release"
+include = [
+    { path = "epcsaft/libepcsaft_asl.so", format = "wheel" },
+    { path = "epcsaft/libepcsaft_asl.dylib", format = "wheel" },
+    { path = "epcsaft/epcsaft_asl.dll", format = "wheel" },
+]
 
 [project]
 name = "epcsaft"
-dynamic = ["version"]
+version = "0.2.2"
 description = "Unified ePC-SAFT engine for EOS, equilibrium, and regression"
 # Keep engine/README.md out of wheel metadata so edits there preserve the wheel SHA-256 (#355).
 readme = "PYPI_README.md"
 requires-python = ">=3.12"
-license = "BSD-3-Clause AND MIT AND Apache-2.0 AND LicenseRef-USGS-PHREEQC AND LicenseRef-IAPWS-2009"
+license = "BSD-3-Clause AND MIT AND Apache-2.0 AND EPL-2.0 AND ISC AND Unicode-3.0 AND Unicode-DFS-2016 AND MPL-2.0 AND LicenseRef-Lucent-ASL AND LicenseRef-NIST AND LicenseRef-USGS-PHREEQC AND LicenseRef-IAPWS-2009"
 license-files = [
     "LICENSE",
     "NOTICE",
     "data/superancillary/LICENSE-NIST.md",
-    "build/subprojects/packagefiles/asl/funcadd.h",
-    "build/subprojects/packagefiles/asl/stdio1.h",
+    "rust/crates/epcsaft-asl/include/funcadd.h",
+    "rust/crates/epcsaft-asl/include/stdio1.h",
 ]
 authors = [{ name = "Tanner W. Polley" }]
 classifiers = [
     "Intended Audience :: Science/Research",
-    "Programming Language :: C++",
+    "Programming Language :: Rust",
     "Programming Language :: Python :: 3",
     "Topic :: Scientific/Engineering :: Chemistry",
 ]
@@ -63,6 +78,9 @@ select = ["E4", "E7", "E9", "F", "PLW1514", "TID251"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["TID251"]
+# Executed with the native module globals, typed by _core.pyi.
+"src/epcsaft/_equilibrium_declarations.py" = ["F821"]
+"src/epcsaft/_regression_declarations.py" = ["F821"]
 
 [tool.ruff.lint.flake8-tidy-imports.banned-api]
 "scipy.optimize".msg = "Run optimization in the native Engine."
@@ -78,4 +96,9 @@ files = ["src/epcsaft", "tests"]
 mypy_path = "src"
 python_version = "3.13"
 strict = true
-exclude = ["tests/cases/"]
+exclude = ["tests/cases/", 'src/epcsaft/_(equilibrium|regression)_declarations\.py$', "src/epcsaft/examples/li_bicarbonate/"]
+
+[[tool.mypy.overrides]]
+module = "epcsaft.examples.li_bicarbonate.*"
+ignore_missing_imports = true
+follow_imports = "skip"

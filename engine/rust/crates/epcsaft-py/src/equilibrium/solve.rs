@@ -1137,6 +1137,26 @@ impl EquilibriumResult {
         }
     }
     #[getter]
+    fn linear_solve_diagnostics(&self, py: Python<'_>) -> Output {
+        let Some(d) = &self.0.linear_solve_diagnostics else {
+            return Ok(py.None());
+        };
+        output!(
+            py,
+            LinearSolveDiagnostics,
+            point_kind = "endpoint",
+            system = "one_component_two_density_reduction",
+            reason = d.reason,
+            residual_norm = d.residual_norm,
+            evaluation_floor = d.evaluation_floor,
+            jacobian_inverse_norm = d.jacobian_inverse_norm,
+            condition_estimate = d.condition_estimate,
+            forward_error_estimate = d.forward_error_estimate(),
+            precision_bits = d.precision_bits,
+            refinement_iterations = d.refinement_iterations
+        )
+    }
+    #[getter]
     fn terminal_numerical_failure(&self, py: Python<'_>) -> Output {
         self.0.failure.as_ref().map(|_| self.record()).view(py)
     }

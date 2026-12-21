@@ -1416,7 +1416,7 @@ $$
 - Status: Exact derivation
 - Source: Exact Jacobian of Eqs.~`phase_mole_fraction`--`phase_molar_density`
 - Description: State-coordinate Jacobian used to transform electrolyte Helmholtz gradients.
-- Change note: Kept as the explicit coordinate transformation; the generic EOS derivative tape differentiates amount-volume coordinates directly.
+- Change note: Kept as the explicit coordinate transformation; the generic EOS kernel differentiates amount-volume coordinates directly.
 
 $$
 \frac{\partial\rho_m}{\partial n_j}=\frac{1}{V},
@@ -1434,7 +1434,7 @@ $$
 - Status: Exact derivation
 - Source: Exact second-order multivariable chain rule
 - Description: Transform state Helmholtz Hessians into explicit amount-volume coordinates.
-- Change note: Kept as the explicit coordinate transformation; the generic EOS derivative tape differentiates amount-volume coordinates directly.
+- Change note: Kept as the explicit coordinate transformation; the generic EOS kernel differentiates amount-volume coordinates directly.
 
 $$
 \frac{\partial^2(na^r)}{\partial q_\alpha\partial q_\beta}
@@ -1497,7 +1497,7 @@ $$
 - Status: Exact derivation
 - Source: Composition of `fixed_pressure_total_derivative`, `total_heat_capacity_cp` and `residual_heat_capacity_cp`
 - Description: First parameter derivative of total molar isobaric heat capacity at fixed T, P and normalized composition on a regular declared density branch. The ideal-gas thermochemistry coefficients are fixed inputs independent of the residual-EOS parameters. Parameter regression calls the Properties pressure-chart action once per parameter direction; the common energy order is three, including the implicit association-site chain (ALG-ACTIONS).
-- Change note: Qualified by the total-value, derivative-ladder and density-lift checks in `engine/tests/native/regression_j2_inventory_checks.cpp` and the retained `analyses/2026-heat-capacity-fitting/` evidence. No parameter Hessian or reacting-equilibrium heat-capacity derivative is claimed.
+- Change note: Qualified by the total-value, derivative-ladder and density-lift checks in `engine/rust/crates/epcsaft-fit/tests/regression_j2_inventory_checks.rs` and the retained historical heat-capacity fitting evidence (2026-heat-capacity-fitting). No parameter Hessian or reacting-equilibrium heat-capacity derivative is claimed.
 
 $$
 \left.\frac{dc_p}{d\theta}\right|_{T,P,\mathbf{x}}
@@ -2571,7 +2571,7 @@ $$
 - Status: Exact derivation
 - Source: Exact derivative of Eq.~`pressure`
 - Description: Isothermal pressure derivative used by density closure and stability checks.
-- Change note: Transforms CppAD density partials without expanding the EOS derivative.
+- Change note: Transforms exact density partials without expanding the EOS derivative.
 
 $$
 \left(\frac{\partial P}{\partial\rho_m}\right)_{T,\boldsymbol{x}}
@@ -2586,7 +2586,7 @@ $$
 - Status: Exact derivation
 - Source: Differentiate Eq.~`pressure` with Eq.~`compressibility_factor`, at fixed composition and physical parameters
 - Description: Pressure gradient and Hessian on the independent SI temperature/molar-density chart. Here a denotes dimensionless molar residual Helmholtz energy, r denotes molar density, and subscripts denote partial derivatives.
-- Change note: Implemented for the bounded single-component neutral case by `HelmholtzModel::neutral_property` using the existing Helmholtz tape, and checked by a native property test and the adapter campaign. Association, electrolyte and active-parameter cases remain unavailable; broader use requires a smooth branch and complete implicit chains.
+- Change note: Implemented for the bounded single-component neutral case by the Rust ASL pressure adapter using shared Helmholtz derivatives, and checked by a native property test and the adapter campaign. Association, electrolyte and active-parameter cases remain unavailable; broader use requires a smooth branch and complete implicit chains.
 
 $$
 \begin{aligned}
@@ -2761,7 +2761,7 @@ $$
 - Status: Exact derivation
 - Source: ideal_mole_fraction_reaction, ideal_molarity_reaction and material_balance; logarithm and exponential chain rules
 - Description: Log amounts on either ideal activity basis, scaled by positive feed mol, with independent conserved null-space rows. There are s coordinates and r+(s-r) equations; charge conservation follows from the neutral feed and charge-conserving reactions.
-- Change note: The feasibility objective is zero. No density, phase-amount, normalization or balance-dual coordinate is added. CppAD differentiates the same row expression for the existing Ipopt driver and exact-Jacobian polish.
+- Change note: The feasibility objective is zero. No density, phase-amount, normalization or balance-dual coordinate is added. The Rust kernel differentiates the same row expression for the equilibrium driver and exact-Jacobian polish.
 
 $$
 y_i=\ln(n_i/N_{\rm ref}),\quad N_{\rm ref}=N_{\rm feed},\quad
@@ -3102,7 +3102,7 @@ $$
 - Section: Helmholtz derivatives / Directional actions
 - Status: Exact derivation
 - Source: Reverse propagation of Taylor coefficients (CppAD `Reverse(q, w)`, vendored documentation `xrst/reverse/reverse_any.xrst`) applied to the order-two coefficient of the energy along a path, with the implicit site fractions eliminated by Lagrange multipliers
-- Description: Every coordinate of the twice-repeated third directional energy action, D^3F[v,v,.], at one point from one second-order forward pass along v and third-order reverse sweeps of the existing Helmholtz tape. The tape's inputs are p = (T, V, n, active parameters) and the site fractions X; its outputs are the energy and the site equations g. X(t) = X_0 + X_1 t + X_2 t^2 follows [t^k]g = 0 for k = 1, 2.
+- Description: Every coordinate of the twice-repeated third directional energy action, D^3F[v,v,.], at one point by exact mixed differentiation. The inputs are p = (T, V, n, active parameters) and the site fractions X; its outputs are the energy and the site equations g. X(t) = X_0 + X_1 t + X_2 t^2 follows [t^k]g = 0 for k = 1, 2.
 - Change note: A model without sites needs one reverse sweep; with sites one per multiplier as well, each multiplier admitted by the residual of its own transposed site equation against the association-action residual limit. Normalize v and restore its norm squared afterwards. No coefficient above order two is formed and no third derivative along a single coordinate is subtracted. `repeated_direction_energy_third` remains the route of a single repeated-direction action.
 
 $$
@@ -3281,7 +3281,7 @@ $$
 - Status: Exact derivation
 - Source: Temperature derivative of [Gross2001] Eq.~(A.46)
 - Description: Residual isochoric molar heat capacity.
-- Change note: Transforms CppAD first and second temperature partials.
+- Change note: Transforms exact first and second temperature partials.
 
 $$
 c_v^r=R\left(-2Ta_T-T^2a_{TT}\right).
@@ -3383,7 +3383,7 @@ $$
 - Status: Exact derivation
 - Source: Temperature derivative of [Gross2001] Eq.~(A.46) with u=h-Pv
 - Description: Residual molar internal energy.
-- Change note: Uses the CppAD temperature partial at fixed density and composition.
+- Change note: Uses the exact temperature partial at fixed density and composition.
 
 $$
 u^r=-RT^2a_T.
@@ -3522,7 +3522,7 @@ $$
 - Status: Exact derivation
 - Source: Basis transformation of normalization/electroneutrality and Euler stationarity
 - Description: Internal unit-amount trial balance basis on S; R contains total-amount and charge rows, omitting charge for neutral support. H is the retained full-rank row transformation; λ_t is conjugate to B_t, not an optimizer multiplier.
-- Change note: No feed-moiety-proportion constraint or reaction is imposed. Charged Vapor trials under `DensityTemperature` or `DensityTemperatureSusceptibilitySuppression` use H=I and the numerical log-charge row h below, evaluated by maximum-shifted log sums. Only that trial charge balance or a declared Vapor Electro row is replaced in Newton correction and classification. Original physical criteria, Ipopt callbacks and solved-state derivatives remain unchanged; full transformed rank does not establish branch or recovery accuracy. Qualification remains incomplete. Other trials retain their existing basis; use λ_t dot b_t in every basis.
+- Change note: No feed-moiety-proportion constraint or reaction is imposed. Charged Vapor trials under `DensityTemperature` or `DensityTemperatureSusceptibilitySuppression` use H=I and the numerical log-charge row h below, evaluated by maximum-shifted log sums. Only that trial charge balance or a declared Vapor Electro row is replaced in Newton correction and classification. Original physical criteria, optimizer callbacks and solved-state derivatives remain unchanged; full transformed rank does not establish branch or recovery accuracy. Qualification remains incomplete. Other trials retain their existing basis; use λ_t dot b_t in every basis.
 
 $$
 \begin{aligned}
@@ -4398,7 +4398,7 @@ $$
 - Section: Equilibrium pure stoichiometric solids
 - Status: Exact derivation
 - Source: KKT conditions of the Gibbs minimum with the bound n_s ≥ 0 and no stationarity row for n_s
-- Description: Complementarity between the solid amount n_s (mol) and its saturation index; Ipopt's returned bound multiplier of n_s on the extensive objective G/RT is z_s = −A_s/RT, so (n_s/N_feed) z_s is the barrier parameter at an interior-point endpoint.
+- Description: Complementarity between the solid amount n_s (mol) and its saturation index; the optimizer's returned bound multiplier of n_s on the extensive objective G/RT is z_s = −A_s/RT, so (n_s/N_feed) z_s is the barrier parameter at an interior-point endpoint.
 - Change note: The provisional endpoint test n_s/N_feed > z_s selects a saturation row, otherwise n_s = 0. S6 reduces dependent supports before polish and repairs the classified system in at most N_s + 1 rounds. Weak activity requires `solid_boundary_complementarity_action`.
 
 $$

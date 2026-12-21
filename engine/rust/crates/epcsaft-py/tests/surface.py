@@ -13,7 +13,7 @@ class Boundary(unittest.TestCase):
     def test_projection(self):
         import epcsaft as ep
 
-        self.assertEqual(core.__backend__, "rust-candidate")
+        self.assertEqual(core.__backend__, "rust")
         self.assertTrue(Path(ep.__file__).is_relative_to(sys.prefix))
         self.assertTrue(ep.installed_packet_root().is_dir())
         for name in ("regression", "capeopen"):
@@ -23,7 +23,7 @@ class Boundary(unittest.TestCase):
         for name in ep.__all__:
             self.assertTrue(hasattr(ep, name), name)
         stub = Path(ep.__file__).with_name("_core.pyi")
-        names = {n.name for n in ast.parse(stub.read_text()).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
+        names = {n.name for n in ast.parse(stub.read_text(encoding="utf-8")).body if isinstance(n, (ast.FunctionDef, ast.ClassDef))}
         self.assertEqual(names.difference(dir(core)), set())
         self.assertIn("FitResult", names)
         self.assertTrue({"EquilibriumProblem", "Superancillary", "ContinuationResult"} <= names)

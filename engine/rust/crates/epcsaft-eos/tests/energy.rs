@@ -254,7 +254,7 @@ fn last_terms_commit_only_completed_points_and_clear_optional_fields() {
     let mut w = Workspace::default();
     let prior = energy(&s, &p, &mut w).unwrap();
     assert_eq!(prior.site_fraction.len(), 2);
-    assert!(prior.total.is_some());
+    assert!(prior.ideal.is_some() && prior.total.is_some() && prior.ideal_thermal.is_none());
 
     // Reject a new point in dispersion, after solving its association sites.
     s.ideal = None;
@@ -467,6 +467,8 @@ fn endpoint_and_ionic_refusals_leave_independent_parts_available() {
         matches!(a.availability.ideal_failure,Some(Failure::Unavailable{cause,..}) if cause=="ThermalBoundary")
     );
     s.temperature = J::from_f64(310.);
+    let interior = energy(&s, &p, &mut work).unwrap();
+    assert!(interior.ideal_thermal.is_some() && interior.total.is_some());
     s.amounts[1] = J::seed(0., &[1.]);
     s.touched = vec![1];
     assert!(
@@ -474,7 +476,9 @@ fn endpoint_and_ionic_refusals_leave_independent_parts_available() {
     );
     s.regular = true;
     let regular = energy(&s, &p, &mut work).unwrap();
-    assert!(regular.residual.get(1).is_finite() && regular.ideal.is_none());
+    assert!(
+        regular.residual.get(1).is_finite() && regular.ideal.is_none() && regular.total.is_none()
+    );
     assert!(work.paired.root.is_none());
 }
 

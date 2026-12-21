@@ -12,6 +12,7 @@ VERSION_FILE = "engine/VERSION.txt"
 RELEASE_VERSION = r"(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}"
 # Each expression captures the prefix and the version, leaving the rest of the file intact.
 METADATA = {
+    "engine/pyproject.toml": (r'^(version = ")([^"]+)(?="$)',),
     ".zenodo.json": (
         r'^([ \t]*"version": ")([^"]+)(?=",?$)',
         r'^([ \t]*"title": "ePC-SAFT )([^"]+)(?=",?$)',
@@ -67,7 +68,8 @@ def main() -> None:
         raise SystemExit("CITATION.cff: inconsistent project license")
     engine = tomllib.loads((ROOT / "engine/pyproject.toml").read_text())["project"]
     if engine["license"] != (
-        f"{project_license} AND MIT AND Apache-2.0"
+        f"{project_license} AND MIT AND Apache-2.0 AND EPL-2.0 AND ISC AND Unicode-3.0 AND Unicode-DFS-2016"
+        " AND MPL-2.0 AND LicenseRef-Lucent-ASL AND LicenseRef-NIST"
         " AND LicenseRef-USGS-PHREEQC AND LicenseRef-IAPWS-2009"
     ):
         raise SystemExit("engine/pyproject.toml: inconsistent project or bundled data licenses")

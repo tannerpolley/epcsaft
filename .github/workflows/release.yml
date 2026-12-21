@@ -53,7 +53,8 @@ jobs:
           mkdir source
           tar -xzf "$archive" --strip-components=1 -C source
           python3 data/tools/qualification_inputs.py check source
-          uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/validate-venv" \
+            uv run --project source --locked --only-group dev python source/data/tools/validate_packets.py
           bad=$(find source \( -name '*.pdf' -o -name 'libhsl.so*' -o -name '*.pem' -o -name '.env' \
             -o -name feos-esper-2023 -o -name feos-rehner-2023 -o -name esper-parameters.json \
             -o -path 'source/analyses/reproduction/2025-figiel' \) -print)
@@ -143,7 +144,7 @@ jobs:
           DIST_DIGEST: ${{ needs.pypi-build.outputs.dist_digest }}
         run: |
           set -euo pipefail
-          test "$(cd inputs/python-dist && sha256sum * | sha256sum | cut -d' ' -f1)" = "$DIST_DIGEST"
+          test "$(cd inputs/python-dist && sha256sum -- * | sha256sum | cut -d' ' -f1)" = "$DIST_DIGEST"
           uv run --no-project --python 3.13 tools/release_assembly.py stage --commit "$GITHUB_SHA" --digest "$ARCHIVE_SHA" --tag "$TAG"
           (cd assets && sha256sum --check --strict SHA256SUMS)
           echo "conda_digest=$(sha256sum inputs/conda-packages-*/* | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
@@ -186,7 +187,7 @@ jobs:
           gh release view "$tag" --json databaseId,url,isDraft --jq 'select(.isDraft)' > ../draft.json
           id=$(jq -er .databaseId ../draft.json)
           echo "id=$id" >> "$GITHUB_OUTPUT"
-          sha256sum * | sort > ../expected
+          sha256sum -- * | sort > ../expected
           gh api --paginate "$api/$id/assets" | jq -r '.[] | (.digest|ltrimstr("sha256:"))+"  "+.name' | sort | diff ../expected -
           echo "digest=$(sha256sum ../expected | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
           echo "Review the [draft release]($(jq -r .url ../draft.json)) for commit $GITHUB_SHA." >> "$GITHUB_STEP_SUMMARY"
@@ -214,7 +215,7 @@ jobs:
           VERSION: ${{ needs.candidate.outputs.version }}
         run: |
           concept=$(jq -r .doi .zenodo.json)
-          for attempt in 1 2 3; do
+          for _ in 1 2 3; do
             doi=$(curl --fail --silent --show-error --max-time 8 --get https://zenodo.org/api/records \
               --data-urlencode "q=conceptdoi:\"$concept\"" --data-urlencode sort=mostrecent |
               jq -r --arg v "$VERSION" '.hits.hits[] | select(.metadata.version==$v or .metadata.version==("v"+$v)) | .doi' | head -1)
@@ -259,7 +260,7 @@ jobs:
       - name: Verify the exact tested upload
         env:
           DIGEST: ${{ needs.pypi-build.outputs.dist_digest }}
-        run: test "$(cd dist && sha256sum * | sha256sum | cut -d' ' -f1)" = "$DIGEST"
+        run: test "$(cd dist && sha256sum -- * | sha256sum | cut -d' ' -f1)" = "$DIGEST"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
 
   deploy-docs:

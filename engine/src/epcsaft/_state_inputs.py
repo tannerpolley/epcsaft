@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import cast
+from typing import Self, cast
 
 from . import _core
 from ._core import (
     DenseDensityActions, DensePressureActions, DensityBranch, DensityDiagnostics, DerivativeOrder,
     LogFugacityTerms, ParameterError, PropertyActionBatch,
-    PropertyObservable, State, StateBatch, VirialCoefficientActions, VirialCoefficients,
+    PropertyObservable, ReferenceState, State, StateBatch, VirialCoefficientActions, VirialCoefficients,
 )
 from ._declarations import set_fields as _set_fields, supplied as _supplied
 from ._units import parameter_unit, si, values as _values
@@ -35,7 +35,7 @@ def _state_coordinate[T](rho: T | None, pressure: T | None) -> T:
     return value
 
 
-def _anchor_density(anchor: State | None) -> float | None:
+def _anchor_density(anchor: State | ReferenceState | None) -> float | None:
     return anchor.molar_density if anchor else None
 
 
@@ -188,7 +188,7 @@ class _StateInputs:
         P: float | None = None,
         x: Sequence[float] | Mapping[str, float] | None = None,
         phase: str | None = None,
-        anchor: State | None = None,
+        anchor: State | ReferenceState | None = None,
         derived_properties: bool | None = None,
         partial_heat_capacities: bool | None = None,
     ) -> State:
@@ -402,7 +402,7 @@ class _StateInputs:
     def _pressure_action[R](
         self, function: Callable[..., R],
         T: float, P: float, x: Sequence[float] | None, phase: str, observables: Sequence[PropertyObservable],
-        directions: Sequence[_core.PressureActionDirection], anchor: State | None, **options: int,
+        directions: Sequence[_core.PressureActionDirection], anchor: State | ReferenceState | None, **options: int,
     ) -> R:
         return function(si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), _branch(phase), observables,
                         self._directions(directions, "pressure", _core.PressureActionDirection), _anchor_density(anchor), **options)
@@ -417,7 +417,7 @@ class _StateInputs:
         phase: str,
         observables: Sequence[PropertyObservable],
         directions: Sequence[_core.PressureActionDirection],
-        anchor: State | None = None,
+        anchor: State | ReferenceState | None = None,
     ) -> PropertyActionBatch:
         """Evaluate exact first through third directional property actions.
 
@@ -470,7 +470,7 @@ class _StateInputs:
     def pressure_first_actions(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str,
         observables: Sequence[PropertyObservable], directions: Sequence[_core.PressureActionDirection],
-        anchor: State | None = None, workers: int | None = None,
+        anchor: State | ReferenceState | None = None, workers: int | None = None,
     ) -> list[PropertyActionBatch]:
         """Evaluate independent first actions at one pressure-closed state.
 
@@ -503,7 +503,7 @@ class _StateInputs:
 
     def pressure_derivatives(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str, observables: Sequence[PropertyObservable],
-        axes: Sequence[_core.PressureActionDirection], hessian: bool | None = None, anchor: State | None = None,
+        axes: Sequence[_core.PressureActionDirection], hessian: bool | None = None, anchor: State | ReferenceState | None = None,
     ) -> DensePressureActions:
         """Extract ordered Jacobian and optional Hessian entries on one pressure branch.
 
@@ -537,7 +537,7 @@ class _StateInputs:
 
     def log_fugacity_amount_jacobian(
         self, T: float, P: float, *, x: Sequence[float] | None = None, phase: str, amount_mol: float,
-        anchor: State | None = None,
+        anchor: State | ReferenceState | None = None,
     ) -> DensePressureActions:
         """Return fixed-T,P derivatives of log phi by phase amounts in 1/mol, in component order.
 
@@ -696,20 +696,20 @@ class _StateInputs:
 class ParameterActionDirection(_core.ParameterActionDirection):
     """Physical increment in the parameter family's native unit."""
 
-    def __init__(self, family: _core.ParameterFamily, indices: Sequence[int], value: float, *,
-                 parameters: Parameters | None = None) -> None:
+    def __new__(cls, family: _core.ParameterFamily, indices: Sequence[int], value: float, *,
+                 parameters: Parameters | None = None) -> Self:
         if hasattr(value, "m_as"):
             value = si(value, parameter_unit(family, parameters, indices), "parameter", increment=True)
-        super().__init__(family, indices, value)
+        return super().__new__(cls, family, indices, value)
 
 
 class DensityActionDirection(_core.DensityActionDirection):
     """Density-chart increments in K, mol/m³ and dimensionless composition."""
 
-    def __init__(self, temperature: float | None = None, molar_density: float | None = None,
+    def __new__(cls, temperature: float | None = None, molar_density: float | None = None,
                  composition: Sequence[float] | None = None,
-                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> None:
-        super().__init__(**_supplied(
+                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> Self:
+        return super().__new__(cls, **_supplied(
             temperature=si(temperature, "K", "temperature", increment=True),
             molar_density=si(molar_density, "mol/m**3", "molar_density"),
             composition=_values(composition, "", "composition"), parameter=parameter,
@@ -719,10 +719,10 @@ class DensityActionDirection(_core.DensityActionDirection):
 class PressureActionDirection(_core.PressureActionDirection):
     """Pressure-chart increments in K, Pa and dimensionless composition."""
 
-    def __init__(self, temperature: float | None = None, pressure: float | None = None,
+    def __new__(cls, temperature: float | None = None, pressure: float | None = None,
                  composition: Sequence[float] | None = None,
-                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> None:
-        super().__init__(**_supplied(
+                 parameter: Sequence[_core.ParameterActionDirection] | None = None) -> Self:
+        return super().__new__(cls, **_supplied(
             temperature=si(temperature, "K", "temperature", increment=True),
             pressure=si(pressure, "Pa", "pressure"),
             composition=_values(composition, "", "composition"), parameter=parameter,

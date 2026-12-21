@@ -264,6 +264,7 @@ pub struct EquilibriumResult {
     pub recovery_stability: Option<Arc<StabilityReport>>,
     pub critical_search: Option<CriticalSearch>,
     pub rank_records: Vec<Arc<NumericalRank>>,
+    pub linear_solve_diagnostics: Option<LinearSolveDiagnostics>,
     pub message_suffix: String,
     pub generic_rank: Option<usize>,
     pub attempts: Vec<Attempt>,
@@ -322,6 +323,7 @@ impl EquilibriumResult {
             recovery_stability: None,
             critical_search: None,
             rank_records: vec![],
+            linear_solve_diagnostics: None,
             message_suffix: String::new(),
             generic_rank: None,
             attempts: vec![],
@@ -420,3 +422,4 @@ pub(crate) mod two_density;
 pub(crate) use recovery::structural_refusal;
 pub use starts::{EquilibriumStart, EquilibriumStartsResult, solve_equilibrium_starts};
 pub(crate) use starts::{attempt_limits, check_limits, description};
+pub use two_density::LinearSolveDiagnostics;

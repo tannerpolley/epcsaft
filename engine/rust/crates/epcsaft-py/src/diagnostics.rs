@@ -242,7 +242,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "__version__",
         include_str!("../../../../VERSION.txt").trim(),
     )?;
-    m.add("__backend__", "rust-candidate")?;
+    m.add("__backend__", "rust")?;
     enumeration(
         m,
         "Stop",

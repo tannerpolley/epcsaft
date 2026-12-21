@@ -69,6 +69,7 @@ jobs:
                 DIGEST=$(sha256sum "$archive" | cut -d' ' -f1)
               fi
             fi
+            test "$(gzip -dc "$archive" | git get-tar-commit-id)" = "$(git rev-parse HEAD)"
             args=(--local-archive "$archive" --revision "$(git rev-parse HEAD)" --expected-sha256 "$DIGEST")
           elif [[ "$MODE" == release ]]; then
             gh release download "v$version" -p SHA256SUMS
@@ -130,7 +131,7 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: conda-probes-${{ inputs.platform || 'win-64' }}
+          name: conda-evidence-${{ inputs.platform || 'win-64' }}
           path: |
             build.log
             out/${{ inputs.platform || 'win-64' }}/SHA256SUMS

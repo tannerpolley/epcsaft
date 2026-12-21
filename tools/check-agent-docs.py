@@ -10,8 +10,9 @@ ACTIVE = (
     "AGENTS.md", "CLAUDE.md", "CODING_STANDARDS.md", "GLOSSARY.md", "README.md",
     "data/AGENTS.md", "downstream/README.md", "engine/README.md",
     ".agents/**/*.md", ".claude/**/*.md", ".codex/**/*.md", ".github/**/*.md", "docs/agents/**/*.md",
-    "docs/site/*.md", "docs/scientific/README.md", "docs/scientific/CONTEXT.md", "docs/scientific/test-system-design.md",
-    "tools/time-key-solves.md",
+    "docs/site/**/*.md", "engine/docs/**/*.md", "engine/PYPI_README.md", "engine/data/superancillary/README.md",
+    "docs/scientific/code-budgets.md", "docs/scientific/decisions/0020-*.md", "docs/scientific/README.md", "docs/scientific/CONTEXT.md", "docs/scientific/test-system-design.md",
+    "tools/time-key-solves.md", "tools/time-key-properties.md",
 )
 LINK = re.compile(r"\]\(<?([^\s)>]+)>?(?:\s+\"[^\"]*\")?\)|^\s*\[[^]]+\]:\s*<?([^\s>]+)>?")
 

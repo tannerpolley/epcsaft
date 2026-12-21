@@ -1,9 +1,8 @@
-"""Materialize the reviewed packet selection for Meson and verify its inventory."""
+"""Materialize the reviewed packet selection and verify its inventory."""
 
 import argparse
 import hashlib
 import json
-import os
 import re
 import shutil
 import sys
@@ -212,48 +211,13 @@ def main():
     commands = parser.add_subparsers(dest="mode", required=True)
     build = commands.add_parser("stage")
     build.add_argument("destination", type=Path)
-    build.add_argument("--depfile", type=Path)
-    build.add_argument("--stamp", type=Path)
-    commands.add_parser("dist")
     verify = commands.add_parser("verify")
     verify.add_argument("data", type=Path)
     verify.add_argument("--licenses", type=Path)
     verify.add_argument("--archive-root", type=Path)
     args = parser.parse_args()
-    if args.mode == "dist":
-        dist = Path(os.environ["MESON_PROJECT_DIST_ROOT"])
-        bundled = dist / "data" / "bundled"
-        stage(bundled)
-        validator_path = shutil.copyfile(VALIDATOR, dist / "tools" / VALIDATOR.name)
-        tests_root = dist / "tests"
-        if tests_root.is_dir():
-            for manifest in sorted(tests_root.rglob("packet.toml")):
-                shutil.rmtree(manifest.parent)
-                parent = manifest.parent.parent
-                while parent != tests_root and parent.is_dir() and not any(parent.iterdir()):
-                    parent.rmdir()
-                    parent = parent.parent
-        verify_staged(bundled, archive_root=dist)
-        # meson-python preserves file mtimes, including additions made after git archive.
-        if "SOURCE_DATE_EPOCH" in os.environ:
-            epoch = int(os.environ["SOURCE_DATE_EPOCH"])
-            for path in (validator_path, bundled, *bundled.rglob("*")):
-                os.utime(path, (epoch, epoch), follow_symlinks=False)
-    elif args.mode == "stage":
-        source = stage(args.destination)
-        if args.depfile:
-            def escape(path):
-                return path.as_posix().replace(" ", "\\ ").replace(":", "\\:").replace("#", "\\#").replace("$", "$$")
-
-            dependencies = [ALLOWLIST, VALIDATOR, source / "packet-index.json", source / "packet-locks.json"]
-            for ref in selection():
-                packet = source / "packets" / ref
-                files = (item for item in packet.rglob("*") if item.is_file())
-                dependencies.extend(sorted(files, key=lambda item: item.relative_to(packet).parts))
-            args.depfile.write_text(
-                f"{args.stamp.name}: {' '.join(map(escape, dependencies))}\n", encoding="utf-8",
-            )
-            args.stamp.write_text("Bundled packets verified\n", encoding="utf-8")
+    if args.mode == "stage":
+        stage(args.destination)
     else:
         verify_staged(args.data, archive_root=args.archive_root)
         if args.licenses:

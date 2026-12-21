@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 
 HERE = Path(__file__).resolve().parent
 RUST = HERE.parents[2]
-HEADER = RUST.parent / "build/subprojects/packagefiles/asl"
+HEADER = HERE.parent / "include"
 
 
 def output(*args):

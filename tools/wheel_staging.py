@@ -1,24 +1,15 @@
-"""Bind a repaired wheel to the candidate and exact third-party member paths.
-
-Set SOURCE_DATE_EPOCH. --licenses-dir contains the STATIC files and any
-dependency notices, all relative to licenses/third-party/. --dependencies
-maps each non-Engine binary to origin, license (full License-File value),
-source (basename) and source_sha256. The collector verifies the finished
-wheel and replaces the original only after successful inspection.
-"""
+"""Bind both audited Rust images to the release archive and locked crate sources."""
 import argparse
 import hashlib
 import json
-import shutil
-import subprocess
 import tarfile
 from importlib import import_module
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from zipfile import ZipFile
 
-from wheel_compliance import identity
-from wheel_native import engine_members, native_inventory
+from wheel_compliance import checkout_inputs, identity, rust_inputs
+from wheel_native import engine_members, native_inventory, rust_wheel
 
 
 def sha256(path: Path) -> str:
@@ -26,46 +17,34 @@ def sha256(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def stage_boost(archive: Path, include: Path, notice: Path) -> None:
-    """Both ARM builders already install CMake, which reads ZIP and tar.zst."""
-    include.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=include.parent) as tmp:
-        work = Path(tmp)
-        subprocess.run(["cmake", "-E", "tar", "xf", archive.resolve(), "--", "pkg-*.tar.zst"], cwd=work, check=True)
-        payload, = work.glob("pkg-*.tar.zst")
-        subprocess.run(["cmake", "-E", "tar", "xf", payload, "--", "Library/include/boost",
-                        "info/licenses/LICENSE_1_0.txt"], cwd=work, check=True)
-        (work / "Library/include/boost").rename(include / "boost")
-        shutil.copyfile(work / "info/licenses/LICENSE_1_0.txt", notice)
-
-
-def stage(wheel: Path, archive: Path, commit: str, toolchain: str, licenses_dir: Path, dependencies: Path) -> None:
+def stage(wheel: Path, archive: Path, commit: str, toolchain: str) -> None:
     with ZipFile(wheel) as repaired:
         target = identity(repaired)
+        if not rust_wheel(repaired):
+            raise ValueError("legacy wheel in Rust release")
         members = native_inventory(repaired, target["platform"], target["abi"])
-    engine = set(engine_members(list(members), target["platform"], target["abi"]).values())
+        engine_members(list(members), target["platform"], target["abi"], rust=True)
     prefix = f"epcsaft-{target['version']}"
     if archive.name != prefix + ".tar.gz":
-        raise ValueError("candidate filename differs from repaired wheel")
+        raise ValueError("candidate filename differs from wheel")
     with tarfile.open(archive, "r:gz") as candidate:
-        version = candidate.extractfile(f"{prefix}/engine/VERSION.txt")
-        if (candidate.pax_headers.get("comment") != commit or version is None
-                or version.read().decode().strip() != target["version"]):
-            raise ValueError("candidate version or commit differs from repaired wheel")
+        def read(rel):
+            stream = candidate.extractfile(f"{prefix}/engine/{rel}")
+            if stream is None:
+                raise ValueError(f"missing archive input: {rel}")
+            return stream.read()
 
-    deps = json.loads(dependencies.read_bytes())
-    if deps.keys() != members.keys() - engine:
-        raise ValueError(f"unexpected or missing dependency paths: {sorted(deps.keys() ^ (members.keys() - engine))}")
-    for name, row in deps.items():
-        if row.keys() != {"origin", "license", "source", "source_sha256"}:
-            raise ValueError(f"invalid dependency fields for {name}")
-    source = dict(origin=f"epcsaft {commit}", license="LICENSE", source=archive.name, source_sha256=sha256(archive))
-    rows = {name: dict(source if name in engine else deps[name], sha256=member["sha256"])
-            for name, member in members.items()}
+        if candidate.pax_headers.get("comment") != commit or read("VERSION.txt").decode().strip() != target["version"]:
+            raise ValueError("candidate version or commit differs from wheel")
+        rust = rust_inputs(read("rust/Cargo.lock"), read("rust-toolchain.toml"))
+        if rust != checkout_inputs():
+            raise ValueError("candidate Cargo lock or toolchain differs from checkout")
+    source = {"origin": f"epcsaft {commit}", "license": "LICENSE", "source": archive.name, "source_sha256": sha256(archive)}
+    rows = {name: dict(source, sha256=member["sha256"]) for name, member in members.items()}
     with TemporaryDirectory() as tmp:
         inventory = Path(tmp) / "inventory.json"
-        inventory.write_text(json.dumps(dict(commit=commit, toolchain=toolchain, members=rows)), encoding="utf-8")
-        import_module("collect-wheel-licenses").collect(wheel, inventory=inventory, licenses_dir=licenses_dir)
+        inventory.write_text(json.dumps({"commit": commit, "toolchain": toolchain, "rust": rust, "members": rows}), encoding="utf-8")
+        import_module("collect-wheel-licenses").collect(wheel, inventory=inventory)
 
 
 if __name__ == "__main__":
@@ -74,6 +53,4 @@ if __name__ == "__main__":
     parser.add_argument("--archive", type=Path, required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--toolchain", required=True)
-    parser.add_argument("--licenses-dir", type=Path, required=True)
-    parser.add_argument("--dependencies", type=Path, required=True)
     stage(**vars(parser.parse_args()))

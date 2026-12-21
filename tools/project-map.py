@@ -96,7 +96,7 @@ def self_test() -> None:
     rules = [["engine/", "engine", "specification"], ["engine/tests/", "engine", "test"],
              ["engine/tests/", "tooling", "test"], ["README.md", "documentation", "specification"]]
     assert resolve("engine/tests/x.py", rules) == ("engine", "test", True)
-    assert resolve("engine/native/a.cpp", rules) == ("engine", "specification", False)
+    assert resolve("engine/rust/Cargo.toml", rules) == ("engine", "specification", False)
     assert resolve("README.md", rules) == ("documentation", "specification", False)
     assert resolve("README.md.bak", rules) == (None, None, False)
     assert resolve(

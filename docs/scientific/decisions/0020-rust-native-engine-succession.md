@@ -139,3 +139,11 @@ builds, caches and dependencies, and migration-only adapters and oracle paths.
 Keep independent Rust and consumer tests. Ship one Rust owner with no fallback
 wheel, parallel extension, runtime selector or long-lived migration branch.
 Rollback uses the prior qualified release.
+
+## Cutover evidence, 21 December 2026
+
+The annotated non-release tag `engine-cpp-final` identifies the Stage 4D
+cutover base `0c707ccb13c3b8fee9b5277e6d104c4872b834d1`. The
+[pre-deletion qualification record](../reviews/rust-engine-cutover-2026-12-21.md)
+preserves the incumbent and candidate identities, comparisons, exceptions
+and replay coverage. Rollback remains the preceding qualified release.

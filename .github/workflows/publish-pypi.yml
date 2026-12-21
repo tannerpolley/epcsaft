@@ -52,9 +52,11 @@ jobs:
           digest=$(jq -er --arg tag "$TAG" --arg sha "$commit" \
             'select(.tag == $tag and .commit == $sha) | .archive_sha256' release.json)
           echo "$digest  $archive" | sha256sum -c -
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-          echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "commit=$commit"
+            echo "digest=$digest"
+          } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: candidate-source
@@ -93,5 +95,5 @@ jobs:
       - name: Verify the exact tested upload
         env:
           DIGEST: ${{ needs.build.outputs.dist_digest }}
-        run: test "$(cd dist && sha256sum * | sha256sum | cut -d' ' -f1)" = "$DIGEST"
+        run: test "$(cd dist && sha256sum -- * | sha256sum | cut -d' ' -f1)" = "$DIGEST"
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3

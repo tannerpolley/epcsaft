@@ -97,7 +97,7 @@ cause and withhold its derivatives.
 
 Trace one bounded homogeneous branch of `characteristic_levels` at fixed
 neutral composition. Properties evaluates the selected row and gradient
-with the residual Helmholtz tape at positive density. Polarize the relative
+with the residual Helmholtz kernel at positive density. Polarize the relative
 temperature and volume directions to recover the mixed derivatives, then
 apply $\partial_r=-(V/r)\partial_V$. Zeno needs order two and the other
 gradients need order three. Include implicit site responses. Carry the
@@ -257,7 +257,7 @@ For derivative orders $0\le r\le5$, each first omitted term is bounded
 by $101^5 2^{-96}$ and successive terms by a ratio at most
 $(102/101)^5(96/95)/2<0.54$. The omitted tail is below binary64
 epsilon even at the switch. Clamp the inactive series argument to $1/2$
-and select on the tape at replay. For either branch descend using
+and select the branch at the central state. For either branch descend using
 $F_{j-1}=F_j+L_j$ and $L_{j-1}=L_j+y^{j-1}/(j-1)$.
 
 For the centered polynomial, evaluate $C_p=\sum_k a_k(T-T_{ref})^k$ and anchor
@@ -314,13 +314,10 @@ fixed crossover independent of degree. Use the positive-temperature logarithm
 even when subtraction rounds $v$ to one. Finite-precision summation error still
 depends on degree and conditioning; the evidence qualifies its recorded cases.
 
-Source coefficients, degree and interval ownership are immutable during a tape's
-lifetime. Every temperature-dependent representation choice uses scalar
-conditional expressions with finite clamped arguments in its inactive branches.
-No recording-time value extraction or temperature-dependent loop count is used.
-The same tape replays on its selected smooth source interval, including across
-these arithmetic representation changes and the reference. Selecting another
-physical source interval remains a separate admission operation.
+Source coefficients, degree and interval ownership are immutable during
+evaluation. Select the arithmetic representation at the central temperature
+and propagate its exact derivatives on the admitted smooth interval.
+Selecting another physical source interval remains a separate admission operation.
 
 ## ALG-PARAMETERS
 
@@ -378,7 +375,7 @@ ALG-ACTIONS.
 `SigmaTermAmplitude` (Å) selects one declared exponential by its amplitude
 identity. Resolve it to the term slot independently of component order.
 Keep its exponent and component fixed. Record the selected values on the
-common Helmholtz tape and seed the same slots in the virial series.
+common Helmholtz kernel and seed the same slots in the virial series.
 At fixed temperature the mechanical action for an amplitude is the action
 for its component's constant diameter times $\exp(b_qT)$. Caloric actions
 also differentiate this factor under `segment_sigma_correlation`.
@@ -412,7 +409,7 @@ For `p_native = s_p p_source`, apply
 d2F/(dp_native dq_native)`. Active pair derivatives sum the two raw
 reciprocal-slot derivatives. The pure packing coefficient has no `k_ij` or
 `l_ij` dependency under `packing_coefficient_parameter_derivative`; their
-energy and cross-diameter dependencies remain on the common Helmholtz tape.
+energy and cross-diameter dependencies remain on the common Helmholtz kernel.
 
 At native State publication, mandatory contribution, residual caloric,
 mechanical, solved-site and available chemical-potential values must be finite.
@@ -446,11 +443,11 @@ through four. Requests consuming a fifth energy derivative there return
 `EnergyOrderUnavailable`. Lower actions and central values remain available.
 
 For legacy records use EqIDs `cation_pair_triple_mixing_helmholtz` and
-`unsymmetrical_electrostatic_mixing` on the common Helmholtz tape.
+`unsymmetrical_electrostatic_mixing` on the common Helmholtz kernel.
 Evaluate the latter only for unequal charges at positive ionic strength.
 Differentiate the scalar expression including the declared temperature law,
 solvent mass and every ionic amount. This supplies the ionic-strength slope
-in chemical potentials. No independent slope correlation enters the tape.
+in chemical potentials. No independent slope correlation enters the kernel.
 
 For $0<x\le 1/2$ evaluate the degree-40 logarithmic series for $j$ by two
 Horner recurrences. With harmonic numbers $H_n$ and Euler's constant $\gamma$,
@@ -467,7 +464,7 @@ use the integral at 48 Chebyshev roots, with the constant coefficient applied
 in full. In the overlap use $t=\ln(2x)/\ln4$ and
 $W(t)=t^4(35-84t+70t^2-20t^3)$. Blend as $j_{lo}+W(t)(j_{hi}-j_{lo})$
 through the midpoint, then use $j_{hi}+W(1-t)(j_{lo}-j_{hi})$.
-The endpoint weights match through three derivatives. On tape replay confine
+The endpoint weights match through three derivatives. Confine
 each inactive argument to its valid range. There is no lower strength cutoff.
 The differentiated integral supplies the reference for $j$ through order three.
 In particular Table II at $x=24$ prints $J_0=5.57865$ and $J'=0.2374$,
@@ -495,7 +492,7 @@ aqueous/organic phase switch; it does not change the association solve below.
 
 Evaluate the size factor in EqID: `association_strength` with the current
 isotherm geometry. The diameter-cubed branch uses the same active diameters
-on the tape as the hard-sphere contact term.
+as the hard-sphere contact term.
 
 At each isotherm, evaluate the explicit self-edge laws before the rules that
 use them. Apply the declared factors in EqID: `association_energy_correction`
@@ -503,7 +500,7 @@ and EqID: `association_volume_correction` to their rule outputs. Evaluate the
 partner and volume-source inputs of EqID: `induced_association_rule` on the
 same scalar path. Factor EqID: `geometric_mean_association_strength` into an
 isotherm factor from the two self edges and a density-dependent geometric mean
-of their two contacts. The shared tape and density Taylor evaluation both use
+of their two contacts. The shared jet evaluation and density Taylor evaluation both use
 these factors. The balanced-binary reduction requires the same cross-strength
 function on both edges, including rule kind, self inputs, correction slots
 and induced volume source.
@@ -595,46 +592,24 @@ Phase Hessian orders differentiate only V, the positive amounts and T when it is
 free (`PhaseHessian`; `IsothermalPhaseHessian` omits T). Fixed controls, absent
 species and active parameters stay in the physical array layout as uncomputed
 padding, not physical zero derivatives; full `Hessian` requests keep every
-coordinate. Site partials of the requested columns use the smaller of forward
-coordinate sweeps and reverse site-output sweeps, never the full tape Jacobian;
-one unweighted factorization and its multiplier solve supply the implicit
-gradient and Hessian, and each Hessian entry contracts the row coordinate's
-site tangent in O(sites). The association gradient floor is the maximum over
-the requested columns only, so it bounds exactly the gradient entries computed.
+coordinate. Differentiate the unweighted site equations for the requested
+columns and solve for their implicit responses with the same site Jacobian.
+The association gradient floor bounds the requested columns only.
 
-Optimize each recorded Helmholtz tape once with
-`optimize("no_cumulative_sum_op")` before evaluation. CppAD retains conditional
-expressions and their selected branches while skipping unused branch work;
-cumulative-sum operators are disabled. Atomic dependencies retain CppAD's
-dependency rules; no user-defined atomic functions occur in this recording.
-Optimization discards Taylor coefficients, so a new tape's first evaluation
-recomputes order zero. See CppAD's [optimization documentation](https://cppad.readthedocs.io/stable-2025/optimize.html)
-and [conditional expressions](https://cppad.readthedocs.io/stable-2025/CondExp.html#optimize).
-
-Reuse order-zero Taylor coefficients only on the same tape at a byte-identical
-full input, including site fractions and active parameters. A changed input
-recomputes order zero; a replacement tape starts without cached coefficients.
-Positive-order sweeps recompute the requested directions while preserving order
-zero. This changes neither the implicit derivative equations nor their admission
-criteria.
-
-For untraced declared-origin isothermal requests with Debye–Hückel and Born,
-ion-suppression permittivity and occupied width four through ten (including volume),
-the tape Hessian uses batched first- and second-order forward sweeps; other
-widths use the per-column sweeps. The
-directions are the volume-scaled and unit amount directions and their pairwise
-sums, extended by the implicit site tangent. Multiply the second Taylor
-coefficients by the corresponding energy and site adjoint weights and sum the
-products. Use polarization to recover the symmetric Hessian. Direct evaluation
-and deferred completion use the same Hessian calculation and preserve the
-gradient from the reverse sweep.
+The shared Rust kernels evaluate the admitted scalar expressions directly.
+`epcsaft-core/src/jet.rs` implements tape-free `Jet<B, N>` arithmetic.
+Each direction has a distinct label, including repeated directions. Lane
+zero holds the value and each other bit mask selects the mixed derivative
+with respect to that subset of labels. Up to five labels use 32 lanes.
+`Taylor` carries normalized coefficients for univariate paths. Both use
+the same physical terms and the same admission rules at the central state.
 
 ### Ion-pair strengths and dilute verification
 
 For a model with an `ion-pair` edge, evaluate electrostatics once per
 residual before association. Reuse that differentiated state for the
 electrolyte energy and EqID: `ion_pair_association_strength` in central
-strengths, the CppAD tape and the density Taylor expansion. Carry bulk
+strengths, the jet evaluation and the density Taylor expansion. Carry bulk
 permittivity, Bjerrum length and either $\kappa$ converted with `ANGSTROM_M`
 or $\Gamma$ and the MSA charge auxiliaries. Their volume coefficients enter
 pressure. The density Taylor expansion evaluates dissociated electrostatics
@@ -748,8 +723,7 @@ declared; models without them keep the existing arithmetic bit for bit:
 - Contribution-resolved fugacity terms add the implicit site chain, the complete
   residual gradient less the fixed-site terms, to the association term.
 
-The weight $w$ is a CppAD conditional expression in $z$, so a tape stays valid
-on both sides of $z=0$.
+Evaluate the weight $w$ on the branch selected by the central value of $z$.
 
 ### Independent state arrays
 
@@ -760,33 +734,12 @@ row anchor. The collection retains the complete State or a typed exception
 category, unchanged cause and available convergence records for each row in
 input order. Property columns gather stored values without evaluating again.
 
-Each native property call leases the calling thread's workspace for the live
-model. It contains the scratch buffers and all state and reference tapes.
-Each acquisition clears idle workspaces whose model lifetime ended and rejects
-re-entrancy on an already leased workspace. A thread keeps up to eight idle
-workspaces, evicting the least recently used when releasing a lease above that
-limit. Deferred Hessian completion checks model identity and obtains its own
-lease. CppAD has 256 calling slots and releases each after thread-local
-destruction. Linux keeps the ASL image loaded so delayed workspace destruction
-can still run its code. A call from a thread-local destructor after registry
-teardown uses a workspace scoped to that call.
-
-Reference FIFO lookups retain owned results through use, including after
-eviction. Shared reference batches retain immutable path preparations.
-Native calculations run outside the cache locks. A lease publishes its sweep
-totals and maximum derivative order together, including work completed before
-an exception. Counter reads and resets see whole published calls. Work from a
-call that finishes after a reset contributes to the new totals.
-
-An escaping evaluation exception clears that workspace's tapes. Each recording
-site arms its abort guard after `CppAD::Independent` succeeds and disarms it
-when ADFun takes ownership. Successful rows retain scalar tape reuse and
-derivative work. Association observation
-scopes restore the previous owner on unwinding. Pressure-series thread-local
-vectors are cleared before use, double site factorizations recomputed, and
-coefficient buffers overwritten by their existing owner; no cross-row seed or
-additional density search is introduced. Allocation and unrelated programming
-errors propagate rather than becoming ordinary row refusals.
+The Rust property workspace (`epcsaft-props/src/workspace.rs`) keeps
+scalar, jet and Taylor scratch storage local to the calling thread and
+shares immutable reference snapshots. Model counters retain derivative
+work and the maximum energy order. Independent rows never inherit a density
+seed from the preceding row. Linux keeps the ASL image loaded for delayed
+thread-local destruction.
 
 ## ALG-DENSITY
 
@@ -835,7 +788,7 @@ These records observe the existing scan and retry decisions.
 At each failed grid node, the shared cold/local scan keeps the attempted ordinal,
 density in mol/m3 at seventeen significant digits, and the entire original cause.
 It continues the declared grid only for a primal `ConvergenceFailure` whose
-criterion is `ASSOCIATION_RESIDUAL`. Any other `std::exception` propagates
+criterion is `ASSOCIATION_RESIDUAL`. Any other error propagates
 unchanged when no earlier interruption exists; after an interruption it is
 appended and terminates the scan with the combined refusal. An interrupted
 scan throws `density scan interrupted by association` before slope searches,
@@ -866,9 +819,9 @@ E_Tn=(E_T-V E_TV)/n, E_Vn=-V E_VV/n and E_nn=V² E_VV/n².
 Temperature-dependent geometry and pair laws carry the Taylor temperature.
 The existing State owner assembles all caloric and response quantities from
 these entries. Mixtures, thermal association, ideal-only declarations and
-active parameter columns retain the taped calculation; higher-order actions
+active parameter columns retain the general derivative calculation; higher-order actions
 retain their existing derivative owners. The thermal chart also retains the
-tape when the shared hard-sphere zeta_2 cubed product is below the smallest
+general derivative kernel when the shared hard-sphere zeta_2 cubed product is below the smallest
 normal scalar value, or volume squared is unrepresentable; these arithmetic
 limits preserve relative dilute caloric coefficients without a density cutoff.
 Fixed-T pure requests use the same
@@ -880,8 +833,8 @@ supplies pressure and slope; order three adds pressure curvature. Association
 uses the primal mass-action solve and one checked Jacobian factorization for
 its implicit coefficients. The stationary association potential eliminates the
 highest site coefficient. Temperature and composition stay double in this
-chart; tape calls retain their differentiated scalar dependencies. Gradient and
-Hessian diagnostic requests still use the tape. Per-thread buffers hold scratch
+chart; jet evaluations retain their differentiated scalar dependencies. Gradient and
+Hessian diagnostic requests still use the jet kernel. Per-thread buffers hold scratch
 only, with no model or request cache.
 
 Every unanchored request checks the liquid side first, then locates the
@@ -1029,7 +982,7 @@ folds or crossings because point derivatives do not bound the full interval.
 Required shared density closure, the first neutral-reference anchor, a
 parameter-observation column and a required boundary-phase vapor anchor retain
 the complete typed refusal before any cold retry. Pressure-action batches carry
-one native boolean derived from the exception's C++ type beside the complete
+one native boolean derived from the native failure category beside the complete
 cause. Optional initializers and the Newton attempt retain their existing
 fallback and mandatory final admission.
 
@@ -1131,7 +1084,7 @@ $$
 \left(\frac{\partial P}{\partial\rho}\right)_T=RT(1+q),\qquad q=\frac{s\,\varphi_{VV}}{\rho^2}.
 $$
 It is used only when the point belongs to this model with a completed Hessian, the
-state calculation would use the tape rather than the pure volume series,
+state calculation would use the jet kernel rather than the pure volume series,
 $|s-1|\le(C-1)2^{-53}$ for $C$ components (the rounding of a recursive sum), and
 $q\ge-1/2$, so cancellation against the ideal term cannot change its sign. A model
 with a declared dipole or quadrupole moment also needs bitwise equal volume and
@@ -1332,9 +1285,11 @@ reduction.
 ### Execution of one solve
 
 This is the call order of one `solve_equilibrium` request on current source; the
-include dependencies between layers are a separate view in the
+crate dependencies between layers are a separate view in the
 [project map](../../../docs/scientific/CONTEXT.md#dependency-view-and-scientific-owners).
-Symbols are in `engine/native/equilibrium/gibbs_minimizer.cpp` unless named otherwise.
+The following pseudocode describes the control flow. Rust implementation
+paths are relative to `engine/rust/crates/epcsaft-eq/src/`. The driver
+coordinates attempts, polishing and recovery in `driver/`.
 
 ```mermaid
 flowchart TD
@@ -1346,7 +1301,7 @@ flowchart TD
   D -->|yes| E[one-component reduction or newton_attempt]
   E -->|success| S[refine_selected_endpoint]
   E -->|refused| F
-  D -->|no| F[run_driver: Ipopt attempt]
+  D -->|no| F[run_driver: optimizer attempt]
   F -->|speciated start unsuccessful| C
   F -->|exception on declared start| X
   F -->|success| G[branch admission]
@@ -1360,33 +1315,33 @@ flowchart TD
 
 ```text
 solve_equilibrium(model, request, start)
-  if request.discovery: return discover_phases(...)            # ALG-STABILITY, phase_stability.cpp
-  compiled = compile_problem(model, request)                    # request_compile.cpp; declaration errors throw
+  if request.discovery: return discover_phases(...)            # ALG-STABILITY, stability/
+  compiled = compile_problem(model, request)                    # compile.rs; declaration errors throw
   try_solve_compiled(compiled, start)
     structural = structural_result(compiled)                    # balances, rank, feasibility record
     if not compiled.feasible: return structural
-    if compiled.ideal: return run_driver_once(generic_point)     # ideal mole-fraction model: one cold attempt; generic_point is in request_compile.cpp
+    if compiled.ideal: return run_driver_once(generic_point)     # ideal mole-fraction model: one cold attempt; generic_point is in compile.rs
     result = continue_compiled(...)                             # an exception becomes result.failure
       initial = speciated_start: no start, reactive, fixed T, free P,  # attempt 0, when it applies
                 with zero-pinned phases; solved at the seed pressure
-             | boundary_start (phase_boundary.cpp) or start_point(previous result)  # attempt 1, or after attempt 0 fails
+             | boundary_start (boundary.rs) or start_point(previous result)  # attempt 1, or after attempt 0 fails
       if newton_eligible or free_amount_newton_eligible:
-        fast = one_component_two_density_attempt (one_component_two_density.cpp) | newton_attempt
+        fast = one_component_two_density_attempt (driver/two_density.rs) | newton_attempt
         if fast.success: return refine_selected_endpoint(fast)
       result = run_driver(initial, Attempt::Cold, warm)
-        run_driver_once: GibbsMinimizer (Ipopt) on CompiledSystem rows
-          (CompiledSystem::prepare, jacobian, hessian in row_evaluation.cpp),
+        run_driver_once: pounce-rs on CompiledSystem rows
+          (values, Jacobian and weighted Hessian in rows/ and nlp_view.rs),
           stop classification, polish, publish_candidate
         a failed warm attempt falls back once to a cold attempt
       if attempt 0 is unsuccessful: repeat from the declared start (attempt 1)
-      if result.success: check_density_branches (phase_boundary.cpp) | admit_null_mode
+      if result.success: check_density_branches (boundary.rs) | admit_null_mode
         refused: the record is kept; attempt 0 repeats from the declared start (attempt 1);
         a refusal on either attempt switches off the physical-amount retry and the neutral recovery
       result = recover_physical_amounts(result)                  # reacting PhaseDisappeared or exhausted budget
-      PhaseDisappeared at fixed T, P: vanished_phase_stability (phase_stability.cpp) tests the surviving declaration
-      neutral recovery (Retry::Source): recovery_stability (phase_stability.cpp),
-        then recover_from_source (phase_boundary.cpp)
-    one-component two-density eligible and failed: recover_from_source (phase_boundary.cpp)
+      PhaseDisappeared at fixed T, P: vanished_phase_stability (stability/) tests the surviving declaration
+      neutral recovery (Retry::Source): recovery_stability (stability/),
+        then recover_from_source (boundary.rs)
+    one-component two-density eligible and failed: recover_from_source (boundary.rs)
     critical declaration and failed: recover_critical
   solve_compiled rethrows result.failure; otherwise the result is published
 ```
@@ -1398,8 +1353,8 @@ A recovery appends its cause to the original message rather than replacing it.
 
 The general driver and native prepared `CompiledSystem.solve_saturation()` entry
 reuse this single reduction/refinement owner. The prepared entry uses the same
-eligibility predicate and falls back to the general entry for an explicit
-options file or an ineligible declaration. Previous-result, optimizer-transfer
+eligibility predicate and falls back to the general entry for an ineligible
+declaration. Previous-result, optimizer-transfer
 and bounded calls retain their existing general entry points. Rejection retains
 an owned failed result and continues once from the original start, adding its
 work once without replacing the fallback's own endpoint or linear diagnostics.
@@ -1417,8 +1372,8 @@ An ordinary compiled declaration with one neutral nonideal component, fixed
 positive T, free P, two liquid/vapor supports {0}, one free amount and one
 zero-pinned amount uses the exact two-density reduction inside the existing
 driver. Other Newton exclusions remain effective. The existing start owner,
-full-row assembly, topology/local checks, branch admission and immutable-start
-Ipopt fallback retain their responsibilities. Complete preparation remains the
+full-row assembly, topology/local checks, branch admission and the optimizer fallback
+from the immutable start retain their responsibilities. Complete preparation remains the
 owner of solved-state actions; the limited isothermal preparation supplies only
 energy and amount/volume derivatives and their homogeneity reconstruction.
 
@@ -1527,7 +1482,7 @@ coordinate is used only if the original equilibrium rows and branch admission
 still pass. The phase closure record can carry a signed bracket on that chart.
 Equilibrium row convergence and phase pressure closure have separate records. It repeats the shared Helmholtz,
 temperature/geometry, polar and association arithmetic in the selected wider scalar
-(defined in `engine/native/core/wider_scalar.hpp`; see ALG-REFERENCE), using
+(defined in `engine/rust/crates/epcsaft-core/src/wider.rs`; see ALG-REFERENCE), using
 the existing Newton damping and bounds and remaining work limits. No fluid or
 temperature selector is used. After a fresh full correction, the reduced rows
 must meet the unchanged criterion and either both correction and estimate meet
@@ -1561,7 +1516,7 @@ the shared coefficient/error owner above. Ordered starts and external coordinate
 correctors retain their methods. Ordinary previous-result starts are included;
 permission to search for a recovery source is a separate decision. A terminal
 recovery result is included because it supplies the ordinary target endpoint.
-Intermediate Newton, Ipopt, source-search and continuation candidates cannot
+Intermediate Newton, optimizer, source-search and continuation candidates cannot
 activate this mixture correction.
 
 At the selected point, use its retained prepared derivatives and matching rows
@@ -1578,7 +1533,7 @@ The pure-fluid `TWO_DENSITY_FORWARD_ERROR` target above remains $10^{-10}$.
 Wide coordinates remain wide through all corrections. Use full-pivot rank and
 finite-row/Jacobian/direction checks independently of the free-amount Newton
 predicate; require every trial to stay in the finite admitted box. The ordinary
-post-Ipopt double damping fractions remain $(1,1/2,1/4)$; pre-Ipopt Newton
+post-optimizer double damping fractions remain $(1,1/2,1/4)$; pre-optimizer Newton
 attempts and wide correction also try $1/8$. Above the caller's row criterion, require strict raw-row contraction,
 including the existing decreasing-ratio rule during extension. Below the
 criterion, the bounded full-correction exception does not establish convergence:
@@ -1605,7 +1560,7 @@ fixed inputs; it establishes neither physical validation nor a complete-call
 speed claim.
 
 Repeated public solves and accepted continuation/envelope correctors may reuse the
-previous Ipopt endpoint's primal coordinates and equality/bound multipliers when
+previous optimizer endpoint's primal coordinates and equality/bound multipliers when
 the ordered model, phase, support, balance-basis, row and coordinate layout is
 unchanged. The tuple belongs to the equilibrium driver and is separate
 from any Newton-polished returned state. Correctors retain their tangent-predicted
@@ -1613,12 +1568,10 @@ primal point. With $a=1/N_{feed}$ and amount chart $S_i$, equality multipliers
 are stored as $a\lambda$ and bound multipliers as $a u_i z_i/S_i$, where
 $u_i=N_{feed}$ for phase-amount coordinates and one otherwise; the next solve
 reverses these transformations using its own feed total and chart.
-Ipopt's documented warm-start initialization uses primal and multiplier
-pushes of `EQUILIBRIUM_WARM_PUSH` and monotone barrier `EQUILIBRIUM_WARM_MU`
-(the manual's *Warm-Starting Capabilities via AMPL*). Nonfinite operands, changed
-layouts, fixed bounds, or equality/bound multipliers above Ipopt's effective
-scaled cap refuse transfer. An explicit options file keeps the existing
-primal-only route. Restoration or a failed warm attempt permits one primal-only
+Warm initialization uses primal and multiplier pushes of
+`EQUILIBRIUM_WARM_PUSH` and monotone barrier `EQUILIBRIUM_WARM_MU`.
+Nonfinite operands, changed layouts, fixed bounds or multipliers above the
+effective scaled cap refuse transfer. Restoration or a failed warm attempt permits one primal-only
 fallback within the same iteration/time budget; all attempted work is retained.
 Density-branch admission runs once at its existing caller. Rejected corrector
 steps disable transfer until a new state is accepted. Fit observations and fit
@@ -1665,7 +1618,7 @@ Invalid initialization is an individual attempt cause. The first available state
 meeting the native row, topology and density-branch checks is selected; subsequent
 starts remain unattempted. No best-residual or Gibbs comparison selects another root.
 Aggregate attempts, optimizer iterations and steady-clock elapsed time bound the
-ordered search. Remaining iterations and time enter the shared Ipopt options and
+ordered search. Remaining iterations and time enter the shared optimizer options and
 callbacks, of the seed sub-solves too; polish and final admission check the same deadline.
 The driver does not run once the sub-solves exhaust the iterations, and the plain
 solve's retry after a failed seeded attempt is not repeated. The default attempt
@@ -1780,7 +1733,7 @@ $\varepsilon_x =$ `EQUILIBRIUM_POLISH_CORRECTION` $=10^{-12}$.
 The scaled correction must satisfy $\|D^{-1}\delta\|_\infty\le\varepsilon_x$.
 The original Newton factorization must have full numerical rank and finite
 $\delta$. With $A=JD$, the transpose factorization must also have full
-numerical rank, and its Eigen reciprocal-condition estimate $\widehat{rcond}_\infty(A)$
+numerical rank, and its reciprocal-condition estimate $\widehat{rcond}_\infty(A)$
 must give a finite positive denominator in
 
 $$
@@ -1790,7 +1743,7 @@ $$
 \le \varepsilon_x.
 $$
 
-Here $J\delta=-r$; the matrix norm is the induced infinity norm. Eigen's
+Here $J\delta=-r$; the matrix norm is the induced infinity norm. The
 1-norm estimate on $A^T$ supplies the infinity-norm condition estimate.
 The solve-admission calculation runs only when the correction-size guards
 would permit the shortcut. A nonpositive free phase amount disables it;
@@ -1823,13 +1776,13 @@ This selection prevents degradation of the optimizer result beyond the caller's
 tolerance or loss of a stricter caller tolerance attained along the path.
 For eligible calls entering `solve_compiled`, the [ADR 0009 amendments](../../../docs/scientific/decisions/0009-general-platform-one-driver.md)
 apply the same exact-Jacobian Newton iteration from the existing start before
-constructing Ipopt. The fast path retains square feasibility cells with one liquid and
+constructing the optimizer. The fast path retains square feasibility cells with one liquid and
 one vapor, one zero-pinned and one free amount, exactly one free intensive,
 and no discovery, reaction, ion, caloric, critical or envelope condition.
 It adds square stationarity systems at fixed positive T/P with two free
 amounts, liquid/liquid or liquid/vapor phases, and identical supports equal to
 the retained positive-feed support of at least two components. Every model
-charge must be zero. Source-reference conversion, diagnostic options and
+charge must be zero. Source-reference conversion and
 optimizer-state transfer exclude this added domain, as do the other
 exclusions.
 
@@ -1837,11 +1790,11 @@ For discovery declarations, the same free-amount attempt extends to one
 free fluid phase on exactly the positive-feed support and to the existing
 admitted two-phase support structure. Non-ideal square fixed-positive-T/P
 systems alone qualify; ions, reactions, source-reference conversion, solids,
-caloric, critical, envelope, azeotrope, diagnostic-options, vapor/vapor and
+caloric, critical, envelope, azeotrope, vapor/vapor and
 three-phase declarations remain excluded. One shared operation owns the
 attempt and density-branch admission. A rejected attempt leaves the original
-seed for unchanged Ipopt. Discovery retains all donor, objective-decrease and
-final phase-set checks. Its work map counts actual Ipopt calls separately from
+seed for the ordinary optimizer. Discovery retains all donor, objective-decrease and
+final phase-set checks. Its work map counts actual optimizer calls separately from
 `declaration_newton_attempts`, retaining rejected-attempt work too.
 
 The free-amount attempts check the finite seed against the actual physical
@@ -1869,7 +1822,7 @@ curvature refuse degenerate amount splits, including equal-composition
 azeotropic splits; composition equality alone is not phase coincidence or a
 global stability test.
 
-Otherwise, including on admission failure or exception, unchanged Ipopt runs
+Otherwise, including on admission failure or exception, the ordinary optimizer runs
 from the original start and retains attempted work and the shared budget.
 A stationarity Newton return keeps `solver_status` `SUCCESS`; the existing
 `newton_fast_path` trace and its accepted outcome identify Newton. The feasibility Newton path retains
@@ -1880,7 +1833,7 @@ cells. Stationarity cells still evaluate exact final Gibbs curvature. Evaluation
 Newton prepared points, while trace steps separately report Newton work.
 Solved-state actions consume the same coordinates and rows. Declared starts,
 continuation correctors, stability trials and caloric seed sub-solves retain
-Ipopt alone.
+the optimizer alone.
 
 The explicit charged density-temperature Vapor correction uses the log
 charge row and exact log-coordinate Jacobian in EqID `tangent_plane_trial_balance`.
@@ -1888,7 +1841,7 @@ The same pair governs Newton correction, contraction, damping, best-point
 selection, stopping and the local forward estimate. Classification retains
 both the original physical criterion and the log-charge criterion. Endpoint
 physical and numerical ranks are recorded separately; full numerical rank is
-necessary on this path, including trial polishing. Ipopt callbacks, physical
+necessary on this path, including trial polishing. The optimizer callbacks, physical
 duals and solved-state derivative actions retain their physical equations.
 Only for `refine_trial && !compiled.log_charge_rows.empty()`, admit the starting
 point before best-point retention and each otherwise merit-admissible proposal
@@ -1909,19 +1862,15 @@ point whose classified rows meet the caller criterion is accepted after any
 non-error optimizer stop (success, acceptable point, tiny step, square feasible point,
 restoration failure or budget); invalid-number, diverging, step-computation and infeasibility stops stay
 unavailable, and a floor-limited point also needs optimizer success.
-Ipopt's `LOCAL_INFEASIBILITY` and `ERROR_IN_STEP_COMPUTATION` are stalls
-that carry the exact return name and the rows at the evaluated point. If Ipopt
+The optimizer's `LOCAL_INFEASIBILITY` and `ERROR_IN_STEP_COMPUTATION` are stalls
+that carry the exact return name and the rows at the evaluated point. If the optimizer
 supplies no endpoint, those rows are from the fallback start. A topology event
 retains its leading message and a computed rank refusal retains its own verdict.
 A continuation corrector with a bare optimizer stall can halve the step within
-the existing retry limits. A failed Ipopt
-initialization, a fatal application return (invalid problem or option, exception,
-memory, internal error) or an unassigned status is not a stop: it leaves no
-candidate to classify and is recorded `infeasible` like an unrun structural solve
-(or `left_domain` when the fallback start's reference is unavailable), even when the
-fallback start's rows meet the criterion. Its `solver_status`
-carries both exact Ipopt names, e.g. `UNASSIGNED; Initialize returned Invalid_Option`,
-and the message repeats them. One non-error rule gates the polish, row classification and acceptance. No additional step or
+the existing retry limits. A failed initialization, invalid declaration or
+driver defect cannot publish a successful state, even when the fallback
+start's rows meet the criterion. Retain the typed cause separately from
+eligible budget stops. One non-error rule gates the polish, row classification and acceptance. No additional step or
 relaxed criterion is used. Recompute diagnostics at the selected point, and
 apply the unchanged caller criterion and all final physical/branch checks.
 A feasibility cell carries chemical and pressure rows as optimizer equality
@@ -1956,27 +1905,25 @@ rows fix, are determined: for example the mean-ionic pair. Individual ion amount
 single-ion quantities of such a phase (single-ion activity, phase pH) are then undetermined
 and are not results. In the Ascani 2022 acetic acid + water + toluene reproduction, the toluene
 liquid returned Ac⁻ at a mole fraction of about 1e-21 and H⁺ at about 1e-36, while the mean-ionic
-balance held to 2.2e-10. The Ipopt driver
+balance held to 2.2e-10. The equilibrium driver
 scales its extensive Gibbs objective by `1 / feed_total` internally; this
 preserves the minimizer while keeping objective derivatives on the same
-numerical scale as the normalized material-balance rows. It accepts Ipopt's
+numerical scale as the normalized material-balance rows. It accepts the optimizer's
 tiny-step or restoration-produced acceptable-point termination only when the
 recomputed residual meets the declared equilibrium criterion. Neither status
 alone establishes success; final topology, curvature and branch admission still
-apply. Ipopt unscales
-final constraint multipliers before the
-TNLP callback receives them, and the Engine preserves that original extensive
-Gibbs-objective meaning.
+apply. The Engine reports final constraint multipliers in the original extensive
+Gibbs-objective basis.
 
 For a charged-liquid addition that requires condensed-domain admission
-(ALG-STABILITY), Ipopt uses the larger of the usual lower bound on ln η and
+(ALG-STABILITY), the optimizer uses the larger of the usual lower bound on ln η and
 $\ln[b(T,w)\rho^-]$, where $b(T,w)$ is the packing-fraction coefficient and
 $\rho^-$ is the outer liquid witness (ALG-DENSITY) of the anchored trial root at
 composition $w$. The floor applies to that added phase in the cold solve and
 its physical-mol retry. The subsequent polish uses its usual domain checks.
 
 The compiled preparation enforces each phase's packing domain
-[`PACKING_FRACTION_FLOOR`, `PACKING_FRACTION_CEILING`], so Ipopt cuts back a step
+[`PACKING_FRACTION_FLOOR`, `PACKING_FRACTION_CEILING`], so the optimizer cuts back a step
 that leaves it. The floor is the smallest positive normal double, a coordinate
 floor rather than an evaluability promise: whether the Helmholtz calculation is
 representable is decided by its own finite-value checks, which refuse the state
@@ -2004,7 +1951,7 @@ the amount–amount second derivative is zero, so only the amount–composition,
 amount–density and constraint couplings of the full Newton system limit how much
 material one step moves between phases. At the retained MEA point (loading 0.2556,
 318.15 K, 3699.08 Pa) one step from the feed start moved 140 mol into the vapor
-against an 86.7 mol feed. Ipopt's own fraction-to-boundary rule ($\tau\ge0.99$;
+against an 86.7 mol feed. The optimizer's own fraction-to-boundary rule ($\tau\ge0.99$;
 Wächter and Biegler, 2006) left 1% of the liquid, its composition drained to an
 ion-bearing state and the solve ended "phase V vanished". Every optimizer trial
 point is therefore refused unless, for each free phase amount with $b-l>0$,
@@ -2016,7 +1963,7 @@ restoration iterate, $l$ is its active lower bound and $x$ is the trial amount.
 All three use the optimizer coordinate $y_p=n_p/S_p$ defined below. A positive per-column
 scale preserves the inequality, so it reads the same in mol. Along one shrinking
 direction $d$ this is $\alpha\le(1-\kappa_N)(b-l)/(-d)$: a fraction-to-boundary rule
-with $\tau_N=0.9$ on the free amounts only, the tighter of Ipopt's $\tau$ and 0.9
+with $\tau_N=0.9$ on the free amounts only, the tighter of the optimizer's $\tau$ and 0.9
 applying to a shrinking amount. It adds no constraint, bound or amount floor and
 starts no solve. Interior stationary points are unchanged, but the basin a solve
 reaches can change. A refusal is an evaluation error, not an exact step cap:
@@ -2040,20 +1987,20 @@ callbacks. Over the 58 MEA family points accepted by both starts, 12 need more o
 some work component (worst 49/69/50 to 145/446/144) while the sums fall from
 2778/4388/2835 to 1866/3479/1922. The Ipopt 3.11.9 qualification trace found the identified base
 and active bound at all 16,161 admissions over 2,540 callbacks, including restoration
-and watchdog rollback. The value 0.1 is provisional. On stock Ipopt 3.14.20, the intermediate callback reads the current amounts and lower
-multipliers with `get_curr_iterate` and the corresponding complementarity products
-with `get_curr_violations`. For positive lower multiplier $z_L$, dividing the product
-by $z_L$ gives the active slack $b-l$, including Ipopt's numerical slack adjustment.
-A changed amount whose slack is unavailable is refused. Both regular and restoration
+and watchdog rollback. The value 0.1 is provisional. For positive lower
+multiplier $z_L$, dividing the complementarity product by $z_L$ gives the
+active slack $b-l$. A changed amount whose slack is unavailable is refused.
+Both regular and restoration
 watchdog rollbacks are disabled for free-amount solves so the saved base applies to
 each subsequent trial.
 
 The caller's inner tolerance sets `constr_viol_tol`. With free amounts the bound
 relaxation factor is zero for nonreacting multiphase objective solves and
-$10^{-12}$ for the other objective solves, including single-phase stability trials. Feasibility solves use $10^{-8}$ except for
-MA57 with free pressure, which uses unrelaxed bounds throughout. MUMPS feasibility solves recalculate equality multipliers.
-MA57 free-pressure feasibility solves use adaptive barrier updates, with the
-existing monotone policy for warm starts. Coalesced phases on a singular cold
+$10^{-12}$ for other objective solves, including single-phase stability trials.
+With free amounts feasibility solves use $10^{-8}$ and otherwise use zero.
+Feasibility solves recalculate equality multipliers. Cold positive-liquid
+restarts use adaptive barrier updates. Warm starts retain the monotone policy.
+Coalesced phases on a singular cold
 step enter source recovery. An eligible declared neutral fixed-temperature bubble
 can also enter source recovery after a stalled step computation with no topology
 event. An eligible reacting fixed-temperature bubble can enter the same source
@@ -2061,20 +2008,20 @@ recovery when a strict reference evaluation during an optimizer trial refuses a
 proved binary64 pressure floor. The trial remains refused, and admission of the
 recovered reacting endpoint requires the requested equilibrium row tolerance and
 the existing reference and branch checks. A stalled nonfatal restoration on a
-reacting primary attempt can enter the existing physical-mol retry. At 265.95 K
+reacting primary attempt can enter the existing physical-mol retry. In the historical 265.95 K comparison,
 five methane/ethane starts
 needed 523 recovery evaluations apiece with unrelaxed bounds on MA57. With
 relaxed bounds each exhausted its 2,048-evaluation allowance.
 
 <a id="equilibrium-start-amount-scaling"></a>
 
-The primary Ipopt attempt measures each free phase amount of a Gibbs minimization in units of its own start amount: it works in $y_p=n_p/S_p$ with
+The primary optimizer attempt measures each free phase amount of a Gibbs minimization in units of its own start amount: it works in $y_p=n_p/S_p$ with
 $S_p=\max(n_p^0,\epsilon_N N_{\mathrm{feed}})$, $\epsilon_N=$`PHASE_DISAPPEARANCE_AMOUNT`$=10^{-8}$,
 fixed for one solve after every start owner has run; every other coordinate keeps unit one,
 and feasibility cells keep physical coordinates. The callbacks return $S\nabla f$, $J S$ and
 $S H S$ at the physical point $n=Sy$. Objective, constraints and their multipliers, starts,
-bounds, Ipopt options, polish, classification, continuation and sensitivity are unchanged.
-In mol the solve was conditioned by the feed size. Ipopt starts every bound multiplier at the
+bounds, the optimizer options, polish, classification, continuation and sensitivity are unchanged.
+In mol the solve was conditioned by the feed size. The optimizer starts every bound multiplier at the
 constant `bound_mult_init_val` 1, so in feed-relative units $q=n/N$ the initial amount bound
 multiplier is $z_q=N z_n=N$, while composition and packing multipliers do not depend on $N$.
 This mismatch is demonstrated but no experiment has isolated it as the sole cause; what matched
@@ -2083,7 +2030,7 @@ units the feed-scaled declaration matrix passes at 1, 100 and 10,000 mol with fe
 optimizer iterations. The unit was chosen empirically, as the only qualified candidate
 that also adds no key-solve iterations: feed-relative $n/N$ passes the matrix but raises the
 MEA flash iterations; other order-one multiples of the
-start add key-solve iterations or swap the neutral phase labels; Ipopt's gradient-based
+start add key-solve iterations or swap the neutral phase labels; the optimizer's gradient-based
 `nlp_scaling` does not scale variables; user variable scaling would conflict with the guard
 above; `mu-based` bound-multiplier initialization is untested. The floor regularizes the
 coordinate scale only. It does not clamp $n$, add an amount bound or classify a predictor as
@@ -2091,7 +2038,7 @@ vanished, and a below-cutoff predictor does not establish physical disappearance
 continuation corrector can predict an amount at or below zero; without the floor E4-C stops
 nonfinite at path 0.6075). The floor is homogeneous in the feed, so the iteration is invariant
 under positive feed scaling except for the $\max(1,N_{\mathrm{feed}})$ dual-tolerance clip
-below 1 mol and Ipopt's absolute `compl_inf_tol`. C3 still refuses its vanished vapor; its
+below 1 mol and the optimizer's absolute `compl_inf_tol`. C3 still refuses its vanished vapor; its
 convergence category is now `stalled` instead of `converged_to_floor`.
 
 For a reacting Gibbs declaration whose selected primary attempt is rejected by `run_driver_once` for `PhaseDisappeared` after its existing non-error stop decision or a nonfatal `ERROR_IN_STEP_COMPUTATION`, stops non-error with its iteration budget exhausted, or stalls after a nonfatal restoration failure, the shared driver may make one additional invocation with physical-mol amount coordinates, $S=I$.
@@ -2114,7 +2061,7 @@ report. Count the work of both searches. The result
 retains the retry diagnostics. See [ALG-STABILITY](#alg-stability) for trial
 and restart admission.
 
-The one Ipopt driver uses exact weighted Lagrangian curvature for every admitted
+The equilibrium driver uses exact weighted Lagrangian curvature for every admitted
 specification, including pinned/free-intensive and incipient bubble/dew cases.
 Its exact Hessian callback must obey EqID: `weighted_lagrangian_hessian` at
 arbitrary callback points, objective factors and optimizer multipliers. The
@@ -2130,98 +2077,46 @@ is a capability requirement, not a claim that the current implementation
 satisfies it.
 
 <a id="ipopt-diagnostic-options"></a>
-The shared Ipopt driver ignores an incidental `ipopt.opt` in the working directory.
-For deliberate diagnostics, set `EPCSAFT_IPOPT_OPTIONS_FILE` to an options-file path;
-the driver parses that file into the attempt's options before resolving the linear
-solver and calling `Initialize` for both exact-Hessian equilibrium and
-limited-memory parameter fitting. A nonempty path must name a readable regular
-file; otherwise the driver reports an error naming the variable and path before
-initialization. An unset or empty variable disables file loading.
-Relative paths resolve from the working directory. The named file can override
-the driver's solver options, including iteration limits; unset the variable after
-the experiment. When a nonempty options file is active, `output_file` selects the
-log destination and `file_print_level` (for example `12`) controls verbosity; any
-`trace(ipopt_log=...)` argument is ignored.
+The Rust optimizer adapter lives in `epcsaft-eq/src/nlp/`.
+`options.rs` sets the effective options for the main and restoration solves.
+`pounce.rs` runs `pounce-rs` 0.20.0 (EPL-2.0) with FERAL linear solves,
+without parallel factorization or linear-system scaling. Equilibrium uses
+exact curvature. Constrained fitting uses limited-memory BFGS and may call
+nested exact equilibrium solves. Each invocation owns its counters and
+restoration observations. The Python `linear_solver` field reports `pounce-rs`.
 
-The same owner selects Ipopt's linear solver per attempt while keeping validated
-dynamically loaded solver libraries pinned for the life of the process (preventing
-OpenMP unload crashes) and caching only the automatic MA57 probe for its initial path.
-`EPCSAFT_IPOPT_LINEAR_SOLVER` forces any admitted Ipopt backend: built-in `dense`
-or `mumps`; runtime-loaded CoinHSL `ma27`, `ma57`, `ma77`, `ma86`, or `ma97` via
-`EPCSAFT_HSL_LIBRARY` (unset or empty: `libhsl.<ext>` on the runtime linker path);
-runtime-loaded Panua/Basel `pardiso` via `EPCSAFT_PARDISO_LIBRARY` (unset or empty:
-`libpardiso.<ext>`); or compile-time linked `pardisomkl`, `spral`, or `wsmp` when
-present in the Ipopt build. Explicit relative library paths (containing a directory
-separator) are resolved against the current working directory before caching or
-forwarding to Ipopt, while bare library names preserve the OS loader search path.
-Any unrecognized nonempty value, or a forced solver whose library or required symbols
-cannot load (or is not linked into Ipopt), is an error at the first Ipopt solve or
-`_core.linear_solver()` call, before that solve starts; a solve the free-amount
-Newton path finishes never reads the variable. When `EPCSAFT_IPOPT_LINEAR_SOLVER`
-is unset or empty, the driver uses dense for exact Gibbs attempts with at most
-`EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION` (131) augmented rows (#477, D2). The
-bound counts all TNLP variables and one multiplier per equality. Default
-fixed-variable elimination can only shrink it. Diagnostic options that alter
-the KKT size or require sparse solver support, and the limited-memory minimax
-formulation, use the sparse policy automatically. Logging options preserve
-the dimension-based default. On single-threaded Ryzen 9 5900XT
-runs of PC-SAFT vapor equilibria, dense's median augmented solve time at 131
-rows was 1.81 ms versus 1.93 ms with MA57 and 2.81 ms with MUMPS. MA57 was
-faster at 163 rows. Each backend completed six paired samples per dimension
-with identical evaluation counts and solved densities.
-Above the bound the driver uses MA57 with AMD ordering (`ma57_pivot_order 2`)
-when linked or loadable from `EPCSAFT_HSL_LIBRARY` (default `libhsl.<ext>`).
-It falls back to MUMPS otherwise. MA57
-runs with its own scaling (`ma57_automatic_scaling yes`, ICNTL(15)) because,
-unscaled, a trace moiety row reads as dependent; an options file can override
-it, while explicit `ma57_*` options on a non-MA57 backend are checked after
-Ipopt's `Initialize` reads the options file and rejected before optimization
-starts. Sparse attempts and diagnostic options-file attempts run under the common
-recursive lock from dispatch through application teardown. Minimax callbacks may reenter the driver
-on the same thread. The `dense` backend runs concurrently through the native LAPACK Bunch–Kaufman
-(`dsytrf`/`dsytrs`) symmetric dense solver (`DenseKktSolver`) with symmetric
-diagonal equilibration, exact-zero/non-finite 1×1 and 2×2 pivot-block
-singularity detection (plus a finite-solution guard returning
-`SYMSOLVER_SINGULAR` on overflow/NaN so Ipopt regularizes cleanly without
-rejecting valid barrier-scaled interior-point pivots), and requires
-`linear_system_scaling=none`. It shares MA57's non-HSL behavioral defaults and
-reacting source-recovery eligibility. User-supplied HSL and Pardiso libraries are
-loaded under the user's own licence and are never bundled; work whose results used
-MA57 acknowledges "HSL, a
-collection of Fortran codes for large-scale scientific computation. See
-https://www.hsl.rl.ac.uk/". An options file still overrides the configured
-choice (e.g., `linear_solver mumps` bypasses `dense` with zero dense
-factorizations). Each equilibrium and minimax result's `linear_solver` reads
-back the effective solver Ipopt ran (empty when the Newton path finished
-without Ipopt). Without attempt dimensions, `_core.linear_solver()` reports
-the explicit environment selection or the automatic sparse fallback.
+An ambient `ipopt.opt` has no effect on the Engine. External process solvers
+have their own options and journals. The Python names `ipopt_diagnostics`,
+`recovered_ipopt_diagnostics` and `ipopt_iteration` remain compatibility
+fields and events. Trace arguments `ipopt_log` and `ipopt_print_level`
+are accepted for compatibility and do not open an optimizer log.
+
 
 The caller supplies one dimensionless row tolerance per solve request; the
 named `EQUILIBRIUM_ROW_RESIDUAL` policy is its only default. That value alone
-classifies the recomputed rows; the Ipopt `tol`, `acceptable_tol` and
+classifies the recomputed rows; the optimizer `tol`, `acceptable_tol` and
 `constr_viol_tol` settings are the resolved request
 times `EQUILIBRIUM_INNER_TOLERANCE_FACTOR`, because the
 recomputed row maximum tracks the optimizer tolerance and overshoots it by a
 hair when both coincide. A feasibility cell (pinned amount, caloric or critical
 condition: constant objective, followed by the exact Newton polish) stops at the criterion itself; the polish, not an
 inner decade, removes the overshoot.
-The shared Ipopt option owner sets the absolute unscaled `dual_inf_tol` to
+The shared optimizer option owner sets the absolute unscaled `dual_inf_tol` to
 that inner tolerance times $\max(1,N_{\mathrm{feed}})$, with feed total in mol. It computes this factor once from the
 existing objective factor $1/N_{\mathrm{feed}}$; the scaled overall `tol`
 and material-row tolerance retain their values. The parameter-fitting call's
-objective factor is one, so its dual stop retains its value. Ipopt's
+objective factor is one, so its dual stop retains its value. The optimizer's
 counter-based acceptable stop remains disabled (`acceptable_iter=0`).
 Both the inner target and its feed-scaled dual target must be finite and positive;
-an unrepresentable combined request is rejected before Ipopt initialization.
+an unrepresentable combined request is rejected before optimizer initialization.
 The result's `solver_settings` reports consumed `tol`, `acceptable_tol`,
-`constr_viol_tol`, `dual_inf_tol` and `bound_push` after any diagnostic file is read.
-The same record reports the effective `max_iter` when an optimizer run is
-made. Newton-only results have no consumed Ipopt settings. The per-run cap is
+`constr_viol_tol`, `dual_inf_tol` and `bound_push` for the attempt.
+Newton-only results have no consumed optimizer settings. The per-run cap is
 `EQUILIBRIUM_MAX_ITERATIONS` (200) by default. An explicit prediction
 `attempt_iterations` replaces this cap, subject to the remaining shared
 iteration allowance. Smaller caps of internal seed and trial operations
 remain in force. The final classified rows still govern admission after
-polish, including when Ipopt reached its cap.
+polish, including when the optimizer reached its cap.
 A caller-valued criterion is owned
 by the convergence record so copies into results, traces and exceptions keep
 it alive. The result reports `requested_tolerance_met` exactly as recomputed
@@ -2255,7 +2150,7 @@ Move from a feasible cut into $N>0$ and dilute ions toward zero to reach
 $0<D<N/L$. Check equality by direct admission. Restore full support by
 the same interior step. Failure to construct a probe describes the rank
 calculation only. Feed, solve starts and final state checks are unchanged.
-A declaration's generic-point Jacobian is tested with Eigen full-pivot LU after
+A declaration's generic-point Jacobian is tested with full-pivot LU after
 dividing each nonzero column by its infinity norm; zero columns remain zero.
 The default relative pivot threshold is unchanged. This removes dependence on
 free-variable units up to floating-point rounding, without rescaling equations.
@@ -2340,11 +2235,10 @@ between `t ≈ 0.003` and `0.008`. At `k_ij = 0.12810288983397294` a point with
 `-8.9e-14` has `e = 1.0e-7`: indeterminate, not rejected. The ionic liquid-liquid
 and unloaded-MEA key solves and the 150 MEA states skip the recertification by at
 least seven decades. Diagnostic
-residual summaries reuse the certified row values. For a no-site EOS Hessian,
-each unit-direction `Forward(1)`/`Reverse(2)` sweep supplies a Hessian column;
-the first sweep's even entries supply the gradient, including active-parameter
-coordinates. The initial value sweep and the association implicit chain remain
-unchanged; a separate no-site first-order reverse sweep is unnecessary.
+residual summaries reuse the certified row values. For a no-site EOS Hessian
+the shared derivative kernel evaluates the requested energy, gradient and
+mixed derivatives, including active-parameter coordinates. Associating
+models retain the implicit site chain.
 Standard-state terms carry exact value, first and second temperature
 derivatives from the reaction target owner; no affine shortcut is assumed.
 For an ordinary free-amount cell the chemical rows are not optimizer constraints: they are
@@ -2452,7 +2346,7 @@ Only finite positive C_f and an admitted T1 change the seed. Pure two-phase
 seeds instead use the pinned-zero saturation cell at P and the caloric lever
 rule; an exterior target requires a caller-declared single phase. An auxiliary
 failure retains its cause and the caller start; there is no outer retry. The seed
-alone stops after `EQUILIBRIUM_CALORIC_SEED_ITERATIONS` (20) Ipopt iterations, within
+alone stops after `EQUILIBRIUM_CALORIC_SEED_ITERATIONS` (20) optimizer iterations, within
 any caller limits; one without a state by then is discarded like any failed seed.
 A discarded mixture seed whose feed at $(T_\mathrm{seed}, P)$ has no liquid-side density root
 (ALG-DENSITY) would start both phases near the feed at vapor
@@ -2492,7 +2386,7 @@ The controller snaps a straight-path step to the exact endpoint `1` when
 accumulated floating-point rounding leaves a remainder `1 - q <= 64 * eps`. It predicts each step
 from the implicit tangent (EqID: `implicit_sensitivity`: the first row
 coefficient along the lever at the fixed state, the directional series of
-ALG-ACTIONS, so source references carry their T/P chains), corrects with the same Ipopt driver seeded by the
+ALG-ACTIONS, so source references carry their T/P chains), corrects with the same optimizer seeded by the
 full predicted coordinate vector (a predicted free amount below zero is
 projected onto its bound, the disappearance boundary the bound-constrained
 corrector then reports; a log mole fraction above zero is projected onto its
@@ -2557,7 +2451,7 @@ floating-point coordinate. The power-of-two
 scales $c$ and then $r$ are the solved-state action's column-then-row
 equilibration, applied to $J\operatorname{diag}(h)$. The rank decision is made on
 this equilibrated matrix, removing the scale imbalance responsible for the false
-deficiency in the qualified dilute-vapor case. `rank` and `threshold` (Eigen's relative pivot
+deficiency in the qualified dilute-vapor case. `rank` and `threshold` (the relative pivot
 cutoff) are those of $A$; `condition` is $\|A\|_\infty\|A^{-1}\|_\infty$,
 `inverse_norm` is $\|A^{-1}\|_\infty$ and `backward_error` is normwise in $A$,
 none of them a norm of the unscaled Jacobian or its inverse.
@@ -2606,12 +2500,8 @@ is qualified separately. Disabled capture adds no numerical work or clock reads.
 
 Diagnostic records use ordinary construction and copies. Allocation failure
 while constructing, copying or retaining a record propagates normally; it has
-no incomplete-record fallback. An Ipopt log-open refusal leaves the solve
-unchanged and sets `capture.trace.incomplete` with `ipopt_log_error`.
-Trace-only containers and strings are constructed inside `Scope::observe`
-or Core's initializer-list `probe` overload. The source rule in
-`tools/check-engine-architecture.py` guards known eager-temporary and
-named-local payload patterns during `check-affected`.
+no incomplete-record fallback. The compatibility field `ipopt_log_error`
+is empty. Inspect the retained trace events and typed refusals directly.
 Nested native work captures forward detailed records once with remapped
 parents. Python declares capture and reads/serializes completed records only.
 
@@ -2630,7 +2520,7 @@ including at the first node. If that started solve is refused, the cold
 re-solve and its rejected predecessor both spend the same search allowance.
 The node's `prior_start` identifies its seed and `state.attempt` identifies
 the attempt that supplied its result. Fit trials with identical EOS
-parameters can retain the model’s reference series and derivative tapes while
+parameters can retain the model’s reference series and derivative workspaces while
 fitting new reaction coefficients.
 Native pressure estimates resolve signs; native exact feed actions and the
 augmented defining-row loading projection establish sampled local regularity.
@@ -2666,37 +2556,21 @@ owns the heat, moving denominator and switch derivative.
 
 ### Fixed-temperature declared-phase Hessians
 
-Ordinary declared-phase row preparation may evaluate the residual Hessian in
-volume and occupied amounts by second-order Taylor polarization through the
-shared isothermal residual. The initial domain is neutral, nonpolar binary
-PC-SAFT with positive amounts, no active parameter coordinates and two or four
-association sites. Non-associating phases retain taped extraction because the
-polarized Hessian did not preserve their declared-branch stopping decisions. Temperature-dependent inputs are evaluated at the
-requested temperature. Composition directions use the scalar-generic
-`composition_moments`; fixed-composition isotherm moments are not inputs to
-composition derivatives. The pure homogeneous projection remains its owner.
+For a fixed-temperature phase, evaluate the derivatives of the shared
+residual Helmholtz energy in volume and occupied amounts at the requested
+temperature. Include composition dependence in all moments, differentiate
+the site equations at their central solution and retain the requested-column
+gradient floor. The pure homogeneous projection remains its own chart.
+The equilibrium row assembly contracts these derivatives with the actual
+coordinate directions and optimizer multipliers.
 
-The taped phase prefix still supplies the energy, gradient, central association
-sites, requested-column site sensitivities, rank observations and first failure.
-The gradient floor retains the maximum requested-column absolute site-sensitivity
-sum multiplied by the achieved site residual/floor. The Taylor recurrence uses
-those exact central sites and factorization without another central site solve;
-only Hessian extraction changes. Full, thermal, active-parameter and unavailable
-charts keep the taped calculation. Final full preparation and existing
-publication/curvature sharing remain unchanged.
-
-The declaration carries its calculation origin into compilation before any
-generic-point evaluation. Discovery, stability and recovery descendants retain
-the discovery origin through copies and recompilation and always use taped
-phase derivatives. Removing a discovery option from a local declaration does
-not turn it into an ordinary declared calculation.
 
 
 ## ALG-STABILITY
 
 The explicit native tangent-plane test and fixed-T/P discovery
 reuse `CompiledSystem`,
-`run_driver`, density/association owners and exact CppAD value/derivative chains.
+`run_driver`, density/association owners and exact jet value/derivative chains.
 No production finite differences or Python search loop is admitted. One second minimizer is admitted: the native Michelsen trial minimizer below, for all-neutral, non-reacting systems only. It
 changes no acceptance check. The [formulation](../equilibrium/formulation.md#discovery-and-global-claims)
 owns physical admission and claim meaning; EqID: `tangent_plane_distance` owns
@@ -2806,7 +2680,7 @@ Discovery with free intensives remains outside this method.
 
 Declared solves, continuation, parameter fitting and ASL perform zero trial
 solves, except caller-declared stability penalty observations under ALG-FIT and a public fixed-T/P flash without a caller start whose
-first Ipopt run ends with coalesced phases runs the Full trial set once on its
+first optimizer run ends with coalesced phases runs the Full trial set once on its
 lower-objective single-phase declaration before [neutral recovery](#neutral-recovery)
 (owner, 2026-11-03). A completed search without a descent means "no witness in the
 recorded trial set", never a global certificate: a split outside the finite trial
@@ -2837,7 +2711,7 @@ to contribute a decision.
 
 Restart the original fixed-T/P declaration when a positive transfer passes the
 represented inventory checks and lowers common-standard Gibbs energy beyond the
-estimated error. The initial positive-amount restart uses Ipopt's adaptive barrier
+estimated error. The initial positive-amount restart uses the optimizer's adaptive barrier
 strategy. Its physical-mol retry uses the default barrier strategy. In the A7 row
 45 diagnosis, the ordinary barrier/filter accepted steps
 that reduced the amount toward zero while Gibbs energy rose and the equality
@@ -2994,7 +2868,7 @@ row/curvature admission. The polish solves interior stationarity rows without
 the optimizer's composition box, so it can leave the optimizer's end point for a
 stationary point of another basin. The trial therefore returns the optimizer's
 end point instead of the polished point when all four hold, tested in this order:
-the optimizer exit is optimal (Ipopt `SUCCESS`); the polished point is not
+the optimizer exit is optimal (`SUCCESS`); the polished point is not
 coincident with the end point (a mole fraction or the log packing fraction
 differs by more than `PHASE_COINCIDENCE_DISTANCE`, checked without a model
 evaluation); the end point's tangent-plane distance is negative (one native
@@ -3318,7 +3192,7 @@ When no single donor can supply a negative optimized trial, solve
 EqID: `conserved_donor_transfer` on the repaired inventories. A neutral
 species alone in its only balance limits the trial amount to its available
 inventory divided by its positive trial fraction. Withdraw that species in
-proportion to each donor's inventory. Use HiGHS only for the coupled balances
+proportion to each donor's inventory. Use the native simplex solver only for the coupled balances
 and donor charges, subject to the same capacity limits. A failed transfer
 leaves discovery incomplete with the candidate and the cause retained.
 Contract the physical gradients
@@ -3389,7 +3263,7 @@ this is a local estimate, not a bound between samples.
 Composite Simpson integration doubles from 4 panels. The original ladder stops
 at the first rung from 32 panels where both of the last two refinements pass,
 or at the 128-panel cap. The integral differences
-are accumulated in `long double`, before adding the fixed trial and inventory
+are accumulated in wider arithmetic, before adding the fixed trial and inventory
 terms. Both final refinements require $Q_N=|I_N-I_{N/2}|/15\le F_N+F_{N/2}$,
 where $F_N$ contains only integration numerical estimates. The terminal $Q_N$
 remains in the complete error. When the repaired split uses species standards
@@ -3520,7 +3394,7 @@ is refused or rank-deficient at compilation, use the original support and seed.
 
 At the balance-rank limit use EqID: `frozen_plane_assemblage` for each
 distinct witness. Check the present columns with the stoichiometric SVD
-rank rule. Complete the HiGHS basis with independent amount columns in
+rank rule. Complete the simplex basis with independent amount columns in
 declaration order, starting again from the present columns if necessary.
 Polish the amounts by revised simplex with full-pivot LU and Bland's rule.
 Check nonnegativity and the compensated defect in the original balances.
@@ -3703,9 +3577,9 @@ known fixed
 parameter slots project to zero, while unknown slots are input errors. A separate
 retained design specifies the qualification cases and numerical limits.
 
-At positive ionic strength the ordinary property tape admits directions through
+At positive ionic strength the ordinary property kernel admits directions through
 zero-fraction ions. At an ion-free solvent with defined permittivity, the
-Debye–Hückel and MSA screening energies start at $I^{3/2}$. The tape evaluates
+Debye–Hückel and MSA screening energies start at $I^{3/2}$. The kernel evaluates
 the regular part with the Born contribution, using the same site equations and
 pressure closure. Density, caloric residuals and solvent fugacity admit a first
 salt action and a mixed action with a direction tangent to the ion-free face.
@@ -3729,7 +3603,7 @@ refused.
 
 Ideal and Total entropy report `support_change` when all requested directions
 act on the same absent species, through `x ln x`. A tangent to that species'
-zero-weight face removes this singular term from the mixed action. The tape
+zero-weight face removes this singular term from the mixed action. The kernel
 keeps the regular thermal and density terms for each species. For neutral multipoles, retain individual insertions and their fixed-support
 tangents (EqID: `multipole_insertion_limit`). At a DQ face with one missing
 class, factor the single entering amount out of both orders. A joint
@@ -3762,7 +3636,7 @@ the volume partials and heat capacities along the same lifted jet to form
 the four frozen responses. Only sound speed consumes mixture molar mass
 and its composition action. Compressibility and expansivity require a
 positive mechanical slope and remain available without ideal calorics.
-The chart accepts zero through three directions. The tape supplies up to
+The chart accepts zero through three directions. The kernel supplies up to
 energy order five. A row requiring a higher coefficient keeps its central
 value and reports `EnergyOrderUnavailable`. Support, association and thermal
 boundary refusals retain their more specific causes.
@@ -3799,14 +3673,14 @@ mixed density action `d^k rho`. Solved equilibrium projections use the
 density chart at each phase's own EOS pressure.
 
 `Model.log_fugacity_terms(T, rho, x)` splits the same `d(A_res/RT)/dn_i` by residual
-Helmholtz term (EqID: `log_fugacity_coefficient_terms`). It records one tape of
-`n a_k` per term from the shared `residual_helmholtz` contraction at the solved site
-fractions and reads the first amount derivatives, so no term has a second formula. It
+Helmholtz term (EqID: `log_fugacity_coefficient_terms`). It evaluates each
+`n a_k` from the shared residual contraction at the solved site fractions
+and reads the first amount derivatives, so no term has a second formula. It
 returns the terms and `ln Z` with `Z = 1 - V phi_V`, evaluated at the given density; the
 terms minus `ln Z` reproduce the state's `ln(phi_i)` to roundoff. It runs only on request,
 never on a solve path.
 
-Use the same residual-potential/mass-action tape and a single factorization of
+Use the same residual-potential/mass-action kernel and a single factorization of
 the accepted unweighted site Jacobian for the batch. Obtain each implicit site
 Taylor coefficient from the defining mass-action coefficient, then reuse each
 directional path and its lower coefficients across all selected properties.
@@ -3861,7 +3735,7 @@ singular or ill-conditioned site equations, excessive implicit residual,
 unavailable density branches and nonfinite completed results. A zero or
 nonfinite leading jet coefficient required for division, including the
 pressure-volume derivative used by `cp`, remains a native `domain_error`; it is
-outside per-result failure reporting. Branch and tape-predicate changes
+outside per-result failure reporting. Branch and support-predicate changes
 are rejected by the finite-difference admission ladder before comparison; the
 local action request has no perturbation size from which to report them as
 runtime statuses.
@@ -3896,7 +3770,7 @@ and standard-state terms (Taylor in the driven or free temperature through order
 three) with the model's residual gradient coefficients G_1 = H z_1,
 G_2 = H z_2 + D3A[z_1, z_1, .]/2 and G_3 = H z_3 + D3A[z_1, z_2, .]
 + D4A[z_1, z_1, z_1, .]/6. The vector D3A[z_1, z_1, .] over every coordinate the
-rows read comes from one second-order forward pass and the reverse sweeps of
+rows read is the repeated mixed derivative in
 EqID: `repeated_direction_energy_gradient`; the other contractions come from
 `residual_energy_action` (E3 and E4 of the extensive residual Helmholtz energy,
 which also contracts E5 for the critical rows' curvature). The central Jacobian is equilibrated once to A = R J C with exact
@@ -4232,14 +4106,14 @@ stability claim for the mixture.
 For EqID `henry_constant_px`, close one regular liquid on the declared
 electroneutral background. Share its pressure and association Taylor paths
 across unit insertions of absent neutral solutes. Use the regular residual
-tape on the actual support, including occupied electrolyte terms. Qualify the absent
+kernel on the actual support, including occupied electrolyte terms. Qualify the absent
 solute's pure liquid by the same sibling test as for mixing. Failure of this
 denominator leaves the entire Henry calculation independent. For each active
 parameter lift pressure and association at the actual background and pure
 states before subtracting their log columns. When a dispersion energy is
 zero, check the unlike roots on the union of the background and probe
 support before using the shared path. Report `UnlikeEnergyRoot` only for
-a direction that moves a live singular root. On this restricted tape a
+a direction that moves a live singular root. On this restricted chart a
 fixed zero unlike energy is constant, the like energy is linear and the
 effective diameter retains its energy dependence.
 
@@ -4332,7 +4206,7 @@ using the central pressure slope, correct the affected site coefficients, and
 check the achieved residuals. The fixed-volume amount insertion uses the closed
 path and extends its site response through the requested order. The shared
 contributions supply the Born radial coefficient at zero ionic strength,
-where the first Debye–Hückel insertion is zero. The signed tape calculation
+where the first Debye–Hückel insertion is zero. The signed jet calculation
 handles zero dispersion energies, where the Taylor square root has a zero
 central denominator, and supplies explicit wider error estimates.
 Within one reaction-reference batch, an exact state, exact direction, order,
@@ -4358,24 +4232,15 @@ first-order pressure/site propagation. Named retained machine constants,
 supplied parameters and captured path/site coefficients are fixed inputs;
 computed reciprocals, products and sums are evaluated within the common scalar
 expressions. The shared wider Taylor evaluator replays captured sites;
-the selected-tape association-error owner propagates their coefficient errors
+the selected-branch association-error owner propagates their coefficient errors
 through degree five. It adds no second association or density solve for the replay.
 The existing diagnostic cache owns the solvent and selected pure-reference states.
 Only explicit error requests and detailed endpoint capture run this calculation.
 
-The internal wider scalar is selected once in `engine/native/core/wider_scalar.hpp`.
-On x86 builds with GCC or Clang and an 80-bit `long double`, calculations that
-depend on its significand set the x87 precision field to 64 bits and restore the
-caller's control word when they finish. Builds without a native
-64-bit-significand `long double` use Boost 1.89 `cpp_bin_float_double_extended`
-with expression templates disabled, 64 binary significand bits and the extended
-exponent range. Its `denorm_min()` is
-the smallest normal value: the existing absolute underflow allowance uses that
-actual trait. Its representation and underflow behavior differ from x87, and
-its elementary functions are not promised correctly rounded. For this Boost
-type, the compensated product residual uses a binary temporary with 128
-significand bits before one narrowing. The built-in floating-point types use
-`std::fma`.
+The Rust scalar `WiderFloat` in `epcsaft-core/src/wider.rs` uses a
+64-bit significand, exponents from −16382 through 16383 and gradual
+underflow. Its arithmetic represents the leading significand bit explicitly.
+The error estimates use the precision and underflow limit of that scalar.
 
 
 For a returned coefficient, wider result $x_w$ and absolute extraction/assembly
@@ -4386,7 +4251,7 @@ e_x^{\mathrm{arith}}=|\widehat x-x_w|+\gamma_N^w S_x+N d_{\min}^w,
 \qquad \gamma_N^w=\frac{N u_w}{1-Nu_w},\quad u_w=\epsilon_w/2.
 $$
 
-The recurrence count uses $4(d+1)^2$ operations per selected tape operation and
+The recurrence count uses $4(d+1)^2$ operations per selected scalar operation and
 sign path, summed over the pressure, value and first-thermal extractions, plus
 the short assembly. Differences and allowances are formed in wider arithmetic;
 `nextafter` converts the final nonnegative estimate upward. The center is the
@@ -4471,7 +4336,7 @@ chemical-potential difference and `log1p` density/composition ratios. Evaluate
 that difference through the extensive Helmholtz Euler identity, using the
 prescribed-pressure compressibility in its volume term; accumulate this scalar
 contraction in extended precision before the 1/s division. The first parameter
-columns remain the exact CppAD fugacity contraction. Keep the
+columns remain the exact jet fugacity contraction. Keep the
 existing density closure and ionic reference ladder. Below the provisional
 `OSMOTIC_MOLALITY_FLOOR`, return `Stop::converged_to_floor` in the osmotic
 quantity (precision unresolved), retaining ionic results; no admitted
@@ -4666,7 +4531,7 @@ preserves an independently available Cp value.
 
 Fits use exact Engine derivatives, and every fit iteration runs natively in
 the Engine; finite differences only verify derivatives.
-Ceres remains the primary least-squares owner. An explicit `MinimaxRequest`
+`epcsaft-fit/src/lm.rs` owns bounded least squares. An explicit `MinimaxRequest`
 selects native constrained estimation; a failed least-squares check never selects
 it automatically. The same native sequence owns declared starts and shared
 iteration/elapsed budgets for both methods.
@@ -4702,7 +4567,7 @@ Python boundary.
 
 A `Stability` observation declares a liquid parent and Full optimized
 `StabilityOptions`, with a zero target, Difference form, positive dimensionless
-scale and positive caller weight. Its Ceres residual is
+scale and positive caller weight. Its least-squares residual is
 $r_s=\sqrt{w_s}m_s/s_s$. Its one-half-squared cost is reported separately from
 data and measured-input costs. Stability requirements are excluded from
 measurement whitening and statistical covariance claims. A failed search is a
@@ -4720,7 +4585,7 @@ remaining witness fails that requirement. Unavailable final evidence makes the
 candidate unusable. Check cancellation and the observation deadline before each
 replay. If the deadline prevents verification, retain the committed point,
 predictions and costs. Acceptance is unavailable unless a failure is already
-established. Current-point unresolved branch or resolution events interrupt Ceres. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
+established. Current-point unresolved branch or resolution events interrupt the fit. A transition detected between evaluations is recorded in `stability_transitions` with both coordinate vectors, both minimizing trials and classifications, and its kind. A newly resolved unique stationary branch supplies its own exact local action even after such a transition. This admits neither smoothing, interpolation nor a second search, and makes no smoothness claim across the two points.
 
 Use the [parameter regression formulation](../regression/science/pure-saturation-regression.md)
 for observation algebra, weights, parameter coordinates and uncertainty.
@@ -4765,7 +4630,7 @@ cutoff is `FIT_RANK_RECIPROCAL_CONDITION` times the largest singular value.
 This numerical determination is separate from statistical covariance:
 unfinished, active-bound and rank-deficient candidates keep their actual rank
 while withholding the normal inverse. No parameter forward-error estimate
-is derived from covariance, and opaque Ceres QR or Ipopt BFGS/KKT condition
+is derived from covariance, and opaque least-squares QR or optimizer BFGS/KKT condition
 estimates remain unavailable.
 
 `first_numerical_failure` retains a producer's first refusal through prediction,
@@ -4819,10 +4684,10 @@ admission or the central solve returns `central_solve_unavailable` with the
 original cause. A numerical domain refusal during fit admission refuses that
 row at setup with its cause. Addition endpoint compilation and
 `project_prediction` run outside the inner native solve handler. The public
-wrapper converts a `std::domain_error` escaping either path to
+wrapper converts a domain error escaping either path to
 `central_solve_unavailable`. A fit trial records such an exception as
 `inadmissible_trial`. The fit uses the cross-family affine
-optimizer coordinates of EqID: `affine_parameter_coordinate_map`, a Ceres Levenberg--Marquardt trust
+optimizer coordinates of EqID: `affine_parameter_coordinate_map`, a Levenberg--Marquardt trust
 region with dense QR on one thread, the named `FIT_*` policy tolerances as the
 only defaults, exact owner actions for every Jacobian and a covariance that is
 withheld under rank deficiency or an active bound. A least-squares fit evaluates its state
@@ -4834,8 +4699,8 @@ trial model and Helmholtz thread-local workspace contract. Electrolyte rows
 share a cache and stay in one partition. The fit merges rows, selects the first
 failure and reduces the objective in observation order. Every partition's
 trial starts and cache are committed together after the evaluation succeeds.
-Sparse Ipopt attempts are serialized by the common guard, including those
-selected by an explicit override. Bootstrap refits parallelize independent
+Independent optimizer calls have separate solver state.
+Bootstrap refits parallelize independent
 draws, with each draw running its fits on one thread. The same scheduler
 assigns whole screen points, evolution trials, selected polishes, profile
 sides and Pareto anchors to workers. Each candidate owns its mutable state
@@ -4857,7 +4722,7 @@ solved-state first-action batch and one defining-Jacobian factorization per stat
 The native point reader returns prediction columns in `optimizer_gradient` and
 unit-weight residual columns in `residual_optimizer_gradient`. Difference scale a
 gives dr/dv = (dy/dv)/a; natural-log LogRatio gives dr/dv = (dy/dv)/y.
-The Ceres Jacobian also includes square-root row weights. Minimax consumes
+The least-squares Jacobian also includes square-root row weights. Minimax consumes
 prediction columns and applies its own native check-error slopes.
 `reaction_enthalpy_shift` declares one source enthalpy increment in J/mol and
 a required finite positive pivot in K within each supplied correlation interval.
@@ -4997,22 +4862,22 @@ Hessians and physical validation are outside the fit diagnostics.
 ### Robust losses and Gaussian priors
 
 EqID: `robust_fit_objective` gives the complete objective. With a robust loss,
-each positive-weight data row forms a scalar Ceres block. Stability, input and
+each positive-weight data row forms a scalar least-squares block. Stability, input and
 prior rows keep their quadratic penalties. The ordinary fit keeps its single
-block. Ceres loss scale is in units of the standardized residual
+block. The loss scale is in units of the standardized residual
 $z_i=\sqrt{w_i}r_i$, except Arctan, which uses units of $z_i^2$.
-Bootstrap replication scales the loss outside its argument. Ceres supplies the
+Bootstrap replication scales the loss outside its argument. The LM solver supplies the
 trust-region step matrix. The fit uses the complete objective gradient for
 bound holding and publication, with score $\psi_i=z_i\rho'(z_i^2)$ per data
 row and the quadratic gradient of all other rows. Equal bounds hold their
 coordinate from the first round, even at zero gradient.
 
-For a robust or prior-penalized fit, Ceres can reach its cost rounding limit
+For a robust or prior-penalized fit, the LM solver can reach its cost rounding limit
 before the projected gradient meets its tolerance. When the predicted local
 cost reduction is also within that rounding scale, the fit refines the point
 inside the same bounds and budget. A refinement trial must reduce the projected
 gradient and keep the cost within rounding distance of the best observed cost.
-Unpenalized least squares keeps the Ceres stopping criteria.
+Unpenalized fits retain the ordinary LM stopping criteria.
 
 The Engine factors each admitted Gaussian prior covariance once. It evaluates
 the prior in the base-value chart and appends its constant exact optimizer
@@ -5051,7 +4916,7 @@ sweep iterations from the shared iteration budget and charge the anchors
 and sweep to the shared elapsed time. Keep unstarted entries in place.
 Time-limited runs need not reproduce across hosts.
 
-Use the same Ipopt driver and limited-memory BFGS as guarded minimax. For
+Use the same optimizer and limited-memory BFGS as guarded minimax. For
 epsilon constraints omit the epigraph column and divide the primary group
 gradient by its range. For Chebyshev initialize the free epigraph variable
 at the largest weighted normalized cost at the start. Its objective derivative
@@ -5160,7 +5025,7 @@ has cost at most the standalone fit from the declared start. A wall-time
 stop before that polish completes leaves the comparison unestablished.
 Retain available partial results and flag the run as host-time dependent.
 The search gives no global-optimum certificate. The native
-[search checks](../../tests/native/regression_global_checks.cpp) exercise
+[search checks](../../rust/crates/epcsaft-fit/tests/regression_global_checks.rs) exercise
 the sequences and the four Himmelblau basins. The [fit checks](../../tests/regression/test_global_fit.py)
 verify escape from a stationary zero-strength association start using
 manufactured liquid densities.
@@ -5220,7 +5085,7 @@ For the [group bootstrap objective](../equations.md#group_bootstrap_weighted_obj
 multiplicities multiply the quadratic or robust cost of positive-weight data
 rows. Priors and stability penalties keep their original weight. The
 native generator draws G independent uniform group indices per replicate from
-`std::mt19937_64` using rejection before taking the remainder. The caller can
+the MT19937-64 generator using rejection before taking the remainder. The caller can
 supply the retained multiplicity table directly. Columns follow the ascending
 labels of eligible groups. Measurement reconciliation and minimax refuse
 this weighting.
@@ -5268,9 +5133,8 @@ coverage. [Andrews 2000](https://doi.org/10.1111/1468-0262.00114)
 
 ### Composition bounds in cold attempts
 
-A cold stability-trial attempt with no Ipopt options file and no warm start
-uses the unrelaxed composition box and Ipopt's default `bound_push` and
-`bound_frac`. If Ipopt ends optimal and the Engine classifies the attempt as
+A cold stability-trial attempt uses the optimizer's `bound_push` and
+`bound_frac`. If the optimizer ends optimal and the Engine classifies the attempt as
 stalled, list species whose end-point log fraction is within
 $\kappa\max(1, |\ell_i|)$ of the lower log bound $\ell_i$, where $\kappa$ is the
 consumed `bound_push`, and whose returned classified chemical row exceeds
@@ -5296,7 +5160,7 @@ refused operation, `limit` identifies that gate.
 |---|---|
 | `deadline` | Equilibrium solve deadline |
 | `iterations` | Shared iteration allowance |
-| `attempt_iterations` | Ipopt cap of one run |
+| `attempt_iterations` | the optimizer cap of one run |
 | `evaluations` | Recovery or loading-search evaluation allowance |
 | `hessian_calls` | Recovery or loading-search Hessian callback allowance |
 | `attempts` | Loading-search attempt allowance |
@@ -5322,10 +5186,9 @@ The first numerical refusal and final convergence answer different questions.
 A successful substitution, cold replacement or polish can retain a rejected
 intermediate operation. Its presence does not establish the cause of a later
 termination. Default records retain that first refusal, the latest rank per
-named operation, the last actually invoked Ipopt attempt and the earliest
+named operation, the last actually invoked optimizer attempt and the earliest
 superseded restoration-bearing attempt. Detailed capture retains intervening
-observations. Inspect `capture.trace.ipopt_log_error` and
-`capture.trace.incomplete` for a failed log destination. Diagnostic retention
+observations. Inspect `capture.trace.incomplete` for incomplete capture. Diagnostic retention
 does not handle out-of-memory failure specially.
 
 Each `NumericalRank` also carries its latest conditioning `observation` and at
@@ -5374,8 +5237,8 @@ returned-state estimate and originating warning; fits retain their final SVD. Th
 density error is in log density, conditional on the supplied association
 floor; it does not include a complete equation-of-state roundoff model.
 Final fit conditioning reuses the weighted optimizer-Jacobian SVD, and requires
-rank equal to every fitted column. Internal LM and Ipopt KKT conditioning is
-unavailable. Ipopt callbacks, restoration observations and failed-point
+rank equal to every fitted column. Internal LM and optimizer KKT conditioning is
+unavailable. The optimizer callbacks, restoration observations and failed-point
 records retain their existing meanings.
 
 ASL replay uses the same real controls and requested derivative order. Its
@@ -5401,69 +5264,50 @@ composition actions have a different basis.
    For a fit, inspect its rank records separately from covariance status and
    its first refusal separately from termination. For minimax, read
    `result.minimax.ipopt_diagnostics` and the existing point/multipliers.
-2. With `EPCSAFT_IPOPT_OPTIONS_FILE` unset, replay those inputs through
-   `with epcsaft.trace(diagnostics=True) as capture:`. Native callers use
-   `core::Capture(true)`. Read the deepest association, density or callback
+2. Replay those inputs through
+   `with epcsaft.trace(diagnostics=True) as capture:`.
+   Read the deepest association, density or callback
    refusal before attributing an outer termination to rank or restoration.
    Detailed estimates are separate observation work and can advance finite
    deadlines; untimed numerical equivalence does not promise deadline identity.
 3. Request `equilibrium_numerical_estimates(model, result)` or compiled
    `numerical_estimates` at the actual admitted returned point. Retain the
    basis, cutoff, residual, floor, condition, availability and physical-quantity
-   radii. A failed optimizer's point is labelled **Ipopt final point before
+   radii. A failed optimizer's point is labelled **the final optimizer point before
    polish**, not an admitted returned-state estimate. Its raw TNLP coordinates,
    lower/upper bound multipliers and constraint multipliers retain the
    originating declaration, rows, constraint-row selection, actual coordinate
    scale and objective factor. Engine coordinates are `coordinate_scale *
    tnlp_coordinates`; bound coefficients would divide by that scale. No
    transformation is reapplied to the stored arrays. Callback quantities use
-   Ipopt's internal scaling basis and are not physical Gibbs-energy measures.
-4. If Ipopt internals are needed, supply `ipopt_log="/absolute/unique/ipopt.log"`
-   on that same capture; native callers use `core::Capture(true, destination)`.
-   Keep the options-file variable unset. The destination opens lazily on the
-   first actual Ipopt invocation and retains sequential warm/cold attempts
-   without truncation. Nested captures inherit it unless they request another
-   destination; the owning capture closes it on exit or `take`. Read every
-   iteration, restoration marker, termination, factorization and line-search
-   message alongside the bounded callback observations. A Newton-only solve
-   opens no log. Inspect `capture.trace.ipopt_log_error` if opening fails; this
-   failure leaves the calculation on its original path. `ipopt_print_level`
-   sets every category's journal level, with J_MAIN capped at 5 iteration
-   summaries. `epcsaft.trace` uses 5 by default and 12 when the `epcsaft`
-   logger is enabled for DEBUG; native `core::Capture` keeps 12. For the 1 bar
-   methane/ethane L+V rejection (598 iterations) the log is 79.7 kB at level 5
-   and 24.4 MB at level 12. An all-category J_MAIN level-12 dump is not
-   qualified by those measurements.
+   the optimizer's internal scaling basis and are not physical Gibbs-energy measures.
+4. Inspect the captured iteration events, restoration observations and
+   termination alongside the recomputed rows. The
+   [optimizer diagnostics](#ipopt-diagnostic-options) retain compatibility
+   names for readers of historical traces.
 5. Interpret each quantity in its own basis. Structural rank, endpoint rank,
-   association pivot admission, pressure slope and Ipopt regularization describe
+   association pivot admission, pressure slope and optimizer regularization describe
    different operations. Small backward error alone does not bound physical
-   forward error; Ipopt's internal KKT condition is not the final defining-row
+   forward error; the optimizer's internal KKT condition is not the final defining-row
    condition. Preserve unavailable-estimate causes. For ASL retain `Errmsg`,
    stderr and real controls, then replay those exact inputs through these same
    steps. Preserve the original cause before later continuation failure;
    unavailable external functions supply no physical result.
 
-The [options-file explanation](#ipopt-diagnostic-options) describes a deliberately
-changed experiment. A nonempty `EPCSAFT_IPOPT_OPTIONS_FILE` disables warm reuse;
-its presence, even with an empty value, bypasses discovery/free-amount Newton
-predicates. Other eligible Newton paths can still finish without Ipopt. Preserve
-that file/settings and unset the variable afterward. An incidental `ipopt.opt`
-is ignored. Capture-owned logging changes no numerical option, eligibility,
-retry or acceptance rule. File output and detailed observations can affect
-finite deadlines; no timing identity is claimed.
+Detailed observations can affect finite deadlines. No timing identity is claimed.
 
 Requested source-reference estimates follow [ALG-REFERENCE](#alg-reference).
 Their returned method annotation supplies no new termination or admission criterion.
 
 ### Rejected points and the `epcsaft` logger
 
-`solver_status` retains Ipopt's own return code for ordinary Ipopt solves.
+`solver_status` retains the optimizer's own return code for ordinary optimizer solves.
 For the [#207](https://github.com/tannerpolley/epcsaft/issues/207) path, a
 supplied-composition, nonreacting electrolyte split into two free liquids at
-fixed T and P on the same positive-feed support first takes up to three Ipopt
+fixed T and P on the same positive-feed support first takes up to three optimizer
 steps in the top-level `solve_equilibrium` call. A compiled problem's `solve()`
-uses the ordinary driver, as does a call with `EPCSAFT_IPOPT_OPTIONS_FILE` set,
-including an empty value. An admitted exact Newton polish reports `NEWTON_CONVERGED` and retains
+uses the ordinary driver. An admitted exact Newton polish reports
+`NEWTON_CONVERGED` and retains
 the optimizer's raw return in `ipopt_diagnostics.application_return`. A refused
 attempt adds its work to the ordinary solve from the original coordinates,
 whose status then applies.
@@ -5494,7 +5338,7 @@ critical-point calculation supports the stated explanation.
 
 The `epcsaft` logger is silent until configured. INFO writes one line per
 public equilibrium solve, continuation, multistart or fit (status, stop, cause,
-work, wall time and the message's first clause). DEBUG adds one line per Ipopt
+work, wall time and the message's first clause). DEBUG adds one line per optimizer
 intermediate callback, collected natively only while DEBUG is enabled, and one
 line per fit iteration from `iteration_costs`/`iteration_seconds`. The logger
 opens no trace capture, so derivative work is identical with DEBUG on or off.
@@ -5512,7 +5356,7 @@ $$
 
 where $x_{\mathrm{cut}}$ is `EQUILIBRIUM_BOX_FLOOR`, $\varepsilon$ is
 `EQUILIBRIUM_BOX_INVENTORY_FRACTION` and $u_i$ is the largest attainable total amount of $i$,
-one HiGHS linear program per species, cached during compilation. With $B = I$ and every fed
+one native simplex program per species, cached during compilation. With $B = I$ and every fed
 fraction $\ge$ 1e-6, the feasible set is the feed point and $u_i = n_i$ is taken directly. Rows of $B$ can carry mixed signs (a hydrogen row
 $n_{\mathrm{H^+}}-n_{\mathrm{LiA}}-n_{\mathrm{NaA}}$), so no single row ratio bounds $n_i$; an
 unbounded or failed program keeps $\beta$. A uniform box $\beta$ is a solution domain whenever
@@ -5526,13 +5370,13 @@ The upper bound of each `log(x_i)` is 0, except in a one-species phase, which ha
 fixes $\log x = 0$, so that bound would be active at every solution and, unrelaxed, hold the solution on the
 barrier (a water-only vapor took 6/7 instead of 3/4 iterations, with a bound multiplier near $10^{13}$).
 
-`inventory_bounds(compiled, species, fraction, floor)` shares this HiGHS owner
+`inventory_bounds(compiled, species, fraction, floor)` shares this native simplex owner
 with the optimizer box. The amount program uses $n/N_{\mathrm{feed}}$ and returns
 its maximum in mol plus the separate dimensionless feed-normalized amount.
 Fraction mode uses the exact transformed equations in the equilibrium formulation.
 Its internal LP variable is $q=s\tau$, where $s$ is the smallest positive
 $|b_k/N_{\mathrm{feed}}|$ capped at one (one when all balances vanish). This
-column scaling preserves tiny nonzero inventory coefficients that HiGHS would
+column scaling preserves tiny nonzero inventory coefficients that an unscaled solve could
 otherwise drop; returned witnesses and residuals use the original $\tau$ chart.
 LP assembly errors or nonfinite reconstruction remain numerical failures.
 It first maximizes $\tau$ to establish a finite floored inventory: a positive
@@ -5548,7 +5392,7 @@ or $(y,\tau)$ in fraction mode. `amounts_mol` reconstructs the maximizing finite
 point and is absent for a limiting supremum. Logarithms are available only for
 positive fraction maxima. Balance, normalization and lower-bound residuals are
 dimensionless. The finite witness has its own residual and termination cause;
-`lp_error` retains HiGHS' reported primal infeasibility for the species program,
+`lp_error` retains the simplex solver's reported primal infeasibility for the species program,
 or for finite-feasibility termination when no species program ran.
 Optimal, structural zero, infeasible inventory, unbounded amount, exhausted work
 and numerical failure remain distinct. An unavailable maximum never becomes an
@@ -5600,7 +5444,7 @@ admission rejects the equal-sphere face-centred-cubic geometric boundary
 `eta >= CLOSE_PACKING_FRACTION`; this is a conservative PC-SAFT domain
 constraint, not a mathematical singularity claim.
 
-Numerical policy values stay in `native/core/numerical_policy.hpp`; source and
+Numerical policy values stay in `rust/crates/epcsaft-core/src/numerical_policy.rs`; source and
 application accuracy criteria stay beside their accepted reference cases. Every
 policy entry is listed in its `ENTRIES` registry, has an Engine consumer (a
 lexical architecture check, not a semantic proof) and is readable as `epcsaft.tolerances()`;
@@ -5621,7 +5465,7 @@ curvature (ALG-EQUILIBRIUM), not with the near-zero result; no other split may
 set the scale.
 The solve counterpart is `converged_to_floor`.
 Keep the achieved error, criterion, scale, iteration/evaluation budget, native
-solver status and termination reason visible. Only Ipopt `MAXITER_EXCEEDED` and
+solver status and termination reason visible. Only the optimizer `MAXITER_EXCEEDED` and
 `CPUTIME_EXCEEDED` count as equilibrium work-budget exhaustion;
 a non-success optimizer termination with a finite non-converged residual is
 unavailable, while a finite criterion-meeting result remains eligible after the
@@ -5685,9 +5529,9 @@ and square direct reaction/inventory rows of EqID: `ideal_reaction_amount_coordi
 The molarity basis selects EqID: `ideal_molarity_reaction`, with constant reaction
 Jacobian and zero reaction Hessians; exponential balance derivatives are unchanged.
 Its cold start is positive on the admitted inventory support, or uses a declared
-positive composition guess. The same Ipopt lifecycle and exact-Jacobian polish
+positive composition guess. The same optimizer lifecycle and exact-Jacobian polish
 classify these rows. No EOS density seed, branch admission, neutral recovery or
-pre-Ipopt Newton attempt applies. Previous-result starts are refused before native
+pre-optimizer Newton attempt applies. Previous-result starts are refused before native
 compilation.
 
 ### Equilibrium initialization by declaration
@@ -5698,7 +5542,7 @@ compilation.
 
 For a consumed original declared composition guess, first raise each positive entry
 below `EQUILIBRIUM_TRACE_MOIETY_FRACTION` to that value, then apply the existing
-supported positivity handling and normalization. Ipopt places an entry below
+supported positivity handling and normalization. The optimizer places an entry below
 `EQUILIBRIUM_COMPOSITION_BOX` on the box. There its log-composition coordinate has
 objective gradient and curvature proportional to $x_i$, so only the barrier acts on it.
 In the reference MEA liquid + vapor at 353.15 K and 41 kPa, the guess carried
@@ -5822,9 +5666,9 @@ densities by phase kind, and skips the initial density solves. The vapor pressur
 is used because liquid stiffness amplifies density rounding at low temperature.
 The unchanged equilibrium rows and admission still decide the result. Outside
 that parameter or temperature domain, the pressure loop and original density
-and coexistence checks below remain in effect. Meson compiles the losslessly
-converted `engine/data/superancillary/pcsaft.json` into hexadecimal arrays; a
-missing file or invalid table shape fails the build, and no runtime reads a file.
+and coexistence checks below remain in effect. The Rust density module
+embeds the losslessly converted `engine/data/superancillary/pcsaft.json`
+in `epcsaft-props/src/density/table.rs`. No runtime file read is required.
 The source commit, file hashes, converter and NIST notice travel with the data.
 
 #### On-demand pure saturation superancillary
@@ -5896,7 +5740,7 @@ $P_1=P_0\sum_{i\in V}x_i\phi_i^L/\phi_i^V$ at the seeded compositions.
 Only when every phase is caller-guessed does it replace the vapor composition
 with $y_i=x_i\phi_i^L/\phi_i^V\,P_0/P_1$; a failed state keeps $P_0$ and the
 guesses. Pure fluids keep the existing mechanical-loop witness when positive.
-The shared rows, Newton polish, Ipopt and admission still decide the result.
+The shared rows, Newton polish, the optimizer and admission still decide the result.
 
 An ordinary automatic reactive bubble start may correct a sole resolved liquid-side
 vapor trial: `stable_root_count == 1 && liquid_feed(state)`, using the cold density
@@ -5951,7 +5795,7 @@ the seeded start if none succeeded.
 Without it, an unspeciated start (absent species at $1/|support|$, water ions at a
 caller's zero) leaves under-populated species of the log-composition chart without
 restoring force: their objective gradient scales with $x_i$, the Lagrangian Hessian
-is indefinite there, and Ipopt cycled through restoration to the iteration budget
+is indefinite there, and the optimizer cycled through restoration to the iteration budget
 (evidence (private research repository)).
 
 #### Pure-fluid witness
@@ -5982,8 +5826,8 @@ With more than one free phase, every free amount that no start owner estimates (
 Rachford–Rice or true-species split, speciated total, or caller or previous amount)
 starts at the feed amount $N$ instead of $N/k$ for $k$ free phases. This is an
 infeasible default starting amount, not a material allocation: the starts hold $kN$ and
-do not satisfy $Bn=b$, and Ipopt restores the balance. The [start-amount scale definition](#equilibrium-start-amount-scaling) is
-unchanged, so these phases take $S_p=N$. Ipopt starts each bound multiplier at $z_y=1$,
+do not satisfy $Bn=b$, and the optimizer restores the balance. The [start-amount scale definition](#equilibrium-start-amount-scaling) is
+unchanged, so these phases take $S_p=N$. The optimizer starts each bound multiplier at $z_y=1$,
 and the feed-relative amount bound multiplier is $z_q=(N/S_p)z_y$: $k$ from the old
 default, 1 from the new. That argument holds only for default-started free amounts of a
 Gibbs minimization; in pinned, caloric or critical feasibility problems, whose
@@ -6036,7 +5880,7 @@ The domain is a fixed-T or fixed-P boundary with one zero-pinned phase, or a fix
 amounts free, on the full positive feed support; it excludes discovery, critical, envelope, azeotrope, caloric and
 source-reference declarations. Only the public solve without a caller start and cooling onset's first
 solve recover; regression observations, the speciation seed, ordered starts and the recovery's own solves
-do not. The triggers are a non-fatal Ipopt return at `LOCAL_INFEASIBILITY` or `MAXITER_EXCEEDED`,
+do not. The triggers are a non-fatal optimizer return at `LOCAL_INFEASIBILITY` or `MAXITER_EXCEEDED`,
 coalesced phases, a resolved negative lowest local-stability eigenvalue, or the
 initial packing inversion identified by density-branch admission for the
 public cold mixture bubble above. The inverted point remains rejected and
@@ -6054,7 +5898,7 @@ and Hessian callbacks `EQUILIBRIUM_RECOVERY_HESSIAN_CALLS` (1024), within any ca
 with the ordinary cause; reported work is the ordinary work plus every recovery driver's.
 
 **Reacting bubble recovery (#241).** An automatic declared fixed-temperature
-bubble solve with an amount feed may recover when Ipopt using MA57 returns
+bubble solve with an amount feed may recover when the optimizer returns
 local infeasibility without a topology event. This policy covers unrestricted
 public solves, standalone equilibrium-pressure predictions, and the bubble
 pressure references of standalone stability predictions. The source attempts
@@ -6096,8 +5940,7 @@ the first run's plus the search's. Otherwise recovery runs as above and its work
 search's. Work counts driver iterations plus tangent-plane iterations, driver evaluations plus
 tangent-plane points, and driver Hessian callbacks plus tangent-plane Hessians; the report
 (`result.recovery_stability`) keeps them apart. The search passes recovery no start or changed
-declaration; equal recovered states are a measured property, because the model's differentiation tapes
-are reused by predicate signature.
+declaration. Equality of recovered states is a measured property.
 This replaces, for this domain only, the earlier rule that a no-start fallback is decided before the target
 solve; the reacting and caloric no-retry rules are unchanged.
 
@@ -6155,7 +5998,7 @@ neutral phase on a positive full support, free T and P, a density seed and an
 optional mode seed; reactions, ions, source references, discovery and caloric
 rows are refused. Its unknowns add u between the phase block and the free
 intensives: f = 2, k = 0, e = 2. It is a feasibility cell of the one driver
-with constant objective. The geometry tape carries D of the moving feed, w = D u
+with constant objective. The geometry kernel carries D of the moving feed, w = D u
 and the ideal parts; the row owner adds d_i [F_nn(p) w]_i and F_nnn(p)[w,w,w]
 along the path through Taylor order two (E2–E5). The weighted curvature of the
 critical rows is the exact polarization H_ab = c2(e_a + e_b) − c2(e_a) − c2(e_b)
@@ -6325,7 +6168,7 @@ the declared feed composition is only the seed, and the solved feed-phase
 composition is the azeotrope. Published multipliers are in the B' basis. The
 cell is regular at a simple x = y crossing (by Gibbs–Duhem the free T or P
 column lies outside the composition columns' range, Δs_vap or Δv_vap ≠ 0) and
-Ipopt solves it alone (ADR 0009). A refusal means no azeotrope was
+The optimizer solves it alone (ADR 0009). A refusal means no azeotrope was
 reached from this start, not that none exists. Every critical point and
 same-root state also satisfies x = y: the topology predicate refuses
 coincident phases, and local phase stability refuses the near-pseudo-critical
@@ -6335,7 +6178,7 @@ heteroazeotropes, C > 2 and azeotrope-line continuation are outside it.
 
 ### Pure stoichiometric solids
 
-A free pure solid has one nonnegative amount column in Ipopt. Its bound
+A free pure solid has one nonnegative amount column in the optimizer. Its bound
 multiplier $z_s$ carries EqID `solid_amount_complementarity`. At the endpoint
 $n_s/N_{\rm feed}>z_s$ provisionally selects the saturation row $-A_s/RT=0$.
 Otherwise use $n_s=0$. This comparison allows for the barrier's residual
@@ -6401,7 +6244,7 @@ resolves to the record's slot after lexicographic ordering of sorted ion
 pairs. A target without an admitted record is refused. Target `None` is allowed
 only with one record. Native construction and fitted-document writeback use
 the same record order, so a coefficient returns to its named pair.
-The common Helmholtz tape owns their exact columns, including at zero
+The common Helmholtz kernel owns their exact columns, including at zero
 coefficients and on a wet absent-ion face. Native construction owns topology,
 units and coefficient admission; no observation-level activity correction is
 applied. EqID `cation_pair_triple_mixing_helmholtz` states the liquid domain.
@@ -6409,7 +6252,7 @@ applied. EqID `cation_pair_triple_mixing_helmholtz` states the liquid domain.
 ### Declared measurement uncertainty
 
 A caller-declared Gaussian measurement-error model augments the existing
-Ceres least-squares fit with standardized physical input corrections (EqIDs
+least-squares fit with standardized physical input corrections (EqIDs
 `errors_in_variables_objective`, `independent_feed_measurement_coordinates`,
 `errors_in_variables_residual_derivative`). Output differences divided by
 declared physical standard deviations and one input penalty per shared
@@ -6422,7 +6265,7 @@ weighting, the per-group reference-action limit and exclusions. One optional
 known covariance or correlation spans the positive-weight output errors, then
 the active input corrections, across measurement groups. The measurement chart
 admits it before fitting (size, finite entries, unit diagonal and symmetry
-within 64 m epsilon in standardized units, positive Eigen LLT pivots) and
+within 64 m epsilon in standardized units, positive Cholesky pivots) and
 factors it once; it is never jittered, repaired or pseudo-inverted. After every
 successful row evaluation the parent solves L z = e on the gathered compact rows
 of the residual and of every complete column, scatters them back and leaves
@@ -6430,7 +6273,7 @@ excluded rows zero; a nonfinite result is a trial failure. Raw prediction
 columns are formed from the physical actions and the coordinate map, never from
 whitened rows. Requests without a matrix keep their arithmetic bitwise.
 Unsupported declarations and nonunit positive relative weights are
-refused. All model/input coordinates share Ceres controls, the declared box,
+refused. All model/input coordinates share least-squares controls, the declared box,
 iteration and elapsed budget. The one admitted measurement-membership map
 supplies allocation, worker partitioning, penalties and result identities;
 equal states do not establish shared measurements. Same-point promotion keeps
@@ -6484,18 +6327,18 @@ Density guards use absolute differences in the observation's density units.
 For a fractional allowance $a_\rho$, declare a one-row maximum group for each
 reference density $\rho_{\mathrm{ref}}$ with threshold $a_\rho\rho_{\mathrm{ref}}$.
 Report-only rows do not enter trial evaluation; enforced rows enter regardless
-of Ceres weights. Baseline thresholds use the separate stored source parameters
+of least-squares weights. Baseline thresholds use the separate stored source parameters
 and the existing check owner, without solving a hydration hold.
 
-One parameter-fitting TNLP consumes `ObservationEvaluator` values and exact raw
+One parameter-fitting NLP consumes `ObservationEvaluator` values and exact raw
 and complete held-chart columns. The same check error/slope producer assembles
 both estimators' reports. Every inequality is divided by its declared positive
 scale; zero thresholds remain zero. The complete map includes all target coefficients, numerical
 scales and eliminated Born rows. The epigraph and slack columns are analytic.
-Only exact first actions are supplied; Ipopt uses limited-memory BFGS, with no
+Only exact first actions are supplied; the optimizer uses limited-memory BFGS, with no
 finite-difference derivative checker or parameter Hessian claim. Equilibrium
-retains exact Lagrangian curvature. The common checked Ipopt option/lifecycle
-owner uses the [diagnostic options-file route](#ipopt-diagnostic-options) for both Hessian modes.
+retains exact Lagrangian curvature. Both modes use the same
+[optimizer adapter](#ipopt-diagnostic-options).
 Required positive scaled tolerance,
 iteration/CPU limits and a steady-clock elapsed callback bound each estimate.
 `acceptable_iter=0` and `bound_relax_factor=0` preserve the declared limits.

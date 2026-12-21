@@ -2,9 +2,8 @@
 # Source checks and native tests, with additional checks selected by changed paths.
 #   check-affected.sh [base]   paths changed since base (default: the merge base with origin/main) plus uncommitted
 #   check-affected.sh --all    no Git history and no path selection (source archives, the container check)
-#   check-affected.sh --python [base|--all]   editable extension, Python suite, linked-image rules (#58)
-# Passing steps print one line (tools/quiet); EPCSAFT_VERBOSE=1 streams all output. Changed native files get a
-# Clang 18 syntax check first (EPCSAFT_SKIP_CLANG_SYNTAX=1 skips it).
+#   check-affected.sh --python [base|--all]   editable extension, Python suite, PyO3 stub check
+# Passing steps print one line (tools/quiet); EPCSAFT_VERBOSE=1 streams all output.
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -23,7 +22,7 @@ timed() {
 
 python_batch=false
 [[ "${1:-}" != --python ]] || { python_batch=true; shift; }
-changed=() owners=""
+changed=()
 if [[ "${1:-}" == --all ]]; then
     echo "check-affected: all fast checks, no path selection"
 else
@@ -41,30 +40,21 @@ else
             git ls-files --others --exclude-standard
         } | sort -u
     )
-    # Layer owners from ARCHITECTURE.yaml.
-    owners="$(printf '%s\n' "${changed[@]}" | PYTHONPATH=tools python3 -c '
-import importlib, sys
-m = importlib.import_module("project-map")
-rules = m.declaration()["rules"]
-print(*{m.resolve(p, rules)[0] for p in sys.stdin.read().splitlines() if p})')"
 fi
 paths="$(printf '%s\n' "${changed[@]}")"
 # A tools/ change runs every tools/tests/* script once, in check_tools; the steps that also cover one skip it.
 tools_changed=false
+if [[ "${1:-}" == --all ]]; then tools_changed=true; fi
 grep -q '^tools/' <<<"$paths" && tools_changed=true
-reuse=false
-reuse_inputs='^engine/(native/|build/subprojects/)|(^|/)meson(\.build|\.options|_options\.txt)$|^tools/(check-engine-architecture\.py|native_(reuse|exports)\.py|native-reuse-classifications(\.tsv|/.*\.tsv))$'
-if [[ "${EPCSAFT_SKIP_NATIVE_REUSE:-}" != 1 ]] && { [[ "${1:-}" == --all ]] || grep -Eq "$reuse_inputs" <<<"$paths"; }; then
-    reuse=true
-fi
+runtime='^engine/(rust/|rust-toolchain\.toml$|src/|tools/(build_backend|stage_bundled_packets)\.py$|data/|asl\.def$|pyproject\.toml$|VERSION\.txt$)|^(uv\.lock|pyproject\.toml|tools/(setup|build-engine)\.sh)$'
+if grep -Eq "$runtime" <<<"$paths"; then python_batch=true; fi
 
 timed versions python3 tools/check-release-versions.py
 [[ ! -f AGENTS.md ]] || timed agent-docs python3 tools/check-agent-docs.py
 
-# Only --python builds the extension.
-setup_args=(--native)
-[[ "$python_batch" == false ]] || setup_args=()
-timed setup tools/quiet "" bash tools/setup.sh "${setup_args[@]}"
+timed setup tools/quiet "" bash tools/setup.sh
+# The child shell expands its own positional arguments and environment.
+# shellcheck disable=SC2016
 timed readiness tools/quiet "" bash -e -c '
 [[ "${EPCSAFT_REGISTRY_CHECKED:-}" == 1 ]] || python3 engine/tools/sync_equation_registry.py --check
 # Owner paused the code-budget gate in #464. Run python3 tools/diffstat.py --budgets manually.
@@ -72,15 +62,15 @@ python3 tools/project-map.py
 [[ "$1" == true ]] || python3 tools/tests/test-time-key-solves-gate.py
 .venv/bin/python data/tools/validate_packets.py' readiness "$tools_changed"
 check_tools() {
-    grep -Eq '^(engine/)?tools/' <<<"$paths" || return 0
-    for script in $(grep -ls '^#!/usr/bin/env bash' tools/* engine/tools/*); do bash -n "$script"; done
-    if grep -q '^tools/project-map\.py' <<<"$paths"; then python3 tools/project-map.py --self-test; fi
+    [[ "$tools_changed" == true ]] || grep -Eq '^engine/tools/' <<<"$paths" || return 0
+    while IFS= read -r script; do bash -n "$script"; done < <(
+        grep -ls '^#!/usr/bin/env bash' tools/* engine/tools/*
+    )
+    if [[ "$tools_changed" == true ]]; then python3 tools/project-map.py --self-test; fi
     [[ "$tools_changed" == true ]] || return 0
-    if [[ "$reuse" == true ]]; then
-        timed reuse-self-test tools/quiet "" .venv/bin/python tools/check-engine-architecture.py --build-dir "$(<build/environment-wheel/meson-build-dir)" --reuse-self-test
-    fi
     timed tool-pytest tools/quiet tool-pytest .venv/bin/python -m pytest -q tools/tests/
     for test in tools/tests/test-*.py tools/tests/*.sh; do
+        [[ -f "$test" ]] || continue
         if [[ "$test" == *.sh ]]; then timed "$test" tools/quiet "" bash "$test"
         else timed "$test" tools/quiet "" .venv/bin/python "$test"; fi
     done
@@ -88,25 +78,10 @@ check_tools() {
 
 check_tools
 
-slow_tests=()
-if grep -Eq '^engine/(native/|tests/native/|build/subprojects/|meson\.build)' <<<"$paths"; then
-    # The slow solved-state programs run when their layer or any layer below it changes:
-    # a property or EOS change moves every solved state.
-    # A program's *_checks_shared.hpp reaches only that program, so the header rules skip the others'.
-    if [[ " $owners " =~ \ engine\.(core|contributions|properties|equilibrium)\  ]] \
-        || grep -Eq '^engine/tests/native/((equilibrium|boundary)_|.*\.hpp$)' <<<"$(grep -Ev '/(properties|regression)_checks_shared\.hpp$' <<<"$paths")"; then
-        slow_tests+=('equilibrium/Automatic*' boundary)
-    fi
-    if [[ " $owners " =~ \ engine\.(core|contributions|properties|equilibrium|regression)\  ]] \
-        || grep -Eq '^engine/tests/native/(regression_|.*\.hpp$)' <<<"$(grep -Ev '/(equilibrium|properties)_checks_shared\.hpp$' <<<"$paths")"; then
-        slow_tests+=(regression_fit 'regression/Automatic_fast/*')
-    fi
-fi
-
 failed=0
 if [[ "${1:-}" == --all ]] || grep -Eq \
     -e '^\.github/actions/rust-env/' \
-    -e '^engine/(rust/|native/|tests/native/|build/subprojects/|meson\.(build|options)$)' \
+    -e "$runtime" \
     -e '^(ARCHITECTURE\.yaml|tools/check-(rust|affected)\.sh|tools/check-engine-architecture\.py|\.github/workflows/ci\.yml)$' <<<"$paths"; then
     if [[ "${EPCSAFT_SKIP_RUST:-}" != 1 ]]; then
         timed rust bash tools/check-rust.sh || failed=1
@@ -139,7 +114,7 @@ if [[ "$python_batch" == true ]]; then
     mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     # Solid equilibrium and actions depend on the Engine, their declarations, and the two parameter packets.
     if [[ "${1:-}" == --all ]] || grep -Eq \
-        -e '^engine/(native/|src/|build/subprojects/|meson\.build$|pyproject\.toml$)' \
+        -e "$runtime" \
         -e '^engine/tests/(equilibrium/test_halite_sylvite|native_inputs|packets|conftest)\.py$' \
         -e '^data/packets/(held-2014-strategy2/2|nist-janaf-1998-halite/1)/' \
         -e '^tools/check-affected\.sh$' <<<"$paths"; then
@@ -149,15 +124,9 @@ if [[ "$python_batch" == true ]]; then
             tests/equilibrium/test_halite_sylvite.py --junitxml="../$xml.tmp" || failed=1
         mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     fi
-    # The committed native fixture is generated from these inputs through the extension built here (#62).
-    if grep -Eq '^(tools/fixtures/mea-f1(-identity)?\.json(\.gz)?|engine/src/epcsaft/parameters\.py|engine/tests/native/fixtures/mea_capped_addition\.(py|inc))$' <<<"$paths" || [[ "${1:-}" == --all ]]; then
-        timed mea-fixture-drift bash -c '.venv/bin/python engine/tests/native/fixtures/mea_capped_addition.py \
-            "$(.venv/bin/python -c "import epcsaft._core as c; print(c.__file__)")" build/mea_capped_addition.inc &&
-            cmp build/mea_capped_addition.inc engine/tests/native/fixtures/mea_capped_addition.inc' || failed=1
-    fi
     # The hydrate and calcite identities and actions depend on these Engine paths and inputs.
     if [[ "${1:-}" == --all ]] || grep -Eq \
-        -e '^engine/(native/|src/|build/subprojects/|meson\.build$|pyproject\.toml$)' \
+        -e "$runtime" \
         -e '^engine/tests/(equilibrium/(test_mirabilite_thenardite|test_calcite(_phreeqc)?|pitzer|phreeqc_solid_liquid)|native_inputs|packets|conftest)\.py$' \
         -e '^engine/tests/equilibrium/phreeqc_solid_liquid\.csv$' \
         -e '^data/packets/(held-cameretti-sadowski-2008/4|held-2014-strategy2/2|mea-co2-h2o-nine-species-estimation/5|nist-janaf-1998-halite/1)/' \
@@ -170,39 +139,14 @@ if [[ "$python_batch" == true ]]; then
         mv "$xml.tmp" "$xml" && python3 tools/report.py --stamp "$xml"
     fi
 fi
-architecture_build="$(<build/environment-wheel/meson-build-dir)"
-tools/quiet "" tools/locked-ninja -C "$architecture_build" pcsaft_superancillary_table.hpp
-# After the Ninja step above, which regenerates compile_commands.json and the header the units include.
-if grep -Eq '^engine/(native|tests/native)/.*\.(cpp|hpp|h)$' <<<"$paths"; then
-    timed clang-syntax python3 tools/check-clang-syntax.py "$architecture_build" --base "$base_ref" "${changed[@]}" || failed=1
-fi
-architecture_args=(--build-dir "$architecture_build")
-if [[ "$python_batch" == true ]]; then
-    # Finish all editable imports before native tests acquire the shared Ninja lock.
-    timed engine-architecture-stub .venv/bin/python tools/check-engine-architecture.py --linked-stub-only || failed=1
-    architecture_args+=(--linked-images)
-fi
-[[ "$reuse" == true ]] || architecture_args+=(--skip-reuse)
-(
-    default_status=0
-    timed native-default bash engine/tools/run-native-tests.sh || default_status=$?
-    if [[ "$python_batch" == true && -f build/test-results/native.xml ]]; then
-        cp build/test-results/native.xml build/test-results/native-default.xml
-    fi
-    ((${#slow_tests[@]} == 0)) || timed native-slow bash engine/tools/run-native-tests.sh --exclude-default "${slow_tests[@]}"
-    exit "$default_status"
-) &
-native_pid=$!
-
+timed engine-architecture .venv/bin/python tools/check-engine-architecture.py || failed=1
 timed ruff env -C engine ../.venv/bin/ruff check src tests || failed=1
 timed mypy env -C engine ../.venv/bin/mypy || failed=1
-timed engine-architecture .venv/bin/python tools/check-engine-architecture.py "${architecture_args[@]}" || failed=1
-wait "$native_pid" || failed=1
 ((failed == 0)) || exit 1
 
 if [[ "${1:-}" == --all ]]; then
-    echo "native gate passed; other gates and when they run: docs/agents/workflow.md \"Gates\""
+    echo "Engine gate passed; other gates and when they run: docs/agents/workflow.md \"Gates\""
     exit 0
 fi
-echo "native gate passed (base $base_ref)"
+echo "Engine gate passed (base $base_ref)"
 echo 'All merge gates and their owners: docs/agents/workflow.md "Gates"'

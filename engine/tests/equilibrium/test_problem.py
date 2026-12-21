@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from epcsaft import DeclarationError, Mixture, ParameterError, Parameters, Pure, Stop, _core, equilibrium, regression, tolerances
+from epcsaft import DeclarationError, Mixture, ParameterError, Parameters, Pure, _core, equilibrium, regression, tolerances
 from epcsaft.equilibrium import (
     Amounts,
     Free,
@@ -174,7 +174,7 @@ def test_caller_row_tolerance_maps_and_reports_its_outcome() -> None:
         for name in ("tol", "acceptable_tol", "constr_viol_tol"):
             assert math.isclose(solved.solver_settings[name], inner, rel_tol=1e-15)
         assert math.isclose(solved.solver_settings["dual_inf_tol"], 100.0 * inner, rel_tol=1e-15)
-        # The declared-start route always runs Ipopt even on a square bubble cell.
+        # The declared-start route runs the optimizer even on a square bubble cell.
         bubble = Problem(phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=equilibrium.Pinned(0.0))],
             T=180.0, P=Free(1e5), feed=feed, row_tolerance=tolerance)
         starts = equilibrium.solve_equilibrium_starts(inherited, bubble, [equilibrium.EquilibriumStart()], equilibrium.EquilibriumWorkLimits())
@@ -239,61 +239,28 @@ def test_malformed_explicit_mapping_fields_are_rejected() -> None:
 
 
 def test_incidental_ipopt_options_preserve_equilibrium_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("EPCSAFT_IPOPT_OPTIONS_FILE", raising=False)
     monkeypatch.chdir(tmp_path)
     model = Mixture(Parameters.from_mapping(mea_mapping(parameters_json("mea-co2-h2o-nine-species-estimation", 3)), components=MEA))
     declaration = _mea_flash(5918.5286, Phase("V", kind="vapor", support=MEA[:3]))
     clean = solve_equilibrium(model, declaration)
     (tmp_path / "ipopt.opt").write_text("mu_strategy adaptive\nmax_iter 0\nbogus_option 1\n")
     stray = solve_equilibrium(model, declaration)
-    assert clean.success and stray.success
-    for key in ("amounts", "mole_fractions", "molar_densities"):
-        assert all(math.isclose(x, y, rel_tol=1e-10, abs_tol=1e-12)
-                   for x, y in zip(getattr(stray, key), getattr(clean, key), strict=True))
+    assert clean.success and stray.success and clean.requested_tolerance_met and stray.requested_tolerance_met
+    for key in ("amounts", "mole_fractions", "molar_densities", "solver_status", "residuals"):
+        assert getattr(stray, key) == getattr(clean, key)
 
 
-def test_ipopt_initialization_or_fatal_return_publishes_no_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # An explicitly selected options file with an unknown option fails Initialize(); a linear solver Ipopt
-    # never has (`custom` needs an application-supplied solver, which the Engine never passes) fails
-    # OptimizeTNLP() before any iterate, leaving the fallback start, whose classified
-    # rows (1.50) meet this deliberately loose criterion. A zero iteration budget is an eligible
-    # non-error stop: its polished start meets the rows and still publishes.
-    model = mixture()
+def test_rejected_start_publishes_no_state_even_with_loose_rows() -> None:
     loose = Problem(phases=[Phase("L", kind="liquid")], T=300.0, P=1.0e5,
                     feed=Amounts({"methane": 0.5, "ethane": 0.5}), row_tolerance=2.0)
-    monkeypatch.chdir(tmp_path)
-    missing = tmp_path / "missing.opt"
-    monkeypatch.setenv("EPCSAFT_IPOPT_OPTIONS_FILE", str(missing))
-    with pytest.raises(ParameterError, match="EPCSAFT_IPOPT_OPTIONS_FILE") as failure:
-        solve_equilibrium(model, loose)
-    assert str(missing) in str(failure.value)
-    # Public continuation raises the corrector's failure with the same type and text.
-    with pytest.raises(ParameterError) as continued:
-        equilibrium.continue_equilibrium(model, loose, Problem(phases=[Phase("L", kind="liquid")], T=301.0, P=1.0e5,
-                                                               feed=Amounts({"methane": 0.5, "ethane": 0.5}), row_tolerance=2.0),
-                                          equilibrium.Continuation(initial_step=0.5, minimum_step=0.5, max_steps=2, max_retries_per_step=1))
-    assert str(continued.value) == str(failure.value)
-    monkeypatch.setenv("EPCSAFT_IPOPT_OPTIONS_FILE", str(tmp_path / "diagnostic.opt"))
-    for option, fatal in (("bogus_option 1", True), ("linear_solver custom", True), ("max_iter 0", False)):
-        (tmp_path / "diagnostic.opt").write_text(option + "\n")
-        result = solve_equilibrium(model, loose)
-        if not fatal:
-            assert result.success and math.isclose(result.amounts[0], 1.0)
-            diagnostic = result.ipopt_diagnostics
-            assert diagnostic is not None and diagnostic.callbacks == 1
-            assert diagnostic.first_restoration_iteration is None and diagnostic.restoration_entries == 0
-            point = diagnostic.failed_point
-            assert point is not None and diagnostic.last is not None
-            assert result.solver_status == "MAXITER_EXCEEDED"
-            assert point.tnlp_upper_multipliers == [1.0, 1.0, 0.0, 0.0]
-            assert point.tnlp_lower_multipliers == [1.0, 1.0, 1.0, 0.0]
-            assert point.coordinate_scale == [1.0] * 4 and len(result.coordinates) == 6
-            assert len(point.rows) == 6 and point.constraint_rows == [3, 4, 5]
-            assert point.declaration.phases[0].name == "L"
-            continue
-        assert not result.success and result.amounts == [] and result.mole_fractions == []
-        # The fallback rows meet the criterion: the fatal return alone withholds the state.
-        assert result.requested_tolerance_met is True and result.convergence.stop == Stop.infeasible
+    model = mixture()
+    valid = solve_equilibrium(model, loose)
+    assert valid.success and valid.requested_tolerance_met
+    start = equilibrium.EquilibriumStart()
+    start.coordinates = [float("nan"), *valid.coordinates[1:]]
+    batch = equilibrium.solve_equilibrium_starts(model, loose, [start], equilibrium.EquilibriumWorkLimits())
+    assert "coordinates: one finite value per unknown" in batch.causes[0]
+    assert batch.selected is None and batch.results == [None] and not batch.budget_exhausted
 
 
 def test_supplied_charged_trials_count_only_on_their_liquid_side() -> None:

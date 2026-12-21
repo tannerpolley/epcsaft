@@ -1,9 +1,11 @@
 """Installed-wheel transport of critical and envelope declarations, against independent teqp and FeOs values."""
+import csv
 import math
+from pathlib import Path
 from typing import Any
 
 import pytest
-from epcsaft import DensityDiagnosticRequest, Mixture, Parameters, Pure, _core, tolerances
+from epcsaft import DensityDiagnosticRequest, Mixture, Parameters, Pure, _core, tolerances, trace
 from epcsaft.equilibrium import (Amounts, critical_point, CriticalDeclaration, EnvelopeCondition, EnvelopeCoordinate, Free, Phase, Pinned,
                                  Problem, compile_problem, solve_equilibrium)
 from tests.native_inputs import parameters, same
@@ -134,6 +136,31 @@ def test_azeotrope_declaration_reaches_the_native_rows() -> None:
     assert rows.count("material_balance") == 1 and rows[-1] == "azeotrope_condition", rows
     with pytest.raises(ValueError, match="azeotrope cell requires"):
         compile_problem(model, Problem(T=Free(200.0), P=Free(), feed=feed, phases=phases, azeotrope=True))
+
+
+@pytest.mark.parametrize("temperature", [375.13, 375.139])
+def test_propane_two_density_reference(temperature: float) -> None:
+    source = Path(__file__).resolve().parents[3] / "packaging/conda-forge/qualification/binary128-roots.csv"
+    with source.open(encoding="utf-8") as stream:
+        roots = next(row for row in csv.DictReader(stream)
+                     if row["method"] == "binary128" and float(row["T_K"]) == temperature)
+    model = Pure(Parameters.from_json(parameters_json("gross-2001-propane", 3), components=("propane",)))
+    problem = Problem(T=temperature, P=Free(), row_tolerance=1e-12, feed=Amounts({"propane": 1}),
+                      phases=[Phase("L", kind="liquid"), Phase("V", kind="vapor", amount=Pinned(0))])
+    with trace(diagnostics=True):
+        result = solve_equilibrium(model, problem)
+    assert result.success and result.requested_tolerance_met, result.message
+    estimates = result.numerical_estimates
+    assert estimates is not None
+    for i, name in enumerate(("rho_L", "rho_V")):
+        error = abs(math.log(result.molar_densities[i] / float(roots[name])))
+        assert error <= 1e-10 and error <= estimates.densities[i].chart
+    diagnostics = result.linear_solve_diagnostics
+    assert diagnostics is not None and diagnostics.system == "one_component_two_density_reduction"
+    assert diagnostics.precision_bits == 64 and diagnostics.point_kind == "endpoint"
+    rank = result.last_rank
+    assert rank is not None and diagnostics.forward_error_estimate == rank.observation.error
+    assert 0 < diagnostics.forward_error_estimate <= 1e-10
 
 
 @pytest.mark.parametrize("temperature", [300.0, 375.139])

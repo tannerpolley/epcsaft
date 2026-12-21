@@ -1,10 +1,14 @@
-//! Gross methane/ethane and the native MEA bubble fixture.
+//! Gross methane/ethane/propane and the native MEA bubble fixture.
 use epcsaft_eq::{driver::*, nlp::*, pure_saturation::*};
 use epcsaft_props::{
     HelmholtzModel,
     surface::{ParameterDocument, ParameterEntry, build_parameters},
 };
 fn fluid(n: usize) -> HelmholtzModel {
+    gross(&[[1., 3.7039, 150.03, 16.04], [1.6069, 3.5206, 191.42, 30.07]][..n])
+}
+fn gross(components: &[[f64; 4]]) -> HelmholtzModel {
+    let n = components.len();
     let mut d = ParameterDocument {
         component_ids: (0..n).map(|i| format!("s{i}")).collect(),
         base_choice: "pc-saft".into(),
@@ -14,7 +18,7 @@ fn fluid(n: usize) -> HelmholtzModel {
         permittivity_choice: "none".into(),
         ..Default::default()
     };
-    for i in 0..n {
+    for (i, &[m, sigma, epsilon, mass]) in components.iter().enumerate() {
         let mut add = |field: &str, magnitude: f64, unit: &str| {
             d.entries.push(ParameterEntry {
                 field: field.into(),
@@ -26,10 +30,10 @@ fn fluid(n: usize) -> HelmholtzModel {
         };
 
         add("charge_number", 0., "elementary-charge");
-        add("segment_count", [1., 1.6069][i], "dimensionless");
-        add("sigma_constant", [3.7039, 3.5206][i], "angstrom");
-        add("dispersion_energy_over_k", [150.03, 191.42][i], "kelvin");
-        add("molar_mass", [16.04, 30.07][i], "gram / mole");
+        add("segment_count", m, "dimensionless");
+        add("sigma_constant", sigma, "angstrom");
+        add("dispersion_energy_over_k", epsilon, "kelvin");
+        add("molar_mass", mass, "gram / mole");
     }
     if n == 2 {
         d.entries.push(ParameterEntry {
@@ -190,107 +194,14 @@ fn compile(m: &HelmholtzModel, topology: DeclaredTopology, a: DeclaredInputs) ->
     )
     .unwrap()
 }
-const MEA: &str = include_str!("../../../../tests/native/fixtures/mea-313-bubble.inc");
-fn field(name: &str) -> &'static str {
-    MEA.lines()
-        .find_map(|s| s.strip_prefix(name)?.strip_prefix('='))
-        .unwrap()
-        .trim_end_matches(';')
-        .trim_matches('"')
-}
-fn numbers(name: &str) -> Vec<f64> {
-    field(name)
-        .trim_matches(['{', '}'])
-        .split(',')
-        .map(|s| s.parse().unwrap())
-        .collect()
-}
-fn mea() -> HelmholtzModel {
-    let mut d = ParameterDocument {
-        component_ids: field("d.component_ids")
-            .trim_matches(['{', '}'])
-            .split(',')
-            .map(|s| s.trim_matches('"').to_owned())
-            .collect(),
-        site_component: numbers("d.site_component")
-            .iter()
-            .map(|v| *v as i32)
-            .collect(),
-        site_multiplicity: numbers("d.site_multiplicity")
-            .iter()
-            .map(|v| *v as i32)
-            .collect(),
-        base_choice: field("d.base_choice").into(),
-        association_choice: field("d.association_choice").into(),
-        electrolyte_choice: field("d.electrolyte_choice").into(),
-        ionic_dispersion_choice: field("d.ionic_dispersion_choice").into(),
-        permittivity_choice: field("d.permittivity_choice").into(),
-        polar_choice: field("d.polar_choice").into(),
-        ..Default::default()
-    };
-    for line in MEA
-        .lines()
-        .filter_map(|s| s.strip_prefix("d.entries.push_back({"))
-    {
-        let (labels, rest) = line.split_once(",{").unwrap();
-        let (id, field) = labels.split_once("\",\"").unwrap();
-        let (indices, values) = rest.split_once("},").unwrap();
-        let (value, unit) = values.split_once(",\"").unwrap();
-        d.entries.push(ParameterEntry {
-            identity: id.trim_start_matches('"').into(),
-            field: field.trim_end_matches('"').into(),
-            index: indices
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.parse().unwrap())
-                .collect(),
-            magnitude: value.parse().unwrap(),
-            unit: unit.strip_suffix("\"});").unwrap().into(),
-        });
-    }
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
-}
+#[path = "common/mea.rs"]
+mod mea;
+use mea::model as mea;
 fn reactive() -> CompiledSystem {
     reactive_model(mea())
 }
 fn reactive_model(m: HelmholtzModel) -> CompiledSystem {
-    let mut a = inputs(&m, numbers("v8.values"));
-    let t = 313.15;
-    a.specification.temperature = Intensive::Fixed(t);
-    a.specification.pressure = Intensive::Free(Some(1734000.));
-    a.source_reference = Some(NeutralReference {
-        solvent_index: Some(2),
-        solute_molality_ratios: numbers("v24.solute_molality_ratios"),
-        standard_molality_mol_per_kg: 1.,
-        species_reference: vec![],
-    });
-    for i in [9, 12, 15, 18, 21] {
-        let law = |name: &str| field(&format!("v{}.{name}", i + 1)).parse::<f64>().unwrap();
-        let common = matches!(i, 12 | 18 | 21);
-        a.reactions.push(ReactionSpec {
-            name: field(&format!("v{i}.name")).into(),
-            stoichiometry: numbers(&format!("v{i}.stoichiometry")),
-            law: ReactionLaw::Correlation(ReactionLogPolynomial {
-                coefficients: [law("a"), law("b"), law("c"), law("d"), 0., 0.],
-                reference_temperature: law("reference_temperature"),
-                temperature_min: law("temperature_min"),
-                temperature_max: law("temperature_max"),
-                standard_state_id: field(&format!("v{}.standard_state_id", i + 1)).into(),
-            }),
-            reference: Some(ReactionReference {
-                reference_pressure_pa: (i >= 18).then_some(1e5),
-                source_basis: if common {
-                    ReferenceSourceBasis::CommonMolalityInfiniteDilution
-                } else {
-                    ReferenceSourceBasis::RawMoleFractionInfiniteDilution
-                },
-            }),
-        });
-    }
-    let mut l = phase(Liquid, Free, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
-    l.composition_guess = numbers("v2.composition_guess");
-    let mut v = phase(Vapor, Pinned(0.), &[0, 1, 2]);
-    v.composition_guess = numbers("v4.composition_guess");
+    let (a, l, v) = mea::bubble(&m);
     let topology = DeclaredTopology::new(l, vec![v]).unwrap();
     compile(&m, topology, a)
 }
@@ -1116,6 +1027,52 @@ fn mixture_bubble_recovers_at_first_cooled_source() {
     let state = r.state.unwrap();
     assert!((state.pressure / 6_753_518.165_566_306 - 1.).abs() <= 1e-12);
     assert!(state.phases[0].volume < state.phases[1].volume);
+}
+
+#[test]
+fn near_critical_propane() {
+    let m = gross(&[[2.002, 3.6184, 208.11, 44.096]]);
+    // Independent binary128 roots, packaging/conda-forge/qualification/binary128-roots.csv.
+    for (t, roots) in [
+        (375.13, [4809.482439692921, 4655.762178456596]),
+        (375.139, [4757.041268928623, 4707.832649623987]),
+    ] {
+        let mut a = inputs(&m, vec![1.]);
+        a.specification.temperature = Intensive::Fixed(t);
+        a.specification.pressure = Intensive::Free(None);
+        a.policy.tolerances.row = 1e-12;
+        let c = compile(&m, vle(1, Pinned(0.)), a);
+        let r = try_solve_compiled(
+            &c,
+            &StartPoint::default(),
+            &mut PounceBackend,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        let diagnostics = r.linear_solve_diagnostics.expect("two-density endpoint");
+        assert_eq!(diagnostics.precision_bits, 64);
+        assert!(diagnostics.refinement_iterations > 0);
+        assert!(diagnostics.forward_error_estimate() <= 1e-10);
+        assert!(r.success && r.requested_tolerance_met);
+        let state = epcsaft_eq::sensitivity::QualifiedState::new(&c, r.coordinates());
+        let estimates = epcsaft_eq::sensitivity::equilibrium_numerical_estimates(&state).unwrap();
+        for (i, (phase, root)) in r
+            .state
+            .as_ref()
+            .unwrap()
+            .phases
+            .iter()
+            .zip(roots)
+            .enumerate()
+        {
+            let error = (phase.volume.recip() / root).ln().abs();
+            let log_packing = c.layout().phases()[i].volume.unwrap();
+            assert!(
+                error <= 1e-10 && error <= estimates.coordinates.radius[log_packing],
+                "{t} {error}"
+            );
+        }
+    }
 }
 
 #[test]

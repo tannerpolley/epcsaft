@@ -115,11 +115,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     records::register(m)?;
     paths::register(m)?;
     stability::register(m)?;
-    declarations(
-        m,
-        "epcsaft._equilibrium_declarations",
-        include_str!("declarations.py"),
-    )
+    declarations(m, "epcsaft._equilibrium_declarations")
 }
 
 #[cfg(test)]
@@ -130,7 +126,8 @@ pub(crate) fn binding_test(script: &std::ffi::CStr) {
     Python::attach(|py| {
         let modules = py.import("sys")?.getattr("modules")?;
         let package = PyModule::new(py, "epcsaft")?;
-        package.add("__path__", PyList::empty(py))?;
+        let source = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../src/epcsaft");
+        package.add("__path__", PyList::new(py, [source])?)?;
         modules.set_item("epcsaft", &package)?;
         static MODULE: PyOnceLock<Py<PyModule>> = PyOnceLock::new();
         let module = MODULE

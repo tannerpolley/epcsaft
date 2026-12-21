@@ -23,20 +23,24 @@ FROZEN = ["mea-f1/residual-jacobian", "mea-cp/hilliard-353.15-K-0.358"]
 SECTIONS = ["declared", "continuation", "asl"]
 
 
-def image(backend):
-    rust = backend == "rust"
+def image(stage):
+    editable = stage == "editable"
+    folder = "/checkout/engine/src/epcsaft" if editable else "/pkg"
+    direct = ({"dir_info": {"editable": True}, "url": "file:///checkout/engine"} if editable else
+              {"archive_info": {"hashes": {"sha256": "f" * 64}}})
     return {
-        "backend": backend, "prepared_stage": "prepared" if rust else "editable",
-        "source_revision": "a" * 40, "extension": "/pkg/_core.so", "extension_sha256": "b" * 64,
-        "asl_library": "/pkg/asl.so", "asl_library_sha256": "c" * 64,
-        "native_library": "/pkg/_core.so" if rust else "/pkg/native.so",
-        "native_library_sha256": ("b" if rust else "d") * 64,
-        "source_archive_sha256": "e" * 64 if rust else None,
-        "wheel_sha256": "f" * 64 if rust else None, "conda_package": [],
-        "linear_solver": None if rust else "mumps", "meson_build_dir": None if rust else "/build",
-        "build_configuration": None if rust else "/build/options",
-        "build_configuration_sha256": None if rust else "1" * 64,
-        "meson_configuration_sha256": None if rust else "2" * 64, "lock_sha256": None if rust else "3" * 64,
+        "backend": "rust", "prepared_stage": stage, "direct_url": direct,
+        "source_revision": "a" * 40, "extension": folder + "/_core.so", "extension_sha256": "b" * 64,
+        "asl_library": folder + "/asl.so", "asl_library_sha256": "c" * 64,
+        "native_library": folder + "/_core.so", "native_library_sha256": "b" * 64,
+        "source_archive_sha256": None if editable else "e" * 64,
+        "wheel_sha256": None if editable else "f" * 64, "conda_package": [],
+        "source_root": "/checkout", "source_diff_sha256": "0" * 64,
+        "build_configuration": folder + "/_editable_build.json" if editable else None,
+        "build_configuration_sha256": "1" * 64 if editable else None,
+        "toolchain": {"rustc": "rustc", "target": "host", "features": ["extension-module"],
+                      "profile": "release", "environment": {}} if editable else None,
+        "cargo_lock_sha256": "2" * 64 if editable else None, "lock_sha256": "3" * 64 if editable else None,
     }
 
 
@@ -57,13 +61,13 @@ def controller(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("tool", [CORPUS, TIMING], ids=["corpus", "timing"])
 @pytest.mark.parametrize(("backend", "key", "value"), [
-    ("cpp", "source_revision", None), ("cpp", "lock_sha256", None),
-    ("cpp", "meson_configuration_sha256", None), ("cpp", "build_configuration_sha256", None),
-    ("cpp", "native_library_sha256", None), ("cpp", "linear_solver", None),
-    ("rust", "source_archive_sha256", None), ("rust", "wheel_sha256", None),
-    ("rust", "extension_sha256", None), ("rust", "asl_library_sha256", None),
-    ("rust", "native_library", "/pkg/native.so"), ("rust", "asl_library", "/other/asl.so"),
-    ("rust", "meson_configuration_sha256", "1" * 64), ("rust", "prepared_stage", "editable"), ("rust", "meson_build_dir", "/build"),
+    ("editable", "source_revision", None), ("editable", "lock_sha256", None),
+    ("editable", "cargo_lock_sha256", None), ("editable", "build_configuration_sha256", None),
+    ("editable", "native_library_sha256", None), ("editable", "toolchain", None),
+    ("prepared", "source_archive_sha256", None), ("prepared", "wheel_sha256", None),
+    ("prepared", "extension_sha256", None), ("prepared", "asl_library_sha256", None),
+    ("prepared", "native_library", "/pkg/native.so"), ("prepared", "asl_library", "/other/asl.so"),
+    ("prepared", "meson_configuration_sha256", "1" * 64), ("prepared", "prepared_stage", "editable"), ("prepared", "meson_build_dir", "/build"),
 ])
 def test_invalid_identity_exits_before_jobs(controller, tool, backend, key, value):
     invoke, _ = controller
@@ -72,7 +76,7 @@ def test_invalid_identity_exits_before_jobs(controller, tool, backend, key, valu
     assert error.value.code == 2
 
 
-@pytest.mark.parametrize("backend", ["cpp", "rust"])
+@pytest.mark.parametrize("backend", ["editable", "prepared"])
 @pytest.mark.parametrize("partial", [False, True])
 @pytest.mark.parametrize("fault", [None, "cross-load", "job"])
 def test_corpus_collection(controller, monkeypatch, backend, partial, fault):
@@ -159,7 +163,7 @@ class Worker:
         return json.dumps({"rows": [row], "seconds": 1, "cpu_seconds": 1, "reference_taylor_evaluations": 0})
 
 
-@pytest.mark.parametrize("backend", ["cpp", "rust"])
+@pytest.mark.parametrize("backend", ["editable", "prepared"])
 @pytest.mark.parametrize("partial", [False, True])
 @pytest.mark.parametrize("fault", [None, "warning", "cross-load", "stale"])
 def test_timing_controller(controller, monkeypatch, backend, partial, fault):
@@ -183,7 +187,7 @@ def test_timing_controller(controller, monkeypatch, backend, partial, fault):
     assert summary["scope"] == ("equilibrium-only" if partial else "complete")
     assert summary["excluded_cases"] == (FROZEN if partial else [])
     assert summary["expected_cases"] == list(summary["cases"]) == expected
-    assert summary["environments"]["A"]["backend"] == backend
+    assert summary["environments"]["A"]["prepared_stage"] == backend
     for worker in workers:
         assert set(worker.calls) - {"__identity__", "starts"} == set(expected)
     if partial and not fault:
@@ -198,7 +202,7 @@ def test_timing_controller(controller, monkeypatch, backend, partial, fault):
 def test_fit_incompatible(controller, capsys):
     invoke, _ = controller
     with pytest.raises(SystemExit):
-        invoke(TIMING, image("rust"), "--equilibrium-only", "--fit")
+        invoke(TIMING, image("prepared"), "--equilibrium-only", "--fit")
     assert "not allowed with argument" in capsys.readouterr().err
 
 

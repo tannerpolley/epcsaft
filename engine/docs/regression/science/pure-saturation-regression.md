@@ -245,7 +245,7 @@ claims. An optional declared pressure-reference problem and fixed positive
 ratio prescribe $P=cP^*(u)$ with the native exact reference/parent action chain.
 Unavailable search evidence fails evaluation. An unresolved minimizing or resolution event at the current point refuses the local Jacobian. A between-evaluation transition is recorded with both points, minimizing trials and classifications; a newly resolved unique stationary branch supplies its exact local action. No smoothing or interpolation is supplied.
 Final stability acceptance uses a fresh Full search. A finite penalty can
-retain a witness and therefore fail that acceptance even when Ceres converges.
+retain a witness and therefore fail that acceptance even when the solver converges.
 
 ## Parameter coordinates (R1)
 
@@ -268,7 +268,7 @@ rows and reaction rows. The active list contains the EOS and held rows only;
 The public point reader's `optimizer_gradient` is dy/dv;
 `residual_optimizer_gradient` is dr/dv at unit row weight. These coincide for
 Difference scale 1; otherwise Difference divides by its declared scale and
-natural-log LogRatio divides by the native prediction. Ceres applies its row
+natural-log LogRatio divides by the native prediction. The solver applies its row
 weights to residual columns; minimax applies native check slopes to prediction columns.
 
 The optional `dipole_moment` (debye) and `quadrupole_moment` (debye Å)
@@ -384,11 +384,9 @@ problem builds its standard-state parameter jets once for all directions, since
 they enter the rows only through $\sum_a (\partial s/\partial\theta_a)(\theta_a-\theta_{a,c})$. The optimizer
 Jacobian is $\sqrt{w}\,(\mathrm{d}r/\mathrm{d}y)\,(\partial y/\partial\theta)\,S\,\mathrm{diag}(s)$
 with $\mathrm{d}r/\mathrm{d}y = 1/s$ or $1/y$. The bounded fit is a
-Levenberg--Marquardt trust region (Ceres, dense QR, one thread) over $u$ in a
-chart of the box instead of Ceres' bounds (whose projected line search would
-re-solve and differentiate all states at every trial and whose per-coordinate
-clamp spoils a step computed as if a bound could be crossed): a step leaving the
-box is shortened along its direction to the first bound. The trust-region ratio
+Levenberg--Marquardt trust region over $u$ in a chart of the box.
+`epcsaft-fit/src/lm.rs` solves the augmented dense QR subproblem.
+A step leaving the box is shortened along its direction to the first bound. The trust-region ratio
 keeps the full step's predicted decrease while the evaluated step may be shortened
 or clamped, and is not shown to be conservative: in the 149-row reacting MEA fit
 it rejected five shortened steps that lowered the cost (full-step ratio at
@@ -400,24 +398,24 @@ these): a coordinate within the named `FIT_ACTIVE_BOUND_DISTANCE` of a bound
 whose objective gradient $J^\top r$ points out of the box is on it and is held
 where it is for a round, never moved onto the bound; a free coordinate on a
 bound it moves toward is clamped instead of shortening the step. A round ends
-when Ceres converges, an accepted step puts a free coordinate exactly on a
+when the solver converges, an accepted step puts a free coordinate exactly on a
 bound it was not on at the previous accepted point, or the full accepted
 weighted optimizer gradient $J^\top r$ selects a coordinate that is not held.
 Rejected trials cannot change the set. The accepted-point Jacobian is reused
 without another thermodynamic solve; a failed gradient stops with its typed cause.
-Any other Ceres stop ends the fit. The set is rebuilt at that point: selected
+Any other solver stop ends the fit. The set is rebuilt at that point: selected
 coordinates join it, and the held coordinates no longer selected (gradient turned
-inward) are released together, but only after a Ceres convergence report or when
+inward) are released together, but only after a solver convergence report or when
 no coordinate would otherwise stay free. On a held coordinate $\pm g_c$ is its
 bound multiplier only where the free gradient vanishes, so release waits until
-Ceres stops on the current set (the drop timing of Nocedal and Wright, 2006,
+the solver stops on the current set (the drop timing of Nocedal and Wright, 2006,
 Algorithm 16.3). The convergence report (function, gradient, parameter or
 minimum-radius test) is a stopping trigger, not a stationarity certificate;
 releasing several coordinates at once is a choice, revisiting a face is not
 excluded, and a budget stop leaves before another set update, so a needed release
 can be missed (the fit reports its limit). The fit converges when a converged
 round leaves the set unchanged or every coordinate is held. Unchanged membership
-retains Ceres' function, parameter and gradient stopping criteria; it does not
+retains the solver's function, parameter and gradient stopping criteria; it does not
 alone certify a small free projected gradient. Every coordinate held satisfies the bound-gradient signs
 to the declared distance. A bound within the same
 distance is active for the covariance, and physical values are clamped to their
@@ -483,7 +481,7 @@ The result carries a `status` field (converged, limit_reached,
 initial_evaluation_failed, failed) and the solver's own termination message,
 which distinguishes an iteration limit from a time limit; a nonzero count of
 typed trial failures is a diagnostic of rejected trials, not a failed fit.
-Each Ceres iteration's wall time and cost (iteration 0 is the start) and each
+Each LM iteration's wall time and cost (iteration 0 is the start) and each
 failure's residual/Jacobian flag are reported, so a slow or failing fit is
 visible from its result.
 
@@ -526,7 +524,7 @@ current interfaces or universal acceptance criteria.
 ## Declared measurement uncertainty
 
 `MeasurementUncertainty` selects errors-in-variables estimation within the
-existing native Ceres fit. It declares input and output standard deviations in
+existing native LM fit. It declares input and output standard deviations in
 physical units and, optionally, one known joint covariance or correlation; no
 variance is fitted. The objective and exact
 columns are EqIDs `errors_in_variables_objective` and
@@ -734,7 +732,7 @@ The optimizer objective is $t/q$, and each inequality is divided by its
 positive declared scale $\sigma$. The target scale is $q$. Errors/slacks retain
 decades, J/mol or dimensionless units in the returned point; optimizer
 coordinates retain the existing affine convention. Exact first error columns
-are $(dy/du)/(\ln(10)y)$ for decades and $dy/du$ for differences. Ceres weights
+are $(dy/du)/(\ln(10)y)$ for decades and $dy/du$ for differences. Least-squares weights
 and residual scales do not enter these constraints. Report-only failures leave
 the constrained feasible set unchanged; unavailable enforced members cannot
 pass by omission. Final checks use $|e|$, not loose optimizer slacks.
@@ -750,7 +748,7 @@ physical objective in decades per constraint/variable unit. Constraint labels
 retain every target/max/link pair and mean aggregate, with original row/group
 indices. Slack labels retain group and member indices.
 
-Eliminated holds have no Ipopt equality multiplier. A regular interior hold
+Eliminated holds have no optimizer equality multiplier. A regular interior hold
 permits reconstructed $\nu=-L_d/H_d$ and held/full independent stationarity;
 independent tied coordinates retain their affine scales in that comparison.
 Bracket-boundary or singular holds retain their cause without a full-space

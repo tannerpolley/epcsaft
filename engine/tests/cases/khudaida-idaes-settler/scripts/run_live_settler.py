@@ -488,29 +488,28 @@ def main():
     output = args.output_dir.resolve()
     output.mkdir(parents=True, exist_ok=True)
     r = Reference()
-    _, _, library = neutral.installed_identity()
+    prepared = neutral.loaded_identity()
+    _, _, library = neutral.installed_identity(prepared)
     solver = get_solver()
     solver.set_executable(str(args.ipopt))
     dependencies = neutral.shared_library_identity(library)
-    # The adapter carries its own hidden Ipopt, so the outer executable may use any (#348).
+    # Only the outer process solver may depend on Ipopt.
     imports = subprocess.check_output(["nm", "-D", "--undefined-only", str(library)], text=True)
     assert "Ipopt" not in imports, "Engine ASL library imports Ipopt"
     assert not any("ipopt" in name.lower() for name in dependencies["needed"]), "Engine ASL library needs a shared Ipopt"
     identity = {
         **fixed.campaign_identity(solver),
+        "prepared_environment": prepared,
         "library": str(library),
         "library_sha256": fixed.sha256(library),
         "dependencies": dependencies,
         "source_commit": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=fixed.REPO, text=True).strip(),
         "source_dirty": bool(subprocess.check_output(["git", "status", "--porcelain"], cwd=fixed.REPO, text=True).strip()),
-        "source_hashes": {
+        "source_hashes": neutral.adapter_source_hashes() | {
             str(p.resolve().relative_to(fixed.REPO)): fixed.sha256(p)
             for p in (
-                fixed.REPO / "engine/native/bindings/asl_adapter.cpp",
                 fixed.REPO / "engine/src/epcsaft/parameters.py",
                 Path(__file__),
-                fixed.REPO / "engine/native/bindings/equilibrium_record.hpp",
-                fixed.REPO / "engine/native/bindings/equilibrium_bindings.cpp",
                 fixed.REPO / "engine/src/epcsaft/equilibrium/__init__.py",
                 Path(fixed.__file__),
                 Path(neutral.__file__),

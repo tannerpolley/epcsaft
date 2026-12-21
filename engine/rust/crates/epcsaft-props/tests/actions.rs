@@ -242,18 +242,22 @@ fn exact_join_and_transverse_bond() {
         p.cation_pair_mixing = vec![0.4]
     });
     let x = [0.75, 0.0625, 0.0625, 0.125];
-    for k in 1..=5 {
-        let r = m
-            .residual_energy_action(310., 1. / 1024., &x, &vec![vec![1., 0., 0., 0., 0., 0.]; k])
-            .unwrap();
-        assert_eq!(
-            r.status,
+    for direction in [
+        vec![1., 0., 0., 0., 0., 0.],
+        vec![0., 1. / 1024., 0., 0., 0., 0.],
+    ] {
+        for k in 1..=5 {
+            let r = m
+                .residual_energy_action(310., 1. / 1024., &x, &vec![direction.clone(); k])
+                .unwrap();
             if k == 5 {
-                EnergyOrderUnavailable
+                assert_eq!(r.status, EnergyOrderUnavailable);
+                assert!(r.action.is_none());
             } else {
-                Available
+                assert_eq!(r.status, Available);
+                assert!(r.action.unwrap().is_finite());
             }
-        )
+        }
     }
     let column = DensityActionDirection {
         temperature: 1.,
@@ -520,6 +524,97 @@ fn pressure_columns_share_local_refusal_without_reselecting_a_cold_root() {
             assert!(batch.density_message.contains("left_domain"));
             assert_eq!(batch.results[0].action, Some(dir.pressure));
             assert_eq!(batch.results[1].status, DensityUnavailable);
+        }
+    }
+}
+
+// At fixed T, d²Cv/dP² = (Cv_VV - Cv_V P_VV/P_V)/P_V².
+// Reconstruct the action from independent, wider Helmholtz contractions.
+fn wide_cv_pp(
+    m: &HelmholtzModel,
+    temperature: f64,
+    pressure: f64,
+    fractions: &[f64],
+    dp: f64,
+) -> f64 {
+    use epcsaft_core::{Scalar, WiderFloat as W, physical_constants::GAS_CONSTANT_J_PER_MOL_K};
+    use epcsaft_props::density::DensityRequest;
+    let root = m
+        .density_root(
+            temperature,
+            pressure,
+            fractions,
+            DensityRequest {
+                branch: Vapor,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let t = W::from_f64(temperature);
+    let v = W::ONE / W::from_f64(root.molar_density);
+    let x = fractions
+        .iter()
+        .copied()
+        .map(W::from_f64)
+        .collect::<Vec<_>>();
+    let mut dt = vec![W::ZERO; x.len() + 2];
+    let mut dv = dt.clone();
+    dt[0] = W::ONE;
+    dv[1] = W::ONE;
+    let f = |directions: &[&[W]]| m.residual_contraction(t, v, &x, directions).unwrap();
+    let r = W::from_f64(GAS_CONSTANT_J_PER_MOL_K);
+    let two = W::from_f64(2.);
+    let pv = -r * t * (W::ONE / (v * v) + f(&[&dv, &dv]));
+    let pvv = r * t * (two / (v * v * v) - f(&[&dv, &dv, &dv]));
+    let cv_v = -r * (two * t * f(&[&dt, &dv]) + t * t * f(&[&dt, &dt, &dv]));
+    let cv_vv = -r * (two * t * f(&[&dt, &dv, &dv]) + t * t * f(&[&dt, &dt, &dv, &dv]));
+    let vp = W::from_f64(dp) / pv;
+    ((cv_vv - cv_v * pvv / pv) * vp * vp).checked_f64().unwrap()
+}
+
+#[test]
+fn binary_heat_capacity_and_energy_action_orders() {
+    let (t, p) = (360., 1e5);
+    for order in [[0, 1], [1, 0]] {
+        let x = order.map(|i| [0.4, 0.6][i]);
+        let m = model(&[0, 0], |params| {
+            params.segment_count = order.map(|i| 1.9597 - 0.7 * i as f64).to_vec();
+            params.sigma_constant = order.map(|i| 3.5356 - 0.3 * i as f64).to_vec();
+            params.dispersion_energy_over_k = order.map(|i| 207.19 - 50. * i as f64).to_vec();
+            params.k_ij = vec![0., 0.04, 0.04, 0.];
+        });
+        let dp = PressureActionDirection {
+            pressure: p,
+            composition: vec![0.; 2],
+            ..Default::default()
+        };
+        let dense = m
+            .pressure_derivatives(
+                t,
+                p,
+                &x,
+                Vapor,
+                &[ResidualIsochoricHeatCapacity],
+                &[dp],
+                true,
+            )
+            .unwrap();
+        let cv_pp = &dense.hessian[0][0][0];
+        assert_eq!(cv_pp.energy_order, 4);
+        near(cv_pp.action.unwrap(), wide_cv_pp(&m, t, p, &x, p), 1e-12);
+
+        let dt = vec![1., 0., 0., 0.];
+        for k in [5, 6] {
+            let action = m
+                .residual_energy_action(t, 1. / 400., &x, &vec![dt.clone(); k])
+                .unwrap();
+            if k == 5 {
+                assert_eq!(action.status, Available);
+                assert!(action.action.unwrap().is_finite());
+            } else {
+                assert_eq!(action.status, EnergyOrderUnavailable);
+                assert!(action.action.is_none());
+            }
         }
     }
 }

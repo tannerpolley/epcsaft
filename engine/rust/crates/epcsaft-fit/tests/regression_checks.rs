@@ -1,6 +1,6 @@
 //! Frozen native case IDs and their owning integration suites.
 mod support_a;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use support_a::*;
 
 const CASES: &[(&str, &str, &str)] = &[
@@ -451,48 +451,15 @@ const CASES: &[(&str, &str, &str)] = &[
     ),
 ];
 #[test]
-fn check_case_registry() {
-    let mut registered = BTreeMap::new();
-    for source in [
-        include_str!("../../../../tests/native/regression_checks.cpp"),
-        include_str!("../../../../tests/native/regression_association_site_checks.cpp"),
-        include_str!("../../../../tests/native/regression_global_checks.cpp"),
-        include_str!("../../../../tests/native/regression_design_checks.cpp"),
-    ] {
-        for entry in source.split("{{\"").skip(1) {
-            let (id, row) = entry.split_once('"').unwrap();
-            let symbol = row
-                .split_once("},")
-                .unwrap()
-                .1
-                .trim_start()
-                .split([',', '}'])
-                .next()
-                .unwrap();
-            assert!(registered.insert(id, symbol).is_none(), "duplicate {id}");
-        }
-    }
-    assert_eq!(registered.len(), CASES.len());
-    let mut symbols = BTreeSet::new();
-    let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../tests/native");
-    for &(id, symbol, owner) in CASES {
-        assert_eq!(registered.get(id), Some(&symbol), "{id}");
-        assert!(symbols.insert(symbol));
-        let mut cpp = std::fs::read_to_string(sources.join(format!("{owner}.cpp"))).unwrap();
-        if cpp.contains("#include \"reactive_cp_regression_checks.hpp\"") {
-            cpp.push_str(include_str!(
-                "../../../../tests/native/reactive_cp_regression_checks.hpp"
-            ));
-        }
-        assert_eq!(
-            cpp.matches(&format!("void {symbol}() {{")).count(),
-            1,
-            "{id}"
-        );
-    }
-}
-#[test]
 fn check_rust_entry_points() {
+    // The four original registries, including the reactive Cp cases, contain 89 IDs.
+    assert_eq!(CASES.len(), 89);
+    let mut ids = BTreeSet::new();
+    let mut symbols = BTreeSet::new();
+    for &(id, symbol, _) in CASES {
+        assert!(ids.insert(id), "duplicate case {id}");
+        assert!(symbols.insert(symbol), "duplicate entry point {symbol}");
+    }
     let tests = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let suites = CASES.iter().map(|entry| entry.2).collect::<BTreeSet<_>>();
     let mut missing = Vec::new();

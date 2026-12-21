@@ -127,11 +127,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     solve::register(m)?;
     analysis::register(m)?;
     classes!(m, FitResult, Prediction, BootstrapRecord, BootstrapResult);
-    declarations(
-        m,
-        "epcsaft._regression_declarations",
-        include_str!("declarations.py"),
-    )
+    declarations(m, "epcsaft._regression_declarations")
 }
 
 fn label(value: impl std::fmt::Debug) -> String {

@@ -428,6 +428,27 @@ fn coupled_liquid_links() {
         None,
     );
     assert!((value(&warm) - value(&p)).abs() < 1e-10);
+    for prediction in [&p, &warm] {
+        assert_eq!(prediction.stages.len(), 2);
+        for stage in &prediction.stages {
+            let solved = stage.solved.as_ref().unwrap();
+            let state = solved.state().unwrap();
+            assert!(state.temperature.is_finite() && state.pressure.is_finite());
+            assert_eq!(state.phases.len(), 2);
+            for phase in &state.phases {
+                assert!(phase.amount.is_finite() && phase.volume.recip().is_finite());
+                assert_eq!(phase.composition.len(), 2);
+                assert!(phase.composition.iter().all(|x| x.is_finite()));
+            }
+            let diagnostics = solved.diagnostics();
+            for rows in [
+                &diagnostics.raw_residuals,
+                &diagnostics.classified_residuals,
+            ] {
+                assert!(!rows.is_empty() && rows.iter().all(|r| r.is_finite()));
+            }
+        }
+    }
     assert_eq!(warm.convergence.unwrap().iterations, 1);
     let g = differentiate_with(&m, &r, &p, &Default::default());
     assert_eq!(g.status, Available, "{g:?}");

@@ -3,7 +3,6 @@
 import ast
 from concurrent.futures import ThreadPoolExecutor
 import inspect
-import os
 from pathlib import Path
 import signal
 import sys
@@ -48,9 +47,9 @@ class Regression(unittest.TestCase):
         from epcsaft import _core as core, regression
 
         self.assertTrue(Path(core.__file__).resolve().is_relative_to(sys.prefix))
-        self.assertEqual(core.__backend__, "rust-candidate")
+        self.assertEqual(core.__backend__, "rust")
         self.assertTrue(all(hasattr(regression, key) for key in regression.__all__))
-        stub = ast.parse(Path(epcsaft.__file__).with_name("_core.pyi").read_text())
+        stub = ast.parse(Path(epcsaft.__file__).with_name("_core.pyi").read_text(encoding="utf-8"))
         nodes = [n for n in stub.body if isinstance(n, (ast.FunctionDef, ast.ClassDef))]
         self.assertEqual({n.name for n in nodes}.difference(dir(core)), set())
         names = [n.name for n in nodes]
@@ -294,7 +293,7 @@ class Regression(unittest.TestCase):
 
         def signal_worker():
             ready.wait()
-            os.kill(os.getpid(), signal.SIGINT)
+            signal.raise_signal(signal.SIGINT)
 
         worker = Thread(target=signal_worker)
         worker.start()

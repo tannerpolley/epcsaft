@@ -121,7 +121,8 @@ print(batch.results[0].action, batch.results[0].status)  # Pa/K
 
 assert bubble.success, bubble.message
 assert bubble.requested_tolerance_met
-assert epcsaft._core.linear_solver() == "mumps"
+assert epcsaft._core.__backend__ == "rust"
+assert epcsaft._core.linear_solver() == "pounce-rs"
 assert batch.results[0].status == eq.SolvedStateActionStatus.Available
 assert (
     bubble.pressure is not None
@@ -133,7 +134,9 @@ vapor = bubble.phase_mole_fractions(1)
 assert math.isclose(sum(vapor), 1.0, abs_tol=1e-10)
 assert all(0.0 <= x <= 1.0 for x in vapor)
 
-point = epcsaft.StatePoint(mix, feed=feed, temperature=200.0, pressure=1e5, phase="Vapor")
+point = epcsaft.StatePoint(
+    mix, feed=feed, temperature=200.0, pressure=1e5, phase="Vapor"
+)
 assert point.success
 assert math.isfinite(point.density) and point.density > 0.0
 # This parameter document supplies residual properties without ideal-gas caloric records.
@@ -155,7 +158,9 @@ material.SetSinglePhaseProp("pressure", "Vapor", None, (1e5,))
 material.SetSinglePhaseProp("fraction", "Vapor", "Mole", (0.3, 0.7))
 package.CalcSinglePhaseProp(["density"], "Vapor")
 (cape_density,) = material.GetSinglePhaseProp("density", "Vapor", "Mole")
-assert math.isfinite(cape_density) and math.isclose(cape_density, point.density, rel_tol=1e-10)
+assert math.isfinite(cape_density) and math.isclose(
+    cape_density, point.density, rel_tol=1e-10
+)
 
 print(
     json.dumps(
@@ -186,7 +191,9 @@ assert batch.diagnostics.maximum_linear_residual <= 1e-10
 # Installed packet and version must be independent of the build checkout.
 assert epcsaft.__version__ == version("epcsaft")
 packet_root = epcsaft.installed_packet_root()
-hexane = epcsaft.Parameters.from_packets(packet_root, [("feos-gross-sadowski-2001/1", ["hexane"])])
+hexane = epcsaft.Parameters.from_packets(
+    packet_root, [("feos-gross-sadowski-2001/1", ["hexane"])]
+)
 assert hexane.component_ids == ("hexane",)
 water = epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")
 assert [(row.packet, row.component_id, row.loadable) for row in water] == [
@@ -196,4 +203,6 @@ assert [(row.packet, row.component_id, row.loadable) for row in water] == [
 
 # The packaged lithium bicarbonate example builds from its installed JSON inputs.
 bicarbonate_mix, bicarbonate_problem = case(298.15, 500000.0)
-assert isinstance(bicarbonate_mix, epcsaft.Mixture) and isinstance(bicarbonate_problem, eq.Problem)
+assert isinstance(bicarbonate_mix, epcsaft.Mixture) and isinstance(
+    bicarbonate_problem, eq.Problem
+)

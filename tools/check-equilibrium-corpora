@@ -305,37 +305,6 @@ def neutral_problems(a_rows, b_rows, comparisons):
     return found + differences(a_rows, b_rows, operands=operands, comparisons=comparisons)
 
 
-def verify_identity(identity):
-    """Additional evidence required by both equilibrium gates, including offline collections."""
-    backend = identity.get('backend')
-    if backend not in ('cpp', 'rust') or identity.get('prepared_stage') not in ('prepared', 'editable'):
-        raise ValueError('unknown Engine backend or prepared stage')
-    if not identity.get('source_revision'):
-        raise ValueError('missing Engine source revision')
-    for key in ('extension', 'native_library', 'asl_library'):
-        if not identity.get(key) or not identity.get(key + '_sha256'):
-            raise ValueError(f'missing Engine {key} path or hash')
-    package = identity.get('wheel_sha256') or any(p.get('sha256') for p in identity.get('conda_package', []))
-    if not identity.get('meson_build_dir') and any(
-            Path(identity[key]).parent != Path(identity['extension']).parent for key in ('native_library', 'asl_library')):
-        raise ValueError('loaded libraries outside the installed Engine package')
-    if backend == 'rust':
-        if (not package or not identity.get('source_archive_sha256') or identity.get('prepared_stage') != 'prepared'
-                or any(identity.get(k) for k in ('meson_build_dir', 'meson_configuration_sha256',
-                                                 'build_configuration', 'build_configuration_sha256'))
-                or identity['extension'] != identity['native_library']
-                or identity['extension_sha256'] != identity['native_library_sha256']):
-            raise ValueError('inconsistent Rust package or loaded images')
-    elif not identity.get('linear_solver') or identity['extension'] == identity['native_library']:
-        raise ValueError('missing C++ solver or distinct native image')
-    elif identity.get('meson_build_dir') or identity['prepared_stage'] == 'editable' or not package:
-        if not all(identity.get(key) for key in ('meson_build_dir', 'meson_configuration_sha256', 'lock_sha256',
-                                                  'build_configuration', 'build_configuration_sha256')):
-            raise ValueError('incomplete C++ Meson configuration or lock')
-    elif not identity.get('wheel_sha256') and not identity.get('source_archive_sha256'):
-        raise ValueError('missing C++ conda source archive')
-
-
 def replay_identity_failures(directory, identity, sections):
     failures = []
     for section in sections:
@@ -382,7 +351,7 @@ def compare_replay(out, sections):
 
 
 def main():
-    from engine_identity import prepared, prepared_python
+    from engine_identity import prepared, prepared_python, verify_identity
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('prepared_a', nargs='?', help='prepared interpreter, virtual environment, or build-tree root')
     parser.add_argument('prepared_b', nargs='?')
@@ -439,7 +408,6 @@ def main():
             (out / label).mkdir()
             try:
                 python, selected_env, identity = prepared(value)
-                verify_identity(identity)
             except ValueError as error:
                 parser.error(f'{label}: {error}')
             selections[label], interpreters[label], environments[label], identities[label] = value, python, selected_env, identity

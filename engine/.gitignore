@@ -19,3 +19,8 @@ dist/
 .idea/
 .vscode/
 /rust/target/
+/src/epcsaft/*.dylib
+/src/epcsaft/*.dll
+/src/epcsaft/data/
+/src/epcsaft/examples/li_bicarbonate/
+/src/epcsaft/_editable_build.json

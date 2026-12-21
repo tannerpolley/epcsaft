@@ -72,7 +72,7 @@ Use Numerical Verification-Driven Development:
 - Past that boundary, do not re-test admitted data; check only what depends on
   the state.
 - Return expected outcomes rather than throwing them. Exceptions cross only a
-  real boundary (Ipopt callbacks, C callbacks, the Python boundary, a foreign
+  real boundary (optimizer callbacks, C callbacks, the Python boundary, a foreign
   library); a handler never replaces a cause. The density search's own fallback
   stays.
 - Write a function with one caller at its use unless it names an equation or a
@@ -94,18 +94,15 @@ Use Numerical Verification-Driven Development:
 
 ## Engine runtime shape
 
-- `engine/` is the sole `epcsaft` runtime. The shipped C++ incumbent has
-  one Python build, one Meson graph, one version, one Python-free native
-  shared library and one extension. ASL is
-  the only shipped consumer of a private archive from the same PIC objects;
-  uninstalled executables registered as Meson tests may link it to reach hidden
-  symbols. Follow `ARCHITECTURE.yaml`
-  dependency direction.
-- [ADR 0020](docs/scientific/decisions/0020-rust-native-engine-succession.md)
-  permits an unshipped Cargo workspace at `engine/rust/` during migration.
-  At cutover Rust replaces C++ atomically as the sole shipped owner.
+- `engine/` is the sole `epcsaft` runtime under
+  [ADR 0020](docs/scientific/decisions/0020-rust-native-engine-succession.md).
+  The Cargo workspace in `engine/rust/` supplies the PyO3 extension and
+  standalone Python-free ASL adapter from the same numerical crates.
+  `engine/tools/build_backend.py` owns wheel, editable and source builds.
+  Keep dependency direction consistent with `ARCHITECTURE.yaml` and run
+  `epcsaft-architecture` through `bash tools/check-rust.sh`.
 - Compatibility imports, alternate package identities, hidden physical defaults
-  and a public C++ ABI each need an approved scope change and a real external
+  and a public native ABI each need an approved scope change and a real external
   consumer.
 - The repository has no nested repositories or submodules; `downstream/` clones
   stay untracked. Runtime and tests resolve inputs explicitly. Copied Data fixtures are bound to

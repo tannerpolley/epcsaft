@@ -1,7 +1,7 @@
 """Fail closed unless the active interpreter uses the declared unified Engine wheel.
 
-Historical wheels can be checked explicitly for installed byte identity. Released C++ wheels
-require PEP 639 and provenance checks. Rust candidates use the qualification binary audit."""
+Historical wheels can be checked explicitly for installed byte identity. Current wheels
+require the Rust binary audit and authenticated installation provenance."""
 
 from __future__ import annotations
 
@@ -16,7 +16,13 @@ from urllib.parse import urlparse
 from urllib.request import url2pathname
 from zipfile import ZipFile
 
-from wheel_compliance import identity, record_hash, verify_licenses, verify_record
+from wheel_compliance import (
+    HISTORICAL,
+    identity,
+    record_hash,
+    verify_licenses,
+    verify_record,
+)
 from wheel_native import engine_members, native_image, native_inventory, rust_wheel
 
 engine_identity = import_module("engine_identity")
@@ -59,21 +65,26 @@ def verify(wheel: Path, *, public: bool = True) -> None:
 
     key = engine_identity._file_key(wheel)
     with ZipFile(wheel) as archive:
-        rust = rust_wheel(archive)
+        rust = public
+        if public and not rust_wheel(archive):
+            raise ValueError("expected Rust Engine wheel")
         if rust:
-            if not public:
-                raise ValueError("Rust candidate cannot use historical verification")
             target = identity(archive)
-            native_data = {}
-            record = verify_record(archive, native_data=native_data)
-            native = native_inventory(archive, target["platform"], target["abi"], native_data=native_data)
-            del native_data
+            if target["platform"].startswith("manylinux") and not target["platform"].startswith("manylinux_2_28_"):
+                raise ValueError("expected manylinux_2_28 distribution wheel")
+            if any(name.endswith(".dist-info/epcsaft-native.json") for name in archive.namelist()):
+                target, record = verify_licenses(archive)
+                native = target["members"]
+            else:
+                native_data = {}
+                record = verify_record(archive, native_data=native_data)
+                native = native_inventory(archive, target["platform"], target["abi"], native_data=native_data)
+                del native_data
             members = engine_members(list(native), target["platform"], target["abi"], rust=True)
             asl = members["asl"]
-        elif public:
-            target, record = verify_licenses(archive)
-            asl = engine_members(list(record), target["platform"], target["abi"])["asl"]
         else:
+            if identity(archive)["platform"] != HISTORICAL:
+                raise ValueError("legacy verification requires an archived wheel")
             record = verify_record(archive)
             matches = {n for n in record if n.startswith("epcsaft/") and n.endswith(".so")}
             extensions = {n for n in matches if n.startswith(NATIVE_MEMBER_PREFIX)}
@@ -159,7 +170,7 @@ def verify(wheel: Path, *, public: bool = True) -> None:
             raise SystemExit(f"{name} is outside the installed wheel: {origin}")
         origins.append(f"{name}={origin.relative_to(installed_root)}")
     core = import_module("epcsaft._core")
-    if (engine_identity._backend(core, distribution) == "rust") != rust:
+    if rust and engine_identity._backend(core, distribution) != "rust":
         raise SystemExit("installed Engine backend differs from wheel")
     if rust:
         # Hold the adapter open through the module snapshot, including on Windows.
@@ -167,7 +178,7 @@ def verify(wheel: Path, *, public: bool = True) -> None:
         loaded = engine_identity.loaded_identity(_verified_wheel=(wheel, key, sha256, record))
         expected = {installed_root / name for name in native}
         images = set(engine_identity.loaded_images())
-        audit = import_module("qualify-rust.audit")
+        audit = import_module("audit_wheel")
         basenames = {item.name.lower() for item in expected}
         unexpected = {
             path for path in images - expected

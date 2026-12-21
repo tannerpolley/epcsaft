@@ -59,17 +59,16 @@ equations, decisions and evidence it points to; change only the demonstrated
 gap. For domain terms read `GLOSSARY.md`, and for decisions
 `docs/scientific/decisions/`.
 The leaf issue, not `engine/docs/`, says what the installed Engine
-implements. Use Serena only for multi-file C++ symbol navigation or refactoring
-(never for Python, docs, config, tests, or localized edits); activate it at the
-exact checkout root when used. `docs/agents/checks.md` owns the per-checkout
-`.venv` with its editable Engine install.
+implements. For multi-file native symbol navigation, activate Serena
+at the exact checkout root. Use ordinary file tools for Python, documentation,
+configuration, tests and localized edits. [Checks](docs/agents/checks.md) owns
+the per-checkout editable install and explicit rebuild commands.
 
 ## Native calculation rule
 
 All ePC-SAFT equation-of-state, equilibrium and parameter regression calculations
 run natively through the Engine. Under [ADR 0020](docs/scientific/decisions/0020-rust-native-engine-succession.md),
-C++ remains the shipped owner and reference oracle while the unshipped Rust
-candidate develops in `engine/rust/`. Rust becomes the sole owner at cutover.
+the Rust crates in `engine/rust/crates/` are the sole native implementation.
 Native work includes fits, optimizers, root finds,
 Newton or corrector loops, continuation and stability searches. Python (the
 Engine package, validation studies and Engine tests) only declares inputs and reads

@@ -18,6 +18,9 @@ if [[ $# == 3 ]]; then
         if [[ $runtime == trixie ]]; then image="python:3.${abi#cp3}-slim-trixie@sha256:$digest"; fi
         docker run --rm -v "$wheel:/wheel/${wheel##*/}:ro" -v "$archive:/candidate.tar.gz:ro" \
             "$image" bash -euo pipefail -c '
+                if ! command -v readelf >/dev/null; then
+                    apt-get update -qq && apt-get install -y -qq --no-install-recommends binutils
+                fi
                 unset LD_LIBRARY_PATH PYTHONPATH
                 if [[ $1 == baseline ]]; then
                     [[ $(getconf GNU_LIBC_VERSION) == "glibc 2.28" ]]
@@ -67,19 +70,19 @@ git archive HEAD | docker run --rm -i -v "$wheel:/wheel/${wheel##*/}:ro" -v "$re
     -v "$(command -v uv):/usr/local/bin/uv:ro" "${mounts[@]}" \
     "$image" bash -euo pipefail -c '
 mkdir /src && tar -x -C /src && cd /src/engine
+apt-get update -qq && apt-get install -y -qq --no-install-recommends binutils
 if [[ $(python -c "import sys; print(sys.version_info.minor)") == 12 ]]; then
     # The repository test environment requires 3.13+. Verify installation and ABI on 3.12.
-    uv pip install -q --system pyelftools /wheel/*.whl
+    python -m pip install -q pyelftools /wheel/*.whl
     exec python ../tools/verify-installed-wheel.py --wheel /wheel/*.whl
 fi
-uv pip install -q --system -r /requirements.txt /wheel/*.whl
+uv pip install -q --system -r /requirements.txt
+python -m pip install --no-deps /wheel/*.whl
 python ../tools/verify-installed-wheel.py --wheel /wheel/*.whl
 cp -r /test-inputs/. /src/
 # Install external Ipopt runtime libraries only after clean wheel verification.
 apt-get update -qq
 apt-get install -y -qq --no-install-recommends libblas3 liblapack3 libgfortran5 libgomp1
 export IDAES_DATA=/opt/idaes PYOMO_CONFIG_DIR=/opt/idaes PATH="/opt/idaes/bin:$PATH"
-# Qualification selects MUMPS. A local caller can still exercise automatic selection.
-if [[ -n $1 ]]; then export EPCSAFT_IPOPT_LINEAR_SOLVER="$1"; fi
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 MKL_NUM_THREADS=1
-python -m pytest -q -p no:cacheprovider' bash "${EPCSAFT_IPOPT_LINEAR_SOLVER:-}"
+python -m pytest -q -p no:cacheprovider'

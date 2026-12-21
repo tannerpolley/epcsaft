@@ -122,7 +122,7 @@ The neutral model uses the Gross2001 temperature-corrected diameters, mixture mo
 Helmholtz energy, hard-chain contact correction, and two dispersion
 perturbation terms. The coefficient arrays `a_0..a_6` and `b_0..b_6` are the
 Gross2001 universal constants retained as `A0`, `A1`, `A2`, `B0`, `B1`, `B2` in
-`engine/native/contributions/helmholtz.hpp`, transcribed from Gross2001 Table 1.
+`engine/rust/crates/epcsaft-eos/src/dispersion.rs`, transcribed from Gross2001 Table 1.
 The catalogue defines their interpolation; it does not duplicate the arrays.
 
 For numerical evaluation of Gross2001 A.6--A.8, first form the
@@ -167,7 +167,7 @@ not for the ion diameter, which its text does not state.
 The declaration is opt-in with no default. Opposite-sign and
 solvent--ion pairs always retain the Gross combining equation with their
 explicit source-backed `k_ij`. These ionic rules are part of the common scalar
-kernel, so Helmholtz values and CppAD composition derivatives consume the same
+kernel, so Helmholtz values and exact composition derivatives consume the same
 definition.
 
 **Chains with distinct segment types.** Under [ADR 0016](../../../docs/scientific/decisions/0016-segment-indexed-chain-kernel.md)
@@ -373,7 +373,7 @@ any evaluation, naming both components, and refuses a duplicate, a self or
 unknown pair, a nonzero native marker and a declaration contradicted by a
 resolved active edge. A declaration outside the selection is ignored. The native
 entry is `no_cross_association` on the unordered component pair with a zero
-dimensionless marker, so Python, direct C++ and ASL records share this owner.
+dimensionless marker, so Python, direct Rust and ASL records share this owner.
 
 The Ascani2022 water--1-butanol selection likewise stores both cross directions
 explicitly. Their energy is the SI Eq. S6 arithmetic mean multiplied by
@@ -460,8 +460,8 @@ The corrected term is not stationary in `X`: the site chain below is complete
 for it, and the energy's error estimate uses the signed site gradient
 (algorithms.md, ALG-ASSOCIATION).
 
-The value solver runs outside CppAD recording. For independent variables `q`,
-CppAD supplies the partial Jacobians of `H(X,q)` and the code solves
+The value solver runs on scalar values. For independent variables `q`,
+Jet arithmetic supplies the partial Jacobians of `H(X,q)` and the code solves
 
 ```text
 dX/dq = -(partial H/partial X)^-1 (partial H/partial q).
@@ -604,7 +604,7 @@ The source records set `epsilon_r,i = 8` for the admitted alkali-halide ions.
 That mixture quantity is not Figiel's radial `epsilon_r,ion`: the Ascani bundle
 contains neither the Figiel radial-region model record nor a dielectric
 suppression coefficient. Its water and 1-butanol source correlations are
-evaluated exactly at the bundle's sole admitted temperature, 298.15 K. CppAD
+evaluated exactly at the bundle's sole admitted temperature, 298.15 K. Jet arithmetic
 differentiates the displayed composition rule in the common owner.
 
 With every species charged (an ionic liquid plus a salt), the solvent sum is empty and the rule is `epsilon_r,bulk = sum_i x_i epsilon_r,i` (Bulow2019 Eq. 7; Bulow2021 §2.3, Table 5). Both component mixing and full-species mole weighting admit this charge-only parameter set. The Debye-Huckel term and the Born charging work from vacuum (Bulow2021 Eq. 24) need `epsilon_r,bulk > 0`. Stability admits ionic trials for these forms on the condensed side of their own composition's loop ([ALG-STABILITY](algorithms.md#supports-seeds-and-trial-solves)).
@@ -747,7 +747,7 @@ unused inputs and ideal-gas declarations with local-field records.
 
 The selected `epsilon_r,bulk` is evaluated once by the scalar-generic native
 owner and is consumed by the selected screening and Born equations. Temperature, density, composition, and parameter dependence therefore
-remain inside the common CppAD tape. The parameter record identifies the generic
+remain inside the common differentiated energy expression. The parameter record identifies the generic
 bundle-defined formulation, and `State.bulk_relative_permittivity` reports the evaluated
 state value.
 
@@ -782,7 +782,7 @@ Defining relation: [EqID: `debye_huckel_helmholtz`](../equations.md#debye_huckel
 
 When `sum_i x_i z_i^2 = 0`, the EOS defines `kappa = 0` and `a^DH = 0`
 without evaluating `chi_i`; this is the exact neutral limit. The fitted Born
-diameter is used only in the Born term. CppAD differentiates the defining
+diameter is used only in the Born term. Jet arithmetic differentiates the defining
 relations above on the positive-ionic-strength branch; the lab
 `dkappa/dx_i` catalogue entry is not a production owner.
 
@@ -818,7 +818,7 @@ stationary at the root and its root-induced error is bounded by
 $\tfrac12\sup |F''|\,|R|^2$ for $F=\beta A_{\rm MSA}/V$ between the root and
 the calculated value. Pressure, chemical potentials and higher derivatives
 are verified independently. The root's implicit coefficients feed the
-existing Taylor and CppAD derivatives. On ion-free support the screening value
+existing Taylor and jet derivatives. On ion-free support the screening value
 and first ionic insertion are zero.
 
 ### 6.7 Localized charge centers
@@ -977,7 +977,7 @@ enters the regular energy per volume at order $\rho_m^3$.
 
 ## 8. Common derivatives and state properties
 
-CppAD records the common `a^r(T,rho_m,x)` equations for fixed component and
+Tape-free `Jet<B, N>` arithmetic evaluates the common `a^r(T,rho_m,x)` equations for fixed component and
 site topology. Association uses the implicit sensitivities in Section 5.
 
 Define
@@ -1078,7 +1078,7 @@ EqID: `transfer_free_energy`, EqID: `single_ion_activity_coefficient`,
 EqID: `mean_ionic_activity_coefficient`, EqID: `molality_activity_conversion`
 and EqID: `practical_osmotic_coefficient`. The scalar solvent difference uses
 the extensive residual Helmholtz Euler identity at prescribed pressure before
-the molality division; its exact parameter derivative uses the shared CppAD
+the molality division; its exact parameter derivative uses the shared exact
 fugacity columns. This protects dilute cancellation without changing the
 thermodynamic definition or reporting floor.
 
@@ -1259,7 +1259,7 @@ chemical potential, fugacity and fugacity actions return `IonicInsertion`.
 Separate scalar insertions do not authorize mixed derivatives. Both partners
 present require positive solvent mass even for zero coefficients or an
 underflowing ion product. Component support signatures distinguish dry and
-wet tapes. Existing ion-free screening and insertion restrictions still apply.
+wet evaluations. Existing ion-free screening and insertion restrictions still apply.
 
 Finite temperature bounds attached to the selected source records are
 intersected by the resolver and enforced for every topology. A record whose

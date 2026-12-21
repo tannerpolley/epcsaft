@@ -4,12 +4,14 @@ import base64
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
 from email.parser import Parser
 from functools import lru_cache
 from importlib import import_module, metadata
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from urllib.parse import urlparse
 from urllib.request import url2pathname
@@ -46,17 +48,10 @@ def prepared_python(value, environment=None):
 
 
 def prepared(value):
-    """Interpreter, one-thread environment and identity of a prepared Engine that identifies its source and
-    either its Meson build and lock, its wheel, or its conda package and source archive."""
+    """Resolve one prepared interpreter and validate the same evidence used by offline replay."""
     python, env = prepared_python(value, {**os.environ, **ONE_THREAD, "PYTHONNOUSERSITE": "1", "PYTHONPATH": ""})
     identity = json.loads(subprocess.check_output([str(python), __file__], env=env))
-    if identity.get("backend") == "rust" and not (identity["source_archive_sha256"] and (
-            identity["wheel_sha256"] or any(p.get("sha256") for p in identity["conda_package"]))):
-        raise ValueError(f"{value} lacks Rust source archive and package hashes")
-    if not (identity["source_revision"] and (identity["conda_package"] and identity["source_archive_sha256"]
-                                             or identity["wheel_sha256"]
-                                             or identity["meson_configuration_sha256"] and identity["lock_sha256"])):
-        raise ValueError(f"{value} must identify its prepared source, Meson build, and lock")
+    verify_identity(identity)
     return python, env, identity
 
 
@@ -90,63 +85,68 @@ def _source_identity(root):
     return revision, digestor.hexdigest()
 
 
-def _build_dir(core):
-    value = os.environ.get("EPCSAFT_BUILD_DIR")
-    if value:
-        path = Path(value).expanduser().resolve(strict=True)
-        if not (path / "meson-info/intro-buildoptions.json").is_file():
-            raise RuntimeError(f"prepared Meson identity is missing: {path}")
-        return path
-    return next((p for p in core.parents if (p / "meson-info/intro-buildoptions.json").is_file()), None)
+def verify_identity(identity):
+    """Check a captured identity without needing access to the original machine."""
+    def sha(key):
+        return re.fullmatch("[a-f0-9]{64}", identity.get(key) or "")
+
+    if identity.get("backend") != "rust" or not re.fullmatch("(?:[a-f0-9]{40}|[a-f0-9]{64})", identity.get("source_revision") or ""):
+        raise ValueError("missing Rust Engine source revision")
+    for key in ("extension", "native_library", "asl_library"):
+        if not identity.get(key) or not sha(key + "_sha256"):
+            raise ValueError(f"missing Engine {key} path or hash")
+    core = Path(identity["extension"])
+    asl = Path(identity["asl_library"])
+    if (core.parent != asl.parent or core == asl or identity["extension"] != identity["native_library"]
+            or identity["extension_sha256"] != identity["native_library_sha256"]
+            or identity.get("meson_build_dir") or identity.get("meson_configuration_sha256")):
+        raise ValueError("inconsistent Rust Engine images")
+    direct = identity.get("direct_url", {})
+    editable = direct.get("dir_info", {}).get("editable") is True
+    if identity.get("prepared_stage") == "editable":
+        root = Path(identity.get("source_root") or "") / "engine"
+        url = urlparse(direct.get("url", ""))
+        config = identity.get("toolchain") or {}
+        if (not root.is_absolute() or not editable or url.scheme != "file" or url.netloc not in ("", "localhost")
+                or Path(url2pathname(url.path)) != root or core.parent != root / "src/epcsaft"
+                or not all(sha(k) for k in ("source_diff_sha256", "lock_sha256", "cargo_lock_sha256",
+                                            "build_configuration_sha256"))
+                or identity.get("build_configuration") != str(core.parent / "_editable_build.json")
+                or not config.get("rustc") or not config.get("target") or config.get("profile") != "release"
+                or config.get("features") != ["extension-module"] or not isinstance(config.get("environment"), dict)
+                or identity.get("wheel_sha256") or identity.get("source_archive_sha256")):
+            raise ValueError("incomplete editable Engine build identity")
+        return
+    conda = [p for p in identity.get("conda_package", []) if p.get("name") == "epcsaft"]
+    wheel = direct.get("archive_info", {}).get("hashes", {}).get("sha256")
+    if (identity.get("prepared_stage") != "prepared" or editable or identity.get("build_configuration")
+            or identity.get("build_configuration_sha256")
+            or not sha("source_archive_sha256") or not (
+                sha("wheel_sha256") and wheel == identity["wheel_sha256"]
+                or not identity.get("wheel_sha256") and not identity.get("wheel") and len(conda) == 1
+                and re.fullmatch("[a-f0-9]{64}", conda[0].get("sha256") or ""))):
+        raise ValueError("missing Rust source archive or authenticated package digest")
 
 
-def _build_source(build):
-    files = json.loads((build / "meson-info/intro-buildsystem_files.json").read_text())
-    roots = {Path(path).resolve().parents[1] for path in files
-             if Path(path).name == "meson.build" and Path(path).parent.name == "engine"}
-    if len(roots) != 1:
-        raise RuntimeError(f"Meson build does not identify one Engine source root: {build}")
-    return roots.pop()
-
-
-def _build_identity(build, source, digest):
-    if build is None:
-        return None, None, None
-    names = ("meson-info/intro-buildoptions.json", "meson-info/intro-compilers.json",
-             "meson-info/intro-buildsystem_files.json",
-             "meson-info/intro-targets.json", "meson-private/cmd_line.txt", "build.ninja", "toolchain-key")
-    files = {name: digest(build / name) for name in names if (build / name).is_file()}
-    configuration = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
-    objects = [entry["output"] for entry in json.loads((build / "compile_commands.json").read_text())
-               if "engine/native/" in entry["file"].replace("\\", "/")]
-    dependencies = subprocess.check_output(["ninja", "-C", str(build), "-t", "deps", *objects], text=True)
-    object_time = None
-    for line in dependencies.splitlines():
-        if line and not line.startswith(" "):
-            if not line.endswith("(VALID)"):
-                raise RuntimeError(f"stale native dependency record: {line}")
-            object_time = (build / line.split(": #deps", 1)[0]).stat().st_mtime_ns
-        elif line.startswith("    ") and (build / line.strip()).stat().st_mtime_ns > object_time:
-            raise RuntimeError(f"native input changed after compilation: {line.strip()}")
-    locks = (source / "uv.lock", source / "engine/build/subprojects/.wraplock") if source else ()
-    locked = {str(path.relative_to(source)): digest(path) for path in locks if path.is_file()}
-    return build, configuration, hashlib.sha256(json.dumps(locked, sort_keys=True).encode()).hexdigest() if locked else None
-
-
-def _verify_products(core, native, asl, build, digest):
-    products = {}
-    for target in json.loads((build / "meson-info/intro-targets.json").read_text()):
-        for filename in target.get("filename", []):
-            name = Path(filename).name
-            if name.startswith("_core") or name in (NATIVE, ASL):
-                path = Path(filename).resolve(strict=True)
-                products[path.name.split(".")[0].removeprefix("lib")] = path
-    for actual, name in ((core, "_core"), (native, "epcsaft_native"), (asl, "epcsaft_asl")):
-        expected = products.get(name)
-        if expected and (actual.resolve(strict=True) != expected or digest(actual) != digest(expected)):
-            raise RuntimeError(f"loaded Engine image does not match selected Meson product: {actual}")
-        if name in ("_core", "epcsaft_asl") and not expected:
-            raise RuntimeError(f"selected Meson build has no {name} product: {build}")
+def _editable(source, direct, package, core, asl, capture):
+    root = source / "engine"
+    url = urlparse(direct["url"])
+    if (url.scheme != "file" or url.netloc not in ("", "localhost") or Path(url2pathname(url.path)) != root
+            or package != root / "src/epcsaft/__init__.py" or not (source / ".git").exists()
+            or core.parent != package.parent or asl.parent != package.parent):
+        raise RuntimeError("editable Engine URL, package and images must match one checkout")
+    path = package.parent / "_editable_build.json"
+    receipt = json.loads(path.read_text(encoding="utf-8"))
+    spec = spec_from_file_location("build_backend", Path(__file__).resolve().parents[1] / "engine/tools/build_backend.py")
+    backend = module_from_spec(spec)
+    spec.loader.exec_module(backend)
+    compiler = subprocess.check_output([os.environ.get("RUSTC", "rustc"), "-vV"], cwd=root, text=True)
+    host = next(line.split()[1] for line in compiler.splitlines() if line.startswith("host:"))
+    expected = backend.fingerprint(root, compiler, os.environ.get("CARGO_BUILD_TARGET") or host)
+    expected["images"] = {p.name: capture(p) for p in (core, asl)}
+    if receipt != expected or not expected.get("uv_lock_sha256"):
+        raise RuntimeError("stale editable Engine build, run bash tools/build-engine.sh")
+    return path, receipt
 
 
 def _mapped(path, mappings):
@@ -166,13 +166,6 @@ def _mapped(path, mappings):
         found.append(path)
     if not found:
         raise RuntimeError(f"loaded Engine image is absent from process mappings: {path}")
-    return path
-
-
-def _asl_path(core, build):
-    path = (core.parent / ASL).resolve(strict=True)
-    if not (path.is_relative_to(core.parent) or build and path.is_relative_to(build)):
-        raise RuntimeError(f"selected ASL library is outside the loaded install or Meson build: {path}")
     return path
 
 
@@ -208,16 +201,19 @@ def loaded_images():
 
 
 def _backend(core_module, distribution):
-    marker = getattr(core_module, "backend", None)
-    marker = marker() if callable(marker) else marker
-    wheel = Parser().parsestr(distribution.read_text("WHEEL") or "") if distribution else {}
-    declared = wheel.get("Backend") or (distribution.metadata.get("Backend") if distribution else None)
-    markers = {str(value).lower() for value in (marker, declared) if value}
-    if wheel.get("Generator", "").lower().startswith("maturin"):
-        markers.add("rust")
-    if len(markers) > 1 or markers - {"rust", "cpp", "c++"}:
-        raise RuntimeError(f"inconsistent or unknown Engine backend: {markers}")
-    return "rust" if "rust" in markers else "cpp"
+    wheel = Parser().parsestr(distribution.read_text("WHEEL") or "") if distribution else Parser().parsestr("")
+    declarations = wheel.get_all("Backend", [])
+    if distribution and distribution.metadata.get("Backend"):
+        declarations += distribution.metadata.get_all("Backend")
+    generators = wheel.get_all("Generator", [])
+    if len(generators) > 1 or len(declarations) > 1:
+        raise RuntimeError("ambiguous Engine wheel backend")
+    maturin = bool(generators and generators[0].lower().startswith("maturin"))
+    if (declarations and declarations != ["rust"]) or (generators and not maturin):
+        raise RuntimeError("inconsistent Engine backend metadata")
+    if not (maturin or declarations) or (core_module is not None and getattr(core_module, "__backend__", None) != "rust"):
+        raise RuntimeError("missing Engine Rust backend marker")
+    return "rust"
 
 
 def _file_key(path):
@@ -343,47 +339,36 @@ def loaded_identity(*, _verified_wheel=None):
     except metadata.PackageNotFoundError:
         distribution, direct, version = None, {}, None
     backend = _backend(_core, distribution)
-    build = _build_dir(core)
-    if backend == "rust" and build:
-        raise RuntimeError("Rust Engine cannot select a Meson build")
-    build_source = _build_source(build) if build else None
-    source = _source_root(direct) or build_source
-    if build_source and source != build_source:
-        raise RuntimeError("selected Meson build was configured from a different source tree")
+    source = _source_root(direct)
     revision, source_diff = _source_identity(source)
-    build, build_hash, lock_hash = _build_identity(build, source, capture)
+    editable = direct.get("dir_info", {}).get("editable") is True
     # dyld names images by path only, so on macOS a replaced image is not detected as on Linux.
     modules = loaded_images()
+    if getattr(_core, "__version__", version) != version:
+        raise RuntimeError("loaded Engine version differs from distribution metadata")
     if core not in modules:
         raise RuntimeError(f"extension absent from loaded modules: {core}")
-    asl = _asl_path(core, build)
-    if backend == "rust":
-        unexpected = [p for p in modules if "epcsaft_native" in p.name.lower() or "epcsaft_ipopt_lock" in p.name.lower()
-                      or ("epcsaft_asl" in p.name.lower() and p != asl)
-                      or (p.parent.name == "epcsaft" and p.name.startswith("_core.") and p != core)]
-        if unexpected:
-            raise RuntimeError(f"mixed Rust Engine images: {unexpected}")
-        numerical = core
-    else:
-        native = {p for p in modules if p.name == NATIVE}
-        if len(native) != 1:
-            raise RuntimeError(f"expected one loaded native library: {native}")
-        numerical = native.pop()
+    asl = (core.parent / ASL).resolve(strict=True)
+    unexpected = [p for p in modules if "epcsaft_native" in p.name.lower() or "epcsaft_ipopt_lock" in p.name.lower()
+                  or ("epcsaft_asl" in p.name.lower() and p != asl)
+                  or (p.name.startswith("_core.") and p.parent.name == "epcsaft" and p != core)]
+    if unexpected:
+        raise RuntimeError(f"mixed Rust Engine images: {unexpected}")
+    numerical = core
     if sys.platform.startswith("linux"):
         mappings = Path("/proc/self/maps").read_text(encoding="utf-8").splitlines()
         for image in {core, numerical, asl}.intersection(modules):
             _mapped(image, mappings)
-    if build:
-        _verify_products(core, numerical, asl, build, capture)
-    options = build / "meson-info/intro-buildoptions.json" if build else None
-    if version is None and build:
-        version = json.loads((build / "meson-info/intro-projectinfo.json").read_text()).get("version")
     url = urlparse(direct.get("url", ""))
     wheel = Path(url2pathname(url.path)) if url.scheme == "file" and url.path.endswith(".whl") else None
-    if backend == "rust":
+    options, receipt = None, {}
+    if editable:
+        if not source:
+            raise RuntimeError("missing editable source checkout")
+        options, receipt = _editable(source, direct, package, core, asl, capture)
+    else:
         _verify_rust_install(distribution, package, core, asl, wheel, direct, capture, _verified_wheel)
-    return {"backend": backend, "prepared_stage": "editable" if direct.get("dir_info", {}).get("editable") else "prepared",
-            "linear_solver": _core.linear_solver() if backend == "cpp" or hasattr(_core, "linear_solver") else None,
+    return {"backend": backend, "prepared_stage": "editable" if editable else "prepared",
             "interpreter": sys.executable, "python": sys.version, "version": version, "direct_url": direct,
             "wheel": str(wheel) if wheel else None,
             "wheel_sha256": capture(wheel) if wheel and wheel.is_file() else None,
@@ -395,8 +380,8 @@ def loaded_identity(*, _verified_wheel=None):
             "source_diff_sha256": source_diff,
             "source_archive_sha256": json.loads((source / 'source-identity.json').read_text())['sha256']
                                      if source and not (source / '.git').exists() else None,
-            "lock_sha256": lock_hash, "meson_build_dir": str(build) if build else None,
-            "meson_configuration_sha256": build_hash,
+            "lock_sha256": receipt.get("uv_lock_sha256"), "cargo_lock_sha256": receipt.get("cargo_lock_sha256"),
+            "toolchain": {k: receipt[k] for k in ("rustc", "target", "profile", "features", "environment")} if receipt else None,
             "build_configuration": str(options) if options and options.is_file() else None,
             "build_configuration_sha256": capture(options) if options and options.is_file() else None,
             "epcsaft": str(package) if package else None,

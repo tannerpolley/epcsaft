@@ -1,6 +1,7 @@
 """Match repaired wheel identities and corresponding sources to a release source set."""
 import argparse
 import hashlib
+import io
 import json
 import re
 import tarfile
@@ -8,12 +9,20 @@ from email.parser import Parser
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile
 
-from wheel_compliance import ABIS, HISTORICAL, PLATFORMS, historical_components, identity, verify_licenses
+from wheel_compliance import (
+    ABIS,
+    HISTORICAL,
+    PLATFORMS,
+    historical_components,
+    identity,
+    rust_inputs,
+    verify_licenses,
+)
 
 SOURCE_PACKAGE = {"libblas3": "lapack", "liblapack3": "lapack", "libgfortran5": "gcc-14"}
 
 
-def inventory(wheels: list[Path], *, complete: bool = False) -> dict:
+def inventory(wheels: list[Path], *, complete: bool = False, historical: bool = False) -> dict:
     """Key released artifacts independently of input order and macOS deployment floor."""
     if not wheels:
         raise ValueError("expected at least one release wheel")
@@ -21,7 +30,9 @@ def inventory(wheels: list[Path], *, complete: bool = False) -> dict:
     for wheel in wheels:
         with ZipFile(wheel) as archive:
             target = identity(archive)
-            if target["platform"] == HISTORICAL:
+            if (target["platform"] == HISTORICAL) != historical:
+                raise ValueError("historical artifacts require explicit, separate verification")
+            if historical:
                 components = historical_components(archive)
                 target["ubuntu"] = sorted({(SOURCE_PACKAGE[c["name"]], c["version"])
                                            for c in components if c["name"] != "epcsaft"})
@@ -49,6 +60,9 @@ def ubuntu_sources(records: dict) -> set[tuple[str, str]]:
 def source_hashes(records: dict) -> dict[str, str]:
     hashes = {}
     for target in records.values():
+        for name, digest in target.get("rust", {}).get("crates", {}).items():
+            if hashes.setdefault(name, digest) != digest:
+                raise ValueError(f"conflicting SHA-256 for {name}")
         for row in target.get("members", {}).values():
             name, digest = row["source"], row["source_sha256"]
             if hashes.setdefault(name, digest) != digest:
@@ -56,8 +70,8 @@ def source_hashes(records: dict) -> dict[str, str]:
     return hashes
 
 
-def verify(source_set: Path, wheels: list[Path], *, complete: bool = False) -> dict:
-    records = inventory(wheels, complete=complete)
+def verify(source_set: Path, wheels: list[Path], *, complete: bool = False, historical: bool = False) -> dict:
+    records = inventory(wheels, complete=complete, historical=historical)
     sources = ubuntu_sources(records)
     with tarfile.open(source_set, "r:gz") as archive:
         files = {}
@@ -86,6 +100,20 @@ def verify(source_set: Path, wheels: list[Path], *, complete: bool = False) -> d
                     raise ValueError(f"missing corresponding source: {name}")
                 if hashes[path] != digest:
                     raise ValueError(f"incorrect SHA-256 for {name}")
+            target = next(iter(records.values()))
+            prefix = f"epcsaft-{target['version']}"
+            candidate = archive.extractfile(f"source-set/{prefix}.tar.gz")
+            with tarfile.open(fileobj=io.BytesIO(candidate.read()), mode="r:gz") as source:
+                lock = source.extractfile(f"{prefix}/engine/rust/Cargo.lock").read()
+                toolchain = source.extractfile(f"{prefix}/engine/rust-toolchain.toml").read()
+                if (source.pax_headers.get("comment") != target["commit"]
+                        or rust_inputs(lock, toolchain) != target["rust"]):
+                    raise ValueError("archived Cargo inputs or revision differ from wheels")
+            for name, field in (("Cargo.lock", "cargo_lock_sha256"), ("rust-toolchain.toml", "toolchain_sha256")):
+                if hashes.get(PurePosixPath("source-set", name)) != target["rust"][field]:
+                    raise ValueError(f"source-set {name} differs from the archive")
+            if {str(p.relative_to("source-set")) for p in hashes if p.suffix == ".crate"} != set(target["rust"]["crates"]):
+                raise ValueError("archived crate inventory differs from Cargo.lock")
             revision = archive.extractfile("source-set/candidate-revision.txt")
             if revision.read().decode().strip() != next(iter(records.values()))["commit"]:
                 raise ValueError("wheel commit differs from candidate revision")
@@ -134,9 +162,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source_set", type=Path)
     parser.add_argument("wheels", type=Path, nargs="+")
+    parser.add_argument("--historical", action="store_true", help="verify archived Ubuntu artifacts only")
     parser.add_argument("--complete", action="store_true", help="require all 15 public targets")
     parser.add_argument("--manifest", type=Path, help="write verified records keyed by version/ABI/platform")
     args = parser.parse_args()
-    records = verify(args.source_set, args.wheels, complete=args.complete)
+    records = verify(args.source_set, args.wheels, complete=args.complete, historical=args.historical)
     if args.manifest:
         args.manifest.write_text(json.dumps(records, indent=2, sort_keys=True) + "\n")

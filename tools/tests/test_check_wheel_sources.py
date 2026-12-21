@@ -50,14 +50,16 @@ def test_release_sources(tmp_path: Path) -> None:
 
     pack()
     original = wheel(tmp_path, "cp312", "14.2-1")
-    verify(source_set, [original])
+    with pytest.raises(ValueError, match="historical artifacts"):
+        verify(source_set, [original])
+    verify(source_set, [original], historical=True)
     with pytest.raises(ValueError, match=r"gcc-14_14\.2-2\.dsc"):
-        verify(source_set, [original, wheel(tmp_path, "cp314", "14.2-2")])
+        verify(source_set, [original, wheel(tmp_path, "cp314", "14.2-2")], historical=True)
     members["gcc-14_14.2.orig.tar.gz"] = b"tampered"
     pack()
     with pytest.raises(ValueError, match="incorrect SHA-256"):
-        verify(source_set, [original])
+        verify(source_set, [original], historical=True)
     del members["gcc-14_14.2.orig.tar.gz"]
     pack()
     with pytest.raises(ValueError, match="missing or incorrect size"):
-        verify(source_set, [original])
+        verify(source_set, [original], historical=True)

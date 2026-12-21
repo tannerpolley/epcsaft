@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import KW_ONLY, dataclass, field
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
 
 from .. import _core
 from .._declarations import set_fields as _set_fields, supplied as _supplied
@@ -1068,20 +1068,22 @@ def asl_record(model: Mixture, problem: Problem, continuation: _core.Continuatio
 class ReactionReference(_core.ReactionReference):
     """Source standard-state convention and optional reference pressure in Pa."""
 
-    def __init__(self, source_basis: _core.ReferenceSourceBasis, reference_pressure_pa: float | None = None) -> None:
-        super().__init__(source_basis, si(reference_pressure_pa, "Pa", "reference_pressure_pa"))
+    def __new__(cls, source_basis: _core.ReferenceSourceBasis, reference_pressure_pa: float | None = None) -> Self:
+        return super().__new__(cls, source_basis, si(reference_pressure_pa, "Pa", "reference_pressure_pa"))
 
 
 class ReactionLogPolynomial(_core.ReactionLogPolynomial):
     """Source ln K law with absolute reference and validity temperatures in K."""
 
-    def __init__(self, a: float, b: float, c: float, d: float, reference_temperature: float,
+    def __new__(cls, a: float, b: float, c: float, d: float, reference_temperature: float,
                  temperature_min: float, temperature_max: float, standard_state_id: str,
-                 e: float | None = None, f: float | None = None) -> None:
-        super().__init__(si(a, "", "a"), si(b, "K", "b", increment=True), si(c, "", "c"), si(d, "1/K", "d"),
-                         si(reference_temperature, "K", "reference_temperature"),
-                         si(temperature_min, "K", "temperature_min"), si(temperature_max, "K", "temperature_max"),
-                         standard_state_id, **_supplied(e=si(e, "K**2", "e"), f=si(f, "1/K**2", "f")))
+                 e: float | None = None, f: float | None = None) -> Self:
+        return super().__new__(
+            cls, si(a, "", "a"), si(b, "K", "b", increment=True), si(c, "", "c"), si(d, "1/K", "d"),
+            si(reference_temperature, "K", "reference_temperature"),
+            si(temperature_min, "K", "temperature_min"), si(temperature_max, "K", "temperature_max"),
+            standard_state_id, **_supplied(e=si(e, "K**2", "e"), f=si(f, "1/K**2", "f")),
+        )
 
 
 class SolvedStateActionDirection(_core.SolvedStateActionDirection):

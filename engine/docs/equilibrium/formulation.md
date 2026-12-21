@@ -73,7 +73,7 @@ positive normalized composition guess is a native cold seed. Previous-result
 starts are refused before compilation or reaction-law evaluation.
 
 One native row expression supplies values and exact derivatives to the existing
-feasibility/Ipopt lifecycle and post-solve polish. The returned phase amount is
+feasibility and `pounce-rs` solve and post-solve polish. The returned phase amount is
 the current species total in mol, with normalized true species fractions. The
 objective is zero; it is not physical Gibbs energy. Density and packing arrays
 are empty. Endpoint Jacobian rank is checked. EOS-only solved-state actions,
@@ -175,7 +175,7 @@ and $\ln\eta_p=\ln[C(T,\theta)\rho_p]$ in declaration order.
 
 The shared full-row, topology, local stability and density-branch admission
 checks still govern publication. A row-converged equal-density pair is not
-coexistence. Rejection retains the original-start Ipopt fallback and attempted
+coexistence. Rejection retains the original-start optimizer fallback and attempted
 work. Full derivative preparation remains the sole source of solved-state
 actions and parameter-fitting columns; the limited isothermal projection is
 not a temperature or parameter derivative. The scoped method and numerical
@@ -195,7 +195,7 @@ omitted-charge phase is refused with `charged vapor cannot be the omitted-charge
 Internal charged Vapor trials instead carry their directly constructed pure-charge
 balance. Their numerical log-charge representation is confined to Newton
 correction and classification (EqID `tangent_plane_trial_balance`); physical
-constraints and Ipopt derivatives are unchanged.
+constraints and optimizer derivatives are unchanged.
 
 A zero-amount phase does not carry that implication. All returned charged
 phases must satisfy electroneutrality. Support removes coordinates; explicitly

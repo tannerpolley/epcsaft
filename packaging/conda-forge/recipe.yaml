@@ -4,159 +4,76 @@ context:
   version: 0.2.2
   source_sha256: UNSET_FILL_AT_RELEASE
 
-recipe:
+package:
   name: epcsaft
   version: ${{ version }}
 
 source:
   - url: https://github.com/tannerpolley/epcsaft/releases/download/v${{ version }}/epcsaft-${{ version }}.tar.gz
     sha256: ${{ source_sha256 }}
-  - url: https://github.com/coin-or/Ipopt/archive/refs/tags/releases/3.14.20.tar.gz
-    sha256: 43bddd6fa793b1694aa94d6129fe3e4a8d452d97a84ef5f2ff721c8047c75605
-    target_directory: ipopt-source
-  - url: https://github.com/coin-or/CppAD/archive/refs/tags/20250000.3.tar.gz
-    sha256: a3a4030ae49719e88e5057e923c4c97c5ba8910e22471f22661420ce65747fbe
-    target_directory: engine/build/subprojects/CppAD-20250000.3
-  - url: https://github.com/ERGO-Code/HiGHS/archive/refs/tags/v1.15.1.tar.gz
-    sha256: a840d269dff2fafb371dd247df13ad5e026d7ce3b35ad3dc1eedd59bf0c2fb16
-    target_directory: engine/build/subprojects/HiGHS-1.15.1
-  - url: https://raw.githubusercontent.com/eigen-mirror/eigen/3.4.0/COPYING.MPL2
-    sha256: fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85
-    file_name: Eigen-COPYING.MPL2
-    target_directory: licenses
 
 build:
   number: 0
+  # Preserve the PEP 376 hashes of both self-contained Engine images.
+  dynamic_linking:
+    binary_relocation: false
+  skip:
+    - target_platform not in ["linux-64", "win-64", "osx-64", "osx-arm64"]
+    - not match(python, ">=3.12,<3.15")
+  script:
+    env:
+      EPCSAFT_SOURCE_REVISION: v${{ version }}
+      EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}
+    file: ${{ "build.bat" if win else "build.sh" }}
 
-outputs:
-  - staging:
-      name: epcsaft-native
-    build:
-      script:
-        env:
-          EPCSAFT_BUILD_JOBS: ${{ env.get("EPCSAFT_BUILD_JOBS", default="") }}
-        file: ${{ "build-native.bat" if win else "build-native.sh" }}
-    requirements:
-      ignore_run_exports:
-        by_name: [libflang]
-      build:
-        - ${{ compiler('c') }}
-        - ${{ compiler('cxx') }}
-        - ${{ stdlib('c') }}
-        - ${{ compiler('fortran') }}
-        - python 3.13.*
-        - meson >=1.8
-        - make
-        - cmake
-        - ninja
-        - pkgconf
-        - if: osx
-          then: gnuconfig
-        - if: win
-          then: autotools_clang_conda
-      host:
-        - eigen ==3.4.0
-        - ceres-solver >=2.2.0,<2.3.0 cpu*
-        - if: unix
-          then: mumps-seq ==5.8.2
-        - if: win or (osx and arm64)
-          then: libboost-headers ==1.89.0
-        - if: win
-          then:
-            - openblas * openmp_*
-            - mumps-seq ==5.8.2 flang_*
-        - if: linux
-          then: [libblas * *netlib, liblapack * *netlib]
-        - if: osx
-          then: [libblas, liblapack]
-        - if: win
-          then: [libblas * *openblas, liblapack * *openblas]
+requirements:
+  build:
+    - ${{ compiler('c') }}
+    - ${{ stdlib('c') }}
+    - rust ==1.96.1
+    - if: linux
+      then: [patchelf, tar, zstd]
+  host:
+    - python
+    - pip
+    - maturin ==1.16.0
+  run:
+    - python
+    - if: linux
+      then: [libgcc, __glibc >=2.28]
 
-  - package:
-      name: epcsaft
-    inherit: epcsaft-native
-    build:
-      skip:
-        - target_platform not in ["linux-64", "win-64", "osx-64", "osx-arm64"]
-        - not match(python, ">=3.12,<3.15")
-      script:
-        env:
-          EPCSAFT_BUILD_JOBS: ${{ env.get("EPCSAFT_BUILD_JOBS", default="") }}
-          EPCSAFT_SOURCE_REVISION: v${{ version }}
-          EPCSAFT_SOURCE_SHA256: ${{ source_sha256 }}
-        file: ${{ "build.bat" if win else "build.sh" }}
+tests:
+  - python:
+      imports: [epcsaft]
+      pip_check: true
+  - script:
+      file: run_test.py
+  - script:
+      - python qualification/asl-load.py
+    files:
+      recipe:
+        - qualification/asl-load.py
+        - qualification/platform_names.py
+      source:
+        - tools/engine_identity.py
+        - tools/wheel_native.py
+        - tools/audit_wheel.py
     requirements:
-      ignore_run_exports:
-        by_name: [libflang]
-      build:
-        - ${{ compiler('c') }}
-        - ${{ compiler('cxx') }}
-        - ${{ stdlib('c') }}
-        - cmake
-        - ninja
-        - pkgconf
-        - if: linux
-          then: patchelf
-      host:
-        - python
-        - pip
-        - meson >=1.8
-        - meson-python >=0.18
-        - nanobind ==2.12.0
-        - eigen ==3.4.0
-        - ceres-solver >=2.2.0,<2.3.0 cpu*
-        - if: unix
-          then: mumps-seq ==5.8.2
-        - if: win or (osx and arm64)
-          then: libboost-headers ==1.89.0
-        - if: win
-          then:
-            - openblas * openmp_*
-            - mumps-seq ==5.8.2 flang_*
-        - if: linux
-          then: [libblas * *netlib, liblapack * *netlib]
-        - if: osx
-          then: [libblas, liblapack]
-        - if: win
-          then: [libblas * *openblas, liblapack * *openblas]
       run:
-        - python
-        - ceres-solver >=2.2.0,<2.3.0 cpu*
-        - if: unix
-          then: mumps-seq >=5.8.2,<5.8.3.0a0
+        - if: linux
+          then: [binutils, pyelftools]
+        - if: osx
+          then: macholib
         - if: win
-          then: mumps-seq ==5.8.2 flang_*
-        - if: unix
-          then: [libblas, liblapack]
-        - if: win
-          then: [libblas * *openblas, liblapack * *openblas]
-    tests:
-      - python:
-          imports:
-            - epcsaft
-          pip_check: true
-      - if: linux
-        then:
-          script:
-            file: check_blas.py
-          requirements:
-            run: [binutils]
-      - script:
-          file: run_test.py
-      - script:
-          - python qualification/asl-load.py
-        files:
-          recipe:
-            - qualification/asl-load.py
-            - qualification/platform_names.py
-      - script:
-          - python tools/check-installed-packets.py
-        files:
-          source:
-            - tools/check-installed-packets.py
-            - engine/tools/stage_bundled_packets.py
-            - engine/data/bundled-packets.json
-            - data/tools/validate_packets.py
+          then: [llvm-tools, pefile]
+  - script:
+      - python tools/check-installed-packets.py
+    files:
+      source:
+        - tools/check-installed-packets.py
+        - engine/tools/stage_bundled_packets.py
+        - engine/data/bundled-packets.json
+        - data/tools/validate_packets.py
 
 about:
   homepage: https://github.com/tannerpolley/epcsaft
@@ -164,28 +81,17 @@ about:
   summary: Electrolyte PC-SAFT properties, equilibrium and exact derivative actions
   description: |
     CPython 3.12, 3.13 and 3.14 packages for Linux and Windows x86-64 and
-    macOS x86-64 and arm64, with private Ipopt 3.14.20 and MUMPS.
-    Corresponding source is available from the distributor in the source-set
-    download alongside the matching version at
-    https://github.com/tannerpolley/epcsaft/releases. It contains the exact
-    Engine and Ipopt sources, embedded dependency sources, and recipe.
-  license: BSD-3-Clause AND EPL-2.0 AND MPL-2.0 AND MIT AND Apache-2.0 AND Zlib AND LicenseRef-NIST AND LicenseRef-ASL-headers AND LicenseRef-USGS-PHREEQC AND LicenseRef-IAPWS-2009
+    macOS x86-64 and arm64. The matching source-set download at
+    https://github.com/tannerpolley/epcsaft/releases contains the Engine,
+    its locked Rust dependencies and the package recipe.
+  license: BSD-3-Clause AND MIT AND Apache-2.0 AND EPL-2.0 AND ISC AND Unicode-3.0 AND Unicode-DFS-2016 AND MPL-2.0 AND LicenseRef-Lucent-ASL AND LicenseRef-NIST AND LicenseRef-USGS-PHREEQC AND LicenseRef-IAPWS-2009
   license_file:
     - LICENSE
     - NOTICE
     - licenses/bundled-packets/**
-    - ipopt-source/LICENSE
-    - engine/build/subprojects/CppAD-20250000.3/COPYING
-    - engine/build/subprojects/CppAD-20250000.3/epl-2.0.txt
-    - engine/build/subprojects/HiGHS-1.15.1/LICENSE.txt
-    - engine/build/subprojects/HiGHS-1.15.1/extern/pdqsort/license.txt
-    - engine/build/subprojects/HiGHS-1.15.1/highs/io/filereaderlp/LICENSE
     - engine/data/superancillary/LICENSE-NIST.md
-    - engine/build/subprojects/packagefiles/asl/funcadd.h
-    - engine/build/subprojects/packagefiles/asl/stdio1.h
-    - licenses/Eigen-COPYING.MPL2
-    - licenses/nanobind-LICENSE
-    - licenses/robin-map-LICENSE
+    - engine/rust/crates/epcsaft-asl/include/funcadd.h
+    - engine/rust/crates/epcsaft-asl/include/stdio1.h
 
 extra:
   recipe-maintainers:

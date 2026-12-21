@@ -2,29 +2,24 @@ name: Rust environment
 description: Install pinned Linux x86_64 tools and restore Cargo and compiler caches.
 inputs:
   cache:
-    description: Compiler cache namespace (rust-checks or rust-oracle).
+    description: Compiler cache namespace.
     required: true
 runs:
   using: composite
   steps:
-    - name: Install pinned Rust toolchain
-      working-directory: engine/rust
-      shell: bash
-      run: rustup toolchain install 1.96.1 --profile minimal --component rustfmt --component clippy --no-self-update
     - id: tools
       uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
       with:
         path: |
           ~/.local/bin/sccache
-          ~/.local/bin/cargo-nextest
           ~/.local/bin/mold
           ~/.local/bin/ld.mold
-        key: rust-tools-${{ runner.os }}-${{ runner.arch }}-sccache-0.21.0-nextest-0.9.154-mold-3.0.0
+        key: rust-tools-${{ runner.os }}-${{ runner.arch }}-sccache-0.21.0-mold-3.0.0
     - name: Install verified release binaries
       if: steps.tools.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        cd "$(mktemp -d)"
+        cd "$(mktemp -d)" || exit 1
         install_tool() {
           local url="$1" digest="$2" binary="$3"
           curl --retry 3 -fsSL "$url" -o tool.tar.gz
@@ -34,8 +29,6 @@ runs:
         }
         install_tool https://github.com/mozilla/sccache/releases/download/v0.21.0/sccache-v0.21.0-x86_64-unknown-linux-musl.tar.gz \
           178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80 sccache-v0.21.0-x86_64-unknown-linux-musl/sccache
-        install_tool https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.154/cargo-nextest-0.9.154-x86_64-unknown-linux-musl.tar.gz \
-          20e8811cceb5e48aadaec635b5f8429933d358ab701891f2eebb31a8e1c080a1 cargo-nextest
         install_tool https://github.com/rui314/mold/releases/download/v3.0.0/mold-3.0.0-x86_64-linux.tar.gz \
           6c90d4a474c7c0409dfb575be03a5345878ac14fdba18de8b40fa58c60121189 mold-3.0.0-x86_64-linux/bin/mold
         ln -sf mold "$HOME/.local/bin/ld.mold"
@@ -54,7 +47,6 @@ runs:
         key: sccache-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/rust/Cargo.lock') }}-${{ github.sha }}
         restore-keys: |
           sccache-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/rust/Cargo.lock') }}-
-          sccache-${{ inputs.cache == 'rust-checks' && 'rust-oracle' || 'rust-checks' }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('engine/rust/Cargo.lock') }}-
           sccache-${{ inputs.cache }}-${{ runner.os }}-${{ runner.arch }}-
     - name: Configure Rust compiler and linker
       shell: bash

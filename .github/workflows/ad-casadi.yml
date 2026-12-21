@@ -4,6 +4,10 @@ on:
   pull_request:
     branches: [main]
     paths:
+      - 'engine/rust/**'
+      - 'engine/rust-toolchain.toml'
+      - 'engine/tools/build_backend.py'
+      - '.github/actions/toolchain/**'
       - '.github/workflows/ad-casadi.yml'
       - 'engine/src/epcsaft/ad/**'
       - 'engine/tests/eos/test_ad_casadi.py'
@@ -19,17 +23,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
-      CC: ccache gcc
-      CXX: ccache g++
       OPENBLAS_NUM_THREADS: '1'
       OMP_NUM_THREADS: '1'
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        with:
-          cache: release-tests
+      - uses: ./.github/actions/toolchain
       - name: Install the locked CasADi extra and editable Engine
         run: |
           uv sync --python 3.13 --locked --all-packages --no-install-workspace --extra casadi

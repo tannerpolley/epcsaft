@@ -18,12 +18,10 @@ PRIVATE_PACKETS = (
     "iron-iii-chloride-fixed-geometry",
     "sodium-acetate-butanol-reacting-lle",
 )
-LAWS = "engine/tests/native/fixtures/held-2014.inc"
 CROSS = "engine/tests/cases/competitor-cross-check"
 PRIVATE_INPUTS = (
     *(f"data/packets/{packet}" for packet in PRIVATE_PACKETS),
     "engine/tests/cases/sodium-acetate-butanol-reacting-lle/inputs/parameters-hmf.json",
-    LAWS,
     f"{CROSS}/inputs/held-2014.json",
     f"{CROSS}/results/clapeyron-nacl-activity-rows.csv",
     f"{CROSS}/results/feos-nacl-activity-rows.csv",
@@ -54,13 +52,15 @@ def check_transcriptions(root: Path, contents: dict[str, bytes]) -> None:
         raise SystemExit("Private Held coefficients in cases.json")
     triplet = rb"\s*,\s*".join(re.escape(v) + rb"(?:\.0)?" for v in halite.values())
     named = [re.escape(name.encode()) + rb"[^\n]*" + re.escape(v) + rb"\b" for name, v in halite.items()]
-    laws = set(re.findall(rb"\b\d+\.\d{5,}\b", contents[LAWS]))
-    embedded = re.compile(b"|".join([triplet, *named, *map(re.escape, laws)]))
-    for path in (root / "engine/tests").rglob("*"):
-        if path.suffix not in {".py", ".cpp", ".hpp", ".inc"}:
+    embedded = re.compile(b"|".join([triplet, *named]))
+    for base in (root / "engine/tests", root / "engine/rust"):
+        if not base.exists():
             continue
-        if embedded.search(path.read_bytes()):
-            raise SystemExit(f"Private Held transcription in {path}")
+        for path in base.rglob("*"):
+            if path.suffix not in {".py", ".rs"}:
+                continue
+            if embedded.search(path.read_bytes()):
+                raise SystemExit(f"Private Held transcription in {path}")
 
 
 def main() -> None:
@@ -78,16 +78,6 @@ def main() -> None:
     if missing := [p for p in PRIVATE_INPUTS if not any(f == p or f.startswith(p + "/") for f in files)]:
         raise SystemExit(f"Missing private qualification inputs: {missing}")
     if args.mode == "restore":
-        # Undo export-subst for the test only. A timestamp change alone lets ccache reuse
-        # the public object, which has no dependency on the previously absent include.
-        native = "engine/tests/native/properties_temperature_law_checks.cpp"
-        source = args.root / native
-        if source.is_file():
-            revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT).strip()
-            original = subprocess.check_output(["git", "show", f"HEAD:{native}"], cwd=ROOT)
-            if source.read_bytes() != original.replace(b"$Format:%H$", revision):
-                raise SystemExit(f"Native test does not match the qualification revision: {source}")
-            contents[native] = original
         for name, payload in contents.items():
             target = args.root / name
             target.parent.mkdir(parents=True, exist_ok=True)

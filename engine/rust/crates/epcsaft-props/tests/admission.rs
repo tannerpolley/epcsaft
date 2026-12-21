@@ -288,7 +288,11 @@ fn unit_roles_choices_and_unconsumed_entries_are_refused() {
     assert!(build_parameters(&d).is_err());
     let mut d = base(&[0]);
     d.entries[2].unit = "nm".into();
-    assert!(build_parameters(&d).is_err());
+    assert!(matches!(
+        build_parameters(&d),
+        Err(Failure::Declaration(msg, _))
+            if msg.contains("unit nm") && msg.contains("expected angstrom")
+    ));
     let mut d = base(&[0]);
     d.polar_choice = "unknown".into();
     assert!(build_parameters(&d).is_err());

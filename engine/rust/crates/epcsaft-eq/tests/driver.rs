@@ -210,66 +210,9 @@ fn binary(scale: f64) -> (CompiledSystem, Vec<f64>) {
     y.resize(c.layout().unknown_count(), 0.);
     (c, y)
 }
-const MEA: &str = include_str!("../../../../tests/native/fixtures/mea-313-bubble.inc");
-fn field(name: &str) -> &'static str {
-    MEA.lines()
-        .find_map(|s| s.strip_prefix(name)?.strip_prefix('='))
-        .unwrap()
-        .trim_end_matches(';')
-        .trim_matches('"')
-}
-fn numbers(name: &str) -> Vec<f64> {
-    field(name)
-        .trim_matches(['{', '}'])
-        .split(',')
-        .map(|s| s.parse().unwrap())
-        .collect()
-}
-fn mea() -> HelmholtzModel {
-    let mut d = ParameterDocument {
-        component_ids: field("d.component_ids")
-            .trim_matches(['{', '}'])
-            .split(',')
-            .map(|s| s.trim_matches('"').to_owned())
-            .collect(),
-        site_component: numbers("d.site_component")
-            .iter()
-            .map(|v| *v as i32)
-            .collect(),
-        site_multiplicity: numbers("d.site_multiplicity")
-            .iter()
-            .map(|v| *v as i32)
-            .collect(),
-        base_choice: field("d.base_choice").into(),
-        association_choice: field("d.association_choice").into(),
-        electrolyte_choice: field("d.electrolyte_choice").into(),
-        ionic_dispersion_choice: field("d.ionic_dispersion_choice").into(),
-        permittivity_choice: field("d.permittivity_choice").into(),
-        polar_choice: field("d.polar_choice").into(),
-        ..Default::default()
-    };
-    for line in MEA
-        .lines()
-        .filter_map(|s| s.strip_prefix("d.entries.push_back({"))
-    {
-        let (labels, rest) = line.split_once(",{").unwrap();
-        let (id, field) = labels.split_once("\",\"").unwrap();
-        let (indices, values) = rest.split_once("},").unwrap();
-        let (value, unit) = values.split_once(",\"").unwrap();
-        d.entries.push(ParameterEntry {
-            identity: id.trim_start_matches('"').into(),
-            field: field.trim_end_matches('"').into(),
-            index: indices
-                .split(',')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.parse().unwrap())
-                .collect(),
-            magnitude: value.parse().unwrap(),
-            unit: unit.strip_suffix("\"});").unwrap().into(),
-        });
-    }
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
-}
+#[path = "common/mea.rs"]
+mod mea;
+use mea::model as mea;
 
 use std::{cell::RefCell, rc::Rc};
 fn live(c: &CompiledSystem, y: Vec<f64>) -> EquilibriumResult {
@@ -395,22 +338,20 @@ fn reacting_flash_starts_from_the_speciated_parent() {
     let mut a = inputs(&m, vec![0.; 9]);
     a.feed.values[1] = 9.7292821;
     a.feed.values[2] = 76.9751925;
-    for (i, ln_k) in [9, 12, 15, 18, 21]
-        .into_iter()
+    a.reactions = mea::reactions();
+    for (reaction, ln_k) in a
+        .reactions
+        .iter_mut()
         .zip([-605.348, -587.8, -948.2312, -25.1014, -298.6415])
     {
-        a.reactions.push(ReactionSpec {
-            name: field(&format!("v{i}.name")).into(),
-            stoichiometry: numbers(&format!("v{i}.stoichiometry")),
-            law: ReactionLaw::Correlation(ReactionLogPolynomial {
-                coefficients: [ln_k, 0., 0., 0., 0., 0.],
-                reference_temperature: 318.15,
-                temperature_min: 250.,
-                temperature_max: 450.,
-                standard_state_id: "eos-helmholtz-coordinate-basis".into(),
-            }),
-            reference: None,
+        reaction.law = ReactionLaw::Correlation(ReactionLogPolynomial {
+            coefficients: [ln_k, 0., 0., 0., 0., 0.],
+            reference_temperature: 318.15,
+            temperature_min: 250.,
+            temperature_max: 450.,
+            standard_state_id: "eos-helmholtz-coordinate-basis".into(),
         });
+        reaction.reference = None;
     }
     for (loading, t, p) in [
         (0.25557798094241313, 318.15, 5918.5286),
@@ -442,43 +383,7 @@ fn reacting_flash_starts_from_the_speciated_parent() {
 #[test]
 fn reactive_mea_bubble_and_tp() {
     let m = mea();
-    let mut a = inputs(&m, numbers("v8.values"));
-    let t = 313.15;
-    a.specification.temperature = Intensive::Fixed(t);
-    a.specification.pressure = Intensive::Free(Some(1734000.));
-    a.source_reference = Some(NeutralReference {
-        solvent_index: Some(2),
-        solute_molality_ratios: numbers("v24.solute_molality_ratios"),
-        standard_molality_mol_per_kg: 1.,
-        species_reference: vec![],
-    });
-    for i in [9, 12, 15, 18, 21] {
-        let law = |name: &str| field(&format!("v{}.{name}", i + 1)).parse::<f64>().unwrap();
-        let common = matches!(i, 12 | 18 | 21);
-        a.reactions.push(ReactionSpec {
-            name: field(&format!("v{i}.name")).into(),
-            stoichiometry: numbers(&format!("v{i}.stoichiometry")),
-            law: ReactionLaw::Correlation(ReactionLogPolynomial {
-                coefficients: [law("a"), law("b"), law("c"), law("d"), 0., 0.],
-                reference_temperature: law("reference_temperature"),
-                temperature_min: law("temperature_min"),
-                temperature_max: law("temperature_max"),
-                standard_state_id: field(&format!("v{}.standard_state_id", i + 1)).into(),
-            }),
-            reference: Some(ReactionReference {
-                reference_pressure_pa: (i >= 18).then_some(1e5),
-                source_basis: if common {
-                    ReferenceSourceBasis::CommonMolalityInfiniteDilution
-                } else {
-                    ReferenceSourceBasis::RawMoleFractionInfiniteDilution
-                },
-            }),
-        });
-    }
-    let mut l = phase(Liquid, Free, &[0, 1, 2, 3, 4, 5, 6, 7, 8]);
-    l.composition_guess = numbers("v2.composition_guess");
-    let mut v = phase(Vapor, Pinned(0.), &[0, 1, 2]);
-    v.composition_guess = numbers("v4.composition_guess");
+    let (mut a, l, v) = mea::bubble(&m);
     let topology = DeclaredTopology::new(l.clone(), vec![v]).unwrap();
     let c = compile(&m, topology, a.clone());
     let r = live(&c, cold_start(&c).unwrap());

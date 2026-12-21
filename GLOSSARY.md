@@ -166,7 +166,7 @@ Scope: `engine/`, `docs/site/guide/states-and-properties.md`
 
 **State status**:
 Availability of a declared homogeneous state row or the category of the scalar exception that prevented its evaluation.
-Source: `engine/native/bindings/module.cpp` scalar exception mapping; `engine/docs/science/algorithms.md` Independent state arrays.
+Source: `engine/rust/crates/epcsaft-py/src/errors.rs` scalar exception mapping; `engine/docs/science/algorithms.md` Independent state arrays.
 Scope: `engine/`, `docs/site/guide/states-and-properties.md`
 
 
