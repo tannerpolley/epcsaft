@@ -1,5 +1,9 @@
 import hashlib
 import sys
+import tarfile
+import tomllib
+
+import yaml
 from pathlib import Path
 
 import pytest
@@ -10,9 +14,10 @@ from render_recipe import PLACEHOLDER, RECIPE, URL, render
 
 def test_modes(tmp_path: Path) -> None:
     archive = tmp_path / "candidate with spaces.tar.gz"
-    archive.write_bytes(b"candidate")
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     revision = "a" * 40
+    with tarfile.open(archive, "w:gz", pax_headers={"comment": revision}) as stream:
+        stream.add(RECIPE, arcname="epcsaft/recipe.yaml")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     recipe = RECIPE.read_text()
     released = render(recipe, release_sha256=digest)
     local = render(recipe, local_archive=archive, expected_sha256=digest, revision=revision)
@@ -20,11 +25,20 @@ def test_modes(tmp_path: Path) -> None:
     assert f'path: "{archive.resolve().as_posix()}"' in local
     assert f'EPCSAFT_SOURCE_REVISION: "{revision}"' in local
     for text in (released, local):
-        assert ("  license: BSD-3-Clause AND EPL-2.0 AND MPL-2.0 AND MIT AND Apache-2.0 "
-                "AND Zlib AND LicenseRef-NIST AND LicenseRef-ASL-headers "
-                "AND LicenseRef-USGS-PHREEQC AND LicenseRef-IAPWS-2009") in text.splitlines()
-        assert any("CppAD-" in line and line.endswith("/epl-2.0.txt") for line in text.splitlines())
-        assert f"source_sha256: {digest}" in text and PLACEHOLDER not in text
+        doc = yaml.safe_load(text)
+        assert "outputs" not in doc and doc["package"]["name"] == "epcsaft"
+        assert len(doc["source"]) == 1 and doc["context"]["source_sha256"] == digest
+        assert PLACEHOLDER not in text
+        root = RECIPE.parents[2] / "engine"
+        engine = tomllib.loads((root / "pyproject.toml").read_text())
+        pin = tomllib.loads((root / "rust-toolchain.toml").read_text())["toolchain"]["channel"]
+        assert f"rust =={pin}" in doc["requirements"]["build"]
+        assert engine["build-system"]["requires"][0].replace("==", " ==") in doc["requirements"]["host"]
+        assert doc["about"]["license"] == engine["project"]["license"]
+        expected = {n if n in {"LICENSE", "NOTICE"} else "engine/" + n for n in engine["project"]["license-files"]}
+        assert set(doc["about"]["license_file"]) == expected | {"licenses/bundled-packets/**"}
+    with pytest.raises(ValueError, match="revision mismatch"):
+        render(recipe, local_archive=archive, expected_sha256=digest, revision="b" * 40)
     with pytest.raises(ValueError, match="mismatch"):
         render(recipe, local_archive=archive, expected_sha256="a" * 64)
 

@@ -1,0 +1,30 @@
+name: Engine build tools
+description: Install uv, Python and the checkout's Rust toolchain without compiler or linker overrides.
+inputs:
+  python:
+    description: Python version
+    default: '3.13'
+  root:
+    description: Checkout containing the Engine
+    default: '.'
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951
+      with:
+        version: '0.11.28'
+        python-version: ${{ inputs.python }}
+        enable-cache: false
+    - shell: bash
+      working-directory: ${{ inputs.root }}/engine
+      run: |
+        # Prefer rustup proxies even on hosts with a standalone Cargo.
+        export PATH="$HOME/.cargo/bin:$PATH"
+        rustup toolchain install --no-self-update
+        cargo -V
+        rustc -vV
+        if [[ $RUNNER_OS == Windows ]]; then
+          cygpath -w "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        else
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+        fi

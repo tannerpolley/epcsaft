@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 from runpy import run_path
 
+import pytest
+import yaml
+
 
 def test_retry_after_tag_push(tmp_path: Path) -> None:
     def git(*args: str) -> str:
@@ -83,8 +86,6 @@ def test_private_qualification_inputs(tmp_path: Path) -> None:
     assert (tmp_path / retained).is_file() and not (tmp_path / private).exists()
     fixtures = tmp_path / "engine/tests/packets.py"
     assert run_path(str(fixtures))["PUBLIC_ARCHIVE"]
-    native = Path("engine/tests/native/properties_temperature_law_checks.cpp")
-    assert (tmp_path / native).read_bytes() != (root / native).read_bytes()
     cases = json.loads((tmp_path / "engine/tests/cases/competitor-cross-check/inputs/cases.json").read_bytes())
     assert set(cases["models"]) == {"C1", "C2", "C4", "C5"}
     assert len({q["id"] for q in cases["requests"]}) == 99
@@ -99,20 +100,14 @@ def test_private_qualification_inputs(tmp_path: Path) -> None:
     assert refusal.returncode and "unlisted.json" in refusal.stderr
     copy.unlink()
     # A single copied source line is smaller than the private file and defeats whole-file checks.
-    law = root / "engine/tests/native/fixtures/held-2014.inc"
     model = json.loads((root / "engine/tests/cases/competitor-cross-check/inputs/held-2014.json").read_bytes())
-    for name, line in (
-        ("law.cpp", next(row for row in law.read_text().splitlines() if "water-na/" in row)),
-        ("parameters.py", f'("component/chloride-anion/segment_diameter", active, {model["components"][2]["sigma"]})'),
-    ):
-        copy = tmp_path / "engine/tests" / name
-        copy.write_text(line)
-        refusal = subprocess.run(check, check=False, capture_output=True, text=True)
-        assert refusal.returncode and name in refusal.stderr
-        copy.unlink()
+    copy = tmp_path / "engine/tests/parameters.py"
+    copy.write_text(f'("component/chloride-anion/segment_diameter", active, {model["components"][2]["sigma"]})')
+    refusal = subprocess.run(check, check=False, capture_output=True, text=True)
+    assert refusal.returncode and copy.name in refusal.stderr
+    copy.unlink()
     subprocess.run([sys.executable, script, "restore", tmp_path], check=True)
     assert (tmp_path / private).read_bytes() == (root / private).read_bytes()
-    assert (tmp_path / native).read_bytes() == (root / native).read_bytes()
     assert not run_path(str(fixtures))["PUBLIC_ARCHIVE"]
     subprocess.run(validate, check=True, stdout=subprocess.DEVNULL)
     refusal = subprocess.run(check, check=False, capture_output=True, text=True)
@@ -121,3 +116,149 @@ def test_private_qualification_inputs(tmp_path: Path) -> None:
     (tmp_path / "data/packets/held-2014-strategy2/1").rename(tmp_path / "missing-version")
     refusal = subprocess.run(validate, check=False, capture_output=True, text=True)
     assert refusal.returncode and "Missing locked packet held-2014-strategy2/1" in refusal.stdout
+
+
+GITHUB = Path(__file__).resolve().parents[2] / ".github"
+
+
+def workflow(name):
+    return yaml.safe_load((GITHUB / "workflows" / (name + ".yml")).read_text())
+
+
+def test_branch_protection_and_path_selection(tmp_path):
+    jobs = workflow("ci")["jobs"]
+    assert {jobs[key].get("name", key) for key in jobs["ci-gate"]["needs"]} == {
+        "paths", "Build and test", "Equilibrium corpora", "Native lint and sanitizers"
+    }
+    selector = next(step["run"] for step in jobs["paths"]["steps"] if step.get("id") == "paths")
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    git = ["git", "-c", "user.name=runner", "-c", "user.email=test@example.org", "commit", "-qm"]
+    subprocess.run([*git, "initial", "--allow-empty"], cwd=tmp_path, check=True)
+    for path, expected in [
+        ("README.md", set()), ("engine/rust/Cargo.lock", {"rust", "engine"}),
+        ("engine/rust-toolchain.toml", {"rust", "engine"}),
+        ("engine/tools/build_backend.py", {"rust", "engine"}),
+        ("engine/src/epcsaft/eos.py", {"engine"}),
+    ]:
+        file = tmp_path / path
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.touch()
+        subprocess.run(["git", "add", path], cwd=tmp_path, check=True)
+        subprocess.run([*git, path], cwd=tmp_path, check=True)
+        output = tmp_path / "output"
+        output.write_text("")
+        env = dict(os.environ, BASE="HEAD^", GITHUB_OUTPUT=str(output), RUNNER_TEMP=str(tmp_path))
+        subprocess.run(["bash", "-eo", "pipefail", "-c", selector], cwd=tmp_path, env=env, check=True)
+        selections = dict(line.split("=") for line in output.read_text().splitlines())
+        assert {key for key, value in selections.items() if value == "true"} == expected
+        assert selections["rust"] in {"true", "false"} and selections["engine"] in {"true", "false"}
+
+
+@pytest.mark.parametrize("selected, result, passes", [("true", "skipped", False), ("true", "failure", False),
+                                                      ("true", "success", True), ("false", "skipped", True), ("", "skipped", False), ("false", "cancelled", False)])
+def test_ci_gate_requires_every_selected_job(selected, result, passes):
+    script = workflow("ci")["jobs"]["ci-gate"]["steps"][0]["run"]
+    for job in ("BUILD_RESULT", "RUST_RESULT", "CORPORA_RESULT"):
+        env = dict(os.environ, PATHS_RESULT="success", ENGINE=selected, RUST=selected,
+                   BUILD_RESULT="success", RUST_RESULT="success", CORPORA_RESULT="success")
+        env[job] = result
+        assert (subprocess.run(["bash", "-euc", script], env=env).returncode == 0) == passes
+
+
+def test_corpora_comparator_transition(tmp_path):
+    job = workflow("ci")["jobs"]["corpora"]
+    frozen = "0c707ccb13c3b8fee9b5277e6d104c4872b834d1"
+    assert job["env"]["FROZEN"] == frozen
+    steps = job["steps"]
+    legacy, = [s for s in steps if s.get("uses", "").endswith("/linux-engine")]
+    assert legacy["uses"] == "./base/.github/actions/linux-engine" and legacy["if"] == "env.BASE == env.FROZEN"
+    assert [s["with"]["side"] for s in steps if s.get("uses", "").endswith("/corpus")] == ["base", "head"]
+    compare, = [s["run"] for s in steps if "check-equilibrium-corpora" in s.get("run", "")]
+    for side in ("head", "base"):
+        runner = tmp_path / side / "tools/check-equilibrium-corpora"
+        runner.parent.mkdir(parents=True)
+        runner.write_text('#!/bin/bash\nprintf "%s\\n" "$0" "$@"\n')
+        runner.chmod(0o755)
+    for base, side in [(frozen, "base"), ("a" * 40, "head"), ("b" * 40, None)]:
+        env = dict(os.environ, BASE=base, FROZEN=frozen, HEAD_SHA="b" * 40, RUNNER_TEMP=str(tmp_path))
+        result = subprocess.run(["bash", "-euc", compare], cwd=tmp_path, env=env, text=True, capture_output=True)
+        if side is None:
+            assert result.returncode and not result.stdout
+        else:
+            assert result.returncode == 0
+            assert result.stdout.splitlines() == [f"{side}/tools/check-equilibrium-corpora", str(tmp_path / "base-python"),
+                                                  str(tmp_path / "head-python"), "--out", str(tmp_path / "build/pr-corpora/comparison")]
+    assert steps[-1]["if"] == "always()"
+
+
+def test_release_matrix_and_rebuild_contract():
+    jobs = workflow("python-distributions")["jobs"]
+    wheels = jobs["wheels"]
+    matrix = wheels["strategy"]["matrix"]
+    assert matrix["python"] == ["3.12", "3.13", "3.14"]
+    assert set(matrix["platform"]) == {"manylinux_2_28_x86_64", "manylinux_2_28_aarch64",
+                                      "win_amd64", "macosx_arm64", "macosx_x86_64"}
+    commands = "\n".join(step.get("run", "") for step in wheels["steps"])
+    order = ["git get-tar-commit-id", "SOURCE_DATE_EPOCH", "EPCSAFT_LINUX_DISTRIBUTION=1", "uv build",
+             "tools/wheel_staging.py", "tools/audit_wheel.py", "pip install --no-index", "tools/verify-installed-wheel.py"]
+    assert [commands.index(x) for x in order] == sorted(commands.index(x) for x in order)
+    for name in ("release", "publish-pypi"):
+        build, = [j for j in workflow(name)["jobs"].values() if j.get("uses") == "./.github/workflows/python-distributions.yml"]
+        assert {"commit", "version", "archive_sha256"} <= build["with"].keys()
+    release = workflow("release")["jobs"]
+    assert set(release["conda"]["strategy"]["matrix"]["platform"]) == {"linux-64", "win-64", "osx-arm64", "osx-64"}
+    for name, job in release.items():
+        if name.startswith("publish-") or name == "deploy-docs":
+            assert "!inputs.dry_run" in job["if"]
+
+
+def test_corpus_archive_and_cache_identity(tmp_path):
+    """Exercise the actual preparation steps without building a native wheel."""
+    steps = yaml.safe_load((GITHUB / "actions/corpus/action.yml").read_text())["runs"]["steps"]
+    select, install = [step["run"] for step in steps if "run" in step]
+    repo = tmp_path / "checkout"
+    (repo / "engine").mkdir(parents=True)
+    (repo / "engine/rust-toolchain.toml").write_text('[toolchain]\nchannel = "1.96.1"\n')
+    (repo / "tools").mkdir()
+    (repo / "tools/setup.sh").write_text("""set -eu
+test "$1" = --wheel
+test "$EPCSAFT_LINUX_DISTRIBUTION" = 1
+mkdir -p "$2" .venv/bin
+printf wheel > "$2/epcsaft-test.whl"
+cat >.venv/bin/python <<'PYTHON'
+#!/bin/bash
+if [[ $1 == -m ]]; then
+  test "$2 $3" = "pip install"
+else
+  test "$EPCSAFT_SOURCE_ROOT" = "$PWD"
+fi
+PYTHON
+chmod +x .venv/bin/python
+""")
+    subprocess.run(["git", "init", "-q"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "-c", "user.name=runner", "-c", "user.email=test@example.org", "commit", "-qm", "fixture"],
+                   cwd=repo, check=True)
+    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=repo, text=True).strip()
+    for name in ("rustup", "uv"):
+        (tmp_path / name).symlink_to("/bin/true")
+    output = tmp_path / "github-output"
+    env = dict(os.environ, PATH=f"{tmp_path}:{os.environ['PATH']}", SIDE="base", FROZEN="false",
+               ImageOS="ubuntu24", ImageVersion="test", RUNNER_ARCH="X64", REVISION=revision,
+               RUNNER_TEMP=str(tmp_path), GITHUB_WORKSPACE=str(tmp_path), GITHUB_OUTPUT=str(output))
+    subprocess.run(["bash", "-euc", select], cwd=repo, env=env, check=True)
+    fields = dict(line.split("=", 1) for line in output.read_text().splitlines())
+    root = Path(fields["root"])
+    digest = hashlib.sha256((tmp_path / "base.tar").read_bytes()).hexdigest()
+    assert root != repo
+    assert json.loads((root / "source-identity.json").read_text()) == {"revision": revision, "sha256": digest}
+    assert revision in fields["key"] and digest in fields["key"] and "cp313" in fields["key"]
+
+    def prepare(hit, identity=fields["key"]):
+        return subprocess.run(["bash", "-euo", "pipefail", "-c", install], cwd=root,
+                              env=dict(env, HIT=hit, IDENTITY=identity), capture_output=True).returncode
+
+    assert prepare("false") == prepare("true") == 0
+    assert prepare("true", "different-revision") != 0
+    (tmp_path / "base-wheel/epcsaft-test.whl").write_bytes(b"tampered")
+    assert prepare("true") != 0

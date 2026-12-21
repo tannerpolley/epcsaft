@@ -1,0 +1,96 @@
+name: Prepare corpus interpreter
+description: Build a verified wheel from one revision and bind the interpreter to its source.
+inputs:
+  checkout:
+    description: Exact Git checkout
+    required: true
+  revision:
+    description: Full commit ID
+    required: true
+  side:
+    description: base or head
+    required: true
+  frozen:
+    description: Use the incumbent build in its Git checkout
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - id: source
+      shell: bash
+      working-directory: ${{ inputs.checkout }}
+      env:
+        REVISION: ${{ inputs.revision }}
+        SIDE: ${{ inputs.side }}
+        FROZEN: ${{ inputs.frozen }}
+      run: |
+        test "$(git rev-parse HEAD)" = "$REVISION"
+        root="$PWD"
+        if [[ $FROZEN == true ]]; then
+          build="cpp-$(git rev-parse HEAD:tools/build-engine.sh)"
+        else
+          archive="$RUNNER_TEMP/$SIDE.tar"
+          git archive --format=tar "$REVISION" > "$archive"
+          test "$(git get-tar-commit-id < "$archive")" = "$REVISION"
+          digest=$(sha256sum "$archive" | cut -d' ' -f1)
+          root="$RUNNER_TEMP/$SIDE-source"
+          mkdir "$root"
+          tar -xf "$archive" -C "$root"
+          printf '{"revision":"%s","sha256":"%s"}\n' "$REVISION" "$digest" > "$root/source-identity.json"
+          build="rust-manylinux228-$digest"
+          (cd "$root/engine" && rustup toolchain install --no-self-update)
+        fi
+        {
+          echo "root=$root"
+          echo "epoch=$(git log -1 --format=%ct)"
+          echo "key=corpus-${ImageOS:?}-${ImageVersion:?}-$RUNNER_ARCH-cp313-$REVISION-$build"
+        } >> "$GITHUB_OUTPUT"
+    - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25
+      if: inputs.side == 'base'
+      id: cache
+      with:
+        path: ${{ runner.temp }}/base-wheel
+        key: ${{ steps.source.outputs.key }}
+    - shell: bash
+      working-directory: ${{ steps.source.outputs.root }}
+      env:
+        SOURCE_DATE_EPOCH: ${{ steps.source.outputs.epoch }}
+        SIDE: ${{ inputs.side }}
+        IDENTITY: ${{ steps.source.outputs.key }}
+        HIT: ${{ steps.cache.outputs.cache-hit }}
+        FROZEN: ${{ inputs.frozen }}
+      run: |
+        logs="$GITHUB_WORKSPACE/build/pr-corpora"
+        mkdir -p "$logs"
+        exec > >(tee "$logs/$SIDE-preparation.log") 2>&1
+        wheels="$RUNNER_TEMP/$SIDE-wheel"
+        if [[ $HIT == true ]]; then
+          test "$(cat "$wheels/identity")" = "$IDENTITY"
+          (cd "$wheels" && sha256sum -- *.whl | cmp SHA256SUMS -)
+          uv sync --python 3.13 --locked --all-packages --no-install-workspace
+        else
+          if [[ $FROZEN == true ]]; then
+            CC='ccache gcc' CXX='ccache g++' EPCSAFT_IPOPT_LINEAR_SOLVER=mumps bash tools/setup.sh --wheel "$wheels"
+          else
+            EPCSAFT_LINUX_DISTRIBUTION=1 bash tools/setup.sh --wheel "$wheels"
+          fi
+          echo "$IDENTITY" > "$wheels/identity"
+          (cd "$wheels" && sha256sum -- *.whl > SHA256SUMS)
+        fi
+        wheel=("$wheels"/*.whl)
+        test "${#wheel[@]}" = 1
+        if [[ $FROZEN == true ]]; then
+          uv pip install --python .venv/bin/python --no-deps "${wheel[0]}"
+        else
+          .venv/bin/python -m pip install --no-index --no-deps "${wheel[0]}"
+        fi
+        printf '#!/usr/bin/env bash\nexport EPCSAFT_SOURCE_ROOT=%q\nexec %q "$@"\n' \
+          "$PWD" "$PWD/.venv/bin/python" > "$RUNNER_TEMP/$SIDE-python"
+        chmod +x "$RUNNER_TEMP/$SIDE-python"
+        "$RUNNER_TEMP/$SIDE-python" tools/verify-installed-wheel.py --wheel "${wheel[0]}"
+        "$RUNNER_TEMP/$SIDE-python" tools/engine_identity.py
+    - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25
+      if: inputs.side == 'base' && steps.cache.outputs.cache-hit != 'true'
+      with:
+        path: ${{ runner.temp }}/base-wheel
+        key: ${{ steps.source.outputs.key }}

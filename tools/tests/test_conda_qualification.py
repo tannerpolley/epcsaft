@@ -1,4 +1,4 @@
-"""Conda qualification must bind the release archive, solver images, licenses and Python ABI."""
+"""Conda qualification must bind the release archive, Rust images, licenses and Python ABI."""
 
 import hashlib
 import json
@@ -6,6 +6,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 
 import pytest
 import yaml
@@ -20,19 +21,19 @@ def test_qualification_uses_the_candidate_and_keeps_recipe_tests(tmp_path):
     recipe = tmp_path / "recipe"
     shutil.copytree(RECIPE.parent, recipe)
     archive = tmp_path / "source.tar.gz"
-    archive.write_bytes(b"candidate")
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     revision = "a" * 40
+    with tarfile.open(archive, "w:gz", pax_headers={"comment": revision}) as stream:
+        stream.add(RECIPE, arcname="epcsaft/recipe.yaml")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     command = [sys.executable, recipe / "qualification/recipe.py", archive, revision, digest]
     subprocess.run(command, check=True)
     rendered = yaml.safe_load((recipe / "qualification-recipe.yaml").read_text())
     assert rendered["context"]["source_sha256"] == digest
     assert Path(rendered["source"][0]["path"]) == archive
-    native, package = rendered["outputs"]
-    assert native["build"]["script"]["env"]["EPCSAFT_QUALIFICATION"] == "1"
-    assert package["build"]["script"]["env"]["EPCSAFT_SOURCE_REVISION"] == revision
-    tests = package["tests"]
-    assert all(test in tests for test in yaml.safe_load(RECIPE.read_text())["outputs"][1]["tests"])
+    assert rendered["package"]["name"] == "epcsaft" and "outputs" not in rendered
+    assert rendered["build"]["script"]["env"]["EPCSAFT_SOURCE_REVISION"] == revision
+    tests = rendered["tests"]
+    assert all(test in tests for test in yaml.safe_load(RECIPE.read_text())["tests"])
     assert any(test.get("script") == ["python qualification/asl-load.py"] for test in tests)
     assert any(test.get("files", {}).get("source") == ["qualification-runtime/"] for test in tests)
     archive.write_bytes(b"changed")
@@ -40,18 +41,15 @@ def test_qualification_uses_the_candidate_and_keeps_recipe_tests(tmp_path):
     assert failed.returncode and "archive SHA-256 mismatch" in failed.stderr
 
 
-@pytest.mark.parametrize("solver", [None, "epcsaft_ipopt_31420.dll", "libipopt.3.dylib"])
-def test_only_the_shared_lock_and_private_solver_are_loaded(tmp_path, monkeypatch, solver):
-    monkeypatch.setattr(platform_names, "PACKAGE", tmp_path)
-    monkeypatch.setattr(platform_names, "IPOPT", solver)
-    images = [tmp_path / platform_names.LOCK]
-    if solver:
-        images.append(tmp_path / solver)
-    platform_names.check_solver_images(images)
-    with pytest.raises(AssertionError):
-        platform_names.check_solver_images(images[1:])
-    with pytest.raises(AssertionError):
-        platform_names.check_solver_images([*images, tmp_path.parent / "libipopt.so"])
+def test_loaded_images_are_adjacent_and_exclusive(tmp_path, monkeypatch):
+    package = tmp_path / "epcsaft"
+    monkeypatch.setattr(platform_names, "PACKAGE", package)
+    images = [package / platform_names.CORE, package / platform_names.ASL]
+    platform_names.check_engine_images(images)
+    for wrong in (images[:1], [*images, package / "libepcsaft_native.so"],
+                  [*images, tmp_path / platform_names.CORE], [images[0], tmp_path / platform_names.ASL]):
+        with pytest.raises(ValueError, match="image mismatch"):
+            platform_names.check_engine_images(wrong)
 
 
 def test_package_bytes_and_inventory(tmp_path, monkeypatch):
@@ -61,7 +59,13 @@ def test_package_bytes_and_inventory(tmp_path, monkeypatch):
     version = recipe["context"]["version"]
     archive = directory / f"epcsaft-{version}-py313habc_0.conda"
     archive.write_bytes(b"python 3.13 package")
-    info = tmp_path / "info"
+    info = tmp_path / "extract/info"
+    package = info.parent / "lib/python3.13/site-packages/epcsaft"
+    package.mkdir(parents=True)
+    core = package / "_core.cpython-313-darwin.so"
+    asl = package / "libepcsaft_asl.dylib"
+    core.write_bytes(b"core")
+    asl.write_bytes(b"ASL")
     (info / "recipe").mkdir(parents=True)
     env = {"EPCSAFT_SOURCE_REVISION": f"v{version}", "EPCSAFT_SOURCE_SHA256": "c" * 64}
     (info / "recipe/rendered_recipe.yaml").write_text(yaml.safe_dump({"recipe": {"build": {"script": {"env": env}}}}))
@@ -74,7 +78,7 @@ def test_package_bytes_and_inventory(tmp_path, monkeypatch):
             continue
         dest = licenses / name
         dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_bytes((ROOT / name).read_bytes() if name in ("LICENSE", "NOTICE") else b"terms")
+        dest.write_bytes((ROOT / name).read_bytes())
     packets = json.loads((ROOT / "engine/data/bundled-packets.json").read_text())["packets"]
     for ref, packet in packets.items():
         for name in packet["notices"]:
@@ -83,7 +87,7 @@ def test_package_bytes_and_inventory(tmp_path, monkeypatch):
             shutil.copyfile(ROOT / "data/packets" / ref / name, notice)
 
     def extract(command, *, check):
-        shutil.copytree(info, Path(command[-1]) / "info")
+        shutil.copytree(info.parent, Path(command[-1]), dirs_exist_ok=True)
 
     monkeypatch.setattr(subprocess, "run", extract)
     record(directory, recipe, ["3.13"])
@@ -113,21 +117,12 @@ def test_package_bytes_and_inventory(tmp_path, monkeypatch):
     notice.write_bytes(b"altered")
     with pytest.raises(ValueError, match="altered packet notice"):
         check_package(info, archive.name, directory.name, recipe)
-
-
-@pytest.mark.parametrize("platform", ["osx-arm64", "osx-64", "linux-64"])
-def test_ipopt_link_flags_after_relocation(tmp_path, platform):
-    script = (RECIPE.parent / "build-native.sh").read_text()
-    rewrite = script.split("<<'PYTHON'\n", 1)[1].split("\nPYTHON", 1)[0]
-    pc = tmp_path / "ipopt.pc"
-    pc.write_text("prefix=/old\nLibs: -L${libdir} -lipopt\nLibs.private: -lmumps\n")
-    subprocess.run([sys.executable, "-", pc, platform], input=rewrite, text=True, check=True)
-    flags = "-L${libdir} -lipopt"
-    if platform.startswith("osx-"):
-        flags += " -llapack -lblas -Wl,-rpath,${libdir}"
-    assert pc.read_text().splitlines() == ["prefix=${pcfiledir}/../..", f"Libs: {flags}", "Libs.private: -lmumps"]
-
-
-def test_ipopt_import_library_links_openblas():
-    script = (RECIPE.parent / "build-ipopt-win.sh").read_text()
-    assert r"Libs: -L\${libdir} -lepcsaft_ipopt_31420 -lopenblas" in script.splitlines()
+    notice.write_text(notice_text, encoding="utf-8")
+    hidden = package / "plugin.data"
+    hidden.write_bytes(b"\x7fELF")
+    with pytest.raises(ValueError, match="unexpected Rust native"):
+        check_package(info, archive.name, directory.name, recipe)
+    hidden.unlink()
+    asl.unlink()
+    with pytest.raises(ValueError, match="missing Engine native"):
+        check_package(info, archive.name, directory.name, recipe)

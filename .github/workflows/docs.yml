@@ -20,18 +20,13 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      EPCSAFT_IPOPT_LINEAR_SOLVER: mumps
       MPLBACKEND: Agg
-      CC: ccache gcc
-      CXX: ccache g++
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        with:
-          cache: release
+      - uses: ./.github/actions/toolchain
       - name: Provision external IDAES tools
         uses: ./.github/actions/idaes-tools
         env:

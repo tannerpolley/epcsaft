@@ -17,7 +17,6 @@ permissions:
   contents: read
 
 env:
-  EPCSAFT_IPOPT_LINEAR_SOLVER: mumps
   OPENBLAS_NUM_THREADS: '1'
   OMP_NUM_THREADS: '1'
   MKL_NUM_THREADS: '1'
@@ -29,8 +28,6 @@ jobs:
     outputs:
       engine: ${{ steps.paths.outputs.engine }}
       rust: ${{ steps.paths.outputs.rust }}
-      explicit: ${{ steps.paths.outputs.explicit }}
-      instrumented: ${{ steps.paths.outputs.instrumented }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -48,30 +45,24 @@ jobs:
         run: |
           git diff --name-only --no-renames "$BASE...HEAD" > "$RUNNER_TEMP/changed"
           prose='^((docs/(agents|scientific|site)|engine/docs)/.+\.(md|rst)|(AGENTS|CODING_STANDARDS|GLOSSARY|README|CHANGELOG|CONTRIBUTING)\.md|(data|downstream|engine)/AGENTS\.md|(downstream|engine)/README\.md)$'
-          ci='^\.github/(workflows/ci\.yml$|actions/linux-engine/)'
+          ci='^\.github/(workflows/ci\.yml$|actions/(toolchain|rust-env|corpus)/)'
           smoke='^packaging/conda-forge/run_test\.py$'
           packaging='^(packaging/|\.github/(workflows|actions)/|\.zenodo\.json$|CITATION\.cff$|engine/VERSION\.txt$)'
           select_paths() {
             if grep -Eq "$2" "$RUNNER_TEMP/changed"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "$1=false" >> "$GITHUB_OUTPUT"
             fi
           }
           select_paths packaging "$packaging"
-          rust_only='^(engine/rust/|tools/check-rust\.sh$|\.github/actions/rust-env/)'
-          rust_native='^engine/(native/|tests/native/|build/subprojects/|meson\.(build|options)$)'
-          rust_tools='^(ARCHITECTURE\.yaml|tools/check-affected\.sh|tools/check-engine-architecture\.py|\.github/workflows/ci\.yml)$'
-          select_paths rust "$rust_only|$rust_native|$rust_tools"
-          if ! grep -Eqv "$prose|$rust_only" "$RUNNER_TEMP/changed"; then
-            exit 0
+          native='^(engine/(rust/|rust-toolchain\.toml$|tools/build_backend\.py$|pyproject\.toml$)|tools/(check-rust\.sh|check-affected\.sh|check-engine-architecture\.py|setup\.sh|build-engine\.sh)$|ARCHITECTURE\.yaml$|uv\.lock$|pyproject\.toml$)'
+          select_paths rust "$native|$ci"
+          if grep -Eq "$ci|$smoke" "$RUNNER_TEMP/changed" || grep -Eqv "$prose|$packaging" "$RUNNER_TEMP/changed"; then
+            echo 'engine=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'engine=false' >> "$GITHUB_OUTPUT"
           fi
-          if ! grep -Eq "$ci|$smoke" "$RUNNER_TEMP/changed" && ! grep -Eqv "$prose|$packaging" "$RUNNER_TEMP/changed"; then
-            exit 0
-          fi
-          echo 'engine=true' >> "$GITHUB_OUTPUT"
-          # Release updates use engine/VERSION.txt and published metadata. Build inputs still select the native gate.
-          build='(^|/)meson(\.build|\.options|_options\.txt)$|^engine/build/subprojects/|^(engine/)?pyproject\.toml$|^uv\.lock$|^tools/(setup\.sh|native-source-cache\.sh|build-(engine\.sh|ipopt\.sh|ceres\.sh|mumps\.sh|jobs))$'
-          select_paths explicit '^engine/(native|tests/native)/'
-          select_paths instrumented "^engine/(native/|bindings/|asl\.def$|ipopt-hidden\.map$)|$build|(^|/)\.clang-tidy$|^\.codex/environments/|^tools/check-pr-native$|$ci"
       - name: Lint packaging scripts and workflows
         if: steps.paths.outputs.packaging == 'true'
         env:
@@ -81,30 +72,27 @@ jobs:
           shopt -s globstar nullglob
           for script in packaging/**/*.sh; do
             bash -n "$script"
+            shellcheck "$script"
           done
-          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7 -shellcheck=''
+          go run github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
 
   build:
     name: Build and test
     needs: paths
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || needs.paths.outputs.engine == 'true') }}
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.paths.outputs.engine == 'true') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+      # Native checks have their own required job.
       EPCSAFT_SKIP_RUST: '1'
-      CC: ccache gcc
-      CXX: ccache g++
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        id: dependencies
-        with:
-          cache: release-tests
+      - uses: ./.github/actions/toolchain
       - name: Build Engine
         id: engine
         run: |
@@ -113,29 +101,22 @@ jobs:
       - name: Import
         run: .venv/bin/python -c 'import epcsaft; print(epcsaft.provenance())'
       - name: Provision external IDAES tools
-        if: ${{ github.event_name == 'pull_request' || github.event_name == 'schedule' }}
         uses: ./.github/actions/idaes-tools
         env:
           GH_TOKEN: ${{ github.token }}
-      - name: Python suite and affected C++ tests
+      - name: Affected Python and scientific checks
         if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'pull_request' }}
         run: EPCSAFT_REGISTRY_CHECKED=1 bash tools/check-affected.sh --python "${BASE:-HEAD}"
       - name: Nightly Python suite
-        if: ${{ !cancelled() && steps.engine.outcome == 'success' && github.event_name == 'schedule' }}
-        env:
-          EPCSAFT_SKIP_NATIVE_REUSE: '1'
+        if: ${{ !cancelled() && steps.engine.outcome == 'success' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
         run: bash tools/check-affected.sh --python --all
-      - name: Explicit C++ tests
-        if: ${{ !cancelled() && steps.engine.outcome == 'success' && needs.paths.outputs.explicit == 'true' }}
-        run: bash engine/tools/run-native-tests.sh 'equilibrium/Explicit/*' 'regression/Explicit/*'
       - uses: actions/upload-artifact@v4
-        if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.event_name == 'schedule') }}
+        if: ${{ !cancelled() && github.event_name != 'push' }}
         with:
           name: ${{ github.event_name == 'schedule' && 'nightly-test-results' || 'pr-test-results' }}
           path: |
             build/test-results/pytest.xml
             build/test-results/pytest-halite-sylvite.xml
-            build/test-results/native-default.xml
             build/test-results/pytest-mirabilite-calcite.xml
           retention-days: 14
       - name: Installed packet and interface smoke cases
@@ -145,204 +126,125 @@ jobs:
       - name: Ruff
         if: github.event_name == 'push'
         run: env -C engine ../.venv/bin/ruff check src tests
-      - name: Restore this revision's corpus base wheel
+
+      - name: Prime the verified main corpus wheel
         if: github.event_name == 'push'
-        id: main-wheel
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
+        uses: ./.github/actions/corpus
         with:
-          path: ${{ runner.temp }}/base-wheel/*.whl
-          key: equilibrium-base-wheel-${{ steps.dependencies.outputs.image }}-${{ github.sha }}
-      - name: Build the corpus base wheel from the release tree
-        if: github.event_name == 'push' && steps.main-wheel.outputs.cache-hit != 'true'
-        run: bash tools/build-engine.sh --wheel "$RUNNER_TEMP/base-wheel"
-      - name: Publish the corpus base wheel
-        if: github.event_name == 'push' && steps.main-wheel.outputs.cache-hit != 'true'
-        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        with:
-          path: ${{ runner.temp }}/base-wheel/*.whl
-          key: ${{ steps.main-wheel.outputs.cache-primary-key }}
-      - name: Warm native test compiler objects
-        if: github.event_name == 'push'
-        shell: bash
-        run: |
-          export PATH="$PWD/.venv/bin:$PATH" NINJA="$PWD/tools/locked-ninja"
-          build_dir="$(<build/environment-wheel/meson-build-dir)"
-          meson introspect "$build_dir" --tests | python -c '
-          import json, os, sys
-          print(*sorted({os.path.basename(test["cmd"][0]) for test in json.load(sys.stdin)}), sep="\n")
-          ' | xargs -r meson compile -C "$build_dir" -j "$(tools/build-jobs)"
+          checkout: .
+          revision: ${{ github.sha }}
+          side: base
 
   rust-checks:
-    name: Rust lint and tests
+    name: Native lint and sanitizers
     needs: paths
     if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - uses: ./.github/actions/toolchain
       - uses: ./.github/actions/rust-env
         with:
           cache: rust-checks
-      - run: bash tools/check-rust.sh --lint-and-test
-      - name: Flush compiler cache
-        if: always()
-        run: sccache --show-stats && sccache --stop-server || true
-
-  rust-oracle:
-    name: Rust oracle
-    needs: paths
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.rust == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 25
-    env:
-      CC: ccache gcc
-      CXX: ccache g++
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        with:
-          cache: rust-oracle
-      - uses: ./.github/actions/rust-env
-        with:
-          cache: rust-oracle
-      - name: Prepare native oracle
+      - name: Workspace, architecture, dependency and FFI safety checks
+        env:
+          CARGO_PROFILE_TEST_DEBUG_ASSERTIONS: 'true'
+          CARGO_PROFILE_TEST_OVERFLOW_CHECKS: 'true'
         run: |
           uv sync --python 3.13 --locked --all-packages --no-install-workspace
-          bash tools/setup.sh --native
-      - run: bash tools/check-rust.sh --oracle
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: rust-oracle
-          path: build/test-results/rust-oracle/
-          if-no-files-found: ignore
-          retention-days: 14
+          # The workspace test run includes epcsaft-asl/tests/ffi_safety.rs.
+          bash tools/check-rust.sh
+      - name: Inspect the installed ASL ABI against its matching Rust and C layouts
+        run: |
+          unset RUSTFLAGS CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER
+          bash tools/setup.sh --install-wheel
+          bash .github/actions/toolchain/inspect-asl.sh
       - name: Flush compiler cache
         if: always()
-        run: sccache --show-stats && sccache --stop-server || true
-
-  instrumented:
-    name: Native lint and sanitizers
-    needs: paths
-    if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || needs.paths.outputs.instrumented == 'true') }}
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      BASE: ${{ github.event.pull_request.base.sha }}
-      PR: ${{ github.event.number || github.run_id }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        with:
-          sanitizer: 'true'
-          cache: instrumented
-      - name: Check native changes
         run: |
-          head="$(git rev-parse HEAD)"
-          flags=()
-          if [[ "$GITHUB_EVENT_NAME" == schedule || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then flags+=(--full); fi
-          tools/check-pr-native --pr "$PR" --head "$head" --base "${BASE:-$head}" "${flags[@]}"
-      - uses: actions/upload-artifact@v4
-        if: '!cancelled()'
-        with:
-          name: native-gate
-          retention-days: 14
-          path: |
-            build/pr-gates/pr-*/*/results/
-            build/pr-gates/pr-*/*/passed-*.json
+          sccache --show-stats || true
+          sccache --stop-server || true
 
   corpora:
     name: Equilibrium corpora
     needs: paths
     if: needs.paths.outputs.engine == 'true'
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 90
     env:
       BASE: ${{ github.event.pull_request.base.sha }}
-      CC: ccache gcc
-      CXX: ccache g++
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      FROZEN: 0c707ccb13c3b8fee9b5277e6d104c4872b834d1
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
+          ref: ${{ env.BASE }}
+          path: base
           persist-credentials: false
-      - uses: ./.github/actions/linux-engine
-        id: dependencies
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ env.HEAD_SHA }}
+          path: head
+          persist-credentials: false
+      - uses: ./base/.github/actions/linux-engine
+        if: env.BASE == env.FROZEN
         with:
           cache: release
-      - uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5
-        id: base-wheel
+      - uses: ./head/.github/actions/toolchain
         with:
-          path: ${{ runner.temp }}/base-wheel/*.whl
-          key: equilibrium-base-wheel-${{ steps.dependencies.outputs.image }}-${{ env.BASE }}
-      - name: Prepare the base Engine
-        env:
-          CACHE_HIT: ${{ steps.base-wheel.outputs.cache-hit }}
+          root: head
+      - uses: ./head/.github/actions/corpus
+        with:
+          checkout: base
+          side: base
+          revision: ${{ env.BASE }}
+          frozen: ${{ env.BASE == env.FROZEN }}
+      - uses: ./head/.github/actions/corpus
+        with:
+          checkout: head
+          side: head
+          revision: ${{ env.HEAD_SHA }}
+      - name: Compare both installations with one complete corpus and comparator
+        shell: bash
         run: |
-          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          cd "$RUNNER_TEMP/base"
-          if [[ "$CACHE_HIT" != true ]]; then
-            bash tools/setup.sh --wheel "$RUNNER_TEMP/base-wheel"
-          else
-            uv sync --python 3.13 --locked --all-packages --no-install-workspace
-          fi
-          uv pip install --python .venv/bin/python --no-deps "$RUNNER_TEMP"/base-wheel/*.whl
-          # The wheel has no editable source path. Identify its checkout for A only.
-          printf '#!/usr/bin/env bash\nexport EPCSAFT_SOURCE_ROOT=%q\nexec %q "$@"\n' \
-            "$PWD" "$PWD/.venv/bin/python" > "$RUNNER_TEMP/base-python"
-          chmod +x "$RUNNER_TEMP/base-python"
-          "$RUNNER_TEMP/base-python" tools/engine_identity.py
-      - uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5
-        if: steps.base-wheel.outputs.cache-hit != 'true'
-        with:
-          path: ${{ runner.temp }}/base-wheel/*.whl
-          key: ${{ steps.base-wheel.outputs.cache-primary-key }}
-      - name: Prepare the head Engine
-        run: bash tools/setup.sh --install-wheel
-      - name: Compare base with head
-        env:
-          EPCSAFT_SOURCE_ROOT: ${{ github.workspace }}
-        run: tools/check-equilibrium-corpora "$RUNNER_TEMP/base-python" .venv/bin/python --out build/pr-corpora
-      - uses: actions/upload-artifact@v4
-        if: '!cancelled()'
+          test "$BASE" != "$HEAD_SHA"
+          runner="head"
+          if [[ $BASE == "$FROZEN" ]]; then runner="base"; fi
+          mkdir -p build/pr-corpora
+          "$runner/tools/check-equilibrium-corpora" "$RUNNER_TEMP/base-python" "$RUNNER_TEMP/head-python" \
+            --out "$PWD/build/pr-corpora/comparison" 2>&1 | tee build/pr-corpora/comparison.log
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
         with:
           name: equilibrium-corpora
           retention-days: 14
           path: build/pr-corpora/
+          if-no-files-found: error
 
   ci-gate:
     name: ci-gate
-    needs: [paths, build, instrumented, corpora, rust-checks, rust-oracle]
+    needs: [paths, build, rust-checks, corpora]
     if: ${{ always() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Verify required PR jobs
         env:
           PATHS_RESULT: ${{ needs.paths.result }}
+          ENGINE: ${{ needs.paths.outputs.engine }}
+          RUST: ${{ needs.paths.outputs.rust }}
           BUILD_RESULT: ${{ needs.build.result }}
-          INSTRUMENTED_RESULT: ${{ needs.instrumented.result }}
-          RUST_CHECKS_RESULT: ${{ needs.rust-checks.result }}
-          RUST_ORACLE_RESULT: ${{ needs.rust-oracle.result }}
+          RUST_RESULT: ${{ needs.rust-checks.result }}
           CORPORA_RESULT: ${{ needs.corpora.result }}
         run: |
-          set -euo pipefail
-          echo "paths=$PATHS_RESULT build=$BUILD_RESULT instrumented=$INSTRUMENTED_RESULT corpora=$CORPORA_RESULT"
-          [[ "$PATHS_RESULT" == "success" ]] || exit 1
-          echo "rust-checks=$RUST_CHECKS_RESULT rust-oracle=$RUST_ORACLE_RESULT"
-          for res in "$RUST_CHECKS_RESULT" "$RUST_ORACLE_RESULT" "$BUILD_RESULT" "$INSTRUMENTED_RESULT" "$CORPORA_RESULT"; do
-            case "$res" in
-              success|skipped) ;;
-              *) exit 1 ;;
-            esac
-          done
+          require_job() {
+            echo "$1 selected=$2 result=$3"
+            [[ $3 == success || ( $2 == false && $3 == skipped ) ]]
+          }
+          test "$PATHS_RESULT" = success
+          require_job build "$ENGINE" "$BUILD_RESULT"
+          require_job corpora "$ENGINE" "$CORPORA_RESULT"
+          require_job rust "$RUST" "$RUST_RESULT"
