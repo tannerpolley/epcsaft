@@ -1,16 +1,11 @@
-version: 18
+version: 19
 # Project structure declaration: components, Engine layers, path ownership and
 # code budgets. Plans are GitHub issues (ADR 0010). Package dependencies live
 # in pyproject.toml. Responsibilities include admitted scope. See the leaf
 # issues for implementation and numerical qualification.
 
-# The rule this file exists to state: C++ is organised by dependency layer,
-# because include direction is the only structural fact a checker can enforce.
-# Python is organised by capability, because that is what a caller imports.
-# The two do not mirror each other on purpose.
-
-# Hard ceilings in executable formatter-normalized runtime lines. docs/scientific/code-budgets.md owns
-# the counting and the band rule.
+# Rust crate dependencies follow the allowed edges below. Python is grouped by capability.
+# Historical ceilings are inactive pending a Rust baseline (issue #464).
 # JSON flow mapping is valid YAML and lets the counter use only the stdlib.
 code_budgets: {
   "core": 1485,
@@ -47,25 +42,16 @@ project_map: {
   },
   "roles": ["runtime", "specification", "test", "data", "evidence", "tooling", "configuration", "generated", "external"],
   "rules": [
-    ["engine/native/core/", "engine.core", "runtime"],
-    ["engine/native/contributions/", "engine.contributions", "runtime"],
-    ["engine/native/properties/", "engine.properties", "runtime"],
-    ["engine/native/equilibrium/", "engine.equilibrium", "runtime"],
-    ["engine/native/regression/", "engine.regression", "runtime"],
-    ["engine/native/surface/", "engine.surface", "runtime"],
-    ["engine/native/bindings/", "engine.bindings", "runtime"],
     ["engine/rust/target/", "generated", "generated"],
     ["engine/rust/crates/epcsaft-core/src/", "engine.core", "runtime"],
     ["engine/rust/crates/epcsaft-eos/src/", "engine.contributions", "runtime"],
     ["engine/rust/crates/epcsaft-props/src/surface/", "engine.surface", "runtime"],
+    ["engine/rust/crates/epcsaft-props/src/density/table.rs", "engine.properties", "generated"],
     ["engine/rust/crates/epcsaft-props/src/", "engine.properties", "runtime"],
     ["engine/rust/crates/epcsaft-eq/src/", "engine.equilibrium", "runtime"],
     ["engine/rust/crates/epcsaft-fit/src/", "engine.regression", "runtime"],
     ["engine/rust/crates/epcsaft-py/src/", "engine.bindings", "runtime"],
     ["engine/rust/crates/epcsaft-asl/src/", "engine.bindings", "runtime"],
-    ["engine/rust/crates/epcsaft-oracle/src/bin/check_architecture.rs", "tooling", "tooling"],
-    ["engine/rust/crates/epcsaft-oracle/src/bin/check_architecture/", "tooling", "tooling"],
-    ["engine/rust/crates/epcsaft-oracle/src/", "engine", "test"],
     ["engine/rust/crates/epcsaft-core/tests/", "engine", "test"],
     ["engine/rust/crates/epcsaft-eos/tests/", "engine", "test"],
     ["engine/rust/crates/epcsaft-props/tests/", "engine", "test"],
@@ -73,16 +59,18 @@ project_map: {
     ["engine/rust/crates/epcsaft-fit/tests/", "engine", "test"],
     ["engine/rust/crates/epcsaft-py/tests/", "engine", "test"],
     ["engine/rust/crates/epcsaft-asl/tests/", "engine", "test"],
-    ["engine/rust/crates/epcsaft-oracle/tests/", "engine", "test"],
+    ["engine/rust/crates/epcsaft-architecture/", "tooling", "tooling"],
+    ["engine/rust/crates/epcsaft-architecture/tests/", "tooling", "test"],
+    ["engine/rust/crates/epcsaft-asl/include/", "engine.bindings", "runtime"],
+    ["engine/rust-toolchain.toml", "engine", "configuration"],
+    ["engine/tools/build_backend.py", "tooling", "tooling"],
     ["engine/rust/", "engine", "configuration"],
     ["engine/src/", "engine.bindings", "runtime"],
     ["engine/tests/", "engine", "test"],
-    ["engine/tests/oracle/", "engine", "evidence"],
+    ["engine/docs/equations_registry.yaml", "generated", "generated"],
     ["engine/docs/", "engine", "specification"],
     ["engine/data/", "engine", "data"],
     ["engine/tools/", "engine", "tooling"],
-    ["engine/build/", "generated", "external"],
-    ["engine/meson.build", "engine", "configuration"],
     ["engine/pyproject.toml", "engine", "configuration"],
     ["engine/", "engine", "specification"],
     ["data/packets/", "data", "data"],
@@ -91,6 +79,8 @@ project_map: {
     ["data/", "data", "specification"],
     ["downstream/", "applications", "external"],
     ["downstream/README.md", "applications", "specification"],
+    ["tools/fixtures/", "engine", "test"],
+    ["tools/tests/", "tooling", "test"],
     ["tools/", "tooling", "tooling"],
     ["packaging/conda-forge/", "tooling", "configuration"],
     ["docs/scientific/reviews/", "documentation", "evidence"],
@@ -118,6 +108,7 @@ project_map: {
     [".serena/", "workspace", "configuration"],
     [".idea/", "workspace", "configuration"],
     [".git/", "generated", "external"],
+    ["compile_commands.json", "generated", "generated"],
     ["build/", "generated", "generated"],
     [".venv/", "generated", "generated"],
     [".pytest_cache/", "generated", "generated"],
@@ -135,41 +126,14 @@ rust: {
     "epcsaft-eq": ["epcsaft-core", "epcsaft-eos", "epcsaft-props"],
     "epcsaft-fit": ["epcsaft-core", "epcsaft-props", "epcsaft-eq"],
     "epcsaft-py": ["epcsaft-core", "epcsaft-props", "epcsaft-eq", "epcsaft-fit"],
-    "epcsaft-asl": ["epcsaft-core", "epcsaft-props", "epcsaft-eq"],
-    "epcsaft-oracle": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-eq", "epcsaft-fit"]
+    "epcsaft-asl": ["epcsaft-core", "epcsaft-props", "epcsaft-eq"]
   },
   "fit_eq_allowlist": ["declared", "nlp"],
   "fit_eq_forbidden": ["phase_discovery", "find_phases", "stability_test", "stability_search", "phase_diagram", "critical_loci"],
   "surface_module": "epcsaft-props/src/surface/",
-  "forbid_unsafe_crates": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-eq", "epcsaft-fit", "epcsaft-py", "epcsaft-oracle"],
+  "forbid_unsafe_crates": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-eq", "epcsaft-fit", "epcsaft-py", "epcsaft-architecture"],
   "no_foreign_crates": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-eq", "epcsaft-fit"]
 }
-
-native:
-  root: engine/native
-  shared_library: epcsaft_native
-  # Sole shipped consumer; uninstalled registered Meson test executables may also link the archive.
-  private_archive_consumer: epcsaft_asl
-  extension: epcsaft._core
-  checker: tools/check-engine-architecture.py
-  # Downward only. bindings may include anything; nothing includes bindings.
-  # JSON flow list: the architecture checker and the line counter read this order.
-  layers: ["core", "contributions", "properties", "equilibrium", "regression", "surface", "bindings"]
-  layer_content:
-    core: policy, the declared-choice and convergence contracts, the trace, shared numerical error calculations
-    contributions: ideal-gas and residual Helmholtz formulations including segment and ion-pair terms; no equilibrium solver; CppAD named only by the parameter-liveness predicate
-    properties: Ideal, Residual and Total outputs derived from Contributions, reusable state evaluation, exact derivatives, EOS-coupled transport and planar interfacial tension; no phase-equilibrium solver
-    equilibrium: one driver with shared fluid, solid and cage-hydrate rows, branch continuation, phase-boundary loci, diagram builders, explicit stability testing and discovery
-    regression: parameter fitting against declared problems
-    surface: explicit model, segment, site, solid and cage-hydrate inputs and their admission
-    bindings: the only nanobind includes
-  # regression/ may call solve_equilibrium and solve_phase_boundary on a problem
-  # with declared phases, and stability_measure on the solved state for a Stability
-  # observation; it may not discover phases, because a fit needs differentiable
-  # residuals and a discovered phase count is not one.
-  regression_boundary:
-    permitted: [equilibrium/problem.hpp, solve_equilibrium, solve_phase_boundary, stability_measure, properties/helmholtz_model.hpp]
-    forbidden: [phase_stability.hpp, phase_diagram.hpp, critical_loci.hpp, find_phases, problems with omitted topology]
 
 naming:
   # No proper nouns in identifiers. Source names are citations, not symbols.

@@ -48,7 +48,7 @@ def table(head, rows):
 
 def tests(results, head):
     html, cases = [], []
-    for name in ("native", "pytest"):
+    for name in ("pytest", "pytest-halite-sylvite", "pytest-mirabilite-calcite"):
         path = results / f"{name}.xml"
         try:
             root = ET.parse(path).getroot()
@@ -59,12 +59,8 @@ def tests(results, head):
         commit, state = written.read_text().split()[:2] if written.exists() else ("", "")
         areas = {}
         for case in root.iter("testcase"):
-            if name == "native":  # epcsaft:equilibrium/Automatic_fast/f5 -> equilibrium/Automatic_fast
-                test = case.get("name", "").removeprefix("epcsaft:")
-                area = test.rsplit("/", 1)[0]
-            else:  # tests.eos.test_actions -> tests/eos
-                test = case.get("classname", "") + "::" + case.get("name", "")
-                area = "/".join(case.get("classname", "").split(".")[:-1])
+            test = case.get("classname", "") + "::" + case.get("name", "")
+            area = "/".join(case.get("classname", "").split(".")[:-1])
             bad = case.find("failure") if case.find("failure") is not None else case.find("error")
             outcome = "fail" if bad is not None else "skip" if case.find("skipped") is not None else "pass"
             counts = areas.setdefault(area, {"pass": 0, "fail": 0, "skip": 0})

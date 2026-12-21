@@ -4,7 +4,6 @@ import argparse
 import json
 import math
 import os
-from pathlib import Path
 import platform
 import re
 import statistics
@@ -12,9 +11,15 @@ import subprocess
 import sys
 import time
 from contextlib import ExitStack
+from pathlib import Path
 from typing import Any
 
-from engine_identity import digest, loaded_identity, prepared  # type: ignore[import-not-found]
+from engine_identity import (  # type: ignore[import-not-found]
+    digest,
+    loaded_identity,
+    prepared,
+    verify_identity,
+)
 from timing_lock import acquire  # type: ignore[import-not-found]
 
 TOOLS = Path(__file__).resolve().parent
@@ -96,6 +101,7 @@ def worker(fixture):
     import epcsaft as engine  # type: ignore[import-not-found]
 
     identity = loaded_identity()
+    verify_identity(identity)
     provenance = engine.provenance()
     verify(identity, provenance)
     models = {}

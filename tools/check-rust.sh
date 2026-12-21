@@ -1,16 +1,12 @@
 #!/usr/bin/env bash
-# Check the Rust candidate against this checkout's C++ oracle.
+# Check the locked Engine workspace.
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"
-export PATH="$repo_root/.venv/bin:$PATH" NINJA="$repo_root/tools/locked-ninja"
+export PATH="$repo_root/.venv/bin:$PATH"
 quiet="$repo_root/tools/quiet"
 
-mode="${1:---all}"
-if (( $# > 1 )) || [[ ! "$mode" =~ ^--(all|lint-and-test|oracle)$ ]]; then
-    echo "usage: $0 [--all|--lint-and-test|--oracle]" >&2
-    exit 2
-fi
+if (( $# )); then echo "usage: $0" >&2; exit 2; fi
 
 timed() {
     local name="$1" start="$EPOCHREALTIME" status=0
@@ -20,37 +16,15 @@ timed() {
     return "$status"
 }
 
-if [[ "$mode" != --oracle ]]; then
-    cd "$repo_root/engine/rust"
-    timed fmt cargo fmt --all -- --check
-    "$quiet" "" cargo metadata --locked --format-version 1 > /dev/null
-    timed clippy cargo clippy --workspace --all-targets --features epcsaft-oracle/live-oracle --locked -- -D warnings
-    if command -v cargo-nextest >/dev/null; then
-        timed test cargo nextest run --workspace --locked --no-fail-fast
-        # nextest does not run rustdoc tests.
-        timed doctest cargo test --workspace --locked --doc
-    else
-        timed test cargo test --workspace --locked
-    fi
-fi
-
-if [[ "$mode" != --lint-and-test ]]; then
-    cd "$repo_root"
-    [[ -f build/environment-wheel/meson-build-dir ]] || "$quiet" "" bash tools/setup.sh --native
-    build_dir="$(<build/environment-wheel/meson-build-dir)"
-    timed oracle-build .venv/bin/meson compile -C "$build_dir" rust_oracle
-    oracle_bin="$(realpath "$build_dir/rust_oracle")"
-    report_dir="$repo_root/build/test-results/rust-oracle"
-    mkdir -p "$report_dir"
-
-    cd engine/rust
-    oracle_profile="${EPCSAFT_RUST_ORACLE_PROFILE:-ci-release}"
-    flags=(--locked --profile "$oracle_profile" -p epcsaft-oracle --features live-oracle)
-    timed arch cargo run "${flags[@]}" --bin check_architecture
-    timed oracle-smoke cargo run "${flags[@]}" --bin epcsaft-oracle -- smoke \
-        --oracle "$oracle_bin" --report-dir "$report_dir"
-    EPCSAFT_RUST_ORACLE_BIN="$oracle_bin" timed oracle-diff cargo test "${flags[@]}" --test differential
-fi
+cd "$repo_root/engine/rust"
+timed metadata cargo metadata --locked --format-version 1
+timed dependencies python3 "$repo_root/tools/audit_wheel.py" --dependencies
+timed fmt cargo fmt --all -- --check
+timed clippy cargo clippy --locked --workspace --all-targets -- -D warnings
+timed extension cargo clippy --locked -p epcsaft-py --features extension-module --lib -- -D warnings
+timed test cargo test --locked --workspace --all-targets --no-fail-fast
+timed doctest cargo test --locked --workspace --doc
+timed arch cargo run --locked -p epcsaft-architecture --bin check_architecture
 
 if [[ "${RUSTC_WRAPPER:-}" == sccache ]] && command -v sccache >/dev/null; then
     sccache --show-stats

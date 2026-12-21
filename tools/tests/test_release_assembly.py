@@ -5,6 +5,7 @@ import json
 import os
 import shutil
 import subprocess
+from importlib import import_module
 from pathlib import Path
 
 import pytest
@@ -12,8 +13,7 @@ import yaml
 from test_build_source_set import tarball
 from test_wheel_inventory import COMMIT, ROOT, VERSION, candidate  # noqa: F401
 
-import release_assembly as release
-
+release = import_module("release_assembly")
 PLATFORMS = ("manylinux_2_28_x86_64", "manylinux_2_28_aarch64", "win_amd64", "macosx_arm64", "macosx_x86_64")
 CONDA = ("linux-64", "win-64", "osx-arm64", "osx-64")
 PYTHONS = ("3.12", "3.13", "3.14")
@@ -32,8 +32,8 @@ def conda_inputs(inputs, digest):
         for python in PYTHONS:
             package = folder / f"epcsaft-{VERSION}-py{python.replace('.', '')}habc_0.conda"
             package.write_text(platform + python)
-            rows.append(dict(filename=package.name, sha256=release.sha(package), revision=COMMIT,
-                             archive_sha256=digest, platform=platform, python=python, version=VERSION))
+            rows.append({"filename": package.name, "sha256": release.sha(package), "revision": COMMIT,
+                             "archive_sha256": digest, "platform": platform, "python": python, "version": VERSION})
         (folder / "packages.json").write_text(json.dumps(rows))
         (folder / "SHA256SUMS").write_text("".join(f"{r['sha256']}  {r['filename']}\n" for r in rows))
 
@@ -49,12 +49,6 @@ def test_assembly_and_standalone_replay(tmp_path, candidate, monkeypatch):  # no
     sdist = inputs / "dist-sdist" / ARCHIVE
     tarball(sdist, {f"epcsaft-{VERSION}/PKG-INFO": b"sdist"})
     cache = tmp_path / "cache"
-    tarball(cache / "HiGHS-test.tar.gz", {"highs/extern/pdqsort/license.txt": b"pdq",
-                                          "highs/highs/io/filereaderlp/LICENSE": b"lp"})
-    tarball(cache / "nanobind-test.tar.gz", {"nb/LICENSE": b"nb",
-                                             "nb/ext/robin_map/include/tsl/robin_map.h": b"/* license */"})
-    pins = {f.name: ("offline", release.sha(f)) for f in cache.glob("*-test.tar.gz")}
-    monkeypatch.setattr(release.builder, "pins", lambda root: pins)
     for platform in reversed(PLATFORMS):
         for python in PYTHONS:
             folder = inputs / f"dist-wheel-{python}-{platform}"
@@ -85,7 +79,7 @@ def test_assembly_and_standalone_replay(tmp_path, candidate, monkeypatch):  # no
         release.collect(inputs, VERSION, Path("wrong-cache"))
     (cell / "dist" / other.name).unlink()
     Path("saved").rename(wheel)
-    shared = cell / "wheel-sources/blas.tar.gz"
+    shared = cell / "wheel-sources/example-1.0.0.crate"
     shared.write_bytes(b"changed")
     with pytest.raises(ValueError, match="conflicting source"):
         release.collect(inputs, VERSION, Path("conflict-cache"))
@@ -100,7 +94,7 @@ def test_assembly_and_standalone_replay(tmp_path, candidate, monkeypatch):  # no
     witness = inputs / "linux-release-wheel/release.json"
     witness.parent.mkdir()
     tag = f"v{VERSION}"
-    witness.write_text(json.dumps(dict(commit=COMMIT, tag=tag, toolchain={"compiler": "host"})))
+    witness.write_text(json.dumps({"commit": COMMIT, "tag": tag, "toolchain": {"compiler": "host"}}))
     with pytest.raises(ValueError, match="qualification"):
         release.stage(inputs, VERSION, COMMIT, digest, "dry-run-other")
     sums = Path("bundle/SHA256SUMS")
@@ -180,7 +174,7 @@ def test_conda_staging_and_exact_upload(tmp_path, monkeypatch):
     package.write_bytes(b"changed")
     with pytest.raises(ValueError, match="digest mismatch"):
         stage()
-    assert subprocess.run(["bash", "-ec", upload], env=env).returncode != 0
+    assert subprocess.run(["bash", "-ec", upload], env=env, check=False).returncode != 0
     assert not Path("uploaded").exists()
     package.unlink()
     with pytest.raises(ValueError, match="missing .*conda"):
@@ -196,11 +190,6 @@ def test_reviewed_workflow_and_shared_matrix():
     matrix = shared["wheels"]["strategy"]["matrix"]
     assert sorted(matrix["python"]) == list(PYTHONS)
     assert sorted(matrix["platform"]) == sorted(PLATFORMS)
-    actions = {step["uses"]: step["with"] for step in shared["wheels"]["steps"]
-               if step.get("uses", "").startswith("./.github/actions/wheel-")}
-    assert actions.keys() == {f"./.github/actions/wheel-{os}" for os in ("linux", "windows", "macos")}
-    for inputs in actions.values():
-        assert inputs.keys() == {"python", "platform", "commit", "archive"}
     conda = candidate_jobs["conda"]
     assert sorted(conda["strategy"]["matrix"]["platform"]) == sorted(CONDA)
     assert conda["with"]["source_mode"] == "archive" and not conda["with"].get("upload_to_anaconda")
@@ -224,14 +213,14 @@ def test_rehearsal_cannot_select_a_public_tag(tmp_path):
     prefix = source.split("gh api", 1)[0]
     env = dict(os.environ, GITHUB_REF="refs/heads/test", GITHUB_REF_TYPE="branch", GITHUB_SHA=COMMIT,
                GITHUB_OUTPUT=str(tmp_path / "outputs"), DRY_RUN="false")
-    assert subprocess.run(["bash", "-ec", prefix], env=env, cwd=ROOT).returncode != 0
+    assert subprocess.run(["bash", "-ec", prefix], env=env, cwd=ROOT, check=False).returncode != 0
     subprocess.run(["bash", "-ec", prefix], env=env | {"DRY_RUN": "true"}, cwd=ROOT, check=True)
     tag = (tmp_path / "outputs").read_text().strip().removeprefix("tag=")
     assert tag == f"dry-run-v{VERSION}-{COMMIT}"
     draft = workflow["draft-release"]["steps"][-1]["run"]
     assert "--draft" in next(line for line in draft.splitlines() if "gh release create" in line)
     guard = jobs("publish-pypi")["tag"]["steps"][0]["run"]
-    assert subprocess.run(["bash", "-ec", guard], env=env | {"TAG": tag}).returncode != 0
+    assert subprocess.run(["bash", "-ec", guard], env=env | {"TAG": tag}, check=False).returncode != 0
     subprocess.run(["bash", "-ec", guard], env=env | {"TAG": f"v{VERSION}"}, check=True)
 
 
@@ -255,5 +244,5 @@ def test_both_trusted_publishers_reject_modified_uploads(tmp_path, monkeypatch):
         env = dict(os.environ, DIGEST=digest)
         subprocess.run(["bash", "-ec", gate["run"]], env=env, check=True)
         (dist / ARCHIVE).write_bytes(b"changed")
-        assert subprocess.run(["bash", "-ec", gate["run"]], env=env).returncode != 0
+        assert subprocess.run(["bash", "-ec", gate["run"]], env=env, check=False).returncode != 0
         (dist / ARCHIVE).write_bytes(b"sdist")
