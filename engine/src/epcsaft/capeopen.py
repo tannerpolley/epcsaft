@@ -167,7 +167,10 @@ def _pure_values(model: Mixture, component: str, props: Sequence[str], value: fl
     thermo = model._model.thermochemistry
     try:
         if len(model.component_ids) > 1:
-            selected = Parameters.from_mapping(document_mapping(model.parameters), components=[component])
+            try:
+                selected = Parameters.from_mapping(document_mapping(model.parameters), components=[component])
+            except ValueError:
+                return results
             if thermo is not None:
                 refs = [thermo.formation_references[i]] if thermo.formation_references else []
                 thermo = _core.ThermochemistryRecord(thermo.standard_pressure, [thermo.component_intervals[i]], refs)

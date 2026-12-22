@@ -1420,6 +1420,15 @@ def test_pure_curves(package: capeopen.PropertyPackage, benzene: Pure) -> None:
         package.GetTDependentProperty(["vaporPressure"], 580., None)
     slots = above.value.propVals
     assert slots is not None and slots[0] is None and isinstance(slots[1], float) and slots[1] > 0
+    raw = package._model.parameters
+    nodoc = capeopen.PropertyPackage(Mixture(Parameters(raw._native, raw.component_ids, raw.site_ids)), phases=[])
+    for method, name, value in (
+        (nodoc.GetTDependentProperty, "vaporPressure", 450.),
+        (nodoc.GetPDependentProperty, "boilingPointTemperature", 1e5),
+    ):
+        with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable) as unavailable:
+            method([name], value, None)
+        assert unavailable.value.propVals == (None, None)
     for method, name in ((package.GetTDependentProperty, "vaporPressure"), (package.GetPDependentProperty, "boilingPointTemperature")):
         for value in (0., -1., float("nan"), float("inf")):
             with pytest.raises(capeopen.ECapeInvalidArgument):
