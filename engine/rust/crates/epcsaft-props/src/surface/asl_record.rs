@@ -1019,26 +1019,54 @@ pub fn property_asl_rows(components: usize, solid_count: usize) -> [(&'static st
     ]
 }
 
-/// One scalar selector per expressible transport observable, in order of
-/// first declaration. A mixture has no unambiguous self-diffusion scalar.
+/// Transport selectors follow declaration order. The second tuple member
+/// identifies the row inside the observable's component or pair expansion.
 pub fn transport_rows(
     model: &crate::HelmholtzModel,
-) -> Vec<(&'static str, crate::PropertyObservable)> {
+) -> Vec<(String, (crate::PropertyObservable, usize))> {
     use crate::PropertyObservable::*;
+    use epcsaft_core::parameters::PropertyForm::*;
     let p = model.parameters();
     let mut rows = Vec::new();
-    for record in &p.fixed.properties.rows {
-        let Some(o) = crate::transport::observable(record.form) else {
-            continue;
+    let records = &p.fixed.properties.rows;
+    let has = |form, ids: &[usize]| {
+        records
+            .iter()
+            .any(|r| r.form == form && r.components == ids)
+    };
+    for record in records {
+        let i = record.components[0];
+        let entry = match record.form {
+            BinaryPure
+                if p.component_count() == 2
+                    && has(BinaryTracer, &[i, 1 - i])
+                    && has(BinaryPair, &[0, 1]) =>
+            {
+                (format!("self_diffusion:{i}"), (SelfDiffusion, i))
+            }
+            BinaryPair
+                if p.component_count() == 2
+                    && has(BinaryTracer, &[0, 1])
+                    && has(BinaryTracer, &[1, 0]) =>
+            {
+                (
+                    "maxwell_stefan_diffusion:0:1".into(),
+                    (MaxwellStefanDiffusion, 0),
+                )
+            }
+            form => match crate::transport::observable(form) {
+                Some(Viscosity) => ("viscosity".into(), (Viscosity, 0)),
+                Some(ThermalConductivity) => {
+                    ("thermal_conductivity".into(), (ThermalConductivity, 0))
+                }
+                Some(SelfDiffusion) if p.component_count() == 1 => {
+                    ("self_diffusion".into(), (SelfDiffusion, 0))
+                }
+                _ => continue,
+            },
         };
-        let key = match o {
-            Viscosity => "viscosity",
-            ThermalConductivity => "thermal_conductivity",
-            SelfDiffusion if p.component_count() == 1 => "self_diffusion",
-            _ => continue,
-        };
-        if !rows.contains(&(key, o)) {
-            rows.push((key, o))
+        if !rows.contains(&entry) {
+            rows.push(entry);
         }
     }
     rows

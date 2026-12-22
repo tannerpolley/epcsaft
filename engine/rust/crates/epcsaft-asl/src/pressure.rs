@@ -24,7 +24,7 @@ use std::{
 
 pub(crate) struct Property {
     pub(crate) model: HelmholtzModel,
-    transport: Vec<Observable>,
+    transport: Vec<(Observable, usize)>,
     identity: bool,
     solvent: Option<usize>,
     solids: Vec<SolidRow>,
@@ -282,7 +282,7 @@ impl Property {
                             TotalGibbs,
                         ]
                     } else if first >= transport {
-                        std::slice::from_ref(&self.transport[first - transport])
+                        std::slice::from_ref(&self.transport[first - transport].0)
                     } else if first == response {
                         &[
                             CompressibilityFactor,
@@ -294,7 +294,19 @@ impl Property {
                     } else {
                         &[TotalEnthalpy, LogFugacityCoefficient]
                     };
-                    state.actions(composition, &axes, root, observables, caloric, r.order)?;
+                    let offset = if first >= transport && !caloric {
+                        self.transport[first - transport].1
+                    } else {
+                        0
+                    };
+                    state.actions(
+                        composition,
+                        &axes,
+                        root,
+                        (observables, offset),
+                        caloric,
+                        r.order,
+                    )?;
                 }
             }
         }
@@ -503,7 +515,7 @@ impl State {
         x: &Composition,
         axes: &Axes,
         root: &DensityRoot,
-        obs: &[Observable],
+        (obs, offset): (&[Observable], usize),
         caloric: bool,
         order: usize,
     ) -> Result<(), String> {
@@ -525,7 +537,7 @@ impl State {
                         batch.density_status,
                     )
                 } else {
-                    let item = &batch.results[k - usize::from(density)];
+                    let item = &batch.results[offset + k - usize::from(density)];
                     (item.value, item.action, item.status)
                 };
                 let error = || {
@@ -537,7 +549,7 @@ impl State {
                         (self.first + k).to_string()
                     };
                     let mut message = failure(status, &name, t);
-                    if !density && let Some(detail) = batch.results[k].diagnostic {
+                    if !density && let Some(detail) = batch.results[offset + k].diagnostic {
                         message.push_str(&format!(": {detail}"));
                     }
                     message

@@ -6382,8 +6382,7 @@ reciprocal xi. Influence rows declare `geometric` or `explicit_pairs` with a
 positive component c in `J*m**5/mol**2`. Only `explicit_pairs` admits a reciprocal
 beta. All remaining slots have unit dimensionless. Each family flattens rows
 in declaration order with slots in the order above. A reciprocal row occurs
-once and a zero occupies its slot. Binary diffusion and influence declarations
-alone supply no calculated property.
+once and a zero occupies its slot. Influence declarations alone supply no calculated property.
 
 For a requested neutral phase, compute `neutral_transport_reference` at the
 resolved density. Evaluate `entropy_scaled_viscosity`, `entropy_scaled_conductivity`
@@ -6393,8 +6392,9 @@ the affected row. Carry the labelled subsets of ALG-ACTIONS through entropy,
 temperature-dependent geometry and mixing. Pressure actions first close the
 density on the selected branch. Keep the center when a perturbation leaves
 supported composition. The ASL v6 pressure selectors follow the last
-response row in order of first declaration, with self-diffusion selected
-only on a single-component model. Use the same normalized-weight first and
+response row in declaration order. The pure self selector remains unindexed.
+Binary selectors append the component index or the two increasing pair indices.
+Use the same normalized-weight first and
 mixed second actions as the response rows. Legacy declarations retain v5.
 
 A fresh row must match the current ordered EOS fingerprint. An Engine fit
@@ -6412,6 +6412,7 @@ mixture conductivity (`R6.B2_122_common`), Engine verification covers
 equations, identities and derivatives only. Noncommercial CC BY-NC 4.0
 supplement and figure replays belong in epcsaft-validation.
 
+<<<<<<< HEAD
 ## ALG-INTERFACIAL
 
 Select two distinct neutral, nonreacting fluid phases from a solved declaration.
@@ -6460,3 +6461,45 @@ Check the two results and integrate at fixed local density. Report actions
 in N/m per supplied direction. Return coordinates oriented from the first
 requested phase to the second, reversing the internal geometric order if
 necessary.
+||||||| parent of f379d58c3 (Implement binary entropy scaling for self and Maxwell–Stefan diffusion (#470))
+=======
+Only a selected binary row prepares the pure projections for
+`binary_collision_reference`. Remap site pairs, diameter terms, temperature
+laws and active coordinates. Starting at $T=E_{\rm EOS}(1+0.35m)$ and packing
+fraction 0.12, use damped Newton steps in $\ln T,\ln V$ for molar volume $V$.
+With $a=A^r/(RT)$ for one mole, solve $1+V^2a_{VV}=0$ and
+$V^3a_{VVV}-2=0$. These are scaled pressure derivatives. Check both residuals,
+the scaled Jacobian rank and nonzero $P_{\rho T},P_{\rho\rho\rho}$ at the root.
+Contract the energy through order five. Solve the two triangular equations
+through order two. At order three the unknown density coefficient multiplies
+$P_{\rho\rho}=0$ in the first equation and $P_\rho=0$ in the pressure.
+Only the third temperature coefficient is needed.
+
+Differentiate the vacuum energy once in density and once in temperature
+alongside at most three path labels. Use the actual mixture composition
+for the pair reference so the EOS cross contribution enters once. For
+each limiting reference minimize $C$ locally in $u=\ln T$ from $\ln(2T_c)$
+of the solvent. Use descent with step halving, accepting a stationary point
+only at positive curvature. Record start, visited interval, stationary
+location, gradient, curvature and value. Solve $C_u=0$ implicitly through
+order $k-1$ for a requested order $k$. Stationarity eliminates the top
+location coefficient from the minimized value.
+
+Evaluate `entropy_scaled_binary_diffusion` for two neutral components.
+Two directed tracer fits and the reciprocal correction suffice for the
+pair. A self row uses its own pure and tracer fits. Return each unordered
+pair once and refuse ternary support. At vanishing density use
+$h/\rho\to Q_{\rm mix}$ when the entropy loses resolution. Thus
+$\rho L\to K/[W_0+(1-W_0)C_L/C_{L,*}]$ where
+$K=C_L\sqrt{RT/M_L}/(N_A Q_{\rm mix}^2)^{1/3}$ and
+$W_0=(1+e^{-10})^{-1}$. Keep this finite switch correction.
+
+The [Schmitt et al. Source Data](https://pmc-oa-opendata.s3.amazonaws.com/PMC11914492.1/41467_2025_57780_MOESM6_ESM.xlsx)
+Fig. 5a model columns C–F use 308 and 298 K. The experimental columns
+use 308.15 and 298.15 K. The [Supplementary Software](https://pmc-oa-opendata.s3.amazonaws.com/PMC11914492.1/41467_2025_57780_MOESM4_ESM.zip)
+hexane/dodecane example uses 86.175 g/mol for hexane and differs from
+Supplementary Table 2 in the dodecane pure fit and both tracer fits.
+Retain the table calculation separately from the workbook replay. The
+two tracer fits in Table 2 independently determine the toluene/hexane
+pair correlation with the declared reciprocal correction.
+>>>>>>> f379d58c3 (Implement binary entropy scaling for self and Maxwell–Stefan diffusion (#470))

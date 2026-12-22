@@ -256,3 +256,143 @@ fn stale_native_source_and_pair_identity() {
     p.sigma_constant[0] += 0.05;
     assert!(HelmholtzModel::new(p, vec![]).is_err());
 }
+
+// Schmitt, Hasse & Stephan (2025), doi:10.1038/s41467-025-57780-z, CC BY 4.0.
+// SI Table 2 and Source Data Figs. 5a, 7a,b. Values below in 10^-9 m²/s.
+// The framework case uses EntropyScaling.jl 107f9b88 test_framework.jl.
+fn binary_model(molecules: [[f64; 4]; 2], coeff: &[[f64; 2]], source: &str) -> HelmholtzModel {
+    let mut d = doc(2);
+    for e in &mut d.entries {
+        let [m, sigma, energy, mass] = molecules[e.index[0]];
+        e.magnitude = match e.field.as_str() {
+            "segment_count" => m,
+            "sigma_constant" => sigma,
+            "dispersion_energy_over_k" => energy,
+            "molar_mass" => mass,
+            _ => 0.,
+        };
+    }
+    let hash = d.eos_fingerprint();
+    let identity = format!("{source}|binary test|unknown|pc-saft||,,,|{hash}|{hash}");
+    let mut add = |index: Vec<usize>, slot: &str, magnitude: f64| {
+        d.entries.push(ParameterEntry {
+            field: format!("transport.binary_entropy.{slot}"),
+            index,
+            identity: identity.clone(),
+            magnitude,
+            unit: "dimensionless".into(),
+        })
+    };
+    let ids = [vec![0], vec![1], vec![0, 1], vec![1, 0]];
+    for (index, &[a, b]) in ids[4 - coeff.len()..].iter().zip(coeff) {
+        add(index.clone(), "alpha2", a);
+        add(index.clone(), "alpha3", b);
+    }
+    add(vec![0, 1], "xi", 1.);
+    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+}
+
+#[test]
+fn binary_reference_and_tracer_orientation() {
+    use epcsaft_props::density::DensityBranch::{Liquid, Vapor};
+    let light = [3.0576, 3.7983, 236.77, 86.18];
+    let heavy = [5.306, 3.8959, 249.21, 170.34];
+    let aromatic = [2.8149, 3.7169, 285.69, 92.14];
+    let example = [
+        [-2.5414, -1.9186],
+        [-4.6610, -3.2021],
+        [-4.0610, -3.4267],
+        [-2.5463, -1.8070],
+    ];
+    let framework = binary_model([light, heavy], &example, "EntropyScaling.jl@107f9b88");
+    let source = "10.1038/s41467-025-57780-z";
+    let table = [
+        [-2.5414, -1.9186],
+        [-4.3257, -3.2885],
+        [0., -5.3751],
+        [0., -3.1396],
+    ];
+    let alkanes = binary_model([light, heavy], &table, source);
+    // Workbook columns C:F are at 308 and 298 K. Supplementary Software
+    // example_hexane+dodecane.jl differs from Table 2 in three fits and mass.
+    let workbook = binary_model([[3.0576, 3.7983, 236.77, 86.175], heavy], &example, source);
+    let pair = binary_model(
+        [aromatic, light],
+        &[[-4.0978, -1.0285], [-2.6050, -1.5678]],
+        source,
+    );
+    let middle = 0.5050505050505051;
+    let off = 0.2525252525252525;
+    let x = 0.494949494949495;
+    let check = |model: &HelmholtzModel, t, p, x2, phase, target: &[f64]| {
+        let o = if target.len() == 1 {
+            MaxwellStefanDiffusion
+        } else {
+            SelfDiffusion
+        };
+        let rows = model
+            .pressure_actions(t, p, &[1. - x2, x2], phase, &[o], &[])
+            .unwrap()
+            .results;
+        assert_eq!(rows.len(), target.len());
+        for (r, &expected) in rows.into_iter().zip(target) {
+            assert_eq!(r.status, Status::Available, "{r:?}");
+            assert!(
+                (r.value.unwrap() * 1e9 / expected - 1.).abs() <= 1e-5,
+                "{r:?}"
+            );
+            for q in r.diffusion_references {
+                assert!(q.curvature > 0. && q.gradient.abs() <= 1e-12 * q.minimum);
+                same(q.start, (2. * q.critical_temperature).ln());
+            }
+        }
+    };
+    check(&framework, 298.15, 1e5, 0.75, Liquid, &[1.746913, 1.097029]);
+    check(&framework, 298.15, 1e5, 0.4, Liquid, &[1.912959]);
+    for (t, x2, target) in [
+        (308., middle, [2.58549538, 1.65193511]),
+        (298., middle, [2.22907599, 1.42803682]),
+        (308., off, [3.36936550, 2.20511738]),
+        (298., off, [2.94741590, 1.93453336]),
+    ] {
+        check(&workbook, t, 1e5, x2, Liquid, &target);
+        // At experimental T the SI/example ratio isolates the fit change.
+        // All critical, virial, mass and minimum terms cancel.
+        let read = |m: &HelmholtzModel| {
+            m.pressure_actions(
+                t + 0.15,
+                1e5,
+                &[1. - x2, x2],
+                Liquid,
+                &[SelfDiffusion, ResidualEntropy],
+                &[],
+            )
+            .unwrap()
+            .results
+        };
+        let a = read(&alkanes);
+        let b = read(&framework);
+        let v = -a[2].value.unwrap()
+            / GAS_CONSTANT_J_PER_MOL_K
+            / ((1. - x2) * light[0] + x2 * heavy[0]);
+        let change = |i: usize| {
+            ((table[i][0] - example[i][0]) * v.powi(2) + (table[i][1] - example[i][1]) * v.powi(3))
+                / (1. + 0.6632 * v.ln_1p() + 9.4714 * v)
+        };
+        for (i, w) in [(0, 1. - x2), (1, x2)] {
+            same(
+                a[i].value.unwrap() / b[i].value.unwrap(),
+                (w * change(i) + (1. - w) * change(2 + i)).exp(),
+            );
+        }
+    }
+    for (t, p, phase, target) in [
+        (340., 1e5, Liquid, 5.06316449),
+        (385., 1e5, Vapor, 4262.31428),
+        (540., 4e6, Liquid, 29.7149738),
+        (547.18, 4e6, Liquid, 33.8112374),
+        (590., 4e6, Vapor, 158.319918),
+    ] {
+        check(&pair, t, p, x, phase, &[target]);
+    }
+}

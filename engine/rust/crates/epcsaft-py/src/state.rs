@@ -176,6 +176,8 @@ macro_rules! columns{
             #[getter]fn domain_violations(slf:&Bound<'_,Self>)->Output{domains::violations(slf.as_any())}
             #[pyo3(signature=(quantity,basis,mass=false))]
             fn caloric_on_basis(&self,quantity:Arg<props::CaloricQuantity>,basis:Arg<props::CaloricBasis>,mass:bool)->PyResult<f64>{self.0.caloric_on_basis(quantity.0,basis.0,mass).map_err(errors::native)}
+            #[pyo3(signature=(component,partner=None))]
+            fn diffusion(&self,component:&str,partner:Option<&str>)->PyResult<Option<f64>>{self.0.diffusion(component,partner).map_err(errors::native)}
             fn _mass_specific(&self,molar:Option<f64>)->Option<f64>{self.0.mass_specific(molar)}
             fn _free_energy(&self,energy:Option<f64>,entropy:Option<f64>)->Option<f64>{self.0.free_energy(energy,entropy)}
             fn __repr__(slf:&Bound<'_,Self>)->PyResult<String>{describe(slf.as_any(),"State",&["pressure","molar_density","compressibility_factor","density_branch","residual_helmholtz"])}

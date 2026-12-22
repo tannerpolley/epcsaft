@@ -90,8 +90,9 @@ def property_configuration(
         record = property_asl_record(local, False, native, reference, local_solvent)
         strict = property_asl_record(local, True, native, reference, local_solvent) if len(phases) == 2 else record
         rows = _core.property_asl_rows(local._model, len(local_solids))
-        if "self_diffusion" in rows:
-            components[local.component_ids[0]].setdefault("diffus_phase_comp", {})[p] = PressureProperties.diffus_phase_comp
+        for i, component in enumerate(local.component_ids):
+            if "self_diffusion" in rows or f"self_diffusion:{i}" in rows:
+                components[component].setdefault("diffus_phase_comp", {})[p] = PressureProperties.diffus_phase_comp
         phase_config[p] = {
             **({"visc_d_phase": PressureProperties.visc_d_phase} if "viscosity" in rows else {}),
             **({"therm_cond_phase": PressureProperties.therm_cond_phase} if "thermal_conductivity" in rows else {}),

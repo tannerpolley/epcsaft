@@ -1219,6 +1219,7 @@ class PropertyObservable:
     ThermalConductivity: PropertyObservable
     """Thermal conductivity, W/(m K)."""
     SelfDiffusion: PropertyObservable
+    MaxwellStefanDiffusion: PropertyObservable
     """Pure self-diffusion coefficient, m^2/s."""
 
 class PropertyActionStatus:
@@ -1385,6 +1386,7 @@ class PropertyActionResult:
     component: Optional[int]
     """Model index for a component row."""
     pair: Optional[tuple[int, int]]
+    diffusion_references: list[dict[str, Any]]
     unit: str
     form: Optional[str]
     diagnostic: Optional[str]
@@ -1638,6 +1640,7 @@ class State:
     thermal_conductivity: Optional[float]
     """Thermal conductivity in W/(m K)."""
     self_diffusion: Optional[float]
+    def diffusion(self, component: str, partner: str | None = None) -> float | None: ...
     """Pure self-diffusion in m²/s."""
     def caloric_on_basis(self, quantity: CaloricQuantity, basis: CaloricBasis, mass: bool = False) -> float:
         """Project this homogeneous state to the requested molar or mass caloric convention."""

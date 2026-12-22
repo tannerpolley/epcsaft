@@ -110,6 +110,60 @@ impl State {
             .value)
     }
 
+    /// Select self diffusion by component ID or reciprocal diffusion by two IDs.
+    pub fn diffusion(
+        &self,
+        component: &str,
+        partner: Option<&str>,
+    ) -> Result<Option<f64>, Failure> {
+        use crate::PropertyObservable::*;
+        let Some(model) = &self.transport_model else {
+            return Ok(None);
+        };
+        if !self.at(model, self.temperature, &self.composition) {
+            return Ok(None);
+        }
+        let ids = &model.parameters().fixed.properties.component_ids;
+        let index = |key: &str| {
+            ids.iter()
+                .position(|id| id == key)
+                .ok_or(Failure::Shape("unknown diffusion component"))
+        };
+        let i = index(component)?;
+        let pair = partner
+            .map(index)
+            .transpose()?
+            .map(|j| (i.min(j), i.max(j)));
+        if pair == Some((i, i)) {
+            return Err(Failure::Shape(
+                "diffusion pair requires distinct components",
+            ));
+        }
+        let observable = if pair.is_some() {
+            MaxwellStefanDiffusion
+        } else {
+            SelfDiffusion
+        };
+        Ok(model
+            .density_actions(
+                self.temperature,
+                self.molar_density,
+                &self.composition,
+                &[observable],
+                &[],
+            )?
+            .results
+            .iter()
+            .find(|r| {
+                if pair.is_some() {
+                    r.pair == pair
+                } else {
+                    r.component == Some(i)
+                }
+            })
+            .and_then(|r| r.value))
+    }
+
     pub(crate) fn publish_density(&mut self, r: DensityRoot) {
         self.density_convergence = Some(r.convergence);
         self.density_pressure_closure = Some(r.pressure_closure);

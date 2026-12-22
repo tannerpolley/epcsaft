@@ -4522,6 +4522,46 @@ r_D&=\frac{3\sqrt{RT/(\pi M)}}{8N_A\rho\sigma^2\Omega_{11}(T/E)},\\
 \end{aligned}
 $$
 
+## `binary_collision_reference`
+
+- Section: Homogeneous transport
+- Status: Source equation
+- Source: [Schmitt, Hasse and Stephan (2025), Supplementary Notes 1, 3–4](https://doi.org/10.1038/s41467-025-57780-z), [Kim–Monroe integral in EntropyScaling.jl](https://github.com/se-schmitt/EntropyScaling.jl/blob/107f9b8851691f0a7ea9bb91610b71c59dcdbe30/src/models/chapman_enskog.jl#L287-L329)
+- Description: Corresponding energy in K and size in m from each projected EOS critical point. The second virial in m³/mol belongs to solvent or mixture $e$.
+- Change note: $\xi_{ij}$ is an independent transport slot. Use this collision integral only for the binary correlation.
+
+$$
+\begin{aligned}
+E_i &= T_{c,i}/1.321,\quad d_i=(0.129 k_B E_i/p_{c,i})^{1/3},\quad
+d_{ij}=(d_i+d_j)/2,\quad E_{ij}=\xi_{ij}\sqrt{E_iE_j},\\
+\Omega(t)&=-1.1036729+\sum_{k=1}^6[b_k t^{-k}+c_k(\ln t)^k],\\
+b&=(2.6431984,0.0060432255,-0.15158773,0.054237938,-0.0090468682,0.00061742007),\\
+c&=(1.6690746,-0.69145890,0.15502132,-0.020642189,0.0015402077,-0.000049729535),\\
+Q_e &= B_e+T B_{e,T}>0,\qquad
+C(ab,e)=\frac{3(Q_e/N_A)^{2/3}}{8\sqrt{\pi}d_{ab}^2\Omega(T/E_{ab})}.
+\end{aligned}
+$$
+
+## `entropy_scaled_binary_diffusion`
+
+- Section: Homogeneous transport
+- Status: Source equation
+- Source: [Schmitt, Hasse and Stephan (2025), Eqs. 5–18 and Supplementary Table 2](https://doi.org/10.1038/s41467-025-57780-z), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)
+- Description: Binary self and Maxwell–Stefan coefficients in m²/s. Index $i\mid j$ denotes tracer $i$ in solvent $j$. Let $H(a,b)=(x_i/a+x_j/b)^{-1}$. Exchange both labels for $D_j$.
+- Change note: Written on the molar density chart with $n=N_A\rho$, masses in kg/mol and $C_*$ denoting the local minimum defined in ALG-TRANSPORT.
+
+$$
+\begin{aligned}
+h&=-s^r/R>0,\quad v=h/\bar m,\quad M_{ij}=2/(1/M_i+1/M_j),\quad W=(1+\exp[20(v-0.5)])^{-1},\\
+\alpha_k^{D_i}&=x_i\alpha^p_{k,i}+x_j\alpha^\infty_{k,i\mid j},\quad M_{D_i}=x_iM_i+x_jM_{ij},\\
+C_{D_i}&=H(C(ii,i),C(ij,j)),\quad C_{D_i,*}=H(C_*(ii,i),C_*(ij,j)),\\
+\alpha_k^{\mathcal D}&=x_i\alpha^\infty_{k,j\mid i}+x_j\alpha^\infty_{k,i\mid j},\quad M_{\mathcal D}=M_{ij},\\
+C_{\mathcal D}&=C(ij,\mathrm{mix}),\quad C_{\mathcal D,*}=H(C_*(ij,i),C_*(ij,j)),\\
+L&=\frac{\exp[(\alpha_2^L v^2+\alpha_3^L v^3)/(1+0.6632\ln(1+v)+9.4714v)]}
+{W/C_L+(1-W)/C_{L,*}}\sqrt{RT/M_L}\,n^{-1/3}h^{-2/3}.
+\end{aligned}
+$$
+
 ## `planar_bulk_potential`
 
 - Section: Planar interfaces
