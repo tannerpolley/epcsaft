@@ -961,7 +961,10 @@ fn thermal_open(
 
     let m = HelmholtzModel::with_options(
         model(&[0, 1, -1, 0]).parameters().clone(),
-        vec![],
+        vec![ActiveParameter {
+            family: ParameterFamily::Kij,
+            indices: vec![1, 4],
+        }],
         Some(record),
         Default::default(),
     )
@@ -1046,6 +1049,28 @@ fn inert_dose_is_unresolved_before_equilibration() {
             batch.results[0].status,
             SolvedStateActionStatus::RankDeficient
         );
+    }
+}
+
+#[test]
+fn ph_constrained_cp_feed_and_parameter_actions() {
+    let (c, _, _) = thermal_open(ph(), 0.04, 0.1);
+    let r = crate::driver::solve_compiled(&c).unwrap();
+    assert!(r.success, "{:?}", r.failure);
+    let cp = O::new(K::EquilibriumIsobaricHeatCapacity);
+    for d in [
+        D {
+            feed_amounts_mol: vec![1., 0., 0., 0.],
+            ..Default::default()
+        },
+        D {
+            active_parameters: vec![0.1],
+            ..Default::default()
+        },
+    ] {
+        let checks = crate::solved_state_difference(&r, &[cp], &d, H, 1e-6, 10.).unwrap();
+        assert_eq!(checks[0].status, "passed", "{:?}", checks[0]);
+        assert_ne!(checks[0].exact, 0.);
     }
 }
 

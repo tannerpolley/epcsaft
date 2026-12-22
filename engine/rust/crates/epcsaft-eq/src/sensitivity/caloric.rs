@@ -73,6 +73,8 @@ impl Center<'_> {
         if spec.temperature.is_free()
             || spec.pressure.is_free()
             || c.condition().is_some()
+            // Reverse energy weights omit titrant conditions and compartment rows.
+            || c.augmented()
             || !spec.targets.is_empty()
             || !c.solids().is_empty()
             || self.shadow.is_some()
