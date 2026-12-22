@@ -298,6 +298,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nist-janaf-1998-brucite",
+      "packet_version": "2",
+      "packet_path": "data/packets/nist-janaf-1998-brucite/2",
+      "packet_fingerprint": "6f9169578b0e2c8b9c989f81f0e8e7ebf317e20ef2fe0765334b45340b728d0e",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "nist-janaf-1998-halite",
       "packet_version": "1",
       "packet_path": "data/packets/nist-janaf-1998-halite/1",
@@ -512,6 +519,13 @@
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-gaylussite/1",
       "packet_fingerprint": "868be32c95b7967557c5af8d92fd23d4ca8cc524753a58e7b8e82f1181eb8d1b",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-llnl-brucite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-llnl-brucite/1",
+      "packet_fingerprint": "b87a19681932447fe9a468c87db81c847ba28d75c0103e187bf42f2450b92753",
       "materialization": "byte-for-byte"
     },
     {
