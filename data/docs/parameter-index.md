@@ -52,7 +52,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `nasa-glenn-2002-ideal-gas` | 2 | 1, 2 | NASA9 product gas records at 1 bar from the pinned 2021 CEA catalog. Version 1 uses Appendix D bounds for 17 gases. |
 | `nasrifar-2010-mdea` | 1 | 1 | Nasrifar and Tafazzol 2010 molecular PC-SAFT: MDEA 3B and water 2B with neutral gases; no reactive or electrolyte calculation. |
 | `nguyen-thi2005` | 1 | 1 | PC-SAFT CH3 and CH2 group estimates for C2–C10 n-alkanes. No ester groups. |
-| `nist-janaf-1998-brucite` | 1 | 1 | Brucite Mg(OH)₂ with NIST Shomate calorics at 298–1000 K and PHREEQC dissolution at 273.15–373.15 K. |
+| `nist-janaf-1998-brucite` | 2 | 1, 2 | Brucite Mg(OH)₂ with NIST Shomate calorics at 298–1000 K and PHREEQC dissolution at 273.15–373.15 K. |
 | `nist-janaf-1998-halite` | 2 | 1, 2 | Crystalline halite calorics at 1 bar, Clarke–Glew dissolution properties and the PHREEQC molar volume for NaCl precipitation energy balances. |
 | `nist-janaf-1998-zabuyelite` | 1 | 1 | Zabuyelite Li₂CO₃ with NIST Shomate calorics at 298–993 K and Wang et al. molality-based dissolution at 283.15–368.15 K. |
 | `pahlavanzadeh-2013-mdea` | 1 | 1 | Pahlavanzadeh 2013 raw molecular MDEA/water association alternatives; Engine sigma-cubed differs from printed d-cubed; Figure 4 k_ij=0; no ideal chemistry. |
@@ -63,6 +63,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `phreeqc-calcium-sulfates` | 1 | 1 | Anhydrite CaSO₄ and gypsum CaSO₄·2H₂O dissolution on the common molality standard, with solvent-water activity for gypsum. |
 | `phreeqc-celestite` | 1 | 1 | Celestite SrSO₄ dissolution on the common molality standard using the pinned PHREEQC temperature law. Liquid parameters are separate. |
 | `phreeqc-gaylussite` | 1 | 1 | Gaylussite CaNa2(CO3)2:5H2O dissolution on the infinite-dilution molality standard at 298.15 K only. Includes 5 solvent waters per formula unit. |
+| `phreeqc-llnl-brucite` | 1 | 1 | Brucite dissolution from PHREEQC LLNL analytical rows at 273.15–373.15 K. |
 | `phreeqc-pirssonite` | 1 | 1 | Pirssonite Na2Ca(CO3)2:2H2O dissolution on the infinite-dilution molality standard at 298.15 K only. Includes 2 solvent waters per formula unit. |
 | `phreeqc-portlandite` | 1 | 1 | Portlandite Ca(OH)2 dissolution on the infinite-dilution molality standard at 298.15 K only. |
 | `phreeqc-sodium-sulfates` | 1 | 1 | Mirabilite Na₂SO₄·10H₂O and thenardite Na₂SO₄ dissolution on the common molality standard, with solvent-water activity for mirabilite. |
