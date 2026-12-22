@@ -23,7 +23,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `feos-sauer2014-homo` | 1 | 1 | Sauer 2014 homosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
 | `figiel-2025-aqueous-iodides` | 3 | 2, 3 | Figiel 2025 aqueous NaI and KI at 298.15 K and 1 bar. |
 | `figiel-2025-chloride-activity-refit` | 2 | 2 | Provisional (relaxed target): aqueous MgCl2 and CaCl2 refit on the Figiel 2025 set; the packet description states its measured errors. |
-| `figiel-2025-chloride-mixture-refit` | 4 | 1, 2, 3, 4 | Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. See each packet's domain and claim limits. |
+| `figiel-2025-chloride-mixture-refit` | 5 | 1, 2, 3, 4, 5 | Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. /5 calibrates LiCl and LiCl–MgCl2 to I = 15 mol/kg with independent mixtures through 11.25. Na/K/Ca and HCl mixture limits remain 9.9 and 7 mol/kg, respectively. See each packet's domain and claim limits. |
 | `figiel-2025-reference-electrolytes` | 4 | 2, 3, 4 | Figiel 2025 alkali halides in water, methanol and ethanol (modified Born term). |
 | `figiel-2025-validation-parameters` | 3 | 2, 3 | Figiel 2025 validation-side transcription, including the iodide; for validation, not a separate model. |
 | `figiel-yu-held-2025` | 4 | 2, 3, 4 | Figiel, Yu and Held 2025 full solvent and ion set, including H+, sulfate and vanadium ions. |
@@ -141,7 +141,7 @@ Current packet versions whose parameter files hold the component.
 | `butanal` | `gross-vrabec-2006/1` |
 | `butane` | `feos-gross-sadowski-2001/1`, `feos-gross-sadowski-2002-binary/1`, `gross-sadowski-2001/4` |
 | `butanone` | `gross-vrabec-2006/1` |
-| `calcium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
+| `calcium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `carbamate-anion` | `mea-co2-h2o-nine-species-estimation/5` |
 | `carbon dioxide` | `feos-gross-sadowski-2001/1` |
 | `carbon disulfide` | `feos-gross-sadowski-2001/1` |
@@ -152,7 +152,7 @@ Current packet versions whose parameter files hold the component.
 | `carbonate-anion` | `mea-co2-h2o-nine-species-estimation/5` |
 | `cesium-cation` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
 | `chlorate-anion` | `held-cameretti-sadowski-2008/4` |
-| `chloride-anion` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `zuber-2014-electrolyte-permittivity/1` |
+| `chloride-anion` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `zuber-2014-electrolyte-permittivity/1` |
 | `chlorine` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `chlorobenzene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `chloroethane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
@@ -198,7 +198,7 @@ Current packet versions whose parameter files hold the component.
 | `hydrogen-cation` | `figiel-yu-held-2025/4`, `sodium-acetate-butanol-reacting-lle/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `hydrogen-chloride` | `gross-vrabec-2006/1` |
 | `hydrogen-phosphate-anion` | `held-cameretti-sadowski-2008/4` |
-| `hydronium-cation` | `figiel-2025-chloride-mixture-refit/4`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `mea-co2-h2o-nine-species-estimation/5` |
+| `hydronium-cation` | `figiel-2025-chloride-mixture-refit/5`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `mea-co2-h2o-nine-species-estimation/5` |
 | `hydroxide-anion` | `held-cameretti-sadowski-2008/4`, `mea-co2-h2o-nine-species-estimation/5`, `sodium-acetate-butanol-reacting-lle/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `iodide-anion` | `figiel-2025-aqueous-iodides/3`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
 | `iron-cation` | `held-cameretti-sadowski-2008/4` |
@@ -212,9 +212,9 @@ Current packet versions whose parameter files hold the component.
 | `isopentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `isopropyl ethanoate` | `feos-gross-sadowski-2001/1` |
 | `isopropyl-ethanoate` | `gross-sadowski-2001/4` |
-| `lithium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
+| `lithium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `m-xylene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
-| `magnesium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
+| `magnesium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `methane` | `feos-gross-sadowski-2001/1`, `gross-2001-methane-ethane/4`, `gross-sadowski-2001/4`, `hda-pc-saft/1`, `nasrifar-2010-mdea/1` |
 | `methanol` | `feos-gross-sadowski-2002/1`, `feos-gross-sadowski-2002-binary/1`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1` |
 | `methyl butanoate` | `feos-gross-sadowski-2001/1` |
@@ -255,7 +255,7 @@ Current packet versions whose parameter files hold the component.
 | `polycarbonate-2000kg-mol` | `doghieri-2024-polycarbonate/1` |
 | `polycarbonate-200kg-mol` | `doghieri-2024-polycarbonate/1` |
 | `polycarbonate-20kg-mol` | `doghieri-2024-polycarbonate/1` |
-| `potassium-cation` | `ascani-2022-case-study-2-electrolyte-lle/3`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
+| `potassium-cation` | `ascani-2022-case-study-2-electrolyte-lle/3`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `propanal` | `gross-vrabec-2006/1` |
 | `propane` | `feos-gross-sadowski-2001/1`, `gross-2001-propane/4`, `gross-sadowski-2001/4` |
 | `propyl ethanoate` | `feos-gross-sadowski-2001/1` |
@@ -264,7 +264,7 @@ Current packet versions whose parameter files hold the component.
 | `propylene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `protonated-monoethanolamine` | `mea-co2-h2o-nine-species-estimation/5` |
 | `rubidium-cation` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
-| `sodium-cation` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `sodium-acetate-butanol-reacting-lle/1`, `zuber-2014-electrolyte-permittivity/1` |
+| `sodium-cation` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `sodium-acetate-butanol-reacting-lle/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `strontium-cation` | `held-cameretti-sadowski-2008/4` |
 | `sulfate-anion` | `figiel-yu-held-2025/4`, `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
 | `sulfur dioxide` | `feos-gross-sadowski-2001/1` |
@@ -278,7 +278,7 @@ Current packet versions whose parameter files hold the component.
 | `undecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `vanadium-iii-cation` | `figiel-yu-held-2025/4` |
 | `vanadyl-cation` | `figiel-yu-held-2025/4` |
-| `water` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `feos-gross-sadowski-2002/1`, `feos-gross-sadowski-2002-binary/1`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/4`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `mea-co2-h2o-nine-species-estimation/5`, `nasrifar-2010-mdea/1`, `sodium-acetate-butanol-reacting-lle/1` |
+| `water` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `feos-gross-sadowski-2002/1`, `feos-gross-sadowski-2002-binary/1`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `mea-co2-h2o-nine-species-estimation/5`, `nasrifar-2010-mdea/1`, `sodium-acetate-butanol-reacting-lle/1` |
 | `water_2B` | `pahlavanzadeh-2013-mdea/1` |
 | `water_4C` | `pahlavanzadeh-2013-mdea/1` |
 

@@ -459,6 +459,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "figiel-2025-chloride-mixture-refit",
+      "packet_version": "5",
+      "packet_path": "data/packets/figiel-2025-chloride-mixture-refit/5",
+      "packet_fingerprint": "c64505199ffb09e8b70bef7b1510e38e4e5a21165e6cb1dd64caca066cdfbc34",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "yao-1992-licl-mgcl2-observations",
       "packet_version": "1",
       "packet_path": "data/packets/yao-1992-licl-mgcl2-observations/1",
