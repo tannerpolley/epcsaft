@@ -2,6 +2,7 @@
 pub(crate) mod binary;
 mod collision;
 mod critical;
+pub(crate) mod ionic;
 mod minima;
 mod projection;
 mod self_diffusion;

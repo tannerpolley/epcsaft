@@ -14,6 +14,26 @@ impl Path<'_> {
             self.transport_issue.set(Some((Some(cause), message)));
             status
         };
+        if o == IndependentIonConductivity {
+            let fixed = &self.model.parameters().fixed;
+            if !self.liquid
+                || !fixed.electrolyte_form.declared()
+                || !fixed.charge_number.iter().any(|&z| z != 0)
+            {
+                return Err(issue(TransportIssue::UnsupportedTransport));
+            }
+            if self.regular && self.ionic_motion() != 0 {
+                return Err(IonicInsertion);
+            }
+            return crate::transport::ionic::conductivity(
+                self.t,
+                self.rho,
+                &self.x,
+                &fixed.charge_number,
+                self.ions,
+            )
+            .map_err(issue);
+        }
         if !self.regular {
             return Err(issue(crate::transport::Issue::UnsupportedTransport));
         }
@@ -78,6 +98,9 @@ impl Path<'_> {
     pub(super) fn form(&self, o: PropertyObservable, i: Option<usize>) -> Option<&'static str> {
         if binary::selected(self.model.parameters(), o, i, &self.amounts) {
             return Some("binary_entropy");
+        }
+        if o == IndependentIonConductivity {
+            return Some("independent_ion_estimate");
         }
         if !matches!(o, Viscosity | ThermalConductivity | SelfDiffusion) {
             return None;

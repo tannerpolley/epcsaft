@@ -4562,6 +4562,18 @@ L&=\frac{\exp[(\alpha_2^L v^2+\alpha_3^L v^3)/(1+0.6632\ln(1+v)+9.4714v)]}
 \end{aligned}
 $$
 
+## `independent_ion_conductivity`
+
+- Section: Homogeneous transport
+- Status: Source equation
+- Source: [Zhang et al. (2023), Section 3.5 and Table 7](https://doi.org/10.1021/acs.jpcb.3c03863)
+- Description: Independent-ion conductivity estimate in S/m for an electroneutral liquid. Use molar charge $F$ in C/mol, $T$ in K, $\rho$ in mol/m³ and point self or tracer diffusivities $D_i$ in m²/s.
+- Change note: The estimate omits distinct-ion correlations. Derivative actions hold supplied diffusivities fixed.
+
+$$
+\kappa_{\mathrm{NE}}=\frac{F^2}{RT}\sum_{i:z_i\ne0}z_i^2\rho x_iD_i.
+$$
+
 ## `planar_bulk_potential`
 
 - Section: Planar interfaces

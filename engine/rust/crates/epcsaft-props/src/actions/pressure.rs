@@ -68,7 +68,7 @@ impl HelmholtzModel {
         d: &[PressureActionDirection],
         root: &DensityRoot,
     ) -> PropertyActionBatch {
-        self.selected_at_root(t, p, x, obs, d, root, None)
+        self.selected_at_root(t, p, x, obs, d, root, None, None)
     }
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn selected_at_root(
@@ -80,6 +80,7 @@ impl HelmholtzModel {
         d: &[PressureActionDirection],
         root: &DensityRoot,
         components: Option<&[usize]>,
+        ions: Option<IonDiffusivities<'_>>,
     ) -> PropertyActionBatch {
         // Evaluate mixed parameter columns in the same order as the ASL
         // upper triangle, then restore the caller's first-action order.
@@ -100,6 +101,8 @@ impl HelmholtzModel {
             let workspace = RefCell::new(&mut *ws);
             let mut a = Path::new(self, t, root.molar_density, x, directions, Some(p));
             a.workspace = Some(&workspace);
+            a.liquid = root.requested_branch == DensityBranch::Liquid;
+            a.ions = ions;
             if root.pressure_replayed {
                 a.replay = Some(root.pressure_closure.achieved_pressure_pa)
             }

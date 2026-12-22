@@ -6469,7 +6469,37 @@ Retain the table calculation separately from the workbook replay. The
 two tracer fits in Table 2 independently determine the toluene/hexane
 pair correlation with the declared reciprocal correction.
 
+For `IndependentIonConductivity`, evaluate `independent_ion_conductivity`
+only on a declared liquid electrolyte with $z^T x=0$. The selected density
+or pressure request binds `ion_diffusivities=(source_id, values)` to this
+state, EOS and component order. Use a nonempty source ID and one slot per
+component, with `None` for neutrals. Every occupied ion needs a finite positive
+self or tracer diffusivity in m²/s. Missing data disable only the estimate.
+Use $\rho x_i$ in mol/m³ (multiply mol/L by 1000 once). No mobility is stored
+or inferred. At zero charged support the value is zero and an ion insertion
+action is undefined. Require $\sum_i\delta x_i=z^T\delta x=0$.
+
+The `independent_ion_estimate` row reports S/m. Its actions carry
+`conditional_fixed_diffusivities`. Differentiate $\rho x_i/T$ through
+ALG-ACTIONS including implicit density closure on the pressure chart and
+active EOS directions. Physical mobility derivatives would require the full
+chain of a supported mobility law. Point data supply no such chain or ASL
+callback.
+
+**Electrolyte viscosity and Walden assessment — unsupported.**
+The [Bülow/Held aqueous viscosity proceeding (AIChE 2025)](https://proceedings.aiche.org/conferences/aiche-annual-meeting/2025/proceeding/paper/modeling-viscosity-aqueous)
+does not establish a reproducible primary equation, coefficients and reference.
+Neutral viscosity refuses charged support. A Walden comparison of salt molar
+conductivity $\Lambda=\kappa/c_s$ (S m²/mol for salt concentration in mol/m³)
+using $\Lambda/\Lambda_0=(\eta/\eta_0)^{-\alpha}$ requires a matched reference,
+concentration basis, units, exponent, electrolyte EOS, dissociation and
+speciation, and temperature and composition domain. Adoption requires a
+primary equation, matched parameter record and independent check. Infer no
+Walden constant, Haven ratio, pairing or correlated conductivity.
+
 ## ALG-INTERFACIAL
+
+See the [classical DFT companion boundary](companion-dft-boundary.md) for future nonlocal use of the homogeneous convention.
 
 Select two distinct neutral, nonreacting fluid phases from a solved declaration.
 A zero amount is admissible for a pinned, defined saturation phase. Remove
