@@ -7,6 +7,7 @@ pub mod identity;
 pub mod implicit;
 pub mod jet;
 pub mod linear_error;
+pub mod math;
 pub mod numerical_policy;
 pub mod parameters;
 pub mod physical_constants;

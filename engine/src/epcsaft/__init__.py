@@ -77,6 +77,7 @@ from .eos import (  # noqa: E402
     CaloricBasis,
     CaloricQuantity,
 )
+from .interfacial import planar_interface  # noqa: E402
 from .packet_lookup import find_packets, installed_packet_root  # noqa: E402
 from .parameters import DomainWarning, OutsideDomain, ParameterError, Parameters  # noqa: E402
 from .reference import MixingProperties, MixingQuantity, MixingStatus, SechenovStatus  # noqa: E402
@@ -188,6 +189,7 @@ def provenance() -> tuple[Path, str] | tuple[str, bool] | tuple[str, str]:
     return f"{origin}:{__version__}", hashlib.sha256(content).hexdigest()
 
 __all__ = (
+    "planar_interface",
     "ActiveParameter",
     "Activity",
     "Convergence",

@@ -5,6 +5,7 @@ pub mod actions;
 pub mod calorics;
 pub mod density;
 pub mod energy;
+pub mod interfacial;
 pub mod model;
 pub mod parameters;
 pub mod records;
