@@ -418,11 +418,38 @@ pub fn closed_response(
     if factor.diagnostics().rank != n - k {
         return Err(Status::RankDeficient);
     }
+    // At a root each condition residual differs from its actual observable
+    // locally by a nonzero row multiplier. Test resolution in residual units.
+    let gradients = (n - k..n)
+        .map(|i| {
+            let g = y
+                .iter()
+                .map(|&j| jac[(i, j)] * c.chart_scale(cols[j]))
+                .collect::<Vec<_>>();
+            factor.adjoint(&g).map(|a| a.value).map_err(solve_status)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut response = Matrix::from_fn(k, k, |_, _| 0.);
     for l in 0..k {
         let col = c.layout().column(Coordinate::Titrant(l)).unwrap();
         let rhs = (0..n - k).map(|i| -jac[(i, col)]).collect::<Vec<_>>();
-        let dy = factor.solve(&rhs).map_err(solve_status)?.value;
+        let solved = factor.solve(&rhs).map_err(solve_status)?;
+        // Project componentwise rounding in F_y dy = rhs and the measured
+        // solve defect through F_y^-T c_y before any response equilibration.
+        let eps = n as f64 * f64::EPSILON;
+        let errors = (0..n - k)
+            .map(|i| {
+                let products = fy
+                    .row(i)
+                    .iter()
+                    .zip(&solved.value)
+                    .map(|(a, b)| (a * b).abs())
+                    .sum::<f64>();
+                eps * (rhs[i].abs() + products)
+                    + solved.diagnostics.residual[i].abs() / factor.diagnostics().row[i]
+            })
+            .collect::<Vec<_>>();
+        let dy = solved.value;
         let mut tangent = vec![0.; n];
         tangent[col] = 1.;
         for (&j, v) in y.iter().zip(dy) {
@@ -431,7 +458,7 @@ pub fn closed_response(
         let values = rows::evaluate_row_series(
             c,
             at,
-            &[at.point.clone(), tangent],
+            &[at.point.clone(), tangent.clone()],
             &vec![0.; rows::extended_control_width(c)],
         )
         .map_err(row_status)?;
@@ -439,7 +466,16 @@ pub fn closed_response(
             return Err(row_status(e));
         }
         for i in 0..k {
-            response[(i, l)] = values.condition_values[1][i];
+            let terms = jac.row(n - k + i).iter().zip(&tangent).map(|(a, b)| a * b);
+            let rounding = eps * terms.clone().map(f64::abs).sum::<f64>();
+            let projected = gradients[i]
+                .iter()
+                .zip(&errors)
+                .map(|(a, e)| a.abs() * e)
+                .sum::<f64>();
+            if terms.sum::<f64>().abs() > rounding + projected {
+                response[(i, l)] = values.condition_values[1][i];
+            }
         }
     }
     let scaled = Matrix::from_fn(k, k, |i, j| {

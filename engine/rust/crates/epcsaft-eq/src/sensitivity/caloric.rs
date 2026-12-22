@@ -152,7 +152,7 @@ impl Center<'_> {
             && c.molar_targets()
                 .iter()
                 .any(|r| r.0 == TargetKind::Enthalpy);
-        let feed = c.feed_total();
+        let feed = self.at.feed_total;
         let basis = if molar { 1. } else { feed };
         let delta = if inverse {
             basis * R * self.at.temperature
@@ -210,7 +210,19 @@ impl Center<'_> {
             };
             v
         };
-        let dfeed = d[2..2 + c.n_feed().len()].iter().sum::<f64>();
+        // The row series carries the full affine inventory, including
+        // each solved extent tangent as well as the base-feed direction.
+        let dfeed = if c.topology().titrants.is_empty() || norm(d) == 0. {
+            d[2..2 + c.n_feed().len()].iter().sum::<f64>()
+        } else {
+            match self.follow(d, 1) {
+                Ok(path) => path.rows.feed[1].iter().sum(),
+                Err(status) => {
+                    out.status = status;
+                    return (out, false);
+                }
+            }
+        };
         let slope = if inverse {
             -delta * mixed / (basis * a * a)
         } else {

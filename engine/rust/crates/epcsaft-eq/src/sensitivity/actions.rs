@@ -694,6 +694,7 @@ impl<'a> Center<'a> {
         if c.phases().len() == 1
             && c.solids().is_empty()
             && c.conserves_total_moles()
+            && c.topology().titrants.is_empty()
             && c.layout().phases()[0].amount == Some(column)
             && c.inputs().loading.is_none()
         {

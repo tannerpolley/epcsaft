@@ -289,7 +289,7 @@ fn open_point(condition: OpenCondition, xi: f64, d: &D, h: f64) -> (CompiledSyst
     } else {
         one(4)
     };
-    let mut k = dose(
+    let k = dose(
         condition,
         if vapor {
             vec![0., 1.]
@@ -297,10 +297,27 @@ fn open_point(condition: OpenCondition, xi: f64, d: &D, h: f64) -> (CompiledSyst
             vec![0., 1., 1., 0.]
         },
     );
+    manufactured_open(&m, top, a, k, xi, kind)
+}
+
+fn manufactured_open(
+    m: &HelmholtzModel,
+    top: DeclaredTopology,
+    a: DeclaredInputs,
+    mut k: Titrant,
+    xi: f64,
+    kind: PhaseKind,
+) -> (CompiledSystem, Vec<f64>, f64) {
+    let Intensive::Fixed(t) = a.specification.temperature else {
+        unreachable!()
+    };
+    let Intensive::Fixed(p) = a.specification.pressure else {
+        unreachable!()
+    };
     k.seed = xi;
-    let c = open_system(&m, top.clone(), a.clone(), vec![k.clone()]).unwrap();
-    let rho = density(&m, t, p, c.feed_composition(), kind);
-    let (total, x, eta) = pack_phase(&m, t, c.n_feed(), rho);
+    let c = open_system(m, top.clone(), a.clone(), vec![k.clone()]).unwrap();
+    let rho = density(m, t, p, c.feed_composition(), kind);
+    let (total, x, eta) = pack_phase(m, t, c.n_feed(), rho);
     let mut y = c
         .layout()
         .pack(|col| match col {
@@ -320,7 +337,7 @@ fn open_point(condition: OpenCondition, xi: f64, d: &D, h: f64) -> (CompiledSyst
     }
     let target = values.conditions[0].actual;
     set_target(&mut k.condition, target);
-    let c = open_system(&m, top, a, vec![k]).unwrap();
+    let c = open_system(m, top, a, vec![k]).unwrap();
     assert!(classified_residual_norm(&c, &y).unwrap() < 1e-10);
     (c, y, target)
 }
@@ -906,5 +923,197 @@ fn two_rigid_volumes_each_constrain_the_physical_tangent() {
                 + f.pressure / (R * at.temperature));
         let actual = h[block.amount.unwrap() * y.len() + block.volume.unwrap()];
         assert!((actual - expected).abs() < 1e-10 * expected.abs().max(1.));
+    }
+}
+
+fn thermal_open(
+    condition: OpenCondition,
+    xi: f64,
+    neutral: f64,
+) -> (CompiledSystem, Vec<f64>, f64) {
+    use epcsaft_props::{
+        ThermochemistryRecord,
+        ideal::{Anchor, Correlation, Form, Interval},
+    };
+
+    let interval = Interval {
+        lower: 200.,
+        upper: 500.,
+        lower_inclusive: true,
+        upper_inclusive: true,
+        correlation: Correlation {
+            source_pressure: 1e5,
+            form: Form::Polynomial(
+                vec![35., 0.1],
+                Anchor {
+                    t: 300.,
+                    h: 1000.,
+                    s: 40.,
+                },
+            ),
+        },
+    };
+    let record = ThermochemistryRecord {
+        standard_pressure: 1e5,
+        component_intervals: vec![vec![interval]; 4],
+        formation_references: vec![],
+    };
+
+    let m = HelmholtzModel::with_options(
+        model(&[0, 1, -1, 0]).parameters().clone(),
+        vec![],
+        Some(record),
+        Default::default(),
+    )
+    .unwrap();
+    manufactured_open(
+        &m,
+        one(4),
+        inputs(&m, vec![1., 0.02, 0.02, neutral]),
+        dose(condition, vec![0., 1., 1., 0.]),
+        xi,
+        Liquid,
+    )
+}
+
+fn ph() -> OpenCondition {
+    OpenCondition::PH {
+        solvent: 0,
+        hydrogen: 1,
+        target: 5.,
+    }
+}
+
+#[test]
+fn inert_dose_is_unresolved_before_equilibration() {
+    for (condition, useful) in [
+        (ph(), false),
+        (load(1, 4), false),
+        (
+            OpenCondition::WaterActivity {
+                solvent: 0,
+                target: 1.,
+            },
+            false,
+        ),
+        (ph(), true),
+    ] {
+        let (base, mut y, _) = open_point(condition, 0.04, &D::default(), 0.);
+        let mut a = base.inputs().clone();
+        let mut doses = vec![];
+        let mut inert = base.topology().titrants[0].clone();
+        inert.direction = base.n_feed().to_vec();
+        inert.name = "inert".into();
+        if useful {
+            let mut salt = base.topology().titrants[0].clone();
+            salt.condition = load(1, 4);
+            set_target(&mut salt.condition, 0.06);
+            doses.push(salt);
+        } else {
+            a.feed.values = base.n_feed().to_vec();
+        }
+        for (v, d) in a.feed.values.iter_mut().zip(&inert.direction) {
+            *v -= inert.seed * d;
+        }
+        doses.push(inert);
+        let c = open_system(base.model().helmholtz().unwrap(), one(4), a, doses).unwrap();
+        if useful {
+            y.insert(c.layout().column(Coordinate::Titrant(1)).unwrap(), 0.04);
+        }
+        assert!(classified_residual_norm(&c, &y).unwrap() < 1e-10);
+        let at = prepare_point(&c, &y, Default::default()).unwrap();
+        let jac = Matrix::new(y.len(), y.len(), jacobian_at(&c, &at, false).unwrap()).unwrap();
+        let s = closed_response(&c, &at, &jac).unwrap();
+        assert_eq!(s.rank, usize::from(useful));
+        assert_eq!(s.condition, None);
+        assert!(
+            s.matrix
+                .column(usize::from(useful))
+                .iter()
+                .all(|&v| v == 0.)
+        );
+        let d = D {
+            condition_targets: vec![1.; s.matrix.cols()],
+            ..Default::default()
+        };
+        let batch = solved_state_actions(
+            &QualifiedState::new(&c, &y),
+            &[at_phase(K::TitrantAmount, 0)],
+            &[d],
+        )
+        .unwrap();
+        assert_eq!(
+            batch.results[0].status,
+            SolvedStateActionStatus::RankDeficient
+        );
+    }
+}
+
+#[test]
+fn solved_feed_normalizes_cp_and_its_target_action() {
+    let cp = |xi, seed| {
+        let (base, y, _) = thermal_open(load(1, 4), xi, 0.1);
+        let mut k = base.topology().titrants[0].clone();
+        k.seed = seed;
+        let c = open_system(
+            base.model().helmholtz().unwrap(),
+            one(4),
+            base.inputs().clone(),
+            vec![k],
+        )
+        .unwrap();
+        let d = D {
+            condition_targets: vec![1.],
+            ..Default::default()
+        };
+        let batch = solved_state_actions(
+            &QualifiedState::new(&c, &y),
+            &[O::new(K::EquilibriumIsobaricHeatCapacity)],
+            &[d],
+        )
+        .unwrap();
+        let r = &batch.results[0];
+        assert_eq!(r.status, SolvedStateActionStatus::Available);
+        [r.value.unwrap(), r.action.unwrap()]
+    };
+    let a = cp(0.04, 0.04);
+    let b = cp(0.04, 0.19);
+    let plus = cp(0.04 + H, 0.04)[0];
+    let minus = cp(0.04 - H, 0.04)[0];
+    for (x, y) in a.into_iter().zip(b) {
+        assert!((x - y).abs() <= 1e-12 * x.abs().max(1.));
+    }
+    // The solvent inventory is one mole, so d(target)/d(xi) = 1.
+    difference("dCp/dtarget", a[1], plus, minus, H, 1e-10);
+}
+
+#[test]
+fn neutral_trace_entropy_detects_target_induced_amount_change() {
+    use epcsaft_props::actions::PropertyObservable;
+    let (c, y, _) = thermal_open(ph(), 0.04, 0.);
+    let o = O {
+        property: Some(PropertyObservable::TotalEntropy),
+        ..at_phase(K::PhaseProperty, 0)
+    };
+    let trace = D {
+        feed_amounts_mol: vec![0., 0., 0., 1.],
+        ..Default::default()
+    };
+    for d in [
+        D {
+            condition_targets: vec![1.],
+            ..Default::default()
+        },
+        D {
+            feed_amounts_mol: vec![1., 0., 0., 0.],
+            ..Default::default()
+        },
+    ] {
+        let batch =
+            solved_state_actions(&QualifiedState::new(&c, &y), &[o], &[trace.clone(), d]).unwrap();
+        assert_eq!(
+            batch.results[0].status,
+            SolvedStateActionStatus::SupportChange
+        );
     }
 }
