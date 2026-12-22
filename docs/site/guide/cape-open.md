@@ -17,13 +17,32 @@ one-element tuples for scalars. `None` represents UNDEFINED.
 |---|---|
 | ICapeThermoMaterial | `ClearAllProps`, `CreateMaterial`, `CopyFromMaterial`, `GetPresentPhases`, `SetPresentPhases`, `GetOverallTPFraction`, `GetTPFraction`, and Get/Set pairs for `OverallProp`, `SinglePhaseProp` and `TwoPhaseProp` |
 | ICapeThermoMaterialContext | `SetMaterial`, `UnsetMaterial` |
-| ICapeThermoCompounds | `GetCompoundList`, `GetNumCompounds`, `GetCompoundConstant`, `GetConstPropList`. The T- and P-dependent property lists return `None` and their calculation methods raise `ECapeNoImpl`. |
+| ICapeThermoCompounds | `GetCompoundList`, `GetNumCompounds`, `GetCompoundConstant`, `GetConstPropList`. Use `GetTDependentPropList`, `GetPDependentPropList`, `GetTDependentProperty` and `GetPDependentProperty` for pure compounds. |
 | ICapeThermoPhases | `GetNumPhases`, `GetPhaseList`, `GetPhaseInfo` |
-| ICapeThermoPropertyRoutine | `CalcSinglePhaseProp`, `CalcAndGetLnPhi`, `CheckSinglePhasePropSpec`, `GetSinglePhasePropList`. The two-phase list returns `None`, its check returns `False` for valid arguments, and `CalcTwoPhaseProp` raises `ECapeNoImpl`. |
+| ICapeThermoPropertyRoutine | `CalcSinglePhaseProp`, `CalcAndGetLnPhi`, `CheckSinglePhasePropSpec`, `GetSinglePhasePropList`. Ordered pairs use `GetTwoPhasePropList`, `CheckTwoPhasePropSpec` and `CalcTwoPhaseProp`. |
 | ICapeThermoEquilibriumRoutine | `CheckEquilibriumSpec`, `CalcEquilibrium` |
 | ICapeThermoUniversalConstants | `GetUniversalConstantList`, `GetUniversalConstant`, for `molarGasConstant` |
 
 The material also exposes the compound, phase and universal-constant getters.
+
+### Pure compounds
+
+`GetTDependentProperty(props, temperature, compIds)` takes K and returns
+`vaporPressure` (Pa), saturated `liquidDensity` (mol/m³), `volumeOfLiquid`
+(also `liquidVolume`, m³/mol) and `heatOfVaporization` (J/mol). The last
+quantity is the vapor minus liquid residual enthalpy at coexistence. The
+ideal enthalpy cancels at equal temperature. With thermochemistry, request
+`idealGasHeatCapacity` and `idealGasEntropy` (J/(mol K)) or
+`idealGasEnthalpy` (J/mol). Entropy uses the record's standard pressure.
+`GetPDependentProperty(["boilingPointTemperature"], pressure, compIds)`
+returns saturation temperatures in K at the specified pressure in Pa.
+
+Each property contributes one value per requested compound in the supplied
+order. Use `compIds=None` for model order. A missing curve, charged compound
+or missing ideal reference raises `ECapeThrmPropertyNotAvailable`. Its
+`propVals` retains available values and uses `None` for missing entries.
+An undefined list, unknown compound or nonpositive or nonfinite input raises
+`ECapeInvalidArgument`. Unsupported properties raise `ECapeLimitedImpl`.
 
 ### Compound constants
 
@@ -146,6 +165,10 @@ True
 >>> package.CalcEquilibrium(t, p, "Unspecified")
 >>> material.GetPresentPhases() == (labels, (status.Cape_AtEquilibrium,) * 2)
 True
+>>> package.CalcTwoPhaseProp(["kvalue"], ("Vapor", "Liquid"))
+>>> k = material.GetTwoPhaseProp("kvalue", ("Vapor", "Liquid"), None)
+>>> k[0] > 1 > k[1]
+True
 >>> round(material.GetSinglePhaseProp("phaseFraction", "Vapor", "Mole")[0], 6)
 0.4
 ```
@@ -203,7 +226,41 @@ interface.
 |---|---|
 | UNDEFINED (`None`) | `temperature` (K), `pressure` (Pa), `compressibilityFactor` (dimensionless), `compressibility` (1/Pa), `speedOfSound` (m/s), `jouleThomsonCoefficient` (K/Pa) and `logFugacityCoefficient` (dimensionless, in compound order) |
 | `Mole` | `fraction` and `phaseFraction` (dimensionless), `density` (mol/m³), `enthalpy` and `internalEnergy` (J/mol), `entropy`, `heatCapacityCp` and `heatCapacityCv` (J/(mol K)), `volume` (m³/mol, equilibrium specification) |
-| Basis of the base property | `.Dtemperature` and `.Dpressure` for the supported caloric, volume and log-fugacity-coefficient derivatives. `enthalpy.Dmoles`, `entropy.Dmoles` and `volume.Dmoles` return partial molar values. |
+| Basis of the base property | `.Dtemperature` and `.Dpressure` for the supported caloric, volume and log-fugacity-coefficient derivatives. The five caloric properties and `volume` support `.Dmoles` for partial molar values. |
+
+### Mass-specific reads
+
+The Python request suffix `.Mass` selects kg in place of mol for density,
+volume, enthalpy, entropy, internal energy, Gibbs energy and both heat capacities.
+Append `.Dtemperature` or `.Dpressure` for fixed-composition derivatives
+except for Gibbs energy. For example, `density.Mass.Dpressure` writes
+`density.Dpressure` with basis `"Mass"`. The native mixture molar mass in
+kg/mol multiplies molar density and divides molar specific quantities.
+A new basis replaces the previous entry. Flash specifications and phase
+compositions retain their existing mole basis.
+
+### Fugacity derivatives and ordered pairs
+
+Flag 8 requests the fixed-T,P amount Jacobian. For N compounds, Python
+returns the derivative of ln φᵢ with respect to nⱼ at index `i*N + j`
+(zero-based, all other amounts fixed). A mole-fraction vector represents
+one mole, as does `logFugacityCoefficient.Dmoles` on the material with
+undefined basis. The explicit call also accepts nonnegative amounts with
+positive total. Scaling all amounts by a factor divides the Jacobian by
+that factor. Formal ionic columns use the Engine's single-ion gauge.
+Physical electrolyte contractions require charge-neutral directions.
+
+These Python conventions extend [Thermo 1.1, pages 81–82 and 121](https://www.colan.org/wp-content/uploads/2015/05/CO_Thermo_1.1_Specification_311.pdf#page=82).
+The specification uses one mole and groups vector derivatives by perturbation
+column (`j*N + i`). Clients requiring that layout should transpose the Python
+matrix before flattening.
+
+`CalcTwoPhaseProp` evaluates both present fluid phases at their stored
+temperature, pressure and mole fractions. For the ordered pair (1, 2),
+`logKvalue` is ln φ₂ − ln φ₁ and `kvalue` is φ₂/φ₁. At equilibrium the
+latter equals x₁/x₂ on common positive support. Both accept `.Dtemperature`
+and `.Dpressure` for a common change at fixed phase compositions. Results
+use undefined basis. The package evaluates the entire request before writing.
 
 Read `GetSinglePhasePropList()` for the calculable identifiers. The flash
 writes temperature, pressure, composition and phase fraction. The
@@ -238,15 +295,16 @@ values only.
 | Method | Result and exceptions |
 |---|---|
 | `CheckSinglePhasePropSpec` | Boolean for property and package phase support, without requiring a material. An undefined argument raises `ECapeInvalidArgument`. |
-| `CheckTwoPhasePropSpec` | `False` with defined arguments and two labels. Otherwise raises `ECapeInvalidArgument`. |
+| `CheckTwoPhasePropSpec` | Checks the identifier and two distinct declared fluid phases. Undefined arguments or a malformed pair raise `ECapeInvalidArgument`. |
+| `CalcTwoPhaseProp` | Missing phases or inputs raise `ECapeFailedInitialisation`. Unknown or repeated labels raise `ECapeInvalidArgument`. Solids and unsupported properties raise `ECapeLimitedImpl`. Unavailable values and branch mismatches raise `ECapeThrmPropertyNotAvailable`. |
 | `CalcSinglePhaseProp` | Writes supported properties after all requested values are available. An undefined argument or unknown label raises `ECapeInvalidArgument`. Unsupported properties raise `ECapeLimitedImpl`. Missing phase inputs raise `ECapeFailedInitialisation`. Native solve errors raise `ECapeSolvingError`. A branch mismatch or unavailable value raises `ECapeThrmPropertyNotAvailable`. |
-| `CalcAndGetLnPhi` | Returns `(lnPhi, lnPhiDT, lnPhiDP, lnPhiDn)`. `CapeCalculationCode` flags 1, 2 and 4 request values and T/P derivatives. Unrequested slots are `None`. Flag 0 returns four `None` values. Bit 8 (mole-number derivatives) raises `ECapeLimitedImpl`. An invalid flag mask or label raises `ECapeInvalidArgument`. `moleNumbers` must contain one mole fraction per compound, or the call raises `ECapeFailedInitialisation`. Branch mismatches and unavailable values raise `ECapeThrmPropertyNotAvailable`. |
+| `CalcAndGetLnPhi` | Returns `(lnPhi, lnPhiDT, lnPhiDP, lnPhiDn)`. `CapeCalculationCode` flags 1, 2 and 4 request values and T/P derivatives. Unrequested slots are `None`. Flag 0 returns four `None` values. Bit 8 requests the amount Jacobian. An invalid flag mask or label raises `ECapeInvalidArgument`. `moleNumbers` must contain one amount per compound, or the call raises `ECapeFailedInitialisation`. Branch mismatches and unavailable values raise `ECapeThrmPropertyNotAvailable`. |
 | `CheckEquilibriumSpec` | Boolean for a syntactically valid request. Syntax errors raise `ECapeInvalidArgument`. |
 | `CalcEquilibrium` | Writes equilibrium results. Syntax errors and unknown identifiers raise `ECapeInvalidArgument`. Known unsupported specifications raise `ECapeLimitedImpl`. Missing inputs, invalid present labels and native declaration errors raise `ECapeFailedInitialisation`. Native EOS errors, unsuccessful results and unlabelled results raise `ECapeSolvingError`. A single-phase branch mismatch raises `ECapeThrmPropertyNotAvailable` before writes. |
 | Compound constants and material methods | See the compound and material tables above. |
 | `GetUniversalConstant` | Returns the Engine's molar gas constant in J/(mol K). An unknown identifier raises `ECapeInvalidArgument`. |
 
-`CheckEquilibriumSpec`, `CalcEquilibrium`, `CalcSinglePhaseProp` and
+`CheckEquilibriumSpec`, `CalcEquilibrium`, `CalcSinglePhaseProp`, `CalcTwoPhaseProp` and
 `CalcAndGetLnPhi` raise `ECapeBadInvOrder` when no material is attached.
 Exceptions include the method name, and translated errors retain their cause
 in `__cause__`. With a foreign material, a setter error can leave earlier
