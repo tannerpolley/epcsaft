@@ -1,0 +1,62 @@
+schema_version = 2
+packet_id = "phreeqc-llnl-portlandite"
+packet_version = "1"
+title = "Portlandite dissolution"
+description = "Portlandite dissolution from PHREEQC LLNL analytical rows at 273.15–373.15 K."
+license_or_use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/llnl.dat and database/sit.dat by epcsaft maintainers on 2026-12-22. Converted analytical coefficients to ln K after adding twice water ionization and converted Vm to m³/mol. Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+tolerance_rationale = "Check analytical conversion at floating-point roundoff. At 298.15 K the combined scalar fields give log10 K = −5.4350 and ΔH = −17.0568 kJ/mol, while the analytical law gives −5.485605 and −18.021 kJ/mol. Use the analytical law and its derivative throughout."
+
+[[sources]]
+source_id = "phreeqc-llnl"
+citation = "USGS PHREEQC Version 3, database/llnl.dat, lines 14875–14881, lines 6437–6443"
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/llnl.dat"
+retrieved_on = "2026-12-22"
+file_sha256 = "1324b807f0f864806fc42df308f6ca7c5e8ce2ed8060d76351452f76beeb819b"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/llnl.dat and database/sit.dat by epcsaft maintainers on 2026-12-22. Converted analytical coefficients to ln K after adding twice water ionization and converted Vm to m³/mol. Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+
+[[sources]]
+source_id = "phreeqc-sit"
+citation = "USGS PHREEQC Version 3, database/sit.dat,  Portlandite Vm line 12733, 33.06 cm³/mol (Robie & Hemingway 1995, USGS Bulletin 2131)."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/sit.dat"
+retrieved_on = "2026-12-22"
+file_sha256 = "0b1f1c6731099de9a05f11e2c810d73da0a05b01e8dc6f1d34ab13b10392959b"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/llnl.dat and database/sit.dat by epcsaft maintainers on 2026-12-22. Converted analytical coefficients to ln K after adding twice water ionization and converted Vm to m³/mol. Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+
+[[domains]]
+domain_id = "portlandite-dissolution"
+kind = "source-interval"
+temperature_min = 273.15
+temperature_max = 373.15
+temperature_unit = "kelvin"
+description = "Use 0–100 °C of the LLNL range at 101325 Pa. Crystal stability and liquid parameters require separate evidence."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "aca1ffa973373c9c3a773ca15c1979ba4caf09893c349f2b96c2c80ddf11d6a7"
+source_refs = ["phreeqc-llnl", "phreeqc-sit"]
+domain_refs = ["portlandite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "7d8df6bd7135c24c823ca157df86c408ead3cfb698f784d87179b368ab214cee"
+source_refs = ["phreeqc-llnl", "phreeqc-sit"]
+domain_refs = ["portlandite-dissolution"]
+units_basis = "PHREEQC reaction products in source order, analytical log10 K coefficients for T in K, and source molar volume in cm³/mol."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+source_refs = ["phreeqc-llnl", "phreeqc-sit"]
+domain_refs = ["portlandite-dissolution"]
+units_basis = "Verbatim USGS PHREEQC Version 3 User Rights Notice (doc/NOTICE.TXT at pinned commit 5c2475cadd37ec1e1b7124a86bc33366597b9b6e)."
