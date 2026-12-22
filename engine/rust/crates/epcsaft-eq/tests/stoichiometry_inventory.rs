@@ -482,3 +482,74 @@ fn fraction_bounds_preserve_trace_alongside_major_components() {
         }
     }
 }
+
+#[test]
+fn trace_ion_inventories_are_invariant_to_component_order() {
+    // #639, mol. Only 2 H2O <=> H3O+ + OH- can change the inventory.
+    let feed = [
+        51.097897013980884,     // water
+        5.0983985645729915,     // sodium-cation
+        0.09990278192625576,    // potassium-cation
+        0.056738956809674605,   // lithium-cation
+        1.363811407212802e-06,  // magnesium-cation
+        5.589626891971986e-07,  // calcium-cation
+        1.1089338548814893e-07, // strontium-cation
+        2.535964565915622e-06,  // barium-cation
+        5.190898465620766,      // chloride-anion
+        0.062101975497109295,   // bromide-anion
+        0.0010245007275710729,  // sulfate-anion
+        0.0,                    // hydronium-cation
+        0.0,                    // hydroxide-anion
+    ];
+    let charges = [0, 1, 1, 1, 2, 2, 2, 2, -1, -1, -2, 1, -1];
+    let total = feed.iter().sum::<f64>();
+    let indices = std::array::from_fn::<_, 13, _>(|i| i);
+    for order in [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12],
+        [12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        [4, 5, 6, 7, 0, 1, 2, 3, 8, 9, 10, 11, 12],
+        [0, 1, 2, 3, 8, 9, 10, 11, 12, 4, 5, 6, 7],
+        [6, 0, 8, 4, 11, 2, 7, 10, 1, 12, 5, 9, 3],
+    ] {
+        let reaction = order.map(|i| match i {
+            0 => -2.,
+            11 | 12 => 1.,
+            _ => 0.,
+        });
+        let system =
+            Stoichiometry::new(&matrix([reaction]), &order.map(|i| charges[i]), CHEM).unwrap();
+        let inventory = Inventory {
+            balances: system.balances(),
+            totals_mol: &system.feed_balances(&order.map(|i| feed[i])).unwrap(),
+            feed_total_mol: total,
+            supported: &[true; 13],
+        };
+        // Total moles are constant for all extents in [0, n_water/2].
+        for (quantity, divisor) in [
+            (Quantity::Amount, 1.),
+            (Quantity::Fraction { floor: 0. }, total),
+        ] {
+            let bounds = inventory_bounds(inventory, &indices, quantity, LP).unwrap();
+            assert_eq!(bounds.bounds.len(), order.len());
+            for bound in bounds.bounds {
+                let i = order[bound.species];
+                let min = if i == 0 { 0. } else { feed[i] };
+                let max = if i >= 11 { feed[0] / 2. } else { feed[i] };
+                for (end, expected) in [(bound.minimum, min), (bound.maximum, max)] {
+                    let end = end.unwrap();
+                    assert!(end.max_residual <= T);
+                    if expected == 0. {
+                        close(end.value, 0.);
+                        continue;
+                    }
+                    assert!(
+                        (end.value - expected / divisor).abs() <= T * expected / divisor,
+                        "species {i}: {} vs {}",
+                        end.value,
+                        expected / divisor
+                    );
+                }
+            }
+        }
+    }
+}

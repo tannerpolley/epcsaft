@@ -1,0 +1,78 @@
+schema_version = 2
+packet_id = "nist-janaf-1998-brucite"
+packet_version = "2"
+title = "Brucite standard-state calorics and dissolution"
+description = "Brucite Mg(OH)₂ with NIST Shomate calorics at 298–1000 K and PHREEQC LLNL dissolution at 273.15–373.15 K."
+license_or_use_basis = "Scientific use of individual factual NIST SRD 69 Shomate coefficients. Modified extract of USGS PHREEQC Version 3 public-domain database/llnl.dat and database/pitzer.dat by epcsaft maintainers on 2026-12-22. Analytical rows combined and converted to ln K, Vm converted to m³/mol. Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+tolerance_rationale = "Check analytical conversion at floating-point roundoff. The endpoint comparison tests the temperature change only. Brucite (llnl.dat lines 10679–10685) plus twice water ionization (lines 6437–6443) gives Mg(OH)2 = Mg+2 + 2 OH-. At 298.15 K pKsp is 11.749. The increase to 363.15 K is 0.2134 versus 0.22 ± 0.17 from McGee and Hostetler (1977, USGS 70233078). The log10 K offset is about −0.86 at both endpoints. An aged, well-crystallized solid versus fresh precipitate is a possible interpretation, not an assignment in llnl.dat or a fitted correction."
+
+[[sources]]
+source_id = "chase-1998"
+citation = "Chase, M. W., Jr. NIST-JANAF Thermochemical Tables, 4th ed., JPCRD Monograph 9 (1998)."
+url = "https://webbook.nist.gov/cgi/cbook.cgi?ID=C1309428&Mask=2&Units=SI"
+retrieved_on = "2026-12-17"
+file_sha256 = "14db1fe720b5c0f86d86b102c6351638a6f41e5440aa3e67c65c648f8ac8db0b"
+use_basis = "NIST Standard Reference Data Program, SRD 69. Factual coefficients from the solid-phase Shomate table."
+
+[[sources]]
+source_id = "phreeqc-llnl"
+citation = "USGS PHREEQC Version 3, database/llnl.dat, Brucite lines 10679–10685 and water ionization lines 6437–6443."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/llnl.dat"
+retrieved_on = "2026-12-22"
+file_sha256 = "1324b807f0f864806fc42df308f6ca7c5e8ce2ed8060d76351452f76beeb819b"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/llnl.dat and database/pitzer.dat by epcsaft maintainers on 2026-12-22. Analytical rows combined and converted to ln K, Vm converted to m³/mol. Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+
+[[sources]]
+source_id = "phreeqc-pitzer"
+citation = "USGS PHREEQC Version 3, database/pitzer.dat, Brucite Vm line 256 (density from Deer, Howie and Zussman per pitzer.dat lines 1000–1001)."
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/pitzer.dat"
+retrieved_on = "2026-12-22"
+file_sha256 = "dada3271bb67d249b99c93fef870134e9cb342fc5e6aa94796fd33cacc3383ba"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/llnl.dat and database/pitzer.dat by epcsaft maintainers on 2026-12-22. Analytical rows combined and converted to ln K, Vm converted to m³/mol. Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+
+[[domains]]
+domain_id = "brucite-shomate"
+kind = "source-interval"
+temperature_min = 298.0
+temperature_max = 1000.0
+temperature_unit = "kelvin"
+description = "Crystalline brucite Shomate calorics at 1 bar."
+
+[[domains]]
+domain_id = "brucite-dissolution"
+kind = "source-interval"
+temperature_min = 273.15
+temperature_max = 373.15
+temperature_unit = "kelvin"
+description = "Use 0–100 °C of the LLNL range at 101325 Pa. Crystal stability and liquid parameters require separate evidence."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "ed24c62ae5edf079c4933620d0357e104a8e9408d0871b36fffa80037a3d7423"
+source_refs = ["chase-1998", "phreeqc-llnl", "phreeqc-pitzer"]
+domain_refs = ["brucite-shomate", "brucite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units. Shomate coefficients in NIST units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "536a57e4365bf7be5b5bef6c4aba93d61ca93c9112f8761809a5a43409d7a7c7"
+source_refs = ["chase-1998", "phreeqc-llnl", "phreeqc-pitzer"]
+domain_refs = ["brucite-shomate", "brucite-dissolution"]
+units_basis = "Source locations, original units and conversions for the dissolution law and molar volume. Shomate A–H in NIST units."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+source_refs = ["phreeqc-llnl", "phreeqc-pitzer"]
+domain_refs = ["brucite-dissolution"]
+units_basis = "Verbatim USGS PHREEQC Version 3 User Rights Notice (doc/NOTICE.TXT at pinned commit 5c2475cadd37ec1e1b7124a86bc33366597b9b6e)."

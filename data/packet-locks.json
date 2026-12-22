@@ -298,6 +298,13 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "nist-janaf-1998-brucite",
+      "packet_version": "2",
+      "packet_path": "data/packets/nist-janaf-1998-brucite/2",
+      "packet_fingerprint": "6f9169578b0e2c8b9c989f81f0e8e7ebf317e20ef2fe0765334b45340b728d0e",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "nist-janaf-1998-halite",
       "packet_version": "1",
       "packet_path": "data/packets/nist-janaf-1998-halite/1",
@@ -515,6 +522,20 @@
       "materialization": "byte-for-byte"
     },
     {
+      "packet_id": "phreeqc-llnl-brucite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-llnl-brucite/1",
+      "packet_fingerprint": "b87a19681932447fe9a468c87db81c847ba28d75c0103e187bf42f2450b92753",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-llnl-portlandite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-llnl-portlandite/1",
+      "packet_fingerprint": "30d44a92d1403ccc546feb230a26e52792fa36e3f96d04bd8cb4a62f3f9097f4",
+      "materialization": "byte-for-byte"
+    },
+    {
       "packet_id": "phreeqc-pirssonite",
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-pirssonite/1",
@@ -526,6 +547,27 @@
       "packet_version": "1",
       "packet_path": "data/packets/phreeqc-portlandite/1",
       "packet_fingerprint": "595b190a63627dd11d90c6b1ddff81bc342f9c9943dbd93afc992c5932bd9fad",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sit-gaylussite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sit-gaylussite/1",
+      "packet_fingerprint": "1aece617d2a8f9660f21d34444d10566ace37cedcc8e3215788e02e676c4b576",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sit-pirssonite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sit-pirssonite/1",
+      "packet_fingerprint": "3294a2be7eea9b395402bffcbd3154b45f97b4d7fb6f6ec29a32f25bce4bfff9",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-sit-portlandite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-sit-portlandite/1",
+      "packet_fingerprint": "f23aa6d0548494714bbc0f705581544ca50e951a17e5fb8e957b88b1a9582fcd",
       "materialization": "byte-for-byte"
     },
     {

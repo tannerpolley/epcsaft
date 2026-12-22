@@ -1,0 +1,32 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "portlandite",
+      "formula": {
+        "calcium-cation": 1,
+        "hydroxide-anion": 2
+      },
+      "molar_volume_m3_per_mol": 3.306e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          273.15,
+          363.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": -19.403958169280397,
+          "b": 2222.2755301205993,
+          "c": 0,
+          "d": 0.0,
+          "e": 0.0,
+          "f": 0.0
+        }
+      }
+    }
+  ]
+}

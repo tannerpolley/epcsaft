@@ -1,0 +1,32 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "brucite",
+      "formula": {
+        "magnesium-cation": 1,
+        "hydroxide-anion": 2
+      },
+      "molar_volume_m3_per_mol": 2.46e-05,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          273.15,
+          373.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": -10.355971824088147,
+          "b": 11599.963181485404,
+          "c": 94.29,
+          "d": -0.18650248477723871,
+          "e": 181.1766054571435,
+          "f": 0.0
+        }
+      }
+    }
+  ]
+}

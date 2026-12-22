@@ -2,6 +2,7 @@
 
 import json
 from dataclasses import replace
+from math import exp
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -209,11 +210,8 @@ def test_compound_list_and_constants(package: capeopen.PropertyPackage) -> None:
         package.GetCompoundConstant(None, None)
     with pytest.raises(capeopen.ECapeInvalidArgument):
         package.GetCompoundConstant(["charge"], ["water"])
-    assert package.GetTDependentPropList() is package.GetPDependentPropList() is None
-    with pytest.raises(capeopen.ECapeNoImpl, match="^GetTDependentProperty:"):
-        package.GetTDependentProperty(["vaporPressure"], 300.0, None)
-    with pytest.raises(capeopen.ECapeNoImpl, match="^GetPDependentProperty:"):
-        package.GetPDependentProperty(["boilingPointTemperature"], 1e5, None)
+    assert "vaporPressure" in package.GetTDependentPropList()
+    assert package.GetPDependentPropList() == ("boilingPointTemperature",)
 
 
 def test_packet_compound_identifiers_use_supplying_version(tmp_path: Path) -> None:
@@ -265,6 +263,10 @@ def test_mea_native_charges_and_partial_constants(package: capeopen.PropertyPack
     charge = mea.GetCompoundConstant(["charge"], None)
     assert charge == tuple(params._native.charge_number)
     assert sum(z != 0 for z in charge) == 6
+    ions = [c for c, z in zip(params.component_ids, charge, strict=True) if z]
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable) as missing:
+        mea.GetPDependentProperty(["boilingPointTemperature"], 1e5, ions)
+    assert missing.value.propVals == (None,) * 6
     compounds, formulae, names, boil_temps, masses, casnos = mea.GetCompoundList()
     assert (formulae, names, boil_temps, casnos) == (None, None, None, None)
     assert len(compounds) == 9
@@ -331,19 +333,19 @@ def test_property_capabilities_without_material(package: capeopen.PropertyPackag
     offered = set(package.GetSinglePhasePropList())
     assert {"enthalpy", "logFugacityCoefficient.Dpressure", "volume.Dtemperature", "volume.Dpressure", "volume.Dmoles"} <= offered
     assert offered.isdisjoint({"temperature", "pressure", "fraction", "phaseFraction", "volume", "kvalue",
-                               "logFugacityCoefficient.Dmoles", "compressibility.Dpressure"})
+                               "compressibility.Dpressure"})
     assert package.CheckSinglePhasePropSpec("ENTHALPY", "liquid")
     for name, phase in (("notAProperty", "Liquid"), ("enthalpy", "Solid9"), ("gibbsEnergy", "Liquid")):
         assert not package.CheckSinglePhasePropSpec(name, phase)
     for prop, label in ((None, "Liquid"), ("enthalpy", None)):
         with pytest.raises(capeopen.ECapeInvalidArgument, match="^CheckSinglePhasePropSpec:"):
             package.CheckSinglePhasePropSpec(prop, label)
-    assert package.GetTwoPhasePropList() is None
-    assert not package.CheckTwoPhasePropSpec("kvalue", ("Liquid", "Vapor"))
+    assert "logKvalue.Dpressure" in package.GetTwoPhasePropList()
+    assert package.CheckTwoPhasePropSpec("kvalue", ("Liquid", "Vapor"))
     for prop, labels in (("kvalue", ("Liquid",)), ("kvalue", None), ("kvalue", "LV"), (None, ("Liquid", "Vapor"))):
         with pytest.raises(capeopen.ECapeInvalidArgument, match="^CheckTwoPhasePropSpec:"):
             package.CheckTwoPhasePropSpec(prop, labels)
-    with pytest.raises(capeopen.ECapeNoImpl, match="^CalcTwoPhaseProp:"):
+    with pytest.raises(capeopen.ECapeBadInvOrder, match="^CalcTwoPhaseProp:"):
         package.CalcTwoPhaseProp(("kvalue",), ("Liquid", "Vapor"))
     with pytest.raises(capeopen.ECapeBadInvOrder, match="^CalcSinglePhaseProp:"):
         package.CalcSinglePhaseProp(["density"], "Liquid")
@@ -388,9 +390,6 @@ def test_ln_phi_validates_before_native_calls(package: capeopen.PropertyPackage,
     monkeypatch.setattr(capeopen, "StatePoint", unexpected)
     x = (0.5, 0.5)
     assert package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, x, 0) == (None,) * 4
-    for flags in (8, 9, 15):
-        with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcAndGetLnPhi:"):
-            package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, x, flags)
     for label, flags in (("absent", 1), (None, 1), ("Liquid", -1), ("Liquid", 16), ("Liquid", True)):
         with pytest.raises(capeopen.ECapeInvalidArgument, match="^CalcAndGetLnPhi:"):
             package.CalcAndGetLnPhi(label, 450.0, 3e6, x, flags)
@@ -400,12 +399,16 @@ def test_ln_phi_validates_before_native_calls(package: capeopen.PropertyPackage,
 
 
 def test_density_branch_mismatch_leaves_material_unchanged(ethane: Pure) -> None:
-    package = capeopen.PropertyPackage(ethane, phases=[Phase("Liquid", kind="liquid")])
+    package = capeopen.PropertyPackage(ethane, phases=[Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor")])
     material = liquid_material(package, 300.0, 100.0, (1.0,))
+    for name, basis in (("temperature", None), ("pressure", None), ("fraction", "Mole")):
+        material.SetSinglePhaseProp(name, "Vapor", basis, material.GetSinglePhaseProp(name, "Liquid", basis))
     state = ethane.state(300.0, P=100.0, phase="liquid")
     assert state.density_branch_mismatch and state.returned_density_branch == _core.DensityBranch.Vapor
     assert f"{state.molar_density:.6f}" == "0.040091"
     before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^CalcTwoPhaseProp: density_branch_mismatch"):
+        package.CalcTwoPhaseProp(["kvalue"], ("Vapor", "Liquid"))
     with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^CalcSinglePhaseProp: density_branch_mismatch"):
         package.CalcSinglePhaseProp(["density", "logFugacityCoefficient"], "Liquid")
     with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="^CalcAndGetLnPhi: density_branch_mismatch"):
@@ -439,9 +442,10 @@ def test_invalid_mole_fractions_preserve_native_cause(package: capeopen.Property
     with pytest.raises(capeopen.ECapeSolvingError, match="^CalcSinglePhaseProp: mole fractions must sum to one") as stored:
         package.CalcSinglePhaseProp(["density"], "Liquid")
     assert isinstance(stored.value.__cause__, _core.ParameterError)
-    with pytest.raises(capeopen.ECapeSolvingError, match="^CalcAndGetLnPhi: mole fractions must sum to one") as explicit:
-        package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, fraction, 1)
-    assert isinstance(explicit.value.__cause__, _core.ParameterError)
+    # Explicit amounts are normalized by the native feed route, stored fractions are strict.
+    assert package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, fraction, 1) == package.CalcAndGetLnPhi(
+        "Liquid", 450.0, 3e6, (0.5, 0.5), 1
+    )
     assert (material._values, material.GetPresentPhases()) == before
 
 
@@ -1290,3 +1294,180 @@ def test_reacting_vapor_density_missing_phase_and_pv_reason(
     assert not gibbs.CheckEquilibriumSpec(_TEMPERATURE, volume_spec, "Unspecified")
     with pytest.raises(capeopen.ECapeLimitedImpl, match="neutral nonreacting"):
         gibbs.CalcEquilibrium(_TEMPERATURE, volume_spec, "Unspecified")
+
+
+def test_amount_jacobian(package: capeopen.PropertyPackage, monkeypatch: pytest.MonkeyPatch) -> None:
+    x = (0.3, 0.7)
+    material = liquid_material(package, 450.0, 3e6, x)
+
+    def evaluate(n: tuple[float, ...], flags: int) -> Any:
+        return package.CalcAndGetLnPhi("Liquid", 450.0, 3e6, n, flags)
+
+    for invalid in ((0., 0.), (-1., 2.), (float("nan"), 1.)):
+        with pytest.raises(capeopen.ECapeSolvingError):
+            evaluate(invalid, 8)
+    unit = evaluate(x, 15)
+    package.CalcSinglePhaseProp(["logFugacityCoefficient.Dmoles"], "Liquid")
+    assert material.GetSinglePhaseProp("logFugacityCoefficient.Dmoles", "Liquid", None) == unit[3]
+    for mask in range(16):
+        assert evaluate(x, mask) == tuple(v if mask & (1 << i) else None for i, v in enumerate(unit))
+    for total in (1.0, 10.0):
+        n = tuple(total * v for v in x)
+        matrix = evaluate(n, 8)[3]
+        assert matrix == pytest.approx([v / total for v in unit[3]], abs=1e-13)
+        for j in range(2):
+            step = total * 1e-4
+            plus, minus = (evaluate(tuple(v + sign * step if k == j else v for k, v in enumerate(n)), 1)[0]
+                           for sign in (1, -1))
+            assert sum(n[i] * matrix[2 * i + j] for i in range(2)) == pytest.approx(0, abs=1e-13)
+            for i in range(2):
+                assert matrix[2 * i + j] == pytest.approx(matrix[2 * j + i], abs=1e-13)
+                assert matrix[2 * i + j] == pytest.approx((plus[i] - minus[i]) / (2 * step), rel=2e-6)
+    # A physical symmetric matrix cannot detect a transposed flattening.
+    monkeypatch.setattr(Mixture, "log_fugacity_amount_jacobian", lambda *a, **kw: SimpleNamespace(
+        jacobian=[[SimpleNamespace(action=v) for v in row] for row in ((1, 2), (3, 4))]
+    ))
+    assert evaluate(x, 8)[3] == (1, 2, 3, 4)
+
+
+def test_pair_properties(package: capeopen.PropertyPackage) -> None:
+    material = liquid_material(package, 450., 692155.28, (0.4, 0.6))
+    pair = ("Vapor", "Liquid")
+    names = package.GetTwoPhasePropList()
+    for labels in (("Vapor", "vapor"), ("Liquid", "unknown")):
+        assert not package.CheckTwoPhasePropSpec("kvalue", labels)
+        with pytest.raises(capeopen.ECapeInvalidArgument):
+            package.CalcTwoPhaseProp(names, labels)
+    with pytest.raises(capeopen.ECapeFailedInitialisation):
+        package.CalcTwoPhaseProp(names, pair)
+    material.SetSinglePhaseProp("fraction", "Vapor", "Mole", (0.7, 0.3))
+    with pytest.raises(capeopen.ECapeFailedInitialisation):
+        package.CalcTwoPhaseProp(names, pair)
+
+    def calculate(t: float, p: float) -> dict[str, tuple[float, ...]]:
+        for label in pair:
+            material.SetSinglePhaseProp("temperature", label, None, [t])
+            material.SetSinglePhaseProp("pressure", label, None, [p])
+        package.CalcTwoPhaseProp(names, pair)
+        return {name: material.GetTwoPhaseProp(name, pair, None) for name in names}
+
+    center = calculate(450., 692155.28)
+    assert center["kvalue"] == pytest.approx(tuple(map(exp, center["logKvalue"])))
+    assert center["kvalue"] != pytest.approx((0.7 / 0.4, 0.3 / 0.6))
+    package.CalcTwoPhaseProp(["KVALUE"], _LV)
+    assert material.GetTwoPhaseProp("kvalue", _LV, None) == pytest.approx([1 / k for k in center["kvalue"]])
+    for axis, dt, dp in (("temperature", 0.001, 0.), ("pressure", 0., 10.)):
+        plus, minus = (calculate(450. + sign * dt, 692155.28 + sign * dp) for sign in (1, -1))
+        for prop in ("kvalue", "logKvalue"):
+            fd = [(a - b) / (2 * (dt + dp)) for a, b in zip(plus[prop], minus[prop], strict=True)]
+            assert center[prop + ".D" + axis] == pytest.approx(fd, rel=1e-7, abs=1e-14)
+
+    writes = []
+
+    class Foreign:
+        def __getattr__(self, name: str) -> Any:
+            return getattr(material, name)
+
+        def SetTwoPhaseProp(self, *args: Any) -> None:
+            writes.append(args)
+
+    package.SetMaterial(Foreign())
+    with pytest.raises(capeopen.ECapeLimitedImpl):
+        package.CalcTwoPhaseProp(["kvalue", "surfaceTension"], pair)
+    assert not writes
+    package.CalcTwoPhaseProp(["kvalue"], pair)
+    assert writes == [("kvalue", pair, None, minus["kvalue"])]
+    material.SetSinglePhaseProp("pressure", "Liquid", None, [100.])
+    material.SetSinglePhaseProp("temperature", "Liquid", None, [600.])
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="pressure chart"):
+        package.CalcTwoPhaseProp(names, pair)
+    assert len(writes) == 1
+
+
+def test_pair_at_equilibrium(package: capeopen.PropertyPackage) -> None:
+    material = flash_material(package)
+    material.SetOverallProp("temperature", None, (450.,))
+    material.SetOverallProp("pressure", None, (692155.28,))
+    package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    pair = ("Vapor", "Liquid")
+    package.CalcTwoPhaseProp(["kvalue"], pair)
+    y, x = (material.GetTPFraction(label)[2] for label in pair)
+    assert material.GetTwoPhaseProp("kvalue", pair, None) == pytest.approx(
+        [a / b for a, b in zip(y, x, strict=True)], rel=1e-8
+    )
+
+
+def test_pure_curves(package: capeopen.PropertyPackage, benzene: Pure) -> None:
+    material = capeopen.MaterialObject(package)
+    props = ["vaporPressure", "liquidDensity", "liquidVolume", "heatOfVaporization"]
+    pt, pb, rt, rb, vt, vb, ht, hb = material.GetTDependentProperty(props, 450., ["Toluene", "benzene"])
+    assert package.GetTDependentProperty(["volumeOfLiquid"], 450., None) == (vb, vt)
+    assert pt < pb and ht > hb > 0
+    assert (rt * vt, rb * vb) == pytest.approx((1., 1.))
+    for p, compound in ((pt, "toluene"), (pb, "benzene")):
+        assert package.GetPDependentProperty(["boilingPointTemperature"], p, [compound]) == pytest.approx((450.,), abs=1e-6)
+    liquid, vapor = (benzene.state(450., P=pb, phase=phase) for phase in ("liquid", "vapor"))
+    assert rb == pytest.approx(liquid.molar_density, rel=1e-9)
+    assert vapor.total_enthalpy is not None and liquid.total_enthalpy is not None
+    assert hb == pytest.approx(vapor.total_enthalpy - liquid.total_enthalpy, rel=1e-9)
+    ideal = ["idealGasHeatCapacity", "idealGasEnthalpy", "idealGasEntropy"]
+    pure = capeopen.PropertyPackage(benzene, phases=[])
+    assert pure.GetTDependentProperty(ideal, 450., None) == pytest.approx((126.323747, 98808.0969, 311.709311), rel=1e-8)
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable) as missing:
+        package.GetTDependentProperty(["vaporPressure", *ideal], 450., None)
+    assert missing.value.propVals == (pb, pt) + (None,) * 6
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable) as above:
+        package.GetTDependentProperty(["vaporPressure"], 580., None)
+    slots = above.value.propVals
+    assert slots is not None and slots[0] is None and isinstance(slots[1], float) and slots[1] > 0
+    raw = package._model.parameters
+    nodoc = capeopen.PropertyPackage(Mixture(Parameters(raw._native, raw.component_ids, raw.site_ids)), phases=[])
+    for method, name, value in (
+        (nodoc.GetTDependentProperty, "vaporPressure", 450.),
+        (nodoc.GetPDependentProperty, "boilingPointTemperature", 1e5),
+    ):
+        with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable) as unavailable:
+            method([name], value, None)
+        assert unavailable.value.propVals == (None, None)
+    for method, name in ((package.GetTDependentProperty, "vaporPressure"), (package.GetPDependentProperty, "boilingPointTemperature")):
+        for value in (0., -1., float("nan"), float("inf")):
+            with pytest.raises(capeopen.ECapeInvalidArgument):
+                method([name], value, None)
+        with pytest.raises(capeopen.ECapeInvalidArgument):
+            method(None, 450., None)
+        with pytest.raises(capeopen.ECapeInvalidArgument):
+            method([name], 450., ["unknown"])
+        with pytest.raises(capeopen.ECapeLimitedImpl):
+            method(["unsupported"], 450., None)
+
+
+def test_mass_and_partial_molar_properties(benzene: Pure, package: capeopen.PropertyPackage) -> None:
+    x = (0.3, 0.7)
+    material = liquid_material(package, 450., 3e6, x)
+    mass = sum(v * m for v, m in zip(x, package._model.parameters.molar_masses, strict=True))
+    package.CalcSinglePhaseProp(["density"], "Liquid")
+    rho, = material.GetSinglePhaseProp("density", "Liquid", "Mole")
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable):
+        package.CalcSinglePhaseProp(["density.Mass", "enthalpy.Mass"], "Liquid")
+    assert material.GetSinglePhaseProp("density", "Liquid", "Mole") == (rho,)
+    package.CalcSinglePhaseProp(["density.Mass", "volume.Mass"], "Liquid")
+    assert material.GetSinglePhaseProp("density", "Liquid", "Mass") == pytest.approx((rho * mass,))
+    assert material.GetSinglePhaseProp("volume", "Liquid", "Mass") == pytest.approx((1 / (rho * mass),))
+    phase = Phase("Liquid", kind="liquid")
+    pure = capeopen.PropertyPackage(benzene, phases=[phase])
+    material = liquid_material(pure, 450., 3e6, (1.,))
+    point = StatePoint(benzene, phase=phase, temperature=450., pressure=3e6, fraction=(1.,))
+    props = [p for p in pure.GetSinglePhasePropList() if ".Mass" in p]
+    assert {"enthalpy.Mass", "density.Mass.Dpressure", "heatCapacityCv.Mass.Dtemperature"} <= set(props)
+    assert all(pure.CheckSinglePhasePropSpec(p, "liquid") for p in props)
+    pure.CalcSinglePhaseProp(props, "Liquid")
+    for prop in props:
+        base, _, axis = prop.partition(".Mass")
+        expected = point[base + axis] / point["molecularWeight"] if base != "density" else (
+            -point["volume" + axis] * point["density"]**2 if axis else point["density"]
+        ) * point["molecularWeight"]
+        assert material.GetSinglePhaseProp(base + axis, "Liquid", "Mass") == pytest.approx((expected,), rel=1e-12)
+    for name in ("internalEnergy", "heatCapacityCp", "heatCapacityCv"):
+        pure.CalcSinglePhaseProp([name + ".Dmoles"], "Liquid")
+        assert material.GetSinglePhaseProp(name + ".Dmoles", "Liquid", "Mole") == pytest.approx((point[name],))
+    assert pure.CalcAndGetLnPhi("Liquid", 450., 3e6, (3.,), 8)[3] == pytest.approx((0.,), abs=1e-13)
