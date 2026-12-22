@@ -429,3 +429,32 @@ def test_eos_fit_with_transport(evidence: Any) -> None:
     saved["transport"][0]["eos_fingerprint"] = p.eos_fingerprint
     with pytest.raises(ParameterError, match="stale EOS fingerprint"):
         Parameters.from_mapping(saved)
+
+
+def test_sequential_transport_refits_preserve_first_origin() -> None:
+    from epcsaft import regression
+    from tests.native_inputs import budget
+
+    p = Parameters.from_mapping(declared())
+    origin = p.eos_fingerprint
+    hashes = {origin}
+    truth = document()
+    for i, start, target in ((0, 200., 205.), (1, 150., 155.), (0, 205., 210.)):
+        truth["components"][i]["coefficients"][2]["value"]["magnitude"] = target
+        model = Mixture(Parameters.from_mapping(truth))
+        rho = model.state(350., P=2e5, phase="vapor", x=[0.5, 0.5]).molar_density
+        obs = regression.density(model.parameters, 350., 2e5, {"c0": 0.5, "c1": 0.5},
+                                 phase="vapor", observed=rho, form="log_ratio", mass_basis=False)
+        coord = regression.coordinate(p, [("dispersion_energy_over_k", f"c{i}", 1)],
+                                      origin=start, scale=10., bounds=(start-20., start+20.))
+        fit = regression.fit(p, [coord], [obs], controls=budget())
+        assert fit.usable and fit.physical == pytest.approx([target])
+        p = regression.fitted_parameters(p, fit)
+        saved = document_mapping(p)
+        current = p.eos_fingerprint
+        assert current not in hashes
+        hashes.add(current)
+        assert Parameters.from_mapping(saved).eos_fingerprint == current
+        assert {r["origin_eos_fingerprint"] for r in saved["transport"]} == {origin}
+        assert {r["eos_fingerprint"] for r in saved["transport"]} == {current}
+        assert "epcsaft.asl.property.v6" in property_asl_record(Mixture(p))

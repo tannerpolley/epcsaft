@@ -2391,6 +2391,26 @@ fn read(
 pub fn build_parameters(d: &ParameterDocument) -> Result<Parameters> {
     read(d, |_, _, _, _, _| {})
 }
+// A refit updates the portable hash while retaining the first fit's provenance.
+fn property_sources_match(a: &Parameters, b: &Parameters) -> bool {
+    fn source(
+        row: &epcsaft_core::parameters::PropertyRow,
+    ) -> epcsaft_core::parameters::PropertyRow {
+        let mut row = row.clone();
+        if row.origin_eos_fingerprint.is_empty() {
+            row.origin_eos_fingerprint.clone_from(&row.fingerprint);
+        }
+        row.fingerprint.clear();
+        row
+    }
+    a.fixed
+        .properties
+        .rows
+        .iter()
+        .map(source)
+        .eq(b.fixed.properties.rows.iter().map(source))
+}
+
 pub fn fitted_document(
     start: &ParameterDocument,
     fitted: &Parameters,
@@ -2404,7 +2424,7 @@ pub fn fitted_document(
         }
     })?;
     require(
-        original.fixed.properties.rows == fitted.fixed.properties.rows,
+        property_sources_match(&original, fitted),
         "fitted property source differs from document",
     )?;
     crate::parameters::properties::validate(fitted)?;
@@ -2420,14 +2440,14 @@ pub fn fitted_document(
     }
     let mut fixed = (*decoded.fixed).clone();
     fixed.properties.native_binding = fitted.fixed.properties.native_binding;
-    for (a, b) in fixed
+    require(
+        property_sources_match(&decoded, fitted),
+        "fitted property source differs from document",
+    )?;
+    fixed
         .properties
         .rows
-        .iter_mut()
-        .zip(&fitted.fixed.properties.rows)
-    {
-        a.fingerprint.clone_from(&b.fingerprint);
-    }
+        .clone_from(&fitted.fixed.properties.rows);
     require(
         fixed == *fitted.fixed,
         "fitted fixed declarations differ from document",
