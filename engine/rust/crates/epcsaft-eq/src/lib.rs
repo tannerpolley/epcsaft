@@ -19,6 +19,7 @@ pub mod loading;
 pub mod math;
 pub mod nlp;
 pub mod nlp_view;
+pub mod open;
 pub mod problem;
 pub mod pure_saturation;
 pub mod rows;

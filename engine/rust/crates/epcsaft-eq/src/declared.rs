@@ -1,6 +1,8 @@
 //! Explicit, immutable equilibrium requests for fitting. No phase discovery or search.
+pub mod membrane;
 pub use crate::feed::resolve_feed;
 use crate::feed::{check_composition, feed_inventory, neutral};
+use crate::open::Titrant;
 pub use crate::problem::{
     AffineLoading, AmountKind, DeclaredError, EquilibriumPolicy, EquilibriumWorkLimits, Feed,
     FeedKind, Intensive, ModelKind, NeutralReference, PhaseKind, PhaseSpec, ReactionLaw,
@@ -11,6 +13,7 @@ pub use crate::problem::{
 };
 use crate::problem::{Result, nonnegative, positive, require};
 use epcsaft_props::ideal::{self, Interval};
+pub use membrane::{CompartmentSpec, PressureOffset};
 use std::collections::HashSet;
 
 /// An explicit first phase makes an omitted topology unrepresentable.
@@ -29,6 +32,8 @@ use std::collections::HashSet;
 #[derive(Clone, Debug, PartialEq)]
 pub struct DeclaredTopology {
     phases: Vec<PhaseSpec>,
+    pub(crate) titrants: Vec<Titrant>,
+    pub(crate) compartments: Vec<CompartmentSpec>,
     pub(crate) omitted_vapors: Vec<usize>,
     pub(crate) critical: Option<crate::layout::Condition>,
 }
@@ -58,10 +63,66 @@ impl DeclaredTopology {
         }
         Ok(Self {
             phases,
+            titrants: Vec::new(),
+            compartments: Vec::new(),
             omitted_vapors: Vec::new(),
             critical: None,
         })
     }
+    pub(crate) fn extension_state(&self, a: &DeclaredInputs) -> Result<(f64, f64)> {
+        let spec = &a.specification;
+        require(
+            self.critical.is_none()
+                && a.loading.is_none()
+                && a.prescribed_liquid_composition.is_none()
+                && spec.targets.is_empty()
+                && self.phases.iter().all(|p| p.amount == AmountKind::Free),
+            "open or compartment cell requires free phases without path conditions",
+        )?;
+        validate_common(self, a)?;
+        match (spec.temperature, spec.pressure) {
+            (Intensive::Fixed(t), Intensive::Fixed(p)) => Ok((t, p)),
+            _ => Err(DeclaredError::InvalidInput(
+                "open or compartment cell requires fixed T,P".into(),
+            )),
+        }
+    }
+
+    // Attachment stays internal until the augmented defining rows are compiled.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "reserved for the checked open problem constructor"
+        )
+    )]
+    pub(crate) fn with_titrants(
+        mut self,
+        a: &DeclaredInputs,
+        titrants: Vec<Titrant>,
+    ) -> Result<Self> {
+        crate::open::validate_titrants(&self, a, &titrants)?;
+        self.titrants = titrants;
+        Ok(self)
+    }
+
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "reserved for the checked compartment problem constructor"
+        )
+    )]
+    pub(crate) fn with_compartments(
+        mut self,
+        a: &DeclaredInputs,
+        compartments: Vec<CompartmentSpec>,
+    ) -> Result<Self> {
+        membrane::validate_compartments(&self, a, &compartments)?;
+        self.compartments = compartments;
+        Ok(self)
+    }
+
     /// Resolve omitted vapor supports before charge and reference admission.
     /// The caller still supplies starts in the original model-wide coordinates.
     pub fn resolve_phases(
@@ -1071,4 +1132,52 @@ pub fn reaction_rank(
     )
     .map_err(|e| DeclaredError::InvalidInput(format!("{e:?}")))?;
     Ok(basis.independent().rows())
+}
+
+#[cfg(test)]
+mod extension_tests {
+    use super::*;
+    use crate::{
+        compile::{CompiledSystem, compile_declared},
+        open::OpenCondition,
+    };
+    use AmountKind::Free;
+    use PhaseKind::{Liquid, Vapor};
+    use epcsaft_props::HelmholtzModel;
+    #[allow(dead_code)]
+    mod fixture {
+        include!("../tests/common/gibbs.rs");
+    }
+
+    #[test]
+    fn cannot_attach_both_families_in_either_order() {
+        let model = fixture::model(&[0, 0]);
+        let a = fixture::inputs(&model, vec![1., 1.]);
+        let topology = fixture::one(2);
+        let additions = vec![Titrant {
+            name: "dose".into(),
+            direction: vec![0., 1.],
+            lower: 0.,
+            upper: 1.,
+            seed: 0.5,
+            phase: 0,
+            condition: OpenCondition::Fugacity {
+                species: 1,
+                target_pa: 1e5,
+            },
+        }];
+        let compartments = vec![CompartmentSpec {
+            offset: PressureOffset::Fixed(1e5),
+            ..Default::default()
+        }];
+        let open = topology
+            .clone()
+            .with_titrants(&a, additions.clone())
+            .unwrap();
+        let confined = topology
+            .with_compartments(&a, compartments.clone())
+            .unwrap();
+        assert!(open.with_compartments(&a, compartments).is_err());
+        assert!(confined.with_titrants(&a, additions).is_err());
+    }
 }

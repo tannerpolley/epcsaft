@@ -171,6 +171,26 @@ fn references(
         .collect())
 }
 
+pub(crate) fn log_molal_scale(mass_kg_per_mol: f64, standard_molality: f64) -> f64 {
+    (mass_kg_per_mol * standard_molality).ln()
+}
+
+pub(crate) fn property_law(c: &ReactionLogPolynomial) -> epcsaft_props::ReactionLogPolynomial {
+    let [a, b, cc, d, e, f] = c.coefficients;
+    epcsaft_props::ReactionLogPolynomial {
+        a,
+        b,
+        c: cc,
+        d,
+        e,
+        f,
+        reference_temperature: c.reference_temperature,
+        temperature_min: c.temperature_min,
+        temperature_max: c.temperature_max,
+        standard_state_id: c.standard_state_id.clone(),
+    }
+}
+
 fn log_k(r: &ReactionSpec, t: f64, id: &str) -> Result<[f64; 4]> {
     match &r.law {
         ReactionLaw::EquilibriumConstant(k) if positive(*k) => Ok([k.ln(), 0., 0., 0.]),
@@ -179,23 +199,7 @@ fn log_k(r: &ReactionSpec, t: f64, id: &str) -> Result<[f64; 4]> {
                 r.reference.is_some() || c.standard_state_id == id,
                 "reaction standard-state mismatch",
             )?;
-            let [a, b, cc, d, e, f] = c.coefficients;
-            let v = evaluate_reaction_properties(
-                &epcsaft_props::ReactionLogPolynomial {
-                    a,
-                    b,
-                    c: cc,
-                    d,
-                    e,
-                    f,
-                    reference_temperature: c.reference_temperature,
-                    temperature_min: c.temperature_min,
-                    temperature_max: c.temperature_max,
-                    standard_state_id: c.standard_state_id.clone(),
-                },
-                t,
-            )
-            .map_err(invalid)?;
+            let v = evaluate_reaction_properties(&property_law(c), t).map_err(invalid)?;
             Ok([
                 v.ln_k,
                 v.derivative,
@@ -756,8 +760,10 @@ pub fn reaction_activities(
             };
             let solvent = d.solvent_index.unwrap();
             let scale = if common {
-                (a.species[solvent].molar_mass_kg_per_mol.unwrap() * d.standard_molality_mol_per_kg)
-                    .ln()
+                log_molal_scale(
+                    a.species[solvent].molar_mass_kg_per_mol.unwrap(),
+                    d.standard_molality_mol_per_kg,
+                )
             } else {
                 0.
             };

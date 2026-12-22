@@ -56,16 +56,25 @@ pub struct LoadingReport {
     pub complete: bool,
     pub accepted: Option<usize>,
 }
+/// Add one affine column, retaining the legacy bubble loading operation order.
+pub fn add_direction<S: epcsaft_core::Scalar>(
+    feed: &mut [S],
+    extent: S,
+    direction: &[f64],
+) -> Result<()> {
+    require(feed.len() == direction.len(), "affine feed width")?;
+    for (n, &d) in feed.iter_mut().zip(direction) {
+        *n += extent * S::from_f64(d);
+    }
+    Ok(())
+}
+
 fn cell(c: &CompiledSystem, a: &AffineLoading, q: f64, bounded: bool) -> Result<CompiledSystem> {
     let mut inputs = declared(c).clone();
     inputs.feed.kind = FeedKind::Amounts;
     inputs.feed.solvent.clear();
-    inputs.feed.values = a
-        .initial
-        .iter()
-        .zip(&a.direction)
-        .map(|(x, d)| x + q * d)
-        .collect();
+    inputs.feed.values.clone_from(&a.initial);
+    add_direction(&mut inputs.feed.values, q, &a.direction)?;
     inputs.loading = bounded.then(|| AffineLoading {
         seed: q,
         ..a.clone()
