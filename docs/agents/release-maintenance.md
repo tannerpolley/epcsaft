@@ -24,17 +24,23 @@
 ## Archive and upload contract
 
 The candidate is one Git archive, `epcsaft-<version>.tar.gz`, identified by
-its embedded commit and SHA-256. Pass that archive to qualification once
-with all platforms and Python versions, to each of the four Conda package
-builds in archive mode, and to every platform wheel builder. Preserve the
-Linux full suite and frozen consumer replay. Keep the separately tested
-PyPI source distribution in `python-dist`. It shares the Git archive's
-filename but has its own digest and contents.
+its embedded commit and SHA-256. Use that archive for the four Conda builds,
+the five wheel runners and both calls to
+[qualification.yml](../../.github/workflows/qualification.yml).
+The `scope: linux-release` call starts alongside the builds and uses a
+separate wheel for the Linux full suite and frozen consumer replay.
+After the Conda and Python builds finish, the `scope: conda` call with
+`prebuilt: true` tests each of the twelve built Conda packages and compares
+it against the matching release wheel.
+
+Keep the separately tested PyPI source distribution in `python-dist`.
+It shares the Git archive's filename but has its own digest and contents.
 
 - The [Python build](../../.github/workflows/python-distributions.yml)
-  crosses CPython 3.12–3.14 with the five wheel targets. Each runner
-  builds with the pinned Rust toolchain and `engine/tools/build_backend.py`,
-  checks a clean install and retains its evidence separately. Keep the
+  uses one runner per platform. Each of the five runners builds CPython
+  3.12, 3.13 and 3.14 wheels in sequence with the pinned Rust toolchain
+  and `engine/tools/build_backend.py`. Verify each wheel in a fresh
+  environment and retain its evidence separately. Keep the
   fifteen wheel artifacts separate until their target keys match. Supply
   extra corresponding sources under `wheel-sources/` by archive basename.
   Identical copies can share a cache entry. Conflicting bytes fail assembly.
@@ -48,7 +54,6 @@ filename but has its own digest and contents.
   sidecar, both source archives, their `SHA256SUMS` and `release.json`.
   The latter retains the top-level cp313 Linux x86-64 pointer, lists
   every wheel and Conda package, and records the distinct sdist digest.
-  The qualification wheel remains a separate test witness.
 - Each `conda-packages-<platform>` artifact holds three packages,
   `packages.json` and `SHA256SUMS`. Check platform, Python variant,
   version, commit, archive and package hashes before review. Upload only

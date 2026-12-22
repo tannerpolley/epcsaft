@@ -73,10 +73,24 @@ jobs:
           path: epcsaft-*.tar.gz
           if-no-files-found: error
 
-  qualify:
+  linux-release:
     needs: candidate
     uses: ./.github/workflows/qualification.yml
     with:
+      scope: linux-release
+      commit: ${{ github.sha }}
+      candidate_artifact: candidate-source
+      release_tag: ${{ needs.candidate.outputs.tag }}
+      archive_sha256: ${{ needs.candidate.outputs.digest }}
+      platform: all
+      python: all
+
+  qualify:
+    needs: [candidate, conda, pypi-build]
+    uses: ./.github/workflows/qualification.yml
+    with:
+      scope: conda
+      prebuilt: true
       commit: ${{ github.sha }}
       candidate_artifact: candidate-source
       release_tag: ${{ needs.candidate.outputs.tag }}
@@ -119,7 +133,7 @@ jobs:
       deploy: false
 
   stage:
-    needs: [candidate, qualify, conda, pypi-build, docs-build]
+    needs: [candidate, linux-release, qualify, conda, pypi-build, docs-build]
     runs-on: ubuntu-24.04
     outputs:
       conda_digest: ${{ steps.check.outputs.conda_digest }}

@@ -1,5 +1,6 @@
-"""Stage test inputs and a separately built reference wheel for the Conda comparison."""
+"""Stage test inputs and the reference wheel for the Conda comparison."""
 
+import hashlib
 import json
 import os
 import shutil
@@ -36,17 +37,24 @@ for name in (
 
 # Keep the reference wheel outside the package payload and the test-input tree.
 wheels = Path(os.environ["EPCSAFT_QUALIFICATION_EVIDENCE"]) / "development-wheel"
-subprocess.run(
-    [
-        sys.executable,
-        "-m",
-        "pip",
-        "wheel",
-        "./engine",
-        "--no-deps",
-        "--no-build-isolation",
-        "--wheel-dir",
-        wheels,
-    ],
-    check=True,
-)
+if "EPCSAFT_COMPARISON_WHEEL_SHA256" in os.environ:
+    wheel, = wheels.glob("*.whl")
+    with wheel.open("rb") as stream:
+        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+    if digest != os.environ["EPCSAFT_COMPARISON_WHEEL_SHA256"]:
+        raise ValueError("comparison wheel SHA-256 mismatch")
+else:
+    subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "wheel",
+            "./engine",
+            "--no-deps",
+            "--no-build-isolation",
+            "--wheel-dir",
+            wheels,
+        ],
+        check=True,
+    )
