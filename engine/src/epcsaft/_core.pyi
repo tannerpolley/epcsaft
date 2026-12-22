@@ -1033,14 +1033,21 @@ class ParameterFamily:
     KijQQ: ParameterFamily
     """Dimensionless reciprocal second-order QQ pair modifier."""
     KijMuQ: ParameterFamily
-    Viscosity: ParameterFamily
-    ThermalConductivity: ParameterFamily
-    SelfDiffusion: ParameterFamily
-    BinaryDiffusion: ParameterFamily
-    BinaryCorrection: ParameterFamily
-    Influence: ParameterFamily
-    InfluenceCorrection: ParameterFamily
     """Dimensionless reciprocal second-order DQ pair modifier."""
+    Viscosity: ParameterFamily
+    """Viscosity entropy-scaling coefficients."""
+    ThermalConductivity: ParameterFamily
+    """Conductivity entropy-scaling coefficients."""
+    SelfDiffusion: ParameterFamily
+    """Pure self-diffusion entropy-scaling coefficients."""
+    BinaryDiffusion: ParameterFamily
+    """Pure and directed tracer diffusion coefficients."""
+    BinaryCorrection: ParameterFamily
+    """Reciprocal binary diffusion correction, dimensionless."""
+    Influence: ParameterFamily
+    """Pure influence coefficient, J m^5/mol^2."""
+    InfluenceCorrection: ParameterFamily
+    """Reciprocal influence correction beta, dimensionless."""
     Kij: ParameterFamily
     """Unlike dispersion interaction coefficient, dimensionless, flattened component-pair slots."""
     Lij: ParameterFamily
@@ -1206,10 +1213,13 @@ class PropertyObservable:
     JouleThomsonCoefficient: PropertyObservable
     """Isenthalpic temperature slope, K/Pa."""
     TotalGibbs: PropertyObservable
-    Viscosity: PropertyObservable
-    ThermalConductivity: PropertyObservable
-    SelfDiffusion: PropertyObservable
     """Total molar Gibbs energy, J/mol."""
+    Viscosity: PropertyObservable
+    """Dynamic viscosity, Pa s."""
+    ThermalConductivity: PropertyObservable
+    """Thermal conductivity, W/(m K)."""
+    SelfDiffusion: PropertyObservable
+    """Pure self-diffusion coefficient, m^2/s."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -1250,6 +1260,12 @@ class PropertyActionStatus:
     """The required energy coefficient is unsupported."""
     UnlikeEnergyRoot: PropertyActionStatus
     """A live unlike dispersion energy has a singular square root at zero."""
+    MissingTransport: PropertyActionStatus
+    """A required transport coefficient row is absent."""
+    UnsupportedTransport: PropertyActionStatus
+    """Transport form or phase support is unsupported."""
+    InvalidTransportReference: PropertyActionStatus
+    """The transport reference is outside its physical domain."""
 
 class ParameterActionDirection:
     """Physical increment of one native parameter direction."""

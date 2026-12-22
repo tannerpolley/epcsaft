@@ -281,7 +281,7 @@ fn all_family_coordinates_extract_rebind_and_reencode_in_native_order() {
                 unit,
             );
             transport.entries.last_mut().unwrap().identity =
-                format!("fixture|slot|unknown|pc-saft|{rule}|{fingerprint}");
+                format!("fixture|slot|unknown|pc-saft|{rule}|,,,|{fingerprint}|{fingerprint}");
         }
     }
     exercise(

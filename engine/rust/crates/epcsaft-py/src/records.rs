@@ -359,6 +359,10 @@ fn property_asl_record(
 ) -> PyResult<String> {
     let record = asl::PropertyAslRecord {
         model: snapshot(document, model)?,
+        transport_rows: asl::transport_rows(&model.inner)
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect(),
         require_phase_identity,
         solvent,
         neutral_reference: neutral_reference.map(|v| v.snapshot()),

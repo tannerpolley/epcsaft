@@ -50,7 +50,7 @@ fn row(d: &mut ParameterDocument, i: usize, form: &str, slots: &[&str], v: &[f64
         ""
     };
     let identity = format!(
-        "synthetic|case{i}|unknown|pc-saft|{rule}|{}",
+        "synthetic|case{i}|unknown|pc-saft|{rule}|,,,|{0}|{0}",
         d.eos_fingerprint()
     );
     for (slot, &value) in slots.iter().zip(v) {
@@ -191,6 +191,10 @@ fn pure_limits_forms_and_fitted_slots() {
         let rebuilt = build_parameters(&fitted_document(&d, fitted.parameters()).unwrap()).unwrap();
         assert_eq!(rebuilt.self_diffusion.last(), Some(&0.77));
         assert_eq!(rebuilt.segment_count, [2.7]);
+        for row in &rebuilt.fixed.properties.rows {
+            assert_eq!(row.origin_eos_fingerprint, d.eos_fingerprint());
+            assert_ne!(row.fingerprint, row.origin_eos_fingerprint);
+        }
         for rho in [1e-9, 5000.] {
             let q = model
                 .density_actions(

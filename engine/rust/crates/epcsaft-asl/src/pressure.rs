@@ -102,11 +102,20 @@ impl Property {
                 })
             })
             .transpose()?;
+        let available = epcsaft_props::surface::asl_record::transport_rows(&model);
+        let mut transport = Vec::new();
+        for key in &r.transport_rows {
+            let &(_, observable) = available
+                .iter()
+                .find(|(name, _)| name == key)
+                .ok_or("undeclared transport selector")?;
+            if transport.contains(&observable) {
+                return Err("duplicate transport selector".into());
+            }
+            transport.push(observable);
+        }
         Ok(Self {
-            transport: epcsaft_props::surface::asl_record::transport_rows(&model)
-                .into_iter()
-                .map(|(_, o)| o)
-                .collect(),
+            transport,
             model,
             identity: r.require_phase_identity,
             solvent,

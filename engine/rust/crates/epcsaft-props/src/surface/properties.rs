@@ -63,6 +63,62 @@ impl ParameterDocument {
     }
 }
 
+fn property_bounds(limits: &str) -> Result<[Option<f64>; 4], Failure> {
+    use super::{DomainBound, DomainLimit::*, DomainParameters, DomainQuantity::*, admit_domains};
+    let mut bounds = [None; 4];
+    let mut values = Vec::new();
+    let mut indices = Vec::new();
+    let mut limits = limits.split(',');
+    for (i, (quantity, limit)) in [
+        (Temperature, Minimum),
+        (Temperature, Maximum),
+        (Pressure, Minimum),
+        (Pressure, Maximum),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let field = limits
+            .next()
+            .ok_or_else(|| invalid("missing property domain limit"))?;
+        if field.is_empty() {
+            continue;
+        }
+        let (value, unit) = field
+            .split_once(':')
+            .ok_or_else(|| invalid("invalid property domain limit"))?;
+        values.push(DomainBound {
+            packet: String::new(),
+            domain_id: String::new(),
+            solute: String::new(),
+            unit: unit.into(),
+            quantity,
+            limit,
+            solvent: 0,
+            solutes: vec![],
+            bound: value
+                .parse()
+                .map_err(|_| invalid("invalid property domain limit"))?,
+        });
+        indices.push(i);
+    }
+    require(limits.next().is_none(), "extra property domain limit")?;
+    let admitted = admit_domains(
+        DomainParameters {
+            charge_number: &[],
+            molar_mass_kg_per_mol: &[],
+            local_field_permittivity: false,
+            has_iapws_r897_orientation: false,
+        },
+        values,
+    )
+    .map_err(invalid)?;
+    for (i, b) in indices.into_iter().zip(admitted.values()) {
+        bounds[i] = Some(b.bound);
+    }
+    Ok(bounds)
+}
+
 pub fn bind(
     d: &ParameterDocument,
     p: &mut Parameters,
@@ -111,14 +167,23 @@ pub fn bind(
             components.sort_unstable()
         }
         let fields = e.identity.split('|').collect::<Vec<_>>();
-        let [source, locator, domain, basis, rule, hash] = fields.as_slice() else {
+        let [source, locator, domain, basis, rule, limits, origin, hash] = fields.as_slice() else {
             return Err(invalid("property source identity"));
         };
         require(
             *hash == fingerprint.get_or_insert_with(|| d.eos_fingerprint()),
             "stale EOS fingerprint",
         )?;
+        require(
+            origin.len() == 21
+                && origin.starts_with("eos1-")
+                && origin[5..].bytes().all(|b| b.is_ascii_hexdigit()),
+            "invalid origin EOS fingerprint",
+        )?;
+        let bounds = property_bounds(limits)?;
         let mut row = PropertyRow {
+            origin_eos_fingerprint: origin.to_string(),
+            bounds,
             form,
             components: components.clone(),
             offset: 0,

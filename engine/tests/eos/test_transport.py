@@ -2,6 +2,7 @@
 from copy import deepcopy
 from itertools import combinations, permutations
 import math
+import warnings
 from typing import Any
 
 import numpy as np
@@ -118,6 +119,7 @@ def test_admission_and_missing_support() -> None:
     m = Mixture(Parameters.from_mapping(d))
     obs = [O.Viscosity, O.SelfDiffusion, O.ThermalConductivity, O.Pressure]
     q = m.density_actions(300., 1000., x=[1., 0.], observables=obs, directions=[Density(0., 0., [-1., 1.])]).results
+    assert q[0].status == Status.MissingTransport
     assert q[0].value and q[0].action is None and "missing" in (q[0].diagnostic or "")
     assert q[1].value and q[1].action is None and q[2].value is None
     assert all(r.status == Status.Available and r.action is not None for r in q[3:])
@@ -190,18 +192,23 @@ def test_exact_mixed_directions(evidence: Any) -> None:
             exact = evaluate(320., [*lower, b])
             reverse = evaluate(320., [b, *lower])
             diffs = []
-            for h in (0.4, 0.2, 0.1):
+            for h in (4., 2., 1.):
                 plus, minus = evaluate(320.+h, lower), evaluate(320.-h, lower)
                 diffs.append([(u.action-v.action if lower else u.value-v.value)/(2*h)
                               for u, v in zip(plus, minus, strict=True)])
             for i, q in enumerate(exact):
-                same(q.action, reverse[i].action, q.value)
+                assert q.value is not None
+                # One kelvin direction and k-1 dimensionless path increments.
+                action_scale = q.value / 320.
+                same(q.action, reverse[i].action, action_scale)
                 coarse, middle, fine = [r[i] for r in diffs]
-                extrapolated = (4*fine-middle)/3
+                # Cancel the h² and h⁴ terms before roundoff dominates the smallest actions.
+                extrapolated = (64*fine-20*middle+coarse)/45
                 evidence.observe(f"{chart}-{i}-{k}", exact=q.action, centered=[coarse, middle, fine],
                                  relative=abs(extrapolated/q.action-1))
                 assert abs(fine-middle) < abs(middle-coarse)
-                same(q.action, extrapolated, q.value)
+                same(q.action, extrapolated, action_scale)
+                assert abs(extrapolated/q.action-1) <= 1e-10
 
 
 @pytest.mark.parametrize("selector,family", [(13, F.ThermalConductivity), (14, F.Viscosity)])
@@ -269,10 +276,12 @@ def test_association_column_and_charged_refusal() -> None:
 
     diff = [(value(h)-value(-h))/(2*h) for h in (0.4, 0.2, 0.1)]
     assert abs(diff[2]-diff[1]) < abs(diff[1]-diff[0])
-    same(exact.action, (4*diff[2]-diff[1])/3, exact.value)
+    assert exact.value is not None
+    same(exact.action, (4*diff[2]-diff[1])/3, exact.value / 351.)
     if not PUBLIC_ARCHIVE:
         result = held().pressure_actions(298.15, 1e5, phase="liquid", x=[0.98, 0.01, 0.01],
                                          observables=[O.Viscosity, O.Pressure], directions=[]).results
+        assert result[0].status == Status.UnsupportedTransport
         assert result[0].value is None and "unsupported" in (result[0].diagnostic or "")
         assert result[1].value is not None
 
@@ -347,3 +356,76 @@ def test_local_reference_replay(evidence: Any) -> None:
         evidence.observe(f"{name}-{observable}", temperature=t, pressure=p, density=result.molar_density,
                          original=published, matched=matched, actual=actual)
         same(actual, matched, matched)
+
+
+def test_transport_domain_and_reference() -> None:
+    d = declared()
+    d["domains"] = [dict(domain_id="visc", kind="fit-range", temperature_min=250.,
+                         temperature_max=310., temperature_unit="kelvin")]
+    d["transport"][2]["domain"] = "visc"
+    m = Mixture(Parameters.from_mapping(d))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        m.state(320., rho=1000., x=[0.5, 0.5])
+    for t in (310., 320.):
+        visc, cond = m.density_actions(t, 1000., x=[0.5, 0.5], directions=[],
+                                       observables=[O.Viscosity, O.ThermalConductivity]).results
+        assert visc.status == Status.Available and visc.value is not None
+        assert visc.diagnostic == ("temperature outside transport domain" if t > 310. else None)
+        assert cond.diagnostic is None
+    d = document([(1., 3., 0., 20.)])
+    h = Parameters.from_mapping(d).eos_fingerprint
+    d["transport"] = [row(h, ["c0"], "molecular_cubic", A=0., B=0., C=0., D=0.)]
+    pure = Pure(Parameters.from_mapping(d))
+    result, = pure.density_actions(300., 100., directions=[], observables=[O.Viscosity]).results
+    assert result.status == Status.InvalidTransportReference and result.value is None
+
+
+def test_equilibrium_embeds_transport_document() -> None:
+    from tests.equilibrium.test_asl_equilibrium_record import G0, THETA0, TP0, fgh, record
+    from tests.native_inputs import water_isobutanol
+
+    base = water_isobutanol()
+    d = dict(document_mapping(base.parameters))
+    h = Parameters.from_mapping(d).eos_fingerprint
+    d["transport"] = [row(h, [name], "molecular_cubic", A=0., B=-0.5, C=0.05, D=-0.01)
+                      for name in base.component_ids]
+    model = Mixture(Parameters.from_mapping(d, components=base.component_ids), active_parameters=_core.model_active_parameters(base._model))
+    q = [*TP0, *G0, *THETA0]
+    assert fgh(record(model), q, 0, 0)[0] == fgh(record(base), q, 0, 0)[0]
+    assert model.state(293.15, P=1e5, phase="liquid", x=G0).viscosity
+
+
+def test_eos_fit_with_transport(evidence: Any) -> None:
+    from epcsaft import regression
+    from tests.native_inputs import budget
+
+    truth = document()
+    truth["components"][0]["coefficients"][2]["value"]["magnitude"] = 205.
+    truth["pairs"][0]["coefficients"][0]["value"]["magnitude"] = -0.02
+    model = Mixture(Parameters.from_mapping(truth))
+    observations = []
+    for x in (0.1, 0.25, 0.4, 0.55):
+        rho = model.state(350., P=2e5, phase="vapor", x=[x, 1-x]).molar_density
+        observations.append(regression.density(model.parameters, 350., 2e5, {"c0": x, "c1": 1-x},
+                                                phase="vapor", observed=rho, form="log_ratio", mass_basis=False))
+    fits = []
+    for d in (document(), declared()):
+        p = Parameters.from_mapping(d)
+        coordinates = [
+            regression.coordinate(p, [("dispersion_energy_over_k", "c0", 1)], origin=200., scale=10., bounds=(180., 220.)),
+            regression.coordinate(p, [("k_ij", ("c0", "c1"), 1)], origin=0., scale=0.1, bounds=(-0.2, 0.2)),
+        ]
+        fit = regression.fit(p, coordinates, observations, controls=budget())
+        assert fit.status == "converged" and fit.usable and fit.trial_failures == 0
+        assert fit.physical == pytest.approx([205., -0.02])
+        fits.append((fit.physical, fit.final_cost))
+    assert fits[0] == fits[1]
+    evidence.observe("transport-refit", physical=fit.physical, cost=fit.final_cost, refused=fit.trial_failures)
+    fitted = regression.fitted_parameters(p, fit)
+    saved: Any = document_mapping(fitted)
+    assert Parameters.from_mapping(saved).eos_fingerprint == fitted.eos_fingerprint != p.eos_fingerprint
+    assert all(r["origin_eos_fingerprint"] == p.eos_fingerprint for r in saved["transport"])
+    saved["transport"][0]["eos_fingerprint"] = p.eos_fingerprint
+    with pytest.raises(ParameterError, match="stale EOS fingerprint"):
+        Parameters.from_mapping(saved)

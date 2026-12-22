@@ -142,7 +142,7 @@ def _property_entries(document: Mapping[str, Any], positions: Mapping[str, int],
     for kind in ("transport", "influence"):
         seen: set[tuple[str, tuple[str, ...], bool]] = set()
         for row in _records(document.get(kind, ()), kind):
-            if set(row) - {*metadata, "components", "form", "coefficients", "mixture_rule", "eos_fingerprint"}:
+            if set(row) - {*metadata, "components", "form", "coefficients", "mixture_rule", "eos_fingerprint", "origin_eos_fingerprint"}:
                 raise ParameterError(f"unknown {kind} declaration field")
             ids = _array(row.get("components"), kind)
             if not 1 <= len(ids) <= 2 or not all(isinstance(v, str) for v in ids):
@@ -158,7 +158,19 @@ def _property_entries(document: Mapping[str, Any], positions: Mapping[str, int],
             fields.append(_text(row, "mixture_rule", kind) if "mixture_rule" in row else "")
             if any("|" in field for field in fields):
                 raise ParameterError(f"invalid {kind} source field")
-            identity = "|".join([*fields, fingerprint])
+            domain: Mapping[str, Any] = next((d for d in document.get("domains", ()) if d["domain_id"] == fields[2]), {})
+            limits = []
+            for quantity in ("temperature", "pressure"):
+                for side in ("min", "max"):
+                    bound = domain.get(f"{quantity}_{side}")
+                    if bound is None:
+                        limits.append("")
+                        continue
+                    magnitude, unit = ((bound["magnitude"], bound["unit"]) if isinstance(bound, Mapping)
+                                       else (bound, domain.get(f"{quantity}_unit", "")))
+                    limits.append(f"{magnitude}:{unit}")
+            origin = _text(row, "origin_eos_fingerprint", kind) if "origin_eos_fingerprint" in row else source
+            identity = "|".join([*fields, ",".join(limits), origin, fingerprint])
             coefficients = _mapping(row.get("coefficients"), kind)
             if not coefficients:
                 raise ParameterError(f"missing {kind} coefficients")
@@ -167,7 +179,6 @@ def _property_entries(document: Mapping[str, Any], positions: Mapping[str, int],
             if key in seen or (correction and len(coefficients) != 1):
                 raise ParameterError(f"duplicate or mixed {kind} row")
             seen.add(key)
-            entries.cited.add((None, fields[2]))
             for slot, value in coefficients.items():
                 if (not isinstance(slot, str) or set(_mapping(value, slot)) != {"magnitude", "unit"}
                         or not isinstance(value["magnitude"], (int, float)) or isinstance(value["magnitude"], bool)):
@@ -1454,6 +1465,7 @@ def document_mapping(parameters: Parameters) -> Mapping[str, object]:
         fingerprint = Parameters.from_mapping(base).eos_fingerprint
         for kind in ("transport", "influence"):
             for row in cast(list[dict[str, Any]], document.get(kind, ())):
+                row.setdefault("origin_eos_fingerprint", row["eos_fingerprint"])
                 row["eos_fingerprint"] = fingerprint
     return document
 

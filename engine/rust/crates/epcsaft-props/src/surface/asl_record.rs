@@ -666,6 +666,7 @@ pub struct PropertyAslRecord {
     pub solvent: Option<String>,
     pub neutral_reference: Option<NeutralReference>,
     pub solids: Vec<SolidRow>,
+    pub transport_rows: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -805,6 +806,10 @@ impl Archive<'_> {
         }
         self.flag(&mut r.require_phase_identity)?;
         self.model(&mut r.model)?;
+        if extended {
+            self.tag("transport")?;
+            self.list(&mut r.transport_rows, Self::text)?;
+        }
         if extended != r.extended() {
             return Err("property schema version disagrees with declarations");
         }
@@ -875,11 +880,8 @@ fn encode<T>(
 
 impl PropertyAslRecord {
     fn extended(&self) -> bool {
-        self.model
-            .document
-            .entries
-            .iter()
-            .any(|e| e.field.starts_with("transport.") || e.field.starts_with("influence."))
+        !self.transport_rows.is_empty()
+            || self.model.active_parameters.iter().any(|a| a.family >= 28)
     }
     pub fn decode(input: &str) -> Result<Self> {
         decode(input, Archive::property)

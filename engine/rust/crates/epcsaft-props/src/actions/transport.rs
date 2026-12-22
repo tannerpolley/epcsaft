@@ -5,7 +5,7 @@ impl Path<'_> {
     pub(super) fn transport(&self, o: PropertyObservable, i: Option<usize>) -> Value {
         let issue = |cause: crate::transport::Issue| {
             let (status, message) = cause.describe();
-            self.transport_issue.set(Some(message));
+            self.transport_issue.set(Some((Some(cause), message)));
             status
         };
         if !self.regular {
@@ -21,6 +21,33 @@ impl Path<'_> {
             &self.theta,
         );
         crate::transport::evaluate(&p, self.t, self.rho, &self.x, self.residual(2)?, o, i)
+            .inspect(|_| {
+                for (j, x) in self.x.iter().enumerate() {
+                    if !x.lanes().iter().any(|&v| v != 0.) {
+                        continue;
+                    }
+                    let Some(row) = crate::transport::row(&p, o, j) else {
+                        continue;
+                    };
+                    let [t_min, t_max, p_min, p_max] = row.bounds;
+                    let t = self.t.center();
+                    if t_min.is_some_and(|v| t < v) || t_max.is_some_and(|v| t > v) {
+                        self.transport_issue
+                            .set(Some((None, "temperature outside transport domain")));
+                    } else if (p_min.is_some() || p_max.is_some())
+                        && self
+                            .target
+                            .map_or_else(|| self.eos_pressure(), Ok)
+                            .is_ok_and(|a| {
+                                p_min.is_some_and(|v| a.center() < v)
+                                    || p_max.is_some_and(|v| a.center() > v)
+                            })
+                    {
+                        self.transport_issue
+                            .set(Some((None, "pressure outside transport domain")));
+                    }
+                }
+            })
             .map_err(issue)
     }
 

@@ -4,8 +4,8 @@ mod self_diffusion;
 mod thermal;
 mod viscosity;
 use crate::actions::{PropertyActionStatus, PropertyObservable as O};
-#[derive(Clone, Copy)]
-pub(crate) enum Issue {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Issue {
     MissingTransport,
     UnsupportedTransport,
     InvalidTransportReference,

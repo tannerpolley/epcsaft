@@ -37,7 +37,11 @@ named!(
 );
 macro_rules! action_status {
     ($($v:ident),+) => {
-        output_enum!(register_property_action_status, a::PropertyActionStatus, "PropertyActionStatus", $($v),+);
+        fn register_property_action_status(m: &Bound<'_, PyModule>) -> PyResult<()> {
+            enumeration(m, "PropertyActionStatus", concat!($(stringify!($v), " ",)+
+                "MissingTransport UnsupportedTransport InvalidTransportReference"))
+        }
+        named!(a::PropertyActionStatus, "PropertyActionStatus", $($v),+);
     };
 }
 action_status!(
@@ -121,9 +125,18 @@ record!(
         diagnostic,
         value,
         action,
-        status,
         energy_order
     ]
+    #[getter]
+    fn status(&self, py: Python<'_>) -> Output {
+        use a::TransportIssue::*;
+        match self.0.transport_refusal {
+            Some(MissingTransport) => member(py, "PropertyActionStatus", "MissingTransport"),
+            Some(UnsupportedTransport) => member(py, "PropertyActionStatus", "UnsupportedTransport"),
+            Some(InvalidTransportReference) => member(py, "PropertyActionStatus", "InvalidTransportReference"),
+            _ => self.0.status.view(py),
+        }
+    }
 );
 domain_record!(
     DenseDensityActions,

@@ -326,7 +326,7 @@ pub enum PropertyForm {
     ExplicitPairs,
     InfluencePair,
 }
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct PropertyRow {
     pub form: PropertyForm,
     pub components: Vec<usize>,
@@ -336,9 +336,12 @@ pub struct PropertyRow {
     pub domain: String,
     pub eos_basis: String,
     pub fingerprint: String,
+    pub origin_eos_fingerprint: String,
+    /// Temperature and pressure minima and maxima in SI.
+    pub bounds: [Option<f64>; 4],
     pub mixture_rule: String,
 }
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct PropertyRecords {
     /// Local guard for native reconstruction from mutated parameter arrays.
     /// The portable document fingerprint is carried separately on each row.

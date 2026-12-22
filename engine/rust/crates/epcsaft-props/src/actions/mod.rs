@@ -72,6 +72,8 @@ pub enum PropertyActionStatus {
     EnergyOrderUnavailable,
     UnlikeEnergyRoot,
 }
+/// Transport-specific refusal detail alongside the common equilibrium status.
+pub use crate::transport::Issue as TransportIssue;
 use PropertyActionStatus::*;
 use PropertyObservable::*;
 #[derive(Clone, Debug)]
@@ -101,6 +103,7 @@ pub struct PropertyActionResult {
     pub unit: &'static str,
     pub form: Option<&'static str>,
     pub diagnostic: Option<&'static str>,
+    pub transport_refusal: Option<TransportIssue>,
     pub value: Option<f64>,
     pub action: Option<f64>,
     pub status: PropertyActionStatus,
@@ -226,7 +229,7 @@ struct Path<'a> {
     amounts: Vec<f64>,
     site_conditioning: OnceCell<Arc<NumericalRank>>,
     association_residual: Cell<Option<f64>>,
-    transport_issue: Cell<Option<&'static str>>,
+    transport_issue: Cell<Option<(Option<TransportIssue>, &'static str)>>,
 }
 impl<'a> Path<'a> {
     fn new(
@@ -634,13 +637,18 @@ impl<'a> Path<'a> {
                 if status == Available && (value.is_none() || (self.k > 0 && action.is_none())) {
                     status = Nonfinite
                 }
+                let (transport_refusal, diagnostic) = self
+                    .transport_issue
+                    .take()
+                    .map_or((None, None), |(issue, message)| (issue, Some(message)));
                 results.push(PropertyActionResult {
                     observable: o,
                     component: i,
                     pair,
                     unit: dense::unit(o),
                     form: self.form(o, i),
-                    diagnostic: self.transport_issue.take(),
+                    transport_refusal,
+                    diagnostic,
                     value,
                     action,
                     status,

@@ -6396,3 +6396,18 @@ supported composition. The ASL v6 pressure selectors follow the last
 response row in order of first declaration, with self-diffusion selected
 only on a single-component model. Use the same normalized-weight first and
 mixed second actions as the response rows. Legacy declarations retain v5.
+
+A fresh row must match the current ordered EOS fingerprint. An Engine fit
+or active replacement rebinds the numeric EOS slots. On export the current
+fingerprint follows the fitted EOS and `origin_eos_fingerprint` preserves
+the original fit across subsequent replacements. Lineage never exempts a
+declaration from the current fingerprint check. Temperature and pressure
+limits on a transport fit are advisory for that observable alone. Outside
+the interval, keep the value and attach a diagnostic to the action result.
+
+FeOs@a508463 qualifies pure and mixture viscosity (`molecular_cubic`),
+pure conductivity (`internal_switch`) and pure self-diffusion
+(`self_five_term`). For Hopp 2018 three-slot `self_cubic` and Hopp 2019
+mixture conductivity (`R6.B2_122_common`), Engine verification covers
+equations, identities and derivatives only. Noncommercial CC BY-NC 4.0
+supplement and figure replays belong in epcsaft-validation.

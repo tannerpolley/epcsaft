@@ -246,6 +246,7 @@ impl HelmholtzModel {
                             unit: dense::unit(o),
                             form: None,
                             diagnostic: None,
+                            transport_refusal: None,
                             value: controlled.then_some(p),
                             action: (controlled && !d.is_empty())
                                 .then(|| if d.len() == 1 { d[0].pressure } else { 0. }),
