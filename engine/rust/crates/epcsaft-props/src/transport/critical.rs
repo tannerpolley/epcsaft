@@ -1,6 +1,7 @@
 //! Pure critical correspondence on the molar volume chart, ALG-TRANSPORT.
 use super::{Issue, J, projection::Projection};
 use Issue::InvalidTransportReference as Invalid;
+use epcsaft_core::numerical_policy as policy;
 use epcsaft_core::{Scalar, implicit::Lanes, physical_constants::*};
 
 pub(crate) struct PreparedBinaryCritical {
@@ -109,7 +110,7 @@ impl PreparedBinaryCritical {
             let [a, b, c, d] = jac;
             let det = a * d - b * c;
             let scale = jac.iter().map(|x| x.abs()).fold(1., f64::max);
-            let rank_floor = 64. * f64::EPSILON * scale;
+            let rank_floor = policy::DIFFUSION_ROUNDOFF.value * scale;
             if !det.is_finite()
                 || det.abs() <= rank_floor * scale
                 || !f.is_finite()
@@ -117,7 +118,7 @@ impl PreparedBinaryCritical {
             {
                 return Err(Issue::CriticalSingular);
             }
-            if f.abs().max(g.abs()) <= 128. * f64::EPSILON {
+            if f.abs().max(g.abs()) <= policy::DIFFUSION_RESIDUAL.value {
                 if a.abs() <= rank_floor || d.abs() <= rank_floor {
                     return Err(Issue::CriticalSingular);
                 }

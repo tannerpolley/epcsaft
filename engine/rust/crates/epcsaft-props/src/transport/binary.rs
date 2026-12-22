@@ -7,6 +7,7 @@ use super::{
 };
 use crate::HelmholtzModel;
 use Issue::*;
+use epcsaft_core::numerical_policy as policy;
 use std::cell::OnceCell;
 
 #[derive(Clone, Debug)]
@@ -177,7 +178,7 @@ impl Binary<'_> {
             if component.is_none() {
                 inverse = cross.reference(self.t, mix)?.recip();
             }
-            if dilute && (self.rho * mix).center() <= 64. * f64::EPSILON {
+            if dilute && (self.rho * mix).center() <= policy::DIFFUSION_ROUNDOFF.value {
                 h = self.rho * mix;
             }
         }
@@ -196,7 +197,7 @@ impl Binary<'_> {
         };
         let log = v.powi(2) * (alpha[0] + alpha[1] * v)
             / (J::ONE + c(0.6632) * v.log1p() + c(9.4714) * v);
-        let factor = if log.center().abs() < 0.5 {
+        let factor = if log.center().abs() < policy::DIFFUSION_EXP_SWITCH.value {
             J::ONE + log.expm1()
         } else {
             log.exp()

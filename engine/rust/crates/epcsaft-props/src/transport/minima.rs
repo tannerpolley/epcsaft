@@ -1,6 +1,7 @@
 //! Local limiting collision reference and its stationary-value actions.
 use super::{Issue, J, collision::binary_integral, critical::PreparedBinaryCritical};
 use Issue::InvalidTransportReference as Invalid;
+use epcsaft_core::numerical_policy as policy;
 use epcsaft_core::{Scalar, implicit::Lanes, physical_constants::*};
 
 #[derive(Clone, Copy)]
@@ -78,7 +79,10 @@ impl Minimum {
         let mut iterations = 0;
         loop {
             let (f, g, h) = (a.center(), a.get(1), a.get(3));
-            if h > 0. && g.abs() <= 128. * f64::EPSILON * f && (g / h).abs() <= 1e-12 {
+            if h > 0.
+                && g.abs() <= policy::DIFFUSION_RESIDUAL.value * f
+                && (g / h).abs() <= policy::DIFFUSION_LOCATION.value
+            {
                 break;
             }
             if iterations >= 64 || g == 0. {
@@ -88,12 +92,12 @@ impl Minimum {
             let mut step = if h > 0. { -g / h } else { -g.signum() };
             loop {
                 let trial = u + step;
-                if trial == u {
+                if !step.is_finite() || trial == u {
                     return Err(Issue::MinimumUnresolved);
                 }
                 if let Ok(next) = center(trial)
-                    && (next.center() <= f + 1e-4 * g * step
-                        || (next.center() - f).abs() <= 64. * f64::EPSILON * f
+                    && (next.center() <= f + policy::DIFFUSION_DESCENT.value * g * step
+                        || (next.center() - f).abs() <= policy::DIFFUSION_ROUNDOFF.value * f
                             && next.get(1).abs() < g.abs())
                 {
                     u = trial;

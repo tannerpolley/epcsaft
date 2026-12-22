@@ -50,10 +50,15 @@ pub const fn derived(
 macro_rules! registry {
 ($( $id:ident = $entry:expr; )*) => {
 $(pub const $id:Tolerance=$entry;)*
-pub static ENTRIES:[Tolerance;86]=[$($id),*];
+pub static ENTRIES:[Tolerance;91]=[$($id),*];
 };
 }
 registry! {
+    DIFFUSION_ROUNDOFF = root("DIFFUSION_ROUNDOFF", 64.0 * f64::EPSILON, Category::AlgorithmTolerance, "ALG-TRANSPORT scaled critical rank, dilute entropy and local collision value resolution");
+    DIFFUSION_RESIDUAL = derived(DIFFUSION_ROUNDOFF, 2.0, "DIFFUSION_RESIDUAL", "ALG-TRANSPORT two-sided cancellation in scaled critical residuals and relative collision gradient");
+    DIFFUSION_LOCATION = root("DIFFUSION_LOCATION", 1.0e-12, Category::AlgorithmTolerance, "ALG-TRANSPORT maximum remaining Newton correction in log temperature at a stationary minimum");
+    DIFFUSION_DESCENT = root("DIFFUSION_DESCENT", 1.0e-4, Category::AlgorithmTolerance, "ALG-TRANSPORT sufficient decrease as a fraction of predicted local collision descent");
+    DIFFUSION_EXP_SWITCH = root("DIFFUSION_EXP_SWITCH", 0.5, Category::AlgorithmTolerance, "ALG-TRANSPORT evaluate the small logarithmic correction with expm1 near unity");
     CHARGE_FORM_FACTOR_SERIES_SWITCH = root("CHARGE_FORM_FACTOR_SERIES_SWITCH", 0.5, Category::AlgorithmTolerance, "charge_form_factor_recurrence: sinc and variance through degree 20");
     EQUILIBRIUM_WARM_PUSH = root("EQUILIBRIUM_WARM_PUSH", 1.0e-6, Category::AlgorithmTolerance, "Ipopt 3.11.9 manual, Warm-Starting Capabilities via AMPL; #505");
     EQUILIBRIUM_WARM_MU = root("EQUILIBRIUM_WARM_MU", 1.0e-6, Category::AlgorithmTolerance, "Ipopt 3.11.9 manual, monotone initial barrier for similar active sets; #505");

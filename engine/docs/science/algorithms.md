@@ -6485,6 +6485,14 @@ location, gradient, curvature and value. Solve $C_u=0$ implicitly through
 order $k-1$ for a requested order $k$. Stationarity eliminates the top
 location coefficient from the minimized value.
 
+Use $64\epsilon$ for relative value resolution, scaled pivot screening
+and the dilute entropy switch, with $\epsilon$ the binary64 spacing at one.
+Allow twice that scale for the critical residuals and $|C_u|/C$.
+Also require $|C_u/C_{uu}|\le 10^{-12}$ in log temperature to reject
+unresolved flat minima. Require $10^{-4}$ of predicted decrease or a
+smaller gradient within value resolution. Use `expm1` for log corrections
+of magnitude below 0.5.
+
 Evaluate `entropy_scaled_binary_diffusion` for two neutral components.
 Two directed tracer fits and the reciprocal correction suffice for the
 pair. A self row uses its own pure and tracer fits. Return each unordered
