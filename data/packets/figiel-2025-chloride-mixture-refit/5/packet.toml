@@ -2,7 +2,7 @@ schema_version = 2
 packet_id = "figiel-2025-chloride-mixture-refit"
 packet_version = "5"
 title = "Aqueous chlorides with concentrated LiCl and LiCl–MgCl2 calibration"
-description = "Liquid osmotic and mean ionic activity coefficients at 298.15 K only. The lithium refit retains the version 4 Li-free predictions. No independent mixed-chloride holdout reaches I = 12 mol/kg. Acid–salt and Na-bearing brines at I = 12–15 mol/kg have numerical checks only. No density, vapor, solid or Fe(III) qualification. Correlated fitted coefficients do not have a unique physical interpretation."
+description = "Liquid osmotic and mean ionic activity coefficients at 298.15 K only. The lithium refit retains the version 4 Li-free predictions. No independent mixed-chloride holdout reaches I = 12 mol/kg. Acid–salt and Na-bearing brines at I = 12–15 mol/kg have numerical checks only. Trace-acid states, acidic states above 7 mol/kg and acidic brines with more than one salt cation have not been compared with a measurement; above 6 mol/kg the only acid checks are at acid fractions of 10 % or more, up to 7 mol/kg (Jiang 1996, HCl–NaCl and HCl–LiCl). Inherited issue-658 source locators on the five refitted Li+ single-ion and k_ij records inside parameters/parameters.json are superseded by sources/fit-declaration.json and provenance/source-origin.toml. No density, vapor, solid or Fe(III) qualification. Correlated fitted coefficients do not have a unique physical interpretation."
 license_or_use_basis = "Project-derived parameters for private scientific verification. No full paper content."
 tolerance_rationale = "Issue 664 sets a maximum absolute log10 ratio of 0.15 decade per in-scope holdout observation at 298.15 K and I <= 15 mol/kg. This application limit does not estimate experimental uncertainty. Only 41 rows independently test the new lithium fit. The Jiang HCl–LiCl series was previously scored against version 4 and is tied to preservation."
 
@@ -227,7 +227,7 @@ temperature_unit = "kelvin"
 pressure_min = 100000
 pressure_max = 100000
 pressure_unit = "pascal"
-description = "HCl mixtures checked to I = 7 mol/kg, H–Mg to 5 and H–Ca to 3. H–K is unmeasured. Pure HCl compared to I = 16 with maximum error 0.0743 decade. H–Li targets version 4 predictions of both mean ionic activity coefficients on a grid of Li fractions 0.005–0.95 and I = 0.5–7. No experimental H–Li fit or trace-acid claim above 0.95 Li fraction. Acidic mixtures above I = 7 have numerical checks only."
+description = "At low acid fraction, HCl mixtures are checked to I = 6 mol/kg (0.1 mol/kg HCl in NaCl at 4–6 mol/kg, Hawkins 1932). Above 6 mol/kg the only checks are at acid fractions of 10 % or more, up to 7 mol/kg (Jiang 1996, HCl–NaCl and HCl–LiCl). Trace-acid states, acidic states above 7 mol/kg and acidic brines with more than one salt cation have not been compared with a measurement. H–Mg checked to I = 5, H–Ca to I = 3, H–K unmeasured. Pure HCl compared to I = 16 with maximum error 0.0743 decade. H–Li targets version 4 predictions of both mean ionic activity coefficients on a grid of Li fractions 0.005–0.95 and I = 0.5–7 (not fitted to measurements; no trace-acid claim above 0.95 Li fraction). Acidic mixtures above I = 7 have numerical checks only."
 
 [[files]]
 path = "parameters/parameters.json"
