@@ -254,29 +254,6 @@ pub struct DeclaredProblem {
 }
 
 impl DeclaredProblem {
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "driver integration follows row qualification")
-    )]
-    pub(crate) fn with_titrants(
-        topology: DeclaredTopology,
-        inputs: DeclaredInputs,
-        titrants: Vec<Titrant>,
-    ) -> Result<Self> {
-        Self::new(topology.with_titrants(&inputs, titrants)?, inputs)
-    }
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "driver integration follows row qualification")
-    )]
-    pub(crate) fn with_compartments(
-        topology: DeclaredTopology,
-        inputs: DeclaredInputs,
-        compartments: Vec<CompartmentSpec>,
-    ) -> Result<Self> {
-        Self::new(topology.with_compartments(&inputs, compartments)?, inputs)
-    }
-
     pub fn new(mut topology: DeclaredTopology, mut inputs: DeclaredInputs) -> Result<Self> {
         // Supplied trials may also be declared as parents. A model-width
         // guess must vanish outside its declared support.
@@ -459,7 +436,12 @@ pub(crate) fn validate_common(
         require(
             guess.is_empty()
                 || ((guess.len() == p.support.len()
-                    || (a.prescribed_liquid_composition.is_some() && guess.len() == n))
+                    || (a.prescribed_liquid_composition.is_some() && guess.len() == n)
+                    || (guess.len() == n
+                        && guess
+                            .iter()
+                            .enumerate()
+                            .all(|(j, &x)| x == 0. || p.support.contains(&j))))
                     && guess.iter().copied().all(nonnegative)
                     && positive(guess.iter().sum::<f64>())),
             "invalid composition guess",

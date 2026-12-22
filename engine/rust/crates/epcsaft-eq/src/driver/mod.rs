@@ -5,7 +5,13 @@ mod endpoint;
 mod polish;
 mod recovery;
 
+use crate::declared::{
+    CompartmentSpec, DeclaredInputs, DeclaredProblem, DeclaredTopology, PressureOffset,
+};
+use crate::open::{ConditionState, ConditionValue, MolalReference, OpenCondition, Titrant};
+use crate::sensitivity::admission::{ClosedResponse, closed_response};
 use crate::stability::StabilityReport;
+
 use crate::{
     compile::{CompiledSystem, lu_controls},
     layout::{Coordinate, RowKind},
@@ -26,6 +32,43 @@ pub use attempt::{cold_start, newton_eligible};
 pub use endpoint::{NullMode, TopologyEvent, admit_null_mode, check_topology};
 pub use epcsaft_core::convergence::WorkLimit;
 pub use recovery::{SourceRecovery, continue_compiled, solve_compiled_with_recovery, solve_policy};
+
+impl DeclaredProblem {
+    pub fn with_titrants(
+        topology: DeclaredTopology,
+        inputs: DeclaredInputs,
+        titrants: Vec<Titrant>,
+    ) -> Result<Self> {
+        Self::new(topology.with_titrants(&inputs, titrants)?, inputs)
+    }
+    pub fn with_compartments(
+        topology: DeclaredTopology,
+        inputs: DeclaredInputs,
+        compartments: Vec<CompartmentSpec>,
+    ) -> Result<Self> {
+        Self::new(topology.with_compartments(&inputs, compartments)?, inputs)
+    }
+}
+
+impl CompiledSystem {
+    // Fixed carrier inventories and rigid boundaries distinguish even
+    // arbitrarily dilute compartments with coincident bulk properties.
+    pub(crate) fn distinct_compartments(&self, i: usize, j: usize) -> bool {
+        [i, j].iter().any(|&p| {
+            self.topology().compartments().get(p).is_some_and(|s| {
+                !s.confined_carriers.is_empty() || matches!(s.offset, PressureOffset::Free { .. })
+            })
+        })
+    }
+    pub(crate) fn phase_seed_pressure(&self, p: usize) -> f64 {
+        self.topology()
+            .compartments()
+            .get(p)
+            .map_or(self.seed_pressure(), |s| {
+                self.seed_pressure() + s.offset.seed_pa()
+            })
+    }
+}
 
 #[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct Work {
@@ -239,6 +282,9 @@ pub struct EquilibriumResult {
     pub requested_tolerance_met: bool,
     pub raw_point: Vec<f64>,
     pub state: Option<PhasePoint>,
+    pub conditions: Vec<ConditionValue<f64>>,
+    pub response: Option<Arc<ClosedResponse>>,
+    pub response_failure: Option<SolvedStateActionStatus>,
     pub raw_residuals: Vec<f64>,
     pub numerical_residuals: Vec<f64>,
     pub classified_residuals: Vec<f64>,
@@ -277,6 +323,283 @@ pub struct EquilibriumResult {
     pub failure: Option<DeclaredError>,
 }
 impl EquilibriumResult {
+    pub fn phase_snapshot(&self, phase: usize) -> Result<crate::activities::PhaseSnapshot<'_>> {
+        let at = self
+            .state
+            .as_ref()
+            .ok_or_else(|| refusal("missing state"))?;
+        let f = at
+            .phases
+            .get(phase)
+            .ok_or_else(|| refusal("unknown phase"))?;
+        require(
+            !self.compiled.augmented()
+                || f.amount
+                    > at.feed_total * self.compiled.inputs().policy.phase_disappearance_amount,
+            "vanished phase",
+        )?;
+        Ok(crate::activities::PhaseSnapshot {
+            kind: self.compiled.phases()[phase].kind,
+            temperature: at.temperature,
+            pressure: f.pressure,
+            mole_fractions: &f.composition,
+            amount_mol: Some(f.amount),
+            molar_density: Some(f.composition.iter().sum::<f64>() / f.volume),
+            standard_state_id: None,
+        })
+    }
+    /// Evaluate a descriptor on an accepted closed state, without releasing an extent.
+    pub fn condition(
+        &self,
+        phase: usize,
+        condition: &OpenCondition,
+    ) -> Result<ConditionValue<f64>> {
+        let c = &self.compiled;
+        let at = self
+            .state
+            .as_ref()
+            .filter(|_| self.success)
+            .ok_or_else(|| refusal("condition needs a solved state"))?;
+        let f = at
+            .phases
+            .get(phase)
+            .ok_or_else(|| refusal("unknown condition phase"))?;
+        require(
+            f.amount > at.feed_total * c.inputs().policy.phase_disappearance_amount,
+            "vanished condition phase",
+        )?;
+        let spec = &c.phases()[phase];
+        condition.validate(&c.inputs().species, spec, at.temperature, f.pressure)?;
+        let n = f.composition.len();
+        let log_reference = if let Some(q) = condition.reference_request(n)? {
+            let m = c
+                .model()
+                .helmholtz()
+                .ok_or_else(|| refusal("missing solvent model"))?;
+            let reference =
+                MolalReference::prepare(m, at.temperature, f.pressure, q.solvent, q.source_pa)?;
+            Some(
+                reference
+                    .taylor(m, &q.weights, &Default::default(), 0)?
+                    .contraction[0]
+                    .ok_or_else(|| refusal("missing reference"))?,
+            )
+        } else {
+            None
+        };
+        let mut log_x = vec![0.; n];
+        let mut activity = vec![0.; n];
+        for &i in &spec.support {
+            log_x[i] = f.composition[i].ln();
+            activity[i] = log_x[i] - f.volume.ln() + f.derivative.gradient[2 + i];
+        }
+        condition.evaluate(
+            &ConditionState {
+                temperature: at.temperature,
+                pressure: f.pressure,
+                x: &f.composition,
+                log_x: &log_x,
+                density_activity: &activity,
+                log_reference,
+            },
+            condition.target(),
+        )
+    }
+
+    fn lift_closed(&self, open: &CompiledSystem, extents: &[f64]) -> Result<Vec<f64>> {
+        open.layout()
+            .columns()
+            .iter()
+            .map(|&col| match col {
+                Coordinate::Titrant(i) => Ok(extents[i]),
+                _ => self
+                    .compiled
+                    .layout()
+                    .column(col)
+                    .map(|j| self.coordinates()[j])
+                    .ok_or_else(|| refusal("changed closed support")),
+            })
+            .collect::<Result<Vec<_>>>()
+    }
+
+    /// Inspect the local closed response before inversion. The supplied extents
+    /// label this inventory in the proposed open declaration. Only F_y is solved.
+    pub fn condition_response(
+        &self,
+        open: &CompiledSystem,
+        extents: &[f64],
+    ) -> Result<ClosedResponse> {
+        let c = &self.compiled;
+        let at = self
+            .state
+            .as_ref()
+            .filter(|_| self.success)
+            .ok_or_else(|| refusal("missing closed state"))?;
+        require(
+            !c.augmented()
+                && !extents.is_empty()
+                && extents.len() == open.topology().titrants.len()
+                && c.phases().len() == open.phases().len()
+                && c.phases().iter().zip(open.phases()).all(|(l, r)| {
+                    l.kind == r.kind
+                        && l.name == r.name
+                        && l.support == r.support
+                        && l.amount == r.amount
+                })
+                && c.inputs().source_reference == open.inputs().source_reference
+                && c.inputs().standard_gibbs_j_per_mol == open.inputs().standard_gibbs_j_per_mol
+                && c.inputs().species == open.inputs().species
+                && extents
+                    .iter()
+                    .zip(open.topology().titrants())
+                    .all(|(v, t)| (t.lower..=t.upper).contains(v))
+                && !at.clamped.iter().any(Option::is_some)
+                && c.b() == open.b()
+                && c.inputs().reactions == open.inputs().reactions
+                && c.inputs().solids == open.inputs().solids
+                && at.temperature == open.seed_temperature()
+                && at.pressure == open.seed_pressure()
+                && c.model()
+                    .helmholtz()
+                    .zip(open.model().helmholtz())
+                    .is_some_and(|(a, b)| a.parameters() == b.parameters()),
+            "incompatible closed response declaration",
+        )?;
+        let y = self.lift_closed(open, extents)?;
+        let lifted = rows::prepare_point(
+            open,
+            &y,
+            PrepareOptions {
+                solid_present: Some(at.present.clone()),
+                ..Default::default()
+            },
+        )?;
+        require(
+            lifted.feed.iter().zip(&at.feed).all(|(a, b)| {
+                (a - b).abs() <= c.inputs().policy.tolerances.composition_sum * at.feed_total
+            }),
+            "closed inventory mismatch",
+        )?;
+        let n = y.len();
+        let jac = Matrix::new(n, n, rows::jacobian_at(open, &lifted, false)?).map_err(refusal)?;
+        closed_response(open, &lifted, &jac).map_err(refusal)
+    }
+
+    pub fn titrant_amounts(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.compiled
+            .topology()
+            .titrants()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, t)| {
+                Some((
+                    t.name.as_str(),
+                    *self
+                        .coordinates()
+                        .get(self.compiled.layout().column(Coordinate::Titrant(i))?)?,
+                ))
+            })
+    }
+    pub fn active_titrant_bounds(&self) -> impl Iterator<Item = (&str, f64)> {
+        self.titrant_amounts()
+            .zip(self.compiled.topology().titrants())
+            .filter_map(|((name, v), t)| (v == t.lower || v == t.upper).then_some((name, v)))
+    }
+    /// Multiplicative trace and amount factors. Log-charge rows use a
+    /// nonlinear transformation retained separately in numerical_residuals.
+    pub fn row_scales(&self) -> Result<Vec<f64>> {
+        let c = &self.compiled;
+        let at = self
+            .state
+            .as_ref()
+            .ok_or_else(|| refusal("missing state"))?;
+        let mut scales = rows::classified_residuals(c, at, &vec![1.; c.layout().rows().len()]);
+        for &(j, _) in c.log_charge_rows() {
+            scales[j] = 1.;
+        }
+        Ok(scales)
+    }
+    pub fn pressure_reference(&self) -> Option<usize> {
+        self.compiled
+            .topology()
+            .compartments()
+            .iter()
+            .position(|s| matches!(s.offset, PressureOffset::Fixed(_)))
+    }
+    /// Local pressure minus the fixed reference compartment's pressure (Pa).
+    pub fn relative_pressure_pa(&self, phase: usize) -> Result<f64> {
+        let reference = self
+            .pressure_reference()
+            .ok_or_else(|| refusal("missing fixed pressure reference"))?;
+        let at = self
+            .state
+            .as_ref()
+            .ok_or_else(|| refusal("missing compartment state"))?;
+        let offsets = self.compiled.topology().compartments();
+        let offset = match offsets
+            .get(phase)
+            .ok_or_else(|| refusal("unknown compartment"))?
+            .offset
+        {
+            PressureOffset::Fixed(v) => v,
+            PressureOffset::Free { .. } => {
+                at.point[self
+                    .compiled
+                    .layout()
+                    .column(Coordinate::PressureOffset(phase))
+                    .unwrap()]
+            }
+        };
+        Ok(crate::declared::membrane::relative_pressure(
+            offsets[reference].offset.seed_pa(),
+            offset,
+        ))
+    }
+    pub fn voltage_references(&self) -> &[usize] {
+        self.compiled
+            .gauges
+            .as_ref()
+            .map_or(&[], |g| g.gauges.as_slice())
+    }
+    pub fn confined_charge(&self) -> Result<Vec<f64>> {
+        let at = self
+            .state
+            .as_ref()
+            .ok_or_else(|| refusal("missing compartment state"))?;
+        self.compiled
+            .topology()
+            .compartments()
+            .iter()
+            .map(|s| s.confined_charge(&self.compiled.inputs().species, &at.feed))
+            .collect()
+    }
+    pub fn voltage(&self, a: usize, b: usize) -> Result<Option<f64>> {
+        require(
+            !self.compiled.topology().compartments.is_empty(),
+            "voltage requires a compartment declaration",
+        )?;
+        let Some(g) = &self.compiled.gauges else {
+            return Ok(None);
+        };
+        let at = self
+            .state
+            .as_ref()
+            .filter(|_| self.success)
+            .ok_or_else(|| refusal("missing compartment state"))?;
+        let phi = self
+            .compiled
+            .layout()
+            .phases()
+            .iter()
+            .map(|f| f.charge_dual.map_or(0., |j| at.point[j]))
+            .collect::<Vec<_>>();
+        let x = at
+            .phases
+            .iter()
+            .map(|f| f.composition.clone())
+            .collect::<Vec<_>>();
+        g.voltage(at.temperature, &phi, &x, a, b)
+    }
     /// Common diagnostic for a rejected declared split in API and ASL results.
     pub fn phase_disappearance_message(&self) -> Option<String> {
         let TopologyEvent::PhaseDisappearance(i) = self.topology_event else {
@@ -298,6 +621,9 @@ impl EquilibriumResult {
             requested_tolerance_met: false,
             raw_point: vec![],
             state: None,
+            conditions: vec![],
+            response: None,
+            response_failure: None,
             raw_residuals: vec![],
             numerical_residuals: vec![],
             classified_residuals: vec![],

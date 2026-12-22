@@ -1388,6 +1388,18 @@ pub fn stability_test(
     o: &StabilityOptions,
     work: &mut DriverLimits,
 ) -> Result<StabilityReport> {
+    if !c.topology().titrants().is_empty() {
+        require(
+            c.problem() == result.compiled.problem()
+                && std::ptr::eq(
+                    model(c)?.parameters(),
+                    model(&result.compiled)?.parameters(),
+                ),
+            "open parent mismatch",
+        )?;
+        let closed = result.closed_inventory()?;
+        return run(backend, &closed.compiled, &closed, o, work, None, None);
+    }
     run(backend, c, result, o, work, None, None)
 }
 pub(super) fn run(
@@ -1402,6 +1414,10 @@ pub(super) fn run(
     if let Some(d) = &work.first_defect {
         return Err(DeclaredError::DriverDefect(d.clone()));
     }
+    require(
+        !c.augmented(),
+        "common-pressure stability requires closed, unrestricted inventory",
+    )?;
     let supplied = o.mode == StabilitySearchMode::Supplied;
     require(
         !supplied || (o.trials.is_some() && o.grid.is_none()),

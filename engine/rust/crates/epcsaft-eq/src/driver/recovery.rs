@@ -24,6 +24,7 @@ fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
         return Retry::None;
     };
     if r.success
+        || c.augmented()
         || matches!(
             last.kind,
             AttemptKind::Newton | AttemptKind::PhysicalAmounts
@@ -260,6 +261,10 @@ pub fn solve_compiled_with_recovery(
     solve_policy(c, start, backend, limits, source, recover, true)
 }
 pub(crate) fn structural_refusal(c: &CompiledSystem) -> Option<EquilibriumResult> {
+    // The response must be judged at the returned inventory.
+    if !c.topology().titrants.is_empty() {
+        return None;
+    }
     if let Ok(point) = c.generic_point()
         && let Ok(at) = rows::prepare_point(c, &point, Default::default())
         && let Ok(jac) = rows::jacobian_at(c, &at, false)
@@ -346,6 +351,7 @@ pub fn solve_policy(
         return Ok(result);
     }
     if let Some(source) = source
+        && !c.augmented()
         && !limits.exhausted()
         && !limits.recovering
         && recover_sources
@@ -372,6 +378,21 @@ pub(super) fn speciate(
     backend: &mut dyn NlpBackend,
     limits: &mut DriverLimits,
 ) -> Result<Option<EquilibriumResult>> {
+    if !c.topology().titrants.is_empty() && !c.solids().is_empty() {
+        // The all-absent chart can be infeasible throughout the box.
+        // Classify the seed inventory with the ordinary S6 solve first.
+        let fixed = endpoint::closed_system(c, c.n_feed())?;
+        return continue_compiled(
+            &fixed,
+            &StartPoint {
+                origin: SolveOrigin::Nested,
+                ..Default::default()
+            },
+            backend,
+            limits,
+        )
+        .map(Some);
+    }
     let a = c.inputs();
     if a.reactions.is_empty()
         || a.specification.temperature.is_free()
@@ -496,7 +517,13 @@ fn local(
                 .helmholtz()
                 .is_some_and(|m| !m.parameters().fixed.site_component.is_empty());
         let unseeded = start.coordinates.is_empty();
-        let seed = if unseeded && !c.inputs().specification.targets.is_empty() {
+        let seed = if unseeded && !c.topology().titrants.is_empty() && !c.solids().is_empty() {
+            if let Some(initial) = nested.as_ref().filter(|r| r.success) {
+                initial.lift_closed(c, &c.extent_seed)?
+            } else {
+                cold_start(c)?
+            }
+        } else if unseeded && !c.inputs().specification.targets.is_empty() {
             crate::boundary::caloric_start(backend, c, limits)?.coordinates
         } else if unseeded
             && (initial_only
@@ -747,6 +774,7 @@ fn local(
             && recover_sources
             && initial.is_some_and(|i| crate::stability::reservoir_applicable(c, i));
         if (!result.success || warm_disappearance || recovered_liquid)
+            && !c.augmented()
             && fixed_tp(c)
             && c.phases().len() > 1
             && !limits.recovering

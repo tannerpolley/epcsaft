@@ -443,7 +443,7 @@ fn speciate_phase(
     let m = c.model().helmholtz().unwrap();
     let layout = c.layout();
     let t = c.seed_temperature();
-    let pressure = c.seed_pressure();
+    let pressure = c.phase_seed_pressure(phase);
     let mut result = None;
     let block = &layout.phases()[phase];
     let support = &c.phases()[phase].support;
@@ -607,6 +607,10 @@ pub(crate) fn can_partition_boundary(c: &CompiledSystem) -> bool {
 }
 
 pub fn boundary_start(c: &CompiledSystem) -> Result<StartPoint> {
+    require(
+        !c.augmented(),
+        "boundary paths exclude titrants and compartments",
+    )?;
     boundary_start_with_failure(c, &mut None)
 }
 pub(crate) fn boundary_start_with_failure(
@@ -659,7 +663,8 @@ pub(crate) fn boundary_start_with_failure(
             y[j] = v
         }
     }
-    if !a.specification.pressure.is_free()
+    if c.topology().compartments.is_empty()
+        && !a.specification.pressure.is_free()
         && c.phases().len() == 2
         && c.phases()[0].kind != c.phases()[1].kind
         && c.n_feed().len() > 1
@@ -893,7 +898,7 @@ pub fn density_branches_at(
             let root = m
                 .density_root(
                     at.temperature,
-                    at.pressure,
+                    f.pressure,
                     &x,
                     DensityRequest {
                         branch,
@@ -1125,6 +1130,10 @@ pub fn solve_from_feed_increment(
     w: &mut DriverLimits,
 ) -> Result<FeedIncrement> {
     let source = &seed.compiled;
+    require(
+        !source.augmented() && !target.augmented(),
+        "feed increment excludes open or compartment declarations",
+    )?;
     let mut a = declared(source).clone();
     a.feed = declared(target).feed.clone();
     require(

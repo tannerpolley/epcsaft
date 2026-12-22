@@ -16,6 +16,7 @@ pub enum SolidRequest {
 /// free/zero pin, law, T/P intervals, volume and reference pressure, and
 /// transferred each source law to the density basis at its own pressure.
 pub struct SolidSystem<'a> {
+    pub(crate) feed_total: f64,
     pub(super) compiled: &'a CompiledSystem,
     pub(super) gibbs: Vec<f64>,
 }
@@ -48,7 +49,11 @@ pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSy
         .zip(&a.solids)
         .map(|(law, s)| solid_gibbs(s, law.log_k, c.standard_gibbs(), t, p))
         .collect::<Result<_>>()?;
-    Ok(SolidSystem { compiled: c, gibbs })
+    Ok(SolidSystem {
+        compiled: c,
+        gibbs,
+        feed_total: c.feed_total(),
+    })
 }
 
 impl SolidSystem<'_> {

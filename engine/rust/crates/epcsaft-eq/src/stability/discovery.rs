@@ -173,6 +173,10 @@ pub fn discover_from(
     if let Some(d) = &work.first_defect {
         return Err(DeclaredError::DriverDefect(d.clone()));
     }
+    require(
+        !c.augmented() && initial.is_none_or(|r| !r.compiled.augmented()),
+        "discovery excludes titrants and compartments",
+    )?;
     let a = c.inputs();
     require(
         !a.specification.temperature.is_free()

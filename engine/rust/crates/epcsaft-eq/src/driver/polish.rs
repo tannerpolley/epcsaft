@@ -34,6 +34,29 @@ impl Point {
             ..Default::default()
         }
     }
+    pub fn numerical_jacobian(
+        &self,
+        c: &CompiledSystem,
+        raw: &[f64],
+    ) -> Result<(Matrix, Vec<f64>)> {
+        let n = self.at.point.len();
+        let mut values = rows::numerical_rows(c, &self.at, raw, n);
+        let mut scale = vec![];
+        if !c.topology().titrants.is_empty() || c.topology().rigid_count() > 0 {
+            scale = c
+                .layout()
+                .columns()
+                .iter()
+                .map(|&col| c.chart_scale(col))
+                .collect();
+            for row in values.chunks_exact_mut(n) {
+                for (v, s) in row.iter_mut().zip(&scale) {
+                    *v *= s;
+                }
+            }
+        }
+        Ok((Matrix::new(n, n, values).map_err(refusal)?, scale))
+    }
     pub fn scale(&self, c: &CompiledSystem) -> Vec<f64> {
         c.layout()
             .columns()
@@ -45,6 +68,7 @@ impl Point {
                 {
                     v
                 }
+                Coordinate::Titrant(_) | Coordinate::PressureOffset(_) => c.chart_scale(*col),
                 _ => 1.,
             })
             .collect()
@@ -176,20 +200,25 @@ fn polish(
         }
         let last = newton && raw <= tol;
         let values = rows::jacobian_at(c, &p.at, false)?;
-        let j = Matrix::new(n, n, rows::numerical_rows(c, &p.at, &values, n)).map_err(refusal)?;
+        let (j, scale) = p.numerical_jacobian(c, &values)?;
         let lu = FullPivLU::factor(&j, lu_controls(&j)).map_err(refusal)?;
         let rank = numerical_rank(&j, &lu, "numerical");
         r.rank_records.retain(|record| record.basis != "numerical");
         r.rank_records.push(Arc::new(rank));
-        if lu.rank() != n && (newton || !c.log_charge_rows().is_empty()) {
+        if lu.rank() != n
+            && (newton || !c.log_charge_rows().is_empty() && c.topology().titrants.is_empty())
+        {
             return Err(refusal(("defining rank", lu.rank(), n)));
         }
         let rhs = p.numerical.iter().map(|v| -v).collect::<Vec<_>>();
-        let delta = match lu.solve(&rhs) {
+        let mut delta = match lu.solve(&rhs) {
             Ok(d) => d,
             Err(e) if last => return Err(refusal(e)),
             Err(_) => break,
         };
+        for (v, s) in delta.iter_mut().zip(scale) {
+            *v *= s;
+        }
         let relative = delta
             .iter()
             .zip(p.scale(c))
@@ -198,6 +227,8 @@ fn polish(
         if !newton
             && raw <= tol
             && norm(&p.classified) <= tol
+            && c.topology().titrants.is_empty()
+            && c.topology().rigid_count() == 0
             && relative <= policy::EQUILIBRIUM_POLISH_CORRECTION.value
         {
             if best.is_none() && !is_trial && report_endpoint {
@@ -271,6 +302,10 @@ fn polish(
                     return Err(refusal("final Newton correction outside bounds"));
                 }
                 continue;
+            }
+            for (i, t) in c.topology().titrants.iter().enumerate() {
+                let j = c.layout().column(Coordinate::Titrant(i)).unwrap();
+                trial[j] = trial[j].clamp(t.lower, t.upper);
             }
             if !last && trial == p.at.point {
                 continue;
@@ -368,6 +403,27 @@ pub(super) fn correct(
         )?;
     } else {
         classify_solids(c, p, r, limits)?;
+    }
+    // A barrier point can end just inside an attained extent bound.
+    // Publish the exact bound only if the same defining rows still close.
+    if !c.topology().titrants.is_empty() {
+        let mut y = p.at.point.clone();
+        for (i, t) in c.topology().titrants.iter().enumerate() {
+            let j = c.layout().column(Coordinate::Titrant(i)).unwrap();
+            let tolerance = policy::EQUILIBRIUM_POLISH_CORRECTION.value * (t.upper - t.lower);
+            for bound in [t.lower, t.upper] {
+                if (y[j] - bound).abs() <= tolerance {
+                    y[j] = bound;
+                }
+            }
+        }
+        if y != p.at.point {
+            limits.evaluate()?;
+            let snapped = Point::new(c, y, p.options())?;
+            if norm(&snapped.classified) <= c.inputs().policy.tolerances.row {
+                *p = snapped;
+            }
+        }
     }
     // A feasible negative trial remains a witness if polishing takes
     // it to a higher stationary point on a different branch.
@@ -488,7 +544,10 @@ fn classify_solids(
     r: &mut EquilibriumResult,
     limits: &mut DriverLimits,
 ) -> Result<()> {
-    let system = solids::admit_solids(c, SolidRequest::PureEquilibrium).map_err(refusal)?;
+    let mut system = solids::admit_solids(c, SolidRequest::PureEquilibrium).map_err(refusal)?;
+    if !c.topology().titrants.is_empty() {
+        system.feed_total = p.at.feed_total;
+    }
     let amounts = |x: &[f64]| {
         c.solids()
             .iter()
@@ -547,6 +606,9 @@ fn classify_solids(
         } else {
             None
         };
+        if !c.topology().titrants.is_empty() {
+            set.set_feed_total(at.feed_total);
+        }
         let decision = set.classify(SolidPoint {
             classified_residual_norm: norm(&p.classified),
             amounts_mol: &amounts(&at.point),
@@ -646,7 +708,7 @@ fn fluid_motion(
                             epcsaft_props::DerivativeOrder::IsothermalPhaseHessian,
                         )
                         .map_err(refusal)?;
-                    let mechanical = a.pressure / (R * a.temperature) + d.gradient[1] - 1. / v;
+                    let mechanical = left.pressure / (R * a.temperature) + d.gradient[1] - 1. / v;
                     let mut value = dv * mechanical;
                     let mut size = dv.abs() * (mechanical.abs() + 1. / v + d.gradient[1].abs());
                     for (k, &xi) in x.iter().enumerate().filter(|(_, xi)| **xi > 0.) {

@@ -94,7 +94,7 @@ impl SolidSystem<'_> {
         if !n.is_finite() || (!free && (n != 0.0 || present)) {
             return Err(SolidError::Invalid("invalid solid amount or pin"));
         }
-        let u = n / self.compiled.feed_total();
+        let u = n / self.feed_total;
         let residual = free.then_some(if present { -affinity } else { n });
         let violation = if !free {
             0.0
