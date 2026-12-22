@@ -5,6 +5,7 @@ use epcsaft_core::WiderFloat;
 #[derive(Debug, Clone)]
 pub struct PointEvaluation {
     pub values: Vec<f64>,
+    pub conditions: Vec<crate::open::ConditionValue<f64>>,
     pub objective: f64,
     pub floor: f64,
 }
@@ -17,6 +18,7 @@ pub fn evaluate_at(c: &CompiledSystem, at: &PhasePoint) -> Result<PointEvaluatio
         .fold(0., f64::max);
     Ok(PointEvaluation {
         values: a.rows,
+        conditions: a.conditions,
         objective: if c.inputs().prescribed_liquid_composition.is_some() {
             f64::NAN
         } else {
@@ -120,8 +122,8 @@ fn gibbs_derivative(c: &CompiledSystem, at: &PhasePoint, second: bool) -> Result
     let mut out = vec![0.; if second { n * n } else { n }];
     let m = c.model().helmholtz().unwrap();
     let theta = m.active_parameter_values();
-    let pressure = at.pressure / (R * at.temperature);
     for ((f, b), spec) in at.phases.iter().zip(c.layout().phases()).zip(c.phases()) {
+        let pressure = f.pressure / (R * at.temperature);
         let x = &f.composition;
         let d = &f.derivative;
         let w = d.gradient.len();
@@ -283,6 +285,22 @@ pub(crate) fn thermodynamic_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> R
     let mut terms = Kernel::new(false, false);
     second(at, |y| {
         terms.evaluate(c, at, y, &[])?;
+        if c.topology().rigid_count() > 0 {
+            let mut value = terms.objective;
+            for (f, center) in terms
+                .geometry
+                .as_ref()
+                .unwrap()
+                .phases
+                .iter()
+                .zip(&at.phases)
+            {
+                if f.rigid {
+                    value += Jet::from_f64(center.pressure / (R * at.temperature)) * f.amount * f.v;
+                }
+            }
+            return Ok(value);
+        }
         // The TV objective is Helmholtz energy. Certification needs the
         // Lagrangian curvature, including P/(RT) times the volume Hessian
         // at the solved pressure (a fixed multiplier in this differentiation).
@@ -603,7 +621,8 @@ pub fn classified_residuals(c: &CompiledSystem, at: &PhasePoint, values: &[f64])
 /// coexistence rows. The reported coordinates remain the binary64 endpoint.
 pub(crate) fn pure_residual(c: &CompiledSystem, at: &PhasePoint) -> Result<Option<Vec<f64>>> {
     use WiderFloat as W;
-    if !crate::driver::two_density::eligible(c)
+    if c.augmented()
+        || !crate::driver::two_density::eligible(c)
         || at.clamped.iter().any(Option::is_some)
         || c.inputs().prescribed_liquid_composition.is_some()
         || c.inputs().loading.is_some()
@@ -724,6 +743,25 @@ pub fn row_uncertainty_at(c: &CompiledSystem, at: &PhasePoint) -> Result<RowUnce
                 inner[r] = errors[p][2 + i];
             }
             RowKind::Pressure => inner[r] = f.volume * errors[p][1],
+            RowKind::Fugacity | RowKind::WaterActivity | RowKind::PH | RowKind::Redox => {
+                let condition = &c.topology().titrants[i].condition;
+                let mut add = |j: usize, w: f64| {
+                    if w != 0. {
+                        terms[r] += w.abs()
+                            * (((f.composition[j] / f.volume).ln()).abs()
+                                + f.derivative.gradient[2 + j].abs());
+                        inner[r] += w.abs() * errors[p][2 + j];
+                    }
+                };
+                if let Some(st) = &c.open_standards[i] {
+                    for (j, &w) in st.request.weights.iter().enumerate() {
+                        add(j, w);
+                    }
+                    terms[r] += st.value.abs();
+                } else if let crate::open::OpenCondition::Fugacity { species, .. } = condition {
+                    add(*species, 1.);
+                }
+            }
             RowKind::Moiety => {
                 terms[r] =
                     (dot(c.b().row(i), &at.feed).abs() + moiety_sizes(c, at, i).1) / at.feed_total
@@ -743,10 +781,15 @@ pub fn row_uncertainty_at(c: &CompiledSystem, at: &PhasePoint) -> Result<RowUnce
 pub fn classified_residual_norm(c: &CompiledSystem, point: &[f64]) -> Result<f64> {
     let at = prepare_point(c, point, Default::default())?;
     let rows = evaluate_at(c, &at)?;
+    let audit = if c.augmented() {
+        inventory_audit(c, &at)
+    } else {
+        0.
+    };
     Ok(classified_residuals(c, &at, &rows.values)
         .into_iter()
         .map(f64::abs)
-        .fold(0., f64::max))
+        .fold(audit, f64::max))
 }
 
 /// Control Jacobian, including the free intensive columns in their physical
@@ -931,6 +974,37 @@ pub(crate) fn bubble_residual(
         out.push(value.checked_f64().map_err(invalid)?);
     }
     Ok(out)
+}
+
+/// Audit unscaled extensive conservation before division by the current
+/// inventory, including omitted local charge balances on every gauge liquid.
+pub(crate) fn inventory_audit(c: &CompiledSystem, at: &PhasePoint) -> f64 {
+    let mut largest = 0_f64;
+    for f in &at.phases {
+        let z: f64 = c
+            .inputs()
+            .species
+            .iter()
+            .zip(&f.composition)
+            .map(|(s, x)| f64::from(s.charge) * x)
+            .sum();
+        largest = largest.max(z.abs());
+    }
+    for i in 0..c.rank() {
+        let b = c.b().row(i);
+        let fluids: f64 = at
+            .phases
+            .iter()
+            .map(|f| f.amount * dot(b, &f.composition))
+            .sum();
+        let solids: f64 = c
+            .solids()
+            .iter()
+            .filter_map(|s| s.column.map(|j| at.point[j] * s.balance[i]))
+            .sum();
+        largest = largest.max((fluids + solids - dot(b, &at.feed)).abs() / at.feed_total);
+    }
+    largest
 }
 
 #[cfg(test)]

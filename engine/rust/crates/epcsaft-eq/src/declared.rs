@@ -88,14 +88,6 @@ impl DeclaredTopology {
         }
     }
 
-    // Attachment stays internal until the augmented defining rows are compiled.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "reserved for the checked open problem constructor"
-        )
-    )]
     pub(crate) fn with_titrants(
         mut self,
         a: &DeclaredInputs,
@@ -106,13 +98,6 @@ impl DeclaredTopology {
         Ok(self)
     }
 
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "reserved for the checked compartment problem constructor"
-        )
-    )]
     pub(crate) fn with_compartments(
         mut self,
         a: &DeclaredInputs,
@@ -171,6 +156,18 @@ impl DeclaredTopology {
             mode_guess,
         });
         self
+    }
+    pub(crate) fn rigid_count(&self) -> usize {
+        self.compartments
+            .iter()
+            .filter(|s| matches!(s.offset, PressureOffset::Free { .. }))
+            .count()
+    }
+    pub fn titrants(&self) -> &[Titrant] {
+        &self.titrants
+    }
+    pub fn compartments(&self) -> &[CompartmentSpec] {
+        &self.compartments
     }
     pub fn phases(&self) -> &[PhaseSpec] {
         &self.phases
@@ -257,6 +254,29 @@ pub struct DeclaredProblem {
 }
 
 impl DeclaredProblem {
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "driver integration follows row qualification")
+    )]
+    pub(crate) fn with_titrants(
+        topology: DeclaredTopology,
+        inputs: DeclaredInputs,
+        titrants: Vec<Titrant>,
+    ) -> Result<Self> {
+        Self::new(topology.with_titrants(&inputs, titrants)?, inputs)
+    }
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "driver integration follows row qualification")
+    )]
+    pub(crate) fn with_compartments(
+        topology: DeclaredTopology,
+        inputs: DeclaredInputs,
+        compartments: Vec<CompartmentSpec>,
+    ) -> Result<Self> {
+        Self::new(topology.with_compartments(&inputs, compartments)?, inputs)
+    }
+
     pub fn new(mut topology: DeclaredTopology, mut inputs: DeclaredInputs) -> Result<Self> {
         // Supplied trials may also be declared as parents. A model-width
         // guess must vanish outside its declared support.
@@ -341,6 +361,8 @@ impl DeclaredProblem {
             && a.source_reference == b.source_reference
             && a.solids == b.solids
             && self.solid_calorics == next.solid_calorics
+            && self.topology.titrants == next.topology.titrants
+            && self.topology.compartments == next.topology.compartments
             && self.topology.omitted_vapors == next.topology.omitted_vapors
             && a.loading == b.loading
             && a.policy == b.policy

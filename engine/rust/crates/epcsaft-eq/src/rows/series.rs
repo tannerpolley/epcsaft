@@ -30,6 +30,9 @@ pub fn target_control(c: &CompiledSystem, kind: TargetKind) -> usize {
         }
 }
 pub fn extended_control_width(c: &CompiledSystem) -> usize {
+    extension_start(c) + c.topology().titrants.len() + c.compartment_slots.len()
+}
+pub(crate) fn extension_start(c: &CompiledSystem) -> usize {
     source_end(c)
         + 2
         + c.inputs()
@@ -153,6 +156,9 @@ pub struct RowSeries {
     pub rows: Vec<Vec<f64>>,
     pub temperature: Vec<f64>,
     pub pressure: Vec<f64>,
+    pub condition_values: Vec<Vec<f64>>,
+    pub pressure_offsets: Vec<Vec<f64>>,
+    pub feed: Vec<Vec<f64>>,
     pub solid_amount: Vec<Vec<f64>>,
     pub plane: Vec<Vec<f64>>,
     pub solid_affinity: Vec<Vec<f64>>,
@@ -164,6 +170,8 @@ pub struct RowSeries {
 /// State includes the center. Control directions are T, P, feed, active
 /// parameters, optionally four source-law shifts per reaction, a log K shift
 /// per solid, then H, S and any declared V and U, in declared target units.
+/// Augmented controls append condition targets, fixed offsets (Pa), then
+/// prescribed volumes (m³), each block in its declaration order.
 /// All outputs are coefficient-major. Within phase[k][p], the order is
 /// T, V, species, active parameters, phase amount and packing coordinate.
 pub fn evaluate_row_series(
@@ -207,6 +215,9 @@ pub(crate) fn row_series(
         rows: vec![],
         temperature: vec![],
         pressure: vec![],
+        condition_values: vec![],
+        pressure_offsets: vec![],
+        feed: vec![],
         solid_amount: vec![],
         plane: vec![],
         solid_affinity: vec![],
@@ -317,6 +328,17 @@ fn append<S: Lanes<Real = f64>>(
     let extract = |values: Vec<S>| values.into_iter().map(|v| v.get(j)).collect::<Vec<_>>();
     out.temperature.push(g.t.get(j));
     out.pressure.push(g.p.get(j));
+    if !result.conditions.is_empty() {
+        out.condition_values
+            .push(result.conditions.iter().map(|v| v.actual.get(j)).collect());
+    }
+    if !c.compartment_slots.is_empty() {
+        out.pressure_offsets
+            .push(g.phases.iter().map(|f| f.offset.get(j)).collect());
+    }
+    if c.augmented() {
+        out.feed.push(extract(g.feed));
+    }
     out.solid_amount.push(
         c.solids()
             .iter()

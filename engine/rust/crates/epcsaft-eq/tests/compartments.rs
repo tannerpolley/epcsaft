@@ -215,9 +215,12 @@ fn reject_mobile_reactive_or_uncompensated_carrier_and_lost_phase() {
     missing.feed.values[3] = 0.;
     missing.feed.values[1] = 0.2;
     assert!(validate_compartments(&top, &missing, &specs).is_err());
-    let mut charged = a.clone();
-    charged.feed.values[1] = 0.;
-    assert!(validate_compartments(&top, &charged, &specs).is_err());
+    let neutral = inputs(&model(&[0, 1, -1, -1, 1]), vec![10., 0., 0.2, 0.1, 0.3]);
+    let restricted = pair(&[0, 2, 4], &[0, 1, 3]);
+    assert!(
+        matches!(validate_compartments(&restricted, &neutral, &specs),
+        Err(DeclaredError::InvalidInput(detail)) if detail.contains("carrier has no countercharge"))
+    );
     let mut ideal = a.clone();
     ideal.model = ModelKind::IdealGas;
     assert!(validate_compartments(&top, &ideal, &specs).is_err());

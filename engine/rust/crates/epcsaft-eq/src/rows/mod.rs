@@ -1,5 +1,7 @@
 //! Physical defining equations and derivatives. The solver chart lives in nlp_view.
 pub mod classification;
+pub mod membrane;
+mod open;
 pub mod phase;
 pub mod reaction;
 pub mod series;
@@ -62,6 +64,7 @@ struct Kernel<S> {
     delta: Vec<S>,
     geometry: Option<Geometry<S>>,
     rows: Vec<S>,
+    conditions: Vec<crate::open::ConditionValue<S>>,
     objective: S,
     enthalpy: S,
     entropy: S,
@@ -81,6 +84,7 @@ impl<S: Lanes<Real = f64>> Kernel<S> {
             delta: vec![],
             geometry: None,
             rows: vec![],
+            conditions: vec![],
             objective: S::ZERO,
             enthalpy: S::ZERO,
             entropy: S::ZERO,
@@ -126,6 +130,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
     // projection last, before forming the reported density-gauge offset.
     out.plane
         .extend((0..out.standards.len()).map(|i| reaction::species_plane(c, y, i)));
+    out.conditions.clear();
     out.rows.clear();
     out.rows.reserve(c.layout().rows().len());
     out.solid_gibbs.clear();
@@ -154,7 +159,11 @@ fn kernel_at<S: Lanes<Real = f64>>(
             let ideal = ideal::mechanical(&f.x, f.v, S::ONE, false).map_err(invalid)?;
             out.objective += f.amount
                 * (a + ideal
-                    + if isochoric { S::ZERO } else { geo.p * f.v / rt }
+                    + if isochoric || f.rigid {
+                        S::ZERO
+                    } else {
+                        f.pressure * f.v / rt
+                    }
                     + dot_scalar(&out.standards, &f.x));
         }
         out.volume += f.amount * f.v;
@@ -211,11 +220,22 @@ fn kernel_at<S: Lanes<Real = f64>>(
                         S::ONE
                     };
                     if S::DEGREE == 0 {
-                        f.v * (ideal / f.v - out.gradients[p][1] - geo.p / rt)
+                        f.v * (ideal / f.v - out.gradients[p][1] - f.pressure / rt)
                     } else {
-                        ideal - geo.p * f.v / rt - f.v * out.gradients[p][1]
+                        ideal - f.pressure * f.v / rt - f.v * out.gradients[p][1]
                     }
                 }
+                RowKind::Fugacity
+                | RowKind::PartialPressure
+                | RowKind::WaterActivity
+                | RowKind::PH
+                | RowKind::Redox
+                | RowKind::LoadingRatio => {
+                    let condition = open::evaluate(c, geo, control, &out.gradients, i)?;
+                    out.conditions.push(condition);
+                    condition.residual
+                }
+                RowKind::PhaseVolume => membrane::volume(c, p, geo, control)?,
                 RowKind::SolidAffinity => {
                     if at.present[i] {
                         -out.affinity[i]
@@ -250,3 +270,6 @@ fn dot_scalar<S: Scalar>(a: &[S], x: &[S]) -> S {
     }
     total
 }
+
+#[cfg(test)]
+mod specification_tests;

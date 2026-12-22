@@ -68,6 +68,8 @@ pub(super) fn standards<S: Lanes<Real = f64>>(
 ) -> Result<()> {
     let k = S::from_f64;
     let dt = g.t - k(at.temperature);
+    // Communicating phases share one standard. Only the declared base
+    // pressure moves a system-following source, never a compartment offset.
     let dp = g.p - k(at.pressure);
     // A state-only seed at fixed T and P needs just the prepared center.
     // Source-law and parameter actions still go through the full lift.

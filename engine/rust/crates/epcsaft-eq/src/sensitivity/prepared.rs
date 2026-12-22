@@ -55,7 +55,7 @@ impl<'a> PreparedSensitivity<'a> {
             )
         });
         require(
-            (amounts || outlets)
+            (amounts || outlets || c.augmented())
                 && ds.len() <= 2
                 && s.clamped_rows.is_empty()
                 && !spec.temperature.is_free()

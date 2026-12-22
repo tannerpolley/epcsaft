@@ -52,6 +52,8 @@ pub enum Coordinate {
     Loading,
     Temperature,
     Pressure,
+    Titrant(usize),
+    PressureOffset(usize),
     MoietyDual(usize),
     ChargeDual(usize),
 }
@@ -99,6 +101,13 @@ pub enum RowKind {
     SolidAffinity,
     ReactionMolarity,
     SaturationPressure,
+    Fugacity,
+    PartialPressure,
+    WaterActivity,
+    PH,
+    Redox,
+    LoadingRatio,
+    PhaseVolume,
 }
 
 impl RowKind {
@@ -132,6 +141,7 @@ impl Layout {
             problem.inputs(),
             balance,
             problem.topology().critical.as_ref(),
+            None,
         )
     }
 
@@ -146,7 +156,7 @@ impl Layout {
             rank: topology.phases()[0].support.len(),
             conserves_total_moles: true,
         };
-        Self::build(topology, inputs, balance, Some(condition))
+        Self::build(topology, inputs, balance, Some(condition), None)
     }
 
     pub fn columns(&self) -> &[Coordinate] {
@@ -240,11 +250,12 @@ impl Layout {
             .filter_map(|(i, r)| (self.feasibility || !r.kind.stationarity()).then_some(i))
     }
 
-    fn build(
+    pub(crate) fn build(
         topology: &DeclaredTopology,
         a: &DeclaredInputs,
         balance: BalanceShape,
         condition: Option<&Condition>,
+        gauges: Option<&crate::declared::membrane::ChargeGauges>,
     ) -> Result<Self> {
         use Coordinate as C;
         use RowKind as R;
@@ -253,6 +264,7 @@ impl Layout {
         let ideal = a.model.is_ideal_solution();
         let spec = &a.specification;
         let rank = balance.rank;
+        let rigid = topology.rigid_count();
         let free = phases
             .iter()
             .filter(|p| p.amount == AmountKind::Free)
@@ -260,7 +272,7 @@ impl Layout {
         require(
             rank > 0
                 && rank <= a.species.len()
-                && (prescribed || free <= rank + spec.targets.len()),
+                && (prescribed || free <= rank + spec.targets.len() + rigid),
             "invalid balance rank or excess free phases",
         )?;
         if ideal {
@@ -288,6 +300,8 @@ impl Layout {
             )?;
         }
         let feasibility = ideal
+            || rigid > 0
+            || !topology.titrants.is_empty()
             || prescribed
             || free != phases.len()
             || !spec.targets.is_empty()
@@ -329,7 +343,11 @@ impl Layout {
                 charge_dual: None,
             });
             if !ideal && p.support.iter().any(|&i| a.species[i].charge != 0) {
-                if !omitted && p.amount != AmountKind::Pinned(0.0) {
+                if let Some(g) = gauges {
+                    if g.independent.contains(&phase) {
+                        charged.push(phase);
+                    }
+                } else if !omitted && p.amount != AmountKind::Pinned(0.0) {
                     require(
                         p.kind != PhaseKind::Vapor,
                         "cannot omit a charged vapor balance",
@@ -432,6 +450,31 @@ impl Layout {
         }
         if spec.pressure.is_free() {
             columns.push(C::Pressure);
+        }
+        for (i, t) in topology.titrants.iter().enumerate() {
+            use crate::open::OpenCondition::*;
+            columns.push(C::Titrant(i));
+            add(
+                match t.condition {
+                    Fugacity { .. } => R::Fugacity,
+                    PartialPressure { .. } => R::PartialPressure,
+                    WaterActivity { .. } => R::WaterActivity,
+                    PH { .. } => R::PH,
+                    Redox { .. } => R::Redox,
+                    LoadingRatio { .. } => R::LoadingRatio,
+                },
+                t.phase,
+                i,
+            );
+        }
+        for (p, s) in topology.compartments.iter().enumerate() {
+            if matches!(
+                s.offset,
+                crate::declared::membrane::PressureOffset::Free { .. }
+            ) {
+                columns.push(C::PressureOffset(p));
+                add(R::PhaseVolume, p, p);
+            }
         }
         let primal_size = columns.len();
         if !ideal {
@@ -559,7 +602,7 @@ pub(crate) fn validate_specification(
         "free temperature or pressure requires a pinned phase amount",
     )?;
     require(
-        phases.len() - pins <= a.species.len() + targets,
+        phases.len() - pins <= a.species.len() + targets + topology.rigid_count(),
         &format!(
             "phase count exceeds balance rank for phase {}; pin a phase or free T or P",
             phases.last().unwrap().name

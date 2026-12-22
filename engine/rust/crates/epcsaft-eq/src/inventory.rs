@@ -597,3 +597,49 @@ pub fn inventory_bounds(
         feasibility,
     })
 }
+
+/// Reachable amount face for xi = lower + t. The last two column blocks
+/// are t and its complementary slack, in the same mol basis as the species.
+pub(crate) fn open_bounds(
+    inventory: Inventory<'_>,
+    titrants: &[crate::open::Titrant],
+    indices: &[usize],
+    controls: SimplexControls,
+) -> Outcome<InventoryBounds> {
+    let b = inventory.balances;
+    let (n, r, k) = (b.cols(), b.rows(), titrants.len());
+    let directions: Vec<_> = titrants.iter().map(|t| product(b, &t.direction)).collect();
+    let mut rhs = inventory.totals_mol.to_vec();
+    for (t, d) in titrants.iter().zip(&directions) {
+        for (v, &slope) in rhs.iter_mut().zip(d) {
+            *v += t.lower * slope;
+        }
+    }
+    rhs.extend(titrants.iter().map(|t| t.upper - t.lower));
+    let a = Matrix::from_fn(r + k, n + 2 * k, |i, j| {
+        if i < r {
+            if j < n {
+                b[(i, j)]
+            } else if j < n + k {
+                -directions[j - n][i]
+            } else {
+                0.
+            }
+        } else {
+            f64::from(j == n + i - r || j == n + k + i - r)
+        }
+    });
+    let mut supported = inventory.supported.to_vec();
+    supported.resize(a.cols(), true);
+    inventory_bounds(
+        Inventory {
+            balances: &a,
+            totals_mol: &rhs,
+            supported: &supported,
+            ..inventory
+        },
+        indices,
+        Quantity::Amount,
+        controls,
+    )
+}

@@ -10,6 +10,10 @@ use crate::{
     problem::*,
     stoichiometry::{Stoichiometry, StoichiometryControls, product},
 };
+use crate::{
+    declared::{PressureOffset, membrane::ChargeGauges},
+    open::{MolalReference, ReferenceRequest, Titrant},
+};
 use epcsaft_core::{
     identity::exact_zero_dot,
     numerical_policy as policy,
@@ -18,6 +22,13 @@ use epcsaft_core::{
 };
 use epcsaft_props::{HelmholtzModel, actions::PropertyActionStatus};
 use std::sync::Arc;
+
+#[derive(Clone)]
+pub(crate) struct OpenStandard {
+    pub request: ReferenceRequest,
+    pub center: Arc<MolalReference>,
+    pub value: f64,
+}
 
 #[derive(Clone)]
 pub enum CompiledModel {
@@ -110,6 +121,13 @@ pub struct CompiledSystem {
     reaction_relaxed_split: bool,
     pub(crate) stability_trial: bool,
     n_feed: Vec<f64>,
+    pub(crate) base_feed: Vec<f64>,
+    pub(crate) extent_seed: Vec<f64>,
+    pub(crate) open_standards: Vec<Option<OpenStandard>>,
+    pub(crate) gauges: Option<ChargeGauges>,
+    component_charges: Vec<Vec<f64>>,
+    // Per-phase ordinal in the fixed-offset block followed by the rigid-volume block.
+    pub(crate) compartment_slots: Vec<usize>,
     feed_composition: Vec<f64>,
     feed_total: f64,
     stoichiometry: Arc<Stoichiometry>,
@@ -238,14 +256,19 @@ fn inventory_limits(
     total: f64,
     x: &[f64],
     supported: &[bool],
+    titrants: &[Titrant],
 ) -> Result<(Vec<f64>, Vec<usize>)> {
-    if a.reactions.is_empty() {
+    if a.reactions.is_empty() && titrants.is_empty() {
         return Ok((x.to_vec(), (0..n.len()).filter(|&j| n[j] == 0.).collect()));
     }
     // An omitted reaction participant must be proved absent on the full
     // inventory face. Omitting it from the LP would assume that conclusion.
     let participants: Vec<_> = (0..n.len())
-        .map(|i| supported[i] || a.reactions.iter().any(|r| r.stoichiometry[i] != 0.))
+        .map(|i| {
+            supported[i]
+                || a.reactions.iter().any(|r| r.stoichiometry[i] != 0.)
+                || titrants.iter().any(|t| t.direction[i] != 0.)
+        })
         .collect();
     let indices: Vec<_> = (0..n.len()).filter(|&i| participants[i]).collect();
     let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
@@ -258,17 +281,17 @@ fn inventory_limits(
         max_iterations: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
     };
     let totals = product(b, n);
-    let bounds = inventory_bounds(
-        Inventory {
-            balances: b,
-            totals_mol: &totals,
-            feed_total_mol: total,
-            supported: &participants,
-        },
-        &indices,
-        Quantity::Amount,
-        controls,
-    )
+    let inventory = Inventory {
+        balances: b,
+        totals_mol: &totals,
+        feed_total_mol: total,
+        supported: &participants,
+    };
+    let bounds = if titrants.is_empty() {
+        inventory_bounds(inventory, &indices, Quantity::Amount, controls)
+    } else {
+        crate::inventory::open_bounds(inventory, titrants, &indices, controls)
+    }
     .map_err(|e| DeclaredError::InvalidInput(format!("infeasible_inventory: {e:?}")))?;
     let mut upper = vec![0.; n.len()];
     let mut removed = vec![];
@@ -291,11 +314,14 @@ fn inventory_limits(
             let proof = limit
                 .conserved_functional
                 .ok_or_else(|| invalid("missing inventory certificate"))?;
-            let proof = conserved(proof, &a.reactions)?;
+            let proof = conserved(proof[..n.len()].to_vec(), &a.reactions)?;
             require(
                 proof[i] > 0.
                     && proof.iter().copied().all(nonnegative)
-                    && exact_zero_dot(&proof, n).map_err(invalid)?,
+                    && exact_zero_dot(&proof, n).map_err(invalid)?
+                    && titrants
+                        .iter()
+                        .all(|t| exact_zero_dot(&proof, &t.direction).unwrap_or(false)),
                 "uncertified zero inventory",
             )?;
             require(
@@ -443,7 +469,10 @@ fn effective_topology(
             }
         }
     }
-    DeclaredTopology::new(phases.remove(0), phases)
+    let mut effective = DeclaredTopology::new(phases.remove(0), phases)?;
+    effective.titrants.clone_from(&topology.titrants);
+    effective.compartments.clone_from(&topology.compartments);
+    Ok(effective)
 }
 
 pub fn compile_declared(
@@ -532,7 +561,7 @@ fn compile(
     reaction_relaxed_split: bool,
     stability_trial: bool,
 ) -> Result<CompiledSystem> {
-    let (x, total) = if let Some(p) = problem {
+    let (mut x, mut total) = if let Some(p) = problem {
         (
             p.feed_composition().unwrap_or_default().to_vec(),
             p.total_mol(),
@@ -542,6 +571,21 @@ fn compile(
         crate::layout::validate_specification(source, inputs, &inventory.0, condition)?;
         inventory
     };
+    let extended = !source.titrants.is_empty() || !source.compartments.is_empty();
+    if extended {
+        require(
+            condition.is_none()
+                && !reaction_relaxed_split
+                && !stability_trial
+                && !inputs.model.is_ideal_solution(),
+            "unsupported augmented specification",
+        )?;
+        if !source.titrants.is_empty() {
+            crate::open::validate_titrants(source, inputs, &source.titrants)?;
+        } else {
+            crate::declared::membrane::validate_compartments(source, inputs, &source.compartments)?;
+        }
+    }
     check_model(model, inputs, source)?;
     if let Some(m) = model.helmholtz() {
         m.validate_electroneutrality(
@@ -602,6 +646,8 @@ fn compile(
     }
     let mut restrictions = vec![];
     let mut traces = vec![];
+    let mut base_feed = Vec::new();
+    let mut extent_seed = Vec::new();
     let (n_feed, upper, removed) = if prescribed {
         let support = &source.phases()[0].support;
         b = Matrix::from_fn(support.len(), n, |i, j| f64::from(support[i] == j));
@@ -612,7 +658,31 @@ fn compile(
         if amounts.iter().zip(&x).any(|(v, &y)| v / total != y) {
             amounts = x.iter().map(|v| v * total).collect();
         }
-        let (upper, removed) = inventory_limits(&a, &b, &amounts, total, &x, &supported)?;
+        let (upper, removed) =
+            inventory_limits(&a, &b, &amounts, total, &x, &supported, &source.titrants)?;
+        if !source.titrants.is_empty() {
+            base_feed = amounts;
+            extent_seed = source.titrants.iter().map(|t| t.seed).collect();
+            amounts = crate::open::affine_feed(&base_feed, &source.titrants, &extent_seed)?;
+            if amounts
+                .iter()
+                .enumerate()
+                .any(|(i, &v)| v == 0. && source.titrants.iter().any(|t| t.direction[i] != 0.))
+            {
+                extent_seed = source
+                    .titrants
+                    .iter()
+                    .map(|t| t.lower.midpoint(t.upper))
+                    .collect();
+                amounts = crate::open::affine_feed(&base_feed, &source.titrants, &extent_seed)?;
+            }
+            total = amounts.iter().sum();
+            require(
+                positive(total) && amounts.iter().copied().all(nonnegative),
+                "invalid augmented seed inventory",
+            )?;
+            x = amounts.iter().map(|v| v / total).collect();
+        }
         if !removed.is_empty() {
             let active: Vec<_> = (0..n).filter(|i| !removed.contains(i)).collect();
             b = restrict_balances(&b, &a.reactions, &active, &amounts, &mut restrictions)?;
@@ -703,7 +773,116 @@ fn compile(
         rank: b.rows(),
         conserves_total_moles,
     };
-    let layout = if let Some(condition) = condition {
+    let gauges = if extended && phases.iter().any(charged) {
+        Some(ChargeGauges::analyze(phases, &a.species, &b, &n_feed)?)
+    } else {
+        None
+    };
+    // Each omitted local row is a combination of retained charge and
+    // balance rows. Its balance coefficients must annihilate any change
+    // of inventory, even if the direction is globally neutral.
+    let mut component_charges = Vec::new();
+    if let Some(g) = gauges.as_ref().filter(|g| g.gauges.len() > 1) {
+        let pairs = phases
+            .iter()
+            .enumerate()
+            .flat_map(|(p, ph)| ph.support.iter().map(move |&i| (p, i)))
+            .collect::<Vec<_>>();
+        let charge = |p: usize, i: usize, q: usize| if p == q { f64::from(charges[i]) } else { 0. };
+        let matrix = Matrix::from_fn(pairs.len(), b.rows() + g.independent.len(), |j, r| {
+            let (p, i) = pairs[j];
+            if r < b.rows() {
+                b[(r, i)]
+            } else {
+                charge(p, i, g.independent[r - b.rows()])
+            }
+        });
+        let factor = FullPivLU::factor(&matrix, lu_controls(&matrix)).map_err(invalid)?;
+        for &q in &g.gauges {
+            let rhs = pairs
+                .iter()
+                .map(|&(p, i)| charge(p, i, q))
+                .collect::<Vec<_>>();
+            let weights = factor.solve(&rhs).map_err(invalid)?;
+            let row = product(&b.transpose(), &weights[..b.rows()]);
+            component_charges.push(conserved(row, &a.reactions)?);
+        }
+    }
+    let mut open_standards: Vec<Option<OpenStandard>> = Vec::new();
+    let mut columns = Vec::new();
+    for (i, titrant) in topology.titrants.iter().enumerate() {
+        titrant
+            .condition
+            .validate(&a.species, &phases[titrant.phase], t, p)?;
+        require(
+            component_charges
+                .iter()
+                .all(|row| exact_zero_dot(row, &titrant.direction).unwrap_or(false)),
+            "titrant changes disconnected component charge",
+        )?;
+        let mut d = product(&b, &titrant.direction);
+        let norm = d.iter().map(|v| v.abs()).fold(0., f64::max);
+        if positive(norm) {
+            for v in &mut d {
+                *v /= norm;
+            }
+        }
+        columns.push(d);
+        let bd = Matrix::from_fn(b.rows(), i + 1, |r, k| columns[k][r]);
+        require(
+            positive(norm) && rank(&bd)? == i + 1,
+            &format!(
+                "dependent titrant column {i} ({}) modulo reactions, preceding columns 0..{i}",
+                titrant.name
+            ),
+        )?;
+        let standard = if let Some(request) = titrant.condition.reference_request(n)? {
+            let m = model
+                .helmholtz()
+                .ok_or_else(|| invalid("condition requires solvent reference"))?;
+            let center = match open_standards.iter().flatten().find(|s| {
+                s.request.solvent == request.solvent && s.request.source_pa == request.source_pa
+            }) {
+                Some(s) => Arc::clone(&s.center),
+                None => Arc::new(MolalReference::prepare(
+                    m,
+                    t,
+                    p,
+                    request.solvent,
+                    request.source_pa,
+                )?),
+            };
+            let value = center
+                .taylor(m, &request.weights, &Default::default(), 0)?
+                .contraction[0]
+                .ok_or_else(|| invalid("missing open reference center"))?;
+            Some(OpenStandard {
+                request,
+                center,
+                value,
+            })
+        } else {
+            None
+        };
+        open_standards.push(standard);
+    }
+    let mut fixed_slot = 0;
+    let mut free_slot = topology.compartments.len() - topology.rigid_count();
+    let compartment_slots = topology
+        .compartments
+        .iter()
+        .map(|s| {
+            let slot = match s.offset {
+                PressureOffset::Fixed(_) => &mut fixed_slot,
+                PressureOffset::Free { .. } => &mut free_slot,
+            };
+            *slot += 1;
+            *slot - 1
+        })
+        .collect();
+    let layout = if extended {
+        Layout::build(&topology, &a, shape, None, gauges.as_ref())?
+    } else if let Some(condition) = condition {
         require(
             b.rows() == phases[0].support.len(),
             "special condition support rank",
@@ -784,6 +963,12 @@ fn compile(
         reaction_relaxed_split,
         stability_trial,
         n_feed,
+        base_feed,
+        extent_seed,
+        open_standards,
+        gauges,
+        component_charges,
+        compartment_slots,
         feed_composition: x,
         feed_total: total,
         stoichiometry: Arc::new(stoichiometry),
@@ -819,11 +1004,56 @@ fn compile(
         molar_targets,
         ideal_log_k,
     };
-    system.generic_point()?;
+    let probe = system.generic_point()?;
+    if system.topology.rigid_count() > 0 {
+        // At fixed phase compositions the combined columns must resolve all phase
+        // amounts. A positive v_p makes each rigid row a scaled unit row.
+        let rigid: Vec<_> = system
+            .layout
+            .rows()
+            .iter()
+            .filter(|r| r.kind == RowKind::PhaseVolume)
+            .collect();
+        let coupled = Matrix::from_fn(
+            system.rank() + rigid.len(),
+            system.phases().len(),
+            |i, j| {
+                if i >= system.rank() {
+                    return f64::from(rigid[i - system.rank()].phase == j);
+                }
+                system.layout.phases()[j]
+                    .composition
+                    .clone()
+                    .zip(&system.phases()[j].support)
+                    .map(|(col, &s)| probe[col].exp() * system.b[(i, s)])
+                    .sum()
+            },
+        );
+        require(
+            rank(&coupled)? == coupled.cols(),
+            "dependent balance and rigid volume phase columns",
+        )?;
+    }
     Ok(system)
 }
 
 impl CompiledSystem {
+    pub(crate) fn augmented(&self) -> bool {
+        !self.extent_seed.is_empty() || !self.compartment_slots.is_empty()
+    }
+    pub(crate) fn chart_scale(&self, col: Coordinate) -> f64 {
+        match col {
+            Coordinate::Titrant(i) => {
+                let t = &self.topology.titrants[i];
+                t.upper - t.lower
+            }
+            Coordinate::PressureOffset(p) => {
+                self.seed_pressure() + self.topology.compartments[p].offset.seed_pa()
+            }
+            Coordinate::Amount(_) | Coordinate::SolidAmount(_) => self.feed_total,
+            _ => 1.,
+        }
+    }
     pub fn model(&self) -> &CompiledModel {
         &self.model
     }
@@ -990,6 +1220,8 @@ impl CompiledSystem {
                     format!("n_solid[{}] / mol", self.inputs.solids[i].dissolution.name)
                 }
                 Mode(i) => format!("u[component {i}]"),
+                Titrant(i) => format!("extent[{}] / mol", self.topology.titrants[i].name),
+                PressureOffset(p) => format!("pressure offset[{}] / Pa", name(p)),
                 Loading => "loading".into(),
                 Temperature => "T / K".into(),
                 Pressure => "P / Pa".into(),
@@ -1008,6 +1240,13 @@ impl CompiledSystem {
             "invalid control direction",
         )?;
         let mut feed = control[2..n + 2].to_vec();
+        if !self
+            .component_charges
+            .iter()
+            .all(|row| exact_zero_dot(row, &feed).unwrap_or(false))
+        {
+            return Ok(IonicInsertion);
+        }
         for &(i, _) in &self.conserved_traces {
             feed[i] = 0.;
         }
@@ -1083,6 +1322,8 @@ impl CompiledSystem {
             LogDensity(_) => p / (R * t),
             SolidAmount(_) | MoietyDual(_) | ChargeDual(_) => 0.,
             Mode(i) => (1. + 0.29 * i as f64) / (n + 1) as f64,
+            Titrant(i) => self.extent_seed[i],
+            PressureOffset(p) => self.topology.compartments[p].offset.seed_pa(),
             Loading => a.loading.as_ref().unwrap().seed,
             Temperature => t,
             Pressure => p,
@@ -1284,7 +1525,15 @@ fn adjust_probe(m: &HelmholtzModel, w: &mut [f64]) {
 
 impl CompiledSystem {
     /// Temporary initialization copy. Keep the original declaration and inventory face.
-    pub(crate) fn set_seed(&mut self, topology: DeclaredTopology, specification: Specification) {
+    pub(crate) fn set_seed(
+        &mut self,
+        mut topology: DeclaredTopology,
+        specification: Specification,
+    ) {
+        if self.augmented() {
+            topology.titrants = std::mem::take(&mut self.topology.titrants);
+            topology.compartments = std::mem::take(&mut self.topology.compartments);
+        }
         self.topology = topology;
         self.inputs.specification = specification;
     }
