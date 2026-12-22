@@ -559,6 +559,9 @@ def test_held_ion_free_mixed_observables(evidence: Any) -> None:
                                   PropertyObservable.SelfDiffusion, PropertyObservable.MaxwellStefanDiffusion):
                 assert row.value is None and row.action is None and row.status != status.Available
                 continue
+            if row.observable == PropertyObservable.IndependentIonConductivity:
+                assert row.value == 0.0 and row.action is None and row.status == status.IonicInsertion
+                continue
             if row.observable == PropertyObservable.Pressure:
                 # Every direction tuple contains salt, so the pressure control contributes zero.
                 assert row.value == 1e5 and row.action == 0.0
