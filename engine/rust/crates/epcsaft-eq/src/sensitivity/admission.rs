@@ -182,9 +182,6 @@ impl<'a> QualifiedState<'a> {
         if !c.inputs().model.is_ideal_solution() {
             for (p, f) in at.phases.iter().enumerate() {
                 for (q, g) in at.phases[..p].iter().enumerate() {
-                    if c.distinct_compartments(p, q) {
-                        continue;
-                    }
                     let a = f.composition.iter().sum::<f64>();
                     let b = g.composition.iter().sum::<f64>();
                     let dist = f
@@ -193,7 +190,9 @@ impl<'a> QualifiedState<'a> {
                         .zip(&g.composition)
                         .map(|(x, y)| (x / a - y / b).abs())
                         .fold((f.eta.ln() - g.eta.ln()).abs(), f64::max);
-                    if dist <= policy::PHASE_COINCIDENCE_DISTANCE.value {
+                    if dist <= policy::PHASE_COINCIDENCE_DISTANCE.value
+                        && !c.distinct_compartments(p, q, &at.point)
+                    {
                         return Err(Status::NonuniqueCoalescedPhases);
                     }
                 }

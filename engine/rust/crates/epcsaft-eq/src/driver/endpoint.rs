@@ -48,15 +48,14 @@ pub fn check_topology(c: &CompiledSystem, y: &[f64]) -> Result<TopologyEvent> {
     }
     for (i, (x, v)) in phases.iter().enumerate() {
         for (j, (other, u)) in phases.iter().enumerate().skip(i + 1) {
-            if c.distinct_compartments(i, j) {
-                continue;
-            }
             let distance = x
                 .iter()
                 .zip(other)
                 .map(|(a, b)| (a - b).abs())
                 .fold((v - u).abs(), f64::max);
-            if distance <= policy::PHASE_COINCIDENCE_DISTANCE.value {
+            if distance <= policy::PHASE_COINCIDENCE_DISTANCE.value
+                && !c.distinct_compartments(i, j, y)
+            {
                 return Ok(TopologyEvent::Coalescence(i, j));
             }
         }
@@ -452,6 +451,16 @@ impl EquilibriumResult {
         r.reduced_hessian_band = self.reduced_hessian_band;
         Ok(r)
     }
+}
+
+// Reuse the endpoint certificate, including the correction-dependent
+// uncertainty band. A missing minimum cannot resolve a coincident pair.
+pub(super) fn resolved_curvature(c: &CompiledSystem, y: &[f64]) -> bool {
+    let Ok(p) = Point::new(c, y.to_vec(), Default::default()) else {
+        return false;
+    };
+    let mut r = EquilibriumResult::empty(c);
+    certify(c, &p, &mut r).is_ok() && r.reduced_hessian_equilibrated.is_some()
 }
 
 fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<()> {

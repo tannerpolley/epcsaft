@@ -51,14 +51,18 @@ impl DeclaredProblem {
 }
 
 impl CompiledSystem {
-    // Fixed carrier inventories and rigid boundaries distinguish even
-    // arbitrarily dilute compartments with coincident bulk properties.
-    pub(crate) fn distinct_compartments(&self, i: usize, j: usize) -> bool {
-        [i, j].iter().any(|&p| {
-            self.topology().compartments().get(p).is_some_and(|s| {
-                !s.confined_carriers.is_empty() || matches!(s.offset, PressureOffset::Free { .. })
-            })
-        })
+    // A rigid volume pins the split. At fixed pressure offsets a trace
+    // carrier can leave the amount exchange mode numerically unresolved.
+    pub(crate) fn distinct_compartments(&self, i: usize, j: usize, point: &[f64]) -> bool {
+        let pair = [i, j].map(|p| self.topology().compartments().get(p));
+        pair.iter()
+            .flatten()
+            .any(|s| matches!(s.offset, PressureOffset::Free { .. }))
+            || (pair
+                .iter()
+                .flatten()
+                .any(|s| !s.confined_carriers.is_empty())
+                && endpoint::resolved_curvature(self, point))
     }
     pub(crate) fn phase_seed_pressure(&self, p: usize) -> f64 {
         self.topology()

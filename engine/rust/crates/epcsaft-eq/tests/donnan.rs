@@ -7,10 +7,10 @@ use epcsaft_core::physical_constants::{
 use epcsaft_eq::{
     compile::*,
     declared::*,
-    driver::{EquilibriumResult, solve_compiled},
+    driver::{EquilibriumResult, TopologyEvent, solve_compiled},
     nlp::PounceBackend,
     sensitivity::{
-        SolvedStateActionDirection as D, SolvedStateObservable as O,
+        SolvedStateActionDirection as D, SolvedStateActionStatus as S, SolvedStateObservable as O,
         SolvedStateObservableKind as K, solved_state_actions,
     },
     solved_state_difference,
@@ -246,12 +246,21 @@ fn osmotic_pressure() {
     );
 }
 fn bath(sign: i32, i: f64, salt: f64, swap: bool) -> EquilibriumResult {
-    let m = model(&[0, 1, -1, sign]);
+    permeating(model(&[0, 1, -1, sign]), sign, i, salt, 2. * i, swap)
+}
+fn permeating(
+    m: HelmholtzModel,
+    sign: i32,
+    i: f64,
+    salt: f64,
+    carrier: f64,
+    swap: bool,
+) -> EquilibriumResult {
     let water = 1. / 0.018;
     let outside = normalized(vec![water, i, i, 0.]);
     let cs = rho(&m, &outside) * outside[1];
     let volume = i / cs;
-    let carrier = 2. * i;
+
     let (plus, minus) = if sign == 1 {
         (salt, salt + carrier)
     } else {
@@ -277,6 +286,141 @@ fn bath(sign: i32, i: f64, salt: f64, swap: bool) -> EquilibriumResult {
     );
     solve(&c)
 }
+fn identity(r: &EquilibriumResult, sign: i32) -> (f64, f64, f64, f64, f64) {
+    let l = audit(r);
+    let at = r.state.as_ref().unwrap();
+    let a = &at.phases[0];
+    let b = &at.phases[1];
+    let cs = a.composition[1] / a.volume;
+    let q = r.confined_charge().unwrap()[1];
+    close(q, b.amount * b.composition[3] * sign as f64);
+    close(l[1][1] + l[1][2], l[0][1] + l[0][2]);
+    let ratio = |j: usize| {
+        l[0][j] - (a.composition[j] / a.volume).ln() - l[1][j] + (b.composition[j] / b.volume).ln()
+    };
+    let gamma = ((ratio(1) + ratio(2)) / 2.).exp();
+    let delta = (ratio(1) - ratio(2)) / 2.;
+    let psi = r.voltage(0, 1).unwrap().unwrap();
+    let y = F * psi / (R * T);
+    let u = q / (2. * cs * b.amount * b.volume);
+    close(y, delta + (u / gamma).asinh());
+    assert_eq!((y - delta).signum(), q.signum());
+    let ionic = a.composition[1] / (a.composition[0] * 0.018);
+    println!(
+        "sign {sign} I {ionic:.13e} ratio {u:.12} y {y:.10} mV {:.9} delta {delta:.7e} gamma-1 {:.7e}",
+        psi * 1000.,
+        gamma - 1.
+    );
+
+    if delta.abs() < (y - delta).abs() {
+        assert_eq!(y.signum(), q.signum());
+    }
+    (ionic, u, psi, delta, y)
+}
+#[test]
+fn tiny_carrier_does_not_resolve_coalescence() {
+    let m = model(&[0, 1, -1, -1]);
+    let f = 1e-13;
+    let c = cell(
+        &m,
+        vec![2., 0.02 + f, 0.02, f],
+        [&[0, 1, 2], &[0, 1, 2, 3]],
+        [
+            normalized(vec![1., 0.01, 0.01, 0.]),
+            normalized(vec![1., 0.01 + f, 0.01, f]),
+        ],
+        [
+            CompartmentSpec::default(),
+            CompartmentSpec {
+                offset: PressureOffset::Fixed(0.),
+                confined_carriers: vec![3],
+            },
+        ],
+        false,
+    );
+    let r = solve_compiled(&c).unwrap();
+    assert_eq!(
+        r.topology_event,
+        TopologyEvent::Coalescence(0, 1),
+        "{:?} {}",
+        r.failure,
+        r.residual_norm
+    );
+    assert!(!r.success);
+    let a = solved_state_actions(
+        &r.action_state(),
+        &[O::new(K::PhaseAmount)],
+        &[D {
+            temperature_k: 1.,
+            ..Default::default()
+        }],
+    )
+    .unwrap();
+    assert_eq!(a.results[0].status, S::NonuniqueCoalescedPhases);
+    assert!(a.results[0].action.is_none());
+}
+#[test]
+fn asymmetric_donnan() {
+    for sign in [1, -1] {
+        let mut p = model(&[0, 1, -1, sign]).parameters().clone();
+        p.sigma_constant[1] = 2.4;
+        p.sigma_constant[2] = 4.2;
+        let m = HelmholtzModel::new(p, vec![]).unwrap();
+        let r = permeating(m.clone(), sign, 0.1, 0.15, 0.2, false);
+        let (_, _, _, delta, _) = identity(&r, sign);
+        if sign == 1 {
+            // At high salt the activity asymmetry reverses the voltage.
+            let dilute = permeating(m, sign, 2., 4., 0.02, false);
+            let (_, _, _, delta, y) = identity(&dilute, sign);
+            assert!(delta.abs() > (y - delta).abs());
+            assert!(y < 0.);
+        }
+        assert!(delta.abs() > 1e-3);
+        let obs = [
+            K::PotentialDifference,
+            K::PhaseAmount,
+            K::PhasePressure,
+            K::PhaseMoleFraction,
+        ]
+        .map(|k| O {
+            phase: 1,
+            component: usize::from(k == K::PhaseMoleFraction),
+            ..O::new(k)
+        });
+        for d in [
+            D {
+                temperature_k: T,
+                ..Default::default()
+            },
+            D {
+                pressure_pa: 5e7,
+                ..Default::default()
+            },
+            D {
+                feed_amounts_mol: vec![0., 1., 1., 0.],
+                ..Default::default()
+            },
+            D {
+                feed_amounts_mol: vec![10. / 0.018, 0., 0., 0.],
+                ..Default::default()
+            },
+            D {
+                feed_amounts_mol: vec![0., -0.1 * sign as f64, 0., 0.1],
+                ..Default::default()
+            },
+            D {
+                phase_volumes_m3: vec![0.0005],
+                ..Default::default()
+            },
+        ] {
+            for h in [1e-5, 5e-6] {
+                for check in solved_state_difference(&r, &obs, &d, h, 1e-6, 10.).unwrap() {
+                    assert_eq!(check.status, "passed", "{check:?} {d:?}");
+                }
+            }
+        }
+    }
+}
 #[test]
 fn nonideal_donnan() {
     for sign in [1, -1] {
@@ -290,31 +434,7 @@ fn nonideal_donnan() {
             (1e-5, 1.4152785409055688e-5),
         ] {
             let r = bath(sign, i, salt, false);
-            let l = audit(&r);
-            let at = r.state.as_ref().unwrap();
-            let a = &at.phases[0];
-            let b = &at.phases[1];
-            let cs = a.composition[1] / a.volume;
-            let q = r.confined_charge().unwrap()[1];
-            close(q, b.amount * b.composition[3] * sign as f64);
-            close(l[1][1] + l[1][2], l[0][1] + l[0][2]);
-            let ratio = |j: usize| {
-                l[0][j] - (a.composition[j] / a.volume).ln() - l[1][j]
-                    + (b.composition[j] / b.volume).ln()
-            };
-            let gamma = ((ratio(1) + ratio(2)) / 2.).exp();
-            let delta = (ratio(1) - ratio(2)) / 2.;
-            let psi = r.voltage(0, 1).unwrap().unwrap();
-            let y = F * psi / (R * T);
-            let u = q / (2. * cs * b.amount * b.volume);
-            close(y, delta + (u / gamma).asinh());
-            assert_eq!((y - delta).signum(), q.signum());
-            let ionic = a.composition[1] / (a.composition[0] * 0.018);
-            println!(
-                "sign {sign} I {ionic:.13e} ratio {u:.12} y {y:.10} mV {:.9} delta {delta:.7e} gamma-1 {:.7e}",
-                psi * 1000.,
-                gamma - 1.
-            );
+            let (ionic, u, psi, _, _) = identity(&r, sign);
             close(ionic, i);
             close(u, sign as f64);
             let voltage = O {
