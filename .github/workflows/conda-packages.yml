@@ -95,8 +95,7 @@ jobs:
           path: |
             ${{ runner.temp }}/epcsaft-cargo/target
             ${{ runner.temp }}/epcsaft-cargo/home/registry/cache
-          key: cargo-conda-v1-${{ inputs.platform || 'win-64' }}-${{ hashFiles('engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'packaging/conda-forge/variants*.yaml') }}-${{ hashFiles('engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml') }}
-          restore-keys: cargo-conda-v1-${{ inputs.platform || 'win-64' }}-${{ hashFiles('engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'packaging/conda-forge/variants*.yaml') }}-
+          key: cargo-conda-v2-${{ inputs.platform || 'win-64' }}-${{ hashFiles('engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/asl.def', 'engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml', 'engine/rust/crates/**/*.h', 'engine/rust/crates/**/*.map', 'engine/rust/crates/**/*.def', 'packaging/conda-forge/variants*.yaml') }}
       - name: Configure rattler cache
         shell: bash
         run: echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"

@@ -275,23 +275,24 @@ chmod +x .venv/bin/python
 
 def test_release_cargo_caches():
     for workflow_name, job, prefix, paths in (
-        ("python-distributions", "wheels", "cargo-wheels-v1-${{ matrix.platform }}-", ["epcsaft-cargo-target"]),
-        ("conda-packages", "build", "cargo-conda-v1-${{ inputs.platform || 'win-64' }}-",
+        ("python-distributions", "wheels", "cargo-wheels-v2-${{ matrix.platform }}-", ["epcsaft-cargo-target"]),
+        ("conda-packages", "build", "cargo-conda-v2-${{ inputs.platform || 'win-64' }}-",
          ["epcsaft-cargo/target", "epcsaft-cargo/home/registry/cache"]),
     ):
         steps = workflow(workflow_name)["jobs"][job]["steps"]
         cache, = (step for step in steps if step.get("with", {}).get("key", "").startswith(prefix))
         assert cache["uses"] == "actions/cache@caa296126883cff596d87d8935842f9db880ef25"
         assert cache["with"]["path"].splitlines() == ["${{ runner.temp }}/" + path for path in paths]
-        inputs = "'engine/rust-toolchain.toml', 'engine/rust/Cargo.lock'"
+        assert "restore-keys" not in cache["with"]
+        inputs = (
+            "'engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/asl.def', "
+            "'engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml', "
+            "'engine/rust/crates/**/*.h', 'engine/rust/crates/**/*.map', 'engine/rust/crates/**/*.def'"
+        )
         if job == "build":
             assert cache["if"] == "inputs.platform != 'linux-64'"
             inputs += ", 'packaging/conda-forge/variants*.yaml'"
-        restore = prefix + "${{ hashFiles(" + inputs + ") }}-"
-        assert cache["with"]["restore-keys"] == restore
-        assert cache["with"]["key"] == restore + (
-            "${{ hashFiles('engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml') }}"
-        )
+        assert cache["with"]["key"] == prefix + "${{ hashFiles(" + inputs + ") }}"
 
 
 # Both Intel jobs must overlap even when one ABI fails.
