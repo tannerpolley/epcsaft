@@ -462,7 +462,7 @@
       "packet_id": "figiel-2025-chloride-mixture-refit",
       "packet_version": "5",
       "packet_path": "data/packets/figiel-2025-chloride-mixture-refit/5",
-      "packet_fingerprint": "",
+      "packet_fingerprint": "da54e2f41b80cb2d5c87abf16e4503a8025233875c38a6f9b7abfa75470e77bd",
       "materialization": "byte-for-byte"
     },
     {
