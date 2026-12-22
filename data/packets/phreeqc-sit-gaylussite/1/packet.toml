@@ -1,0 +1,58 @@
+schema_version = 2
+packet_id = "phreeqc-sit-gaylussite"
+packet_version = "1"
+title = "Gaylussite dissolution"
+description = "Gaylussite dissolution from PHREEQC SIT analytical rows at 273.15–363.15 K."
+license_or_use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/sit.dat by epcsaft maintainers on 2026-12-22. Converted analytical coefficients to ln K and used crystallographic formula-unit volume from Dickens and Brown (1969). Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+tolerance_rationale = "Check analytical conversion at floating-point roundoff. The scalar log10 K of −9.43 differs by −0.009 from pitzer.dat (−9.421) at 298.15 K."
+
+[[sources]]
+source_id = "phreeqc-sit"
+citation = "USGS PHREEQC Version 3, database/sit.dat, lines 10432–10437"
+url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/sit.dat"
+retrieved_on = "2026-12-22"
+file_sha256 = "0b1f1c6731099de9a05f11e2c810d73da0a05b01e8dc6f1d34ab13b10392959b"
+notice_url = "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/doc/NOTICE.TXT"
+notice_sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+use_basis = "Modified extract of USGS PHREEQC Version 3 public-domain database/sit.dat by epcsaft maintainers on 2026-12-22. Converted analytical coefficients to ln K and used crystallographic formula-unit volume from Dickens and Brown (1969). Original User Rights Notice retained verbatim in sources/NOTICE.txt."
+
+[[sources]]
+source_id = "dickens-brown-1969"
+citation = "Dickens, B. and Brown, W. E. (1969), Inorg. Chem. 8(10), 2093–2103."
+url = "https://doi.org/10.1021/ic50080a012"
+use_basis = "Dickens and Brown (1969) are cited only for the factual crystallographic molar volume. No article content is redistributed."
+
+[[domains]]
+domain_id = "gaylussite-dissolution"
+kind = "source-interval"
+temperature_min = 273.15
+temperature_max = 363.15
+temperature_unit = "kelvin"
+description = "ThermoChimie v12a constant-enthalpy van ’t Hoff scope, 0–90 °C at 101325 Pa. sit.dat gives no mineral-specific upper temperature bound. Crystal stability and liquid parameters require separate evidence."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "fe184c93dad08e364a2b29015606cc5e42ded8c5582c6a00009a192dbe01bf0c"
+source_refs = ["phreeqc-sit", "dickens-brown-1969"]
+domain_refs = ["gaylussite-dissolution"]
+units_basis = "Formula-unit stoichiometry in source product order. Natural-log K on the common infinite-dilution molality basis (1 mol/kg water), hydrate water relative to pure liquid water, temperature in K, reference pressure in Pa, and pure-solid volume in m³/mol of formula units."
+
+[[files]]
+path = "sources/source-locators.json"
+role = "source"
+media_type = "application/json"
+sha256 = "c1403e5c934023896c6ff49f4464af0e747d9b79593aa9c74930a7e6fd1d9832"
+source_refs = ["phreeqc-sit", "dickens-brown-1969"]
+domain_refs = ["gaylussite-dissolution"]
+units_basis = "PHREEQC reaction products in source order, analytical log10 K coefficients for T in K, and cell lengths in Å and angle in degrees."
+
+[[files]]
+path = "sources/NOTICE.txt"
+role = "source"
+media_type = "text/plain"
+sha256 = "f5c97c1c0fea8c27096d3e7b298a627264a71683dc2debb374d07baaea168b34"
+source_refs = ["phreeqc-sit", "dickens-brown-1969"]
+domain_refs = ["gaylussite-dissolution"]
+units_basis = "Verbatim USGS PHREEQC Version 3 User Rights Notice (doc/NOTICE.TXT at pinned commit 5c2475cadd37ec1e1b7124a86bc33366597b9b6e)."
