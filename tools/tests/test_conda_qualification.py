@@ -126,3 +126,75 @@ def test_package_bytes_and_inventory(tmp_path, monkeypatch):
     asl.unlink()
     with pytest.raises(ValueError, match="missing Engine native"):
         check_package(info, archive.name, directory.name, recipe)
+
+
+def test_prebuilt_qualification(tmp_path, monkeypatch):
+    recipe = tmp_path / "recipe"
+    shutil.copytree(RECIPE.parent, recipe)
+    archive = tmp_path / "source.tar.gz"
+    revision = "a" * 40
+    with tarfile.open(archive, "w:gz", pax_headers={"comment": revision}) as stream:
+        stream.add(RECIPE, arcname="epcsaft/recipe.yaml")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    version = yaml.safe_load(RECIPE.read_text())["context"]["version"]
+    package = tmp_path / f"epcsaft-{version}-py313habc_0.conda"
+    package.write_bytes(b"package")
+    row = dict(filename=package.name, version=version, python="3.13", platform="linux-64",
+               revision=revision, archive_sha256=digest, sha256=hashlib.sha256(package.read_bytes()).hexdigest())
+    manifest = tmp_path / "packages.json"
+    wheel = tmp_path / "epcsaft-reference.whl"
+    evidence = tmp_path / "evidence"
+    monkeypatch.setenv("EPCSAFT_QUALIFICATION_EVIDENCE", str(evidence))
+    command = [sys.executable, recipe / "qualification/recipe.py", archive, revision, digest,
+               "--conda-dir", tmp_path, "--wheel-dir", tmp_path, "--platform", "linux-64", "--python", "3.13"]
+
+    def run(rows, error=None):
+        manifest.write_text(json.dumps(rows))
+        result = subprocess.run(command, cwd=tmp_path, capture_output=True, text=True)
+        if error:
+            assert result.returncode and error in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+
+    run([row], "expected one comparison wheel, found 0")
+    wheel.write_bytes(b"wheel")
+    other = tmp_path / "other.whl"
+    other.touch()
+    run([row], "expected one comparison wheel, found 2")
+    other.unlink()
+    run([row, row], "expected one package for Python 3.13, found 2")
+    run([dict(row, python="3.12")], "expected one package for Python 3.13, found 0")
+    for field in ("revision", "archive_sha256", "platform"):
+        run([row | {field: "wrong"}], "platform or source mismatch")
+    package.write_bytes(b"changed")
+    run([row], "package SHA-256 mismatch")
+    package.write_bytes(b"package")
+    run([dict(row, python="3.12"), row])
+    assert (tmp_path / "out/linux-64" / package.name).read_bytes() == package.read_bytes()
+    assert (recipe / "build-recipe.yaml").read_text() == render(RECIPE.read_text(), local_archive=archive, revision=revision)
+    doc = yaml.safe_load((recipe / "qualification-recipe.yaml").read_text())
+    assert doc["package"]["name"] == "qualify-epcsaft"
+    assert doc["build"]["noarch"] == "generic"
+    assert doc["requirements"] == {"build": ["python"]}
+    test, = doc["tests"]
+    assert f"epcsaft =={version} py313habc_0" in test["requirements"]["run"]
+    assert test["script"]["file"] == "qualification/run_test.py"
+    script = doc["build"]["script"]
+    staged = evidence / "development-wheel" / wheel.name
+    assert staged.read_bytes() == wheel.read_bytes()
+    for key in ("EPCSAFT_SOURCE_REVISION", "EPCSAFT_SOURCE_SHA256", "EPCSAFT_COMPARISON_WHEEL_SHA256"):
+        monkeypatch.setenv(key, script["env"][key])
+    monkeypatch.setenv("RECIPE_DIR", str(recipe))
+    monkeypatch.chdir(tmp_path)
+    for directory in ("tools", "engine", "data"):
+        Path(directory).mkdir()
+    Path("uv.lock").touch()
+    from runpy import run_path
+
+    monkeypatch.setattr(subprocess, "run", lambda *a, **kw: pytest.fail("unexpected wheel build"))
+    run_path(str(recipe / script["file"]))
+    assert Path("qualification-runtime/comparison-source/source-identity.json").exists()
+    shutil.rmtree("qualification-runtime")
+    staged.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="wheel SHA-256 mismatch"):
+        run_path(str(recipe / script["file"]))

@@ -197,7 +197,8 @@ def test_release_matrix_and_rebuild_contract():
     jobs = workflow("python-distributions")["jobs"]
     wheels = jobs["wheels"]
     matrix = wheels["strategy"]["matrix"]
-    assert matrix["python"] == ["3.12", "3.13", "3.14"]
+    assert set(matrix) == {"platform"}
+    assert wheels["env"]["PYTHONS"].split() == ["3.12", "3.13", "3.14"]
     assert set(matrix["platform"]) == {"manylinux_2_28_x86_64", "manylinux_2_28_aarch64",
                                       "win_amd64", "macosx_arm64", "macosx_x86_64"}
     commands = "\n".join(step.get("run", "") for step in wheels["steps"])
@@ -209,6 +210,12 @@ def test_release_matrix_and_rebuild_contract():
         assert {"commit", "version", "archive_sha256"} <= build["with"].keys()
     release = workflow("release")["jobs"]
     assert set(release["conda"]["strategy"]["matrix"]["platform"]) == {"linux-64", "win-64", "osx-arm64", "osx-64"}
+    assert {"linux-release", "qualify"} <= set(release["stage"]["needs"])
+    assert release["linux-release"]["needs"] == "candidate"
+    assert release["linux-release"]["with"]["scope"] == "linux-release"
+    assert set(release["qualify"]["needs"]) == {"candidate", "conda", "pypi-build"}
+    assert release["qualify"]["with"]["scope"] == "conda"
+    assert release["qualify"]["with"]["prebuilt"] is True
     for name, job in release.items():
         if name.startswith("publish-") or name == "deploy-docs":
             assert "!inputs.dry_run" in job["if"]
@@ -264,3 +271,62 @@ chmod +x .venv/bin/python
     assert prepare("true", "different-revision") != 0
     (tmp_path / "base-wheel/epcsaft-test.whl").write_bytes(b"tampered")
     assert prepare("true") != 0
+
+
+@pytest.mark.parametrize("fail", ["", "3.13"])
+def test_wheel_loop(tmp_path, fail):
+    wheels = workflow("python-distributions")["jobs"]["wheels"]
+    script, = (step["run"] for step in wheels["steps"] if "uv build" in step.get("run", ""))
+    (tmp_path / "source/engine").mkdir(parents=True)
+    for tool in ("rustc", "cargo"):
+        (tmp_path / tool).symlink_to("/bin/true")
+    uv = tmp_path / "uv"
+    uv.write_text("""#!/bin/bash -e
+case "$1" in
+  build)
+    echo "building $3"
+    if [[ $3 == "$FAIL" ]]; then exit 42; fi
+    touch "$6/$3.whl" ;;
+  venv)
+    mkdir -p "$5/bin"
+    echo '#!/bin/bash' > "$5/bin/python"
+    echo 'echo "$0 $*"' >> "$5/bin/python"
+    chmod +x "$5/bin/python" ;;
+  *) exit 1 ;;
+esac
+""")
+    uv.chmod(0o755)
+    env = dict(os.environ, **wheels["env"], RUNNER_OS="macOS", FAIL=fail, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, cwd=tmp_path)
+    assert result.returncode == (42 if fail else 0)
+    if fail:
+        assert not (tmp_path / "wheels/3.14").exists()
+        assert "building 3.13" in (tmp_path / "wheels/3.13/evidence/build.log").read_text()
+        return
+    for version in wheels["env"]["PYTHONS"].split():
+        root = tmp_path / "wheels" / version
+        wheel = root / "upload/dist" / f"{version}.whl"
+        assert list((root / "upload/dist").iterdir()) == [wheel]
+        log = (root / "evidence/build.log").read_text()
+        assert f"wheels/{version}/verify/bin/python tools/verify-installed-wheel.py --wheel {wheel.relative_to(tmp_path)}" in log
+
+
+def test_standalone_qualification(tmp_path):
+    config = workflow("qualification")
+    triggers = config[True]  # PyYAML reads 'on' as a boolean.
+    assert triggers["push"]["tags"] and "workflow_dispatch" in triggers
+    assert not {"scope", "prebuilt"} & triggers["workflow_dispatch"]["inputs"].keys()
+    inputs = triggers["workflow_call"]["inputs"]
+    assert inputs["scope"]["default"] == "all" and inputs["prebuilt"]["default"] is False
+    assert "inputs.scope || 'all'" in config["concurrency"]["group"]
+    jobs = config["jobs"]
+    assert jobs["linux-release"]["if"].startswith("inputs.scope != 'conda' && (")
+    job = jobs["qualification"]
+    assert job["if"] == "inputs.scope != 'linux-release'"
+    assert job["env"]["PREBUILT"] == "${{ inputs.prebuilt || false }}"
+    script, = (s["run"] for s in job["steps"] if s.get("name") == "Prepare qualification recipe")
+    script = script.replace("${{ matrix.platform }}", "linux-64").replace("${{ needs.source.outputs.digest }}", "digest")
+    result = subprocess.run(["bash", "-ec", 'uv() { echo "$@"; }\n' + script],
+                            env=dict(os.environ, PREBUILT="false", GITHUB_ENV=str(tmp_path / "env")),
+                            capture_output=True, text=True, check=True)
+    assert "qualification/recipe.py" in result.stdout and "--conda-dir" not in result.stdout

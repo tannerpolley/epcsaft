@@ -110,10 +110,12 @@ jobs:
           if-no-files-found: error
 
   wheels:
+    timeout-minutes: 90
+    env:
+      PYTHONS: '3.12 3.13 3.14'
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.12', '3.13', '3.14']
         platform: [manylinux_2_28_x86_64, manylinux_2_28_aarch64, win_amd64, macosx_arm64, macosx_x86_64]
     runs-on: ${{ fromJSON('{"manylinux_2_28_x86_64":"ubuntu-24.04","manylinux_2_28_aarch64":"ubuntu-24.04-arm","win_amd64":"windows-2022","macosx_arm64":"macos-15","macosx_x86_64":"macos-15-intel"}')[matrix.platform] }}
     steps:
@@ -122,8 +124,6 @@ jobs:
           ref: ${{ inputs.commit }}
           persist-credentials: false
       - uses: ./.github/actions/toolchain
-        with:
-          python: ${{ matrix.python }}
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           name: candidate-source
@@ -149,51 +149,76 @@ jobs:
       - name: Build, stage and verify the installed release wheel
         shell: bash
         env:
-          PYTHON_VERSION: ${{ matrix.python }}
           ARCHIVE: epcsaft-${{ inputs.version }}.tar.gz
           COMMIT: ${{ inputs.commit }}
           PYTHONUTF8: '1'
         run: |
-          mkdir -p wheel-evidence wheel-upload/dist
-          exec > >(tee wheel-evidence/build.log) 2>&1
-          case "$RUNNER_OS" in
-            Windows) inspector=pefile==2024.8.26 ;;
-            macOS) inspector=macholib==1.16.4 ;;
-            Linux) inspector=pyelftools==0.33; export EPCSAFT_LINUX_DISTRIBUTION=1 ;;
-          esac
-          uv build --python "$PYTHON_VERSION" --wheel --out-dir dist source/engine
-          wheels=(dist/*.whl)
-          test "${#wheels[@]}" = 1
-          wheel=${wheels[0]}
-          uv venv --seed --python "$PYTHON_VERSION" verify
-          python=verify/bin/python
-          if [[ $RUNNER_OS == Windows ]]; then python=verify/Scripts/python.exe; fi
-          "$python" -m pip install "$inspector"
-          (cd source/engine && rustc -vV && cargo -V) > wheel-evidence/toolchain.txt
-          "$python" source/tools/wheel_staging.py --wheel "$wheel" --archive "$ARCHIVE" --commit "$COMMIT" \
-            --toolchain "$(cat wheel-evidence/toolchain.txt)"
-          "$python" tools/audit_wheel.py "$wheel"
-          "$python" -m pip install --no-index --no-deps "$wheel"
-          "$python" tools/verify-installed-wheel.py --wheel "$wheel"
-          if [[ $RUNNER_OS == Linux ]]; then
-            case "$(uname -m)" in
-              x86_64) digest=a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e ;;
-              aarch64) digest=daedec8eee37001857cff8e048a301ccb6b70ac8e3c7200b6c431a8748028e96 ;;
-              *) exit 1 ;;
+          build() {
+            local root="wheels/$1"
+            case "$RUNNER_OS" in
+              Windows) inspector=pefile==2024.8.26 ;;
+              macOS) inspector=macholib==1.16.4 ;;
+              Linux) inspector=pyelftools==0.33; export EPCSAFT_LINUX_DISTRIBUTION=1 ;;
             esac
-            bash tools/check-wheel-container.sh "$wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)@sha256:$digest" "$ARCHIVE"
-          fi
-          mv "$wheel" wheel-upload/dist/
+            uv build --python "$1" --wheel --out-dir "$root/upload/dist" source/engine
+            wheels=("$root/upload/dist"/*.whl)
+            test "${#wheels[@]}" = 1
+            wheel=${wheels[0]}
+            uv venv --seed --python "$1" "$root/verify"
+            python=$root/verify/bin/python
+            if [[ $RUNNER_OS == Windows ]]; then python=$root/verify/Scripts/python.exe; fi
+            "$python" -m pip install "$inspector"
+            (cd source/engine && rustc -vV && cargo -V) > "$root/evidence/toolchain.txt"
+            "$python" source/tools/wheel_staging.py --wheel "$wheel" --archive "$ARCHIVE" --commit "$COMMIT" \
+              --toolchain "$(cat "$root/evidence/toolchain.txt")"
+            "$python" tools/audit_wheel.py "$wheel"
+            "$python" -m pip install --no-index --no-deps "$wheel"
+            "$python" tools/verify-installed-wheel.py --wheel "$wheel"
+            if [[ $RUNNER_OS == Linux ]]; then
+              case "$(uname -m)" in
+                x86_64) digest=a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e ;;
+                aarch64) digest=daedec8eee37001857cff8e048a301ccb6b70ac8e3c7200b6c431a8748028e96 ;;
+                *) exit 1 ;;
+              esac
+              bash tools/check-wheel-container.sh "$wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)@sha256:$digest" "$ARCHIVE"
+            fi
+          }
+          for python in $PYTHONS; do
+            mkdir -p "wheels/$python/evidence" "wheels/$python/upload/dist"
+            build "$python" 2>&1 | tee "wheels/$python/evidence/build.log"
+          done
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
+        if: always() && hashFiles('wheels/3.12/evidence/**') != ''
         with:
-          name: wheel-evidence-${{ matrix.python }}-${{ matrix.platform }}
-          path: wheel-evidence/
+          name: wheel-evidence-3.12-${{ matrix.platform }}
+          path: wheels/3.12/evidence/
           if-no-files-found: error
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: dist-wheel-${{ matrix.python }}-${{ matrix.platform }}
-          path: wheel-upload/
+          name: dist-wheel-3.12-${{ matrix.platform }}
+          path: wheels/3.12/upload/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('wheels/3.13/evidence/**') != ''
+        with:
+          name: wheel-evidence-3.13-${{ matrix.platform }}
+          path: wheels/3.13/evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dist-wheel-3.13-${{ matrix.platform }}
+          path: wheels/3.13/upload/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('wheels/3.14/evidence/**') != ''
+        with:
+          name: wheel-evidence-3.14-${{ matrix.platform }}
+          path: wheels/3.14/evidence/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: dist-wheel-3.14-${{ matrix.platform }}
+          path: wheels/3.14/upload/
           if-no-files-found: error
 
   assemble:

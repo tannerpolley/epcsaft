@@ -2,6 +2,8 @@ name: qualification
 on:
   workflow_call:
     inputs:
+      scope: {type: string, default: all}
+      prebuilt: {type: boolean, default: false}
       commit: {type: string}
       candidate_artifact: {type: string}
       release_tag: {type: string}
@@ -25,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: conda-qualification-${{ inputs.candidate_artifact != '' && github.run_id || github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.python || 'all' }}
+  group: conda-qualification-${{ inputs.scope || 'all' }}-${{ inputs.candidate_artifact != '' && github.run_id || github.workflow }}-${{ github.ref }}-${{ inputs.platform || 'all' }}-${{ inputs.python || 'all' }}
   cancel-in-progress: ${{ inputs.candidate_artifact == '' }}
 
 jobs:
@@ -77,7 +79,7 @@ jobs:
   linux-release:
     name: Linux release tests
     needs: source
-    if: inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'both' || inputs.platform == 'linux-64'
+    if: inputs.scope != 'conda' && (inputs.platform == '' || inputs.platform == 'all' || inputs.platform == 'both' || inputs.platform == 'linux-64')
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -189,6 +191,7 @@ jobs:
           retention-days: 14
 
   qualification:
+    if: inputs.scope != 'linux-release'
     needs: source
     strategy:
       fail-fast: false
@@ -199,6 +202,7 @@ jobs:
     timeout-minutes: 150
     env:
       PYTHONUTF8: '1'
+      PREBUILT: ${{ inputs.prebuilt || false }}
       PYTHON_VERSION: ${{ matrix.python }}
       EPCSAFT_QUALIFICATION_EVIDENCE: ${{ github.workspace }}${{ matrix.platform == 'win-64' && '\' || '/' }}evidence
       PYTHON_VARIANT: ${{ fromJSON('{"3.12":"3.12.* *_cpython","3.13":"3.13.* *_cp313","3.14":"3.14.* *_cp314"}')[matrix.python] }}
@@ -214,10 +218,24 @@ jobs:
         with:
           version: '0.11.28'
           python-version: '3.13'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.prebuilt
+        with:
+          name: conda-packages-${{ matrix.platform }}
+          path: packages
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: inputs.prebuilt
+        with:
+          name: dist-wheel-${{ matrix.python }}-${{ fromJSON('{"linux-64":"manylinux_2_28_x86_64","win-64":"win_amd64","osx-arm64":"macosx_arm64","osx-64":"macosx_x86_64"}')[matrix.platform] }}
+          path: wheel
       - name: Prepare qualification recipe
         shell: bash
         run: |
-          uv run --no-project --python 3.13 python packaging/conda-forge/qualification/recipe.py epcsaft-*.tar.gz "$(git rev-parse HEAD)" "${{ needs.source.outputs.digest }}"
+          args=()
+          if [[ "$PREBUILT" == true ]]; then
+            args=(--conda-dir packages --wheel-dir wheel/dist --platform "${{ matrix.platform }}" --python "$PYTHON_VERSION")
+          fi
+          uv run --no-project --python 3.13 python packaging/conda-forge/qualification/recipe.py epcsaft-*.tar.gz "$(git rev-parse HEAD)" "${{ needs.source.outputs.digest }}" "${args[@]}"
           echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
       - name: Restore rattler downloads
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
@@ -235,6 +253,10 @@ jobs:
         run: |
           Invoke-WebRequest https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-x86_64-pc-windows-msvc.exe -OutFile rattler-build.exe
           New-Item -ItemType Directory -Force evidence
+          if ($env:PREBUILT -eq 'true') {
+            ./rattler-build.exe test --package-file (Get-Item out/win-64/*.conda).FullName -c conda-forge
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
           ./rattler-build.exe build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform win-64 --variant-config packaging/conda-forge/variants-win-64.yaml --variant "python=$env:PYTHON_VARIANT" -c conda-forge --output-dir out 2>&1 | Tee-Object -FilePath evidence/build.log
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Build and qualify
@@ -247,6 +269,9 @@ jobs:
           curl -fsSL -o rattler-build "https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-$target"
           chmod +x rattler-build
           mkdir -p evidence
+          if [[ "$PREBUILT" == true ]]; then
+            ./rattler-build test --package-file out/${{ matrix.platform }}/*.conda -c conda-forge
+          fi
           ./rattler-build build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform ${{ matrix.platform }} \
             --variant-config packaging/conda-forge/variants-${{ matrix.platform }}.yaml --variant "python=$PYTHON_VARIANT" -c conda-forge --output-dir out 2>&1 | tee evidence/build.log
       - name: Verify qualification package and record checksums
@@ -254,7 +279,7 @@ jobs:
         shell: bash
         run: |
           uv run --no-project --python 3.13 --with pyyaml==6.0.3 python packaging/conda-forge/package_evidence.py \
-            "out/${{ matrix.platform }}" packaging/conda-forge/qualification-recipe.yaml --python "${{ matrix.python }}"
+            "out/${{ matrix.platform }}" packaging/conda-forge/${{ inputs.prebuilt && 'build' || 'qualification' }}-recipe.yaml --python "${{ matrix.python }}"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:

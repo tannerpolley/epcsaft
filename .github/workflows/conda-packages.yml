@@ -77,6 +77,9 @@ jobs:
           else
             exit 1
           fi
+          if [[ "$RUNNER_OS" != Linux ]]; then
+            args+=(--cargo-cache "$RUNNER_TEMP/epcsaft-cargo")
+          fi
           uv run --no-project --python 3.13 python packaging/conda-forge/render_recipe.py "${args[@]}" --output packaging/conda-forge/build-recipe.yaml
       - name: Configure rattler cache
         shell: bash
