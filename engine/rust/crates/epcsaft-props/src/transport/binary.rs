@@ -29,15 +29,32 @@ pub struct DiffusionReference {
 
 pub(crate) type Prepared = OnceCell<Result<Box<[PreparedBinaryCritical; 2]>, Issue>>;
 
-pub(crate) fn declared<S>(p: &Parameters<S>, o: O) -> bool {
-    o == O::MaxwellStefanDiffusion
-        || (o == O::SelfDiffusion
-            && p.component_count() > 1
-            && p.fixed
-                .properties
-                .rows
-                .iter()
-                .any(|r| matches!(r.form, BinaryPure | BinaryTracer | BinaryPair)))
+pub(crate) fn selected<S>(
+    p: &Parameters<S>,
+    o: O,
+    component: Option<usize>,
+    amounts: &[f64],
+) -> bool {
+    if o != O::SelfDiffusion {
+        return o == O::MaxwellStefanDiffusion;
+    }
+    let mut occupied = amounts
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &n)| (n > 0.).then_some(i));
+    if let Some(i) = occupied.next()
+        && occupied.next().is_none()
+        && component == Some(i)
+        && row(p, o, i).is_some()
+    {
+        return false;
+    }
+    p.component_count() > 1
+        && p.fixed
+            .properties
+            .rows
+            .iter()
+            .any(|r| matches!(r.form, BinaryPure | BinaryTracer | BinaryPair))
 }
 
 pub(crate) struct Binary<'a> {

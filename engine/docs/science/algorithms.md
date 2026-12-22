@@ -6412,7 +6412,63 @@ mixture conductivity (`R6.B2_122_common`), Engine verification covers
 equations, identities and derivatives only. Noncommercial CC BY-NC 4.0
 supplement and figure replays belong in epcsaft-validation.
 
-<<<<<<< HEAD
+For self-diffusion on pure support, prefer the occupied component’s
+`self_cubic` or `self_five_term` fit regardless of model size or declaration
+order. Otherwise use its `binary_entropy` pure fit in a binary model.
+The absent component in that model retains its tracer limit. Two occupied
+components use `binary_entropy`. Three or more are unsupported.
+
+Only a selected binary row prepares the pure projections for
+`binary_collision_reference`. Remap site pairs, diameter terms, temperature
+laws and active coordinates. Starting at $T=E_{\rm EOS}(1+0.35m)$ and packing
+fraction 0.12, use damped Newton steps in $\ln T,\ln V$ for molar volume $V$.
+If a step fails or the residual remains unresolved, retry at 1.5, 2.2, 3.2
+and 4.5 times the initial temperature at the same packing fraction to cover
+strong association. Rank loss away from a root fails only that start.
+With $a=A^r/(RT)$ for one mole, solve $1+V^2a_{VV}=0$ and
+$V^3a_{VVV}-2=0$. These are scaled pressure derivatives. Check both residuals,
+the scaled Jacobian rank and nonzero $P_{\rho T},P_{\rho\rho\rho}$ at the root.
+Contract the energy through order five. Solve the two triangular equations
+through order two. At order three the unknown density coefficient multiplies
+$P_{\rho\rho}=0$ in the first equation and $P_\rho=0$ in the pressure.
+Only the third temperature coefficient is needed.
+
+Differentiate the vacuum energy once in density and once in temperature
+alongside at most three path labels. Use the actual mixture composition
+for the pair reference so the EOS cross contribution enters once. For
+each limiting reference minimize $C$ locally in $u=\ln T$ from $\ln(2T_c)$
+of the solvent. Use descent with step halving, accepting a stationary point
+only at positive curvature. Record start, visited interval, stationary
+location, gradient, curvature and value. Solve $C_u=0$ implicitly through
+order $k-1$ for a requested order $k$. Stationarity eliminates the top
+location coefficient from the minimized value.
+
+Use $64\epsilon$ for relative value resolution, scaled pivot screening
+and the dilute entropy switch, with $\epsilon$ the binary64 spacing at one.
+Allow twice that scale for the critical residuals and $|C_u|/C$.
+Also require $|C_u/C_{uu}|\le 10^{-12}$ in log temperature to reject
+unresolved flat minima. Require $10^{-4}$ of predicted decrease or a
+smaller gradient within value resolution. Use `expm1` for log corrections
+of magnitude below 0.5.
+
+Evaluate `entropy_scaled_binary_diffusion` for two neutral components.
+Two directed tracer fits and the reciprocal correction suffice for the
+pair. A self row uses its own pure and tracer fits. Return each unordered
+pair once and refuse ternary support. At vanishing density use
+$h/\rho\to Q_{\rm mix}$ when the entropy loses resolution. Thus
+$\rho L\to K/[W_0+(1-W_0)C_L/C_{L,*}]$ where
+$K=C_L\sqrt{RT/M_L}/(N_A Q_{\rm mix}^2)^{1/3}$ and
+$W_0=(1+e^{-10})^{-1}$. Keep this finite switch correction.
+
+The [Schmitt et al. Source Data](https://pmc-oa-opendata.s3.amazonaws.com/PMC11914492.1/41467_2025_57780_MOESM6_ESM.xlsx)
+Fig. 5a model columns C–F use 308 and 298 K. The experimental columns
+use 308.15 and 298.15 K. The [Supplementary Software](https://pmc-oa-opendata.s3.amazonaws.com/PMC11914492.1/41467_2025_57780_MOESM4_ESM.zip)
+hexane/dodecane example uses 86.175 g/mol for hexane and differs from
+Supplementary Table 2 in the dodecane pure fit and both tracer fits.
+Retain the table calculation separately from the workbook replay. The
+two tracer fits in Table 2 independently determine the toluene/hexane
+pair correlation with the declared reciprocal correction.
+
 ## ALG-INTERFACIAL
 
 Select two distinct neutral, nonreacting fluid phases from a solved declaration.
@@ -6461,53 +6517,3 @@ Check the two results and integrate at fixed local density. Report actions
 in N/m per supplied direction. Return coordinates oriented from the first
 requested phase to the second, reversing the internal geometric order if
 necessary.
-||||||| parent of f379d58c3 (Implement binary entropy scaling for self and Maxwell–Stefan diffusion (#470))
-=======
-Only a selected binary row prepares the pure projections for
-`binary_collision_reference`. Remap site pairs, diameter terms, temperature
-laws and active coordinates. Starting at $T=E_{\rm EOS}(1+0.35m)$ and packing
-fraction 0.12, use damped Newton steps in $\ln T,\ln V$ for molar volume $V$.
-With $a=A^r/(RT)$ for one mole, solve $1+V^2a_{VV}=0$ and
-$V^3a_{VVV}-2=0$. These are scaled pressure derivatives. Check both residuals,
-the scaled Jacobian rank and nonzero $P_{\rho T},P_{\rho\rho\rho}$ at the root.
-Contract the energy through order five. Solve the two triangular equations
-through order two. At order three the unknown density coefficient multiplies
-$P_{\rho\rho}=0$ in the first equation and $P_\rho=0$ in the pressure.
-Only the third temperature coefficient is needed.
-
-Differentiate the vacuum energy once in density and once in temperature
-alongside at most three path labels. Use the actual mixture composition
-for the pair reference so the EOS cross contribution enters once. For
-each limiting reference minimize $C$ locally in $u=\ln T$ from $\ln(2T_c)$
-of the solvent. Use descent with step halving, accepting a stationary point
-only at positive curvature. Record start, visited interval, stationary
-location, gradient, curvature and value. Solve $C_u=0$ implicitly through
-order $k-1$ for a requested order $k$. Stationarity eliminates the top
-location coefficient from the minimized value.
-
-Use $64\epsilon$ for relative value resolution, scaled pivot screening
-and the dilute entropy switch, with $\epsilon$ the binary64 spacing at one.
-Allow twice that scale for the critical residuals and $|C_u|/C$.
-Also require $|C_u/C_{uu}|\le 10^{-12}$ in log temperature to reject
-unresolved flat minima. Require $10^{-4}$ of predicted decrease or a
-smaller gradient within value resolution. Use `expm1` for log corrections
-of magnitude below 0.5.
-
-Evaluate `entropy_scaled_binary_diffusion` for two neutral components.
-Two directed tracer fits and the reciprocal correction suffice for the
-pair. A self row uses its own pure and tracer fits. Return each unordered
-pair once and refuse ternary support. At vanishing density use
-$h/\rho\to Q_{\rm mix}$ when the entropy loses resolution. Thus
-$\rho L\to K/[W_0+(1-W_0)C_L/C_{L,*}]$ where
-$K=C_L\sqrt{RT/M_L}/(N_A Q_{\rm mix}^2)^{1/3}$ and
-$W_0=(1+e^{-10})^{-1}$. Keep this finite switch correction.
-
-The [Schmitt et al. Source Data](https://pmc-oa-opendata.s3.amazonaws.com/PMC11914492.1/41467_2025_57780_MOESM6_ESM.xlsx)
-Fig. 5a model columns C–F use 308 and 298 K. The experimental columns
-use 308.15 and 298.15 K. The [Supplementary Software](https://pmc-oa-opendata.s3.amazonaws.com/PMC11914492.1/41467_2025_57780_MOESM4_ESM.zip)
-hexane/dodecane example uses 86.175 g/mol for hexane and differs from
-Supplementary Table 2 in the dodecane pure fit and both tracer fits.
-Retain the table calculation separately from the workbook replay. The
-two tracer fits in Table 2 independently determine the toluene/hexane
-pair correlation with the declared reciprocal correction.
->>>>>>> f379d58c3 (Implement binary entropy scaling for self and Maxwell–Stefan diffusion (#470))

@@ -46,7 +46,7 @@ impl Path<'_> {
             }
         };
         let entropy = self.residual(2)?;
-        if binary::declared(&p, o) {
+        if binary::selected(&p, o, i, &self.amounts) {
             let input = binary::Binary {
                 model: self.model,
                 p: &p,
@@ -76,7 +76,7 @@ impl Path<'_> {
     }
 
     pub(super) fn form(&self, o: PropertyObservable, i: Option<usize>) -> Option<&'static str> {
-        if binary::declared(self.model.parameters(), o) {
+        if binary::selected(self.model.parameters(), o, i, &self.amounts) {
             return Some("binary_entropy");
         }
         if !matches!(o, Viscosity | ThermalConductivity | SelfDiffusion) {

@@ -609,7 +609,10 @@ impl<'a> Path<'a> {
                     continue;
                 }
                 let controlled = self.target.is_some() && o == Pressure;
-                let order = if controlled {
+                let form = self.form(o, i);
+                let order = if form == Some("binary_entropy") {
+                    4 + usize::from(self.k >= 2)
+                } else if controlled {
                     0
                 } else {
                     self.k + 1 + usize::from(o.kind() >= 3)
@@ -662,7 +665,7 @@ impl<'a> Path<'a> {
                     component: i,
                     pair,
                     unit: dense::unit(o),
-                    form: self.form(o, i),
+                    form,
                     diffusion_references: if v.is_ok() {
                         self.references.take()
                     } else {

@@ -1219,8 +1219,9 @@ class PropertyObservable:
     ThermalConductivity: PropertyObservable
     """Thermal conductivity, W/(m K)."""
     SelfDiffusion: PropertyObservable
+    """Component self-diffusion coefficient, m^2/s."""
     MaxwellStefanDiffusion: PropertyObservable
-    """Pure self-diffusion coefficient, m^2/s."""
+    """Binary Maxwell–Stefan diffusion coefficient, m^2/s."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -1640,8 +1641,9 @@ class State:
     thermal_conductivity: Optional[float]
     """Thermal conductivity in W/(m K)."""
     self_diffusion: Optional[float]
-    def diffusion(self, component: str, partner: str | None = None) -> float | None: ...
     """Pure self-diffusion in m²/s."""
+    def diffusion(self, component: str, partner: str | None = None) -> float | None:
+        """Component self-diffusion or, with a partner, Maxwell–Stefan diffusion in m²/s."""
     def caloric_on_basis(self, quantity: CaloricQuantity, basis: CaloricBasis, mass: bool = False) -> float:
         """Project this homogeneous state to the requested molar or mass caloric convention."""
     domain_violations: list[OutsideDomain] | None

@@ -21,7 +21,9 @@ from epcsaft import (
 )
 from epcsaft.eos import ParameterActionDirection as Delta, property_asl_record
 from epcsaft.equilibrium import critical_point
+from epcsaft.parameters import parameter_document
 from tests.eos.test_transport import document, row, same
+from tests.packets import PACKETS
 
 LIGHT = (3.0576, 3.7983, 236.77, 86.18)
 HEAVY = (5.306, 3.8959, 249.21, 170.34)
@@ -140,6 +142,51 @@ def test_source_data(t: float, p: float, x2: float, expected: list[float], evide
         assert np.all(abs(workbook/expected-1.) <= 1e-5)
 
 
+@pytest.mark.parametrize("name,t,rho", [
+    ("hydrogen peroxide", 740., 12000.), ("2,3-butanediol", 630., 3200.),
+    ("1,5-diaminopentane", 620., 2200.), ("3-ethyloxy-propylamine", 570., 2700.),
+    ("1,5-pentanediol", 680., 2700.), ("3-amino-1-propanol", 600., 3400.),
+    ("2-butyl-2-ethyl-1,3-propanediol", 720., 1600.), ("3-chloro-1,2-propanediol", 715., 3400.),
+    ("p-nitrophenol", 830., 2800.), ("chlorosulfuric acid", 610., 5100.),
+])
+def test_associating_critical(name: str, t: float, rho: float, evidence: Any) -> None:
+    packet = "feos-esper-2023/1"
+    if not (PACKETS / packet / "packet.toml").is_file():
+        pytest.skip("Esper packet is not restored")
+    d: dict[str, Any] = dict(parameter_document(PACKETS, ((packet, (name, "hexane")),), k_ij={(name, "hexane"): 0.}))
+    h = Parameters.from_mapping(d).eos_fingerprint
+    ids = [name, "hexane"]
+    d["transport"] = [row(h, pair, "binary_entropy", alpha2=-2., alpha3=-2.) for pair in (ids, ids[::-1])]
+    d["transport"].append(row(h, ids, "binary_entropy", xi=1.))
+    model = Mixture(Parameters.from_mapping(d))
+    result = model.density_actions(350., 100., x=[0.5, 0.5], observables=[OBS[1]], directions=[]).results[0]
+    assert result.status == Status.Available, result.diagnostic
+    record = result.diffusion_references[0]
+    pure = Pure(Parameters.from_packets(PACKETS, [(packet, [name])]))
+    check = critical_point(pure, T_guess=t, P_guess=5e6, rho_guess=rho)
+    assert check.success, check.message
+    at = [record["critical_"+key] for key in ("temperature", "pressure", "density")]
+    reference = [check.temperature, check.pressure, check.molar_densities[0]]
+    evidence.observe(name, calculated=at, reference=reference)
+    assert np.max(abs(np.array(at)/reference-1)) <= 1e-12
+
+
+@pytest.mark.parametrize("fits,i", [(TRACERS, 0), (FRAMEWORK, 2), (FRAMEWORK, 0)])
+def test_pure_fit_precedence(fits: list[tuple[float, float]], i: int) -> None:
+    d = inputs(fits, species=[LIGHT, HEAVY, AROMATIC] if i == 2 else None)
+    fit = row(d["transport"][0]["eos_fingerprint"], [f"c{i}"], "self_cubic", a=0.1, b=0.2, c=0.01)
+    x = [float(j == i) for j in range(len(d["components"]))]
+
+    def evaluate(rows: list[dict[str, Any]]) -> Any:
+        model = Mixture(Parameters.from_mapping(dict(d, transport=rows)))
+        return model.density_actions(330., 1800., x=x, observables=[OBS[0]], directions=[]).results[i]
+
+    baseline = evaluate([fit])
+    mixed = evaluate([*d["transport"], fit])
+    assert mixed.form == "self_cubic" and mixed.value == baseline.value and mixed.value > 0.
+    assert mixed.energy_order == 1 and not mixed.diffusion_references
+
+
 def test_symmetry_limits_and_support() -> None:
     d = inputs()
     m = Mixture(Parameters.from_mapping(d))
@@ -221,6 +268,7 @@ def test_resolved_actions(pressure: bool, evidence: Any) -> None:
         else:
             batch = m.density_actions(t, 420.+step*rate, x=x, observables=OBS, directions=directions)
         assert all(r.status == Status.Available for r in batch.results)
+        assert all(r.energy_order == (5 if len(directions) >= 2 else 4) for r in batch.results)
         return np.array([r.action if directions else r.value for r in batch.results])
 
     value = evaluate(0., [])

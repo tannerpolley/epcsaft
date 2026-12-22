@@ -88,14 +88,10 @@ impl Point<'_> {
         }
         Ok(value)
     }
-}
 
-impl PreparedBinaryCritical {
-    pub fn solve(pure: Projection, k: usize) -> Result<Self, Issue> {
-        let p = pure.model.parameters();
-        let start = p.dispersion_energy_over_k[0] * (1. + 0.35 * p.segment_count[0]);
+    fn root(pure: &Projection, start: f64) -> Result<(Point<'_>, [f64; 2], [f64; 4]), Issue> {
         let mut at = Point {
-            pure: &pure,
+            pure,
             t: start,
             v: pure
                 .model
@@ -104,27 +100,24 @@ impl PreparedBinaryCritical {
                 / 0.12,
         };
         let mut iterations = 0;
-        let mut system = at.system()?;
-        let [ft, _, gt, gv] = loop {
+        let mut system = at.system().map_err(|_| Issue::CriticalUnresolved)?;
+        loop {
             let ([f, g], jac) = system;
             let [a, b, c, d] = jac;
             let det = a * d - b * c;
             let scale = jac.iter().map(|x| x.abs()).fold(1., f64::max);
             let rank_floor = policy::DIFFUSION_ROUNDOFF.value * scale;
-            if !det.is_finite()
-                || det.abs() <= rank_floor * scale
-                || !f.is_finite()
-                || !g.is_finite()
-            {
-                return Err(Issue::CriticalSingular);
+            if !f.is_finite() || !g.is_finite() {
+                return Err(Issue::CriticalUnresolved);
             }
+            let deficient = !det.is_finite() || det.abs() <= rank_floor * scale;
             if f.abs().max(g.abs()) <= policy::DIFFUSION_RESIDUAL.value {
-                if a.abs() <= rank_floor || d.abs() <= rank_floor {
+                if deficient || a.abs() <= rank_floor || d.abs() <= rank_floor {
                     return Err(Issue::CriticalSingular);
                 }
-                break jac;
+                return Ok((at, system.0, jac));
             }
-            if iterations >= 40 {
+            if deficient || iterations >= 40 {
                 return Err(Issue::CriticalUnresolved);
             }
             iterations += 1;
@@ -132,7 +125,7 @@ impl PreparedBinaryCritical {
             let mut step = 1.;
             loop {
                 let trial = Point {
-                    pure: &pure,
+                    pure,
                     t: at.t * (step * dt).exp(),
                     v: at.v * (step * dv).exp(),
                 };
@@ -148,7 +141,22 @@ impl PreparedBinaryCritical {
                     return Err(Issue::CriticalUnresolved);
                 }
             }
-        };
+        }
+    }
+}
+
+impl PreparedBinaryCritical {
+    pub fn solve(pure: Projection, k: usize) -> Result<Self, Issue> {
+        let p = pure.model.parameters();
+        let start = p.dispersion_energy_over_k[0] * (1. + 0.35 * p.segment_count[0]);
+        // Association can put the dispersion-based seed far below the critical region.
+        let (at, residual, [ft, _, gt, gv]) = [1., 1.5, 2.2, 3.2, 4.5]
+            .into_iter()
+            .find_map(|factor| match Point::root(&pure, factor * start) {
+                Err(Issue::CriticalUnresolved) => None,
+                result => Some(result),
+            })
+            .ok_or(Issue::CriticalUnresolved)??;
         let mut t = J::from_f64(at.t);
         let mut v = J::from_f64(at.v);
         let order = if pure
@@ -190,7 +198,7 @@ impl PreparedBinaryCritical {
             temperature: t,
             pressure,
             density: v.center().recip(),
-            residual: (system.0[0], system.0[1]),
+            residual: (residual[0], residual[1]),
             scaled_pivots: (ft, gv),
         })
     }
