@@ -154,10 +154,27 @@ impl<'a> QualifiedState<'a> {
         if central > tol || residual.iter().any(|x| !x.is_finite()) {
             return Err(Status::DefiningEquationsNotSatisfied);
         }
+        if c.augmented() {
+            if rows::inventory_audit(c, at) > tol {
+                return Err(Status::DefiningEquationsNotSatisfied);
+            }
+            for (i, t) in c.topology().titrants.iter().enumerate() {
+                let xi = at.point[c.layout().column(Coordinate::Titrant(i)).unwrap()];
+                if xi <= t.lower || xi >= t.upper {
+                    return Err(Status::PhaseBoundaryNotDifferentiable);
+                }
+            }
+        }
         for (p, f) in at.phases.iter().enumerate() {
             if c.layout().phases()[p].amount.is_some()
                 && Some(p) != limit_phase
-                && f.amount / c.feed_total() <= c.inputs().policy.phase_disappearance_amount
+                && f.amount
+                    / if c.augmented() {
+                        at.feed_total
+                    } else {
+                        c.feed_total()
+                    }
+                    <= c.inputs().policy.phase_disappearance_amount
             {
                 return Err(Status::PhaseBoundaryNotDifferentiable);
             }
@@ -223,8 +240,7 @@ pub(super) fn scales(c: &CompiledSystem, at: &PhasePoint) -> Vec<f64> {
         .map(|x| match x {
             Coordinate::Temperature => at.temperature.max(1.),
             Coordinate::Pressure => at.pressure,
-            Coordinate::Amount(_) | Coordinate::SolidAmount(_) => c.feed_total(),
-            _ => 1.,
+            _ => c.chart_scale(*x),
         })
         .collect()
 }
@@ -369,6 +385,73 @@ pub(super) fn solve_status(e: SensitivityError) -> Status {
         | SensitivityError::IllConditioned { .. } => Status::IllConditioned,
         _ => Status::NonfiniteJacobian,
     }
+}
+
+/// Linear response of the *actual* observables in declaration units
+/// when freezing the dose and solving the remaining closed equations.
+pub struct ClosedResponse {
+    pub matrix: Matrix,
+    pub rank: usize,
+    pub condition: Option<f64>,
+    pub closed_condition: Option<f64>,
+}
+
+pub fn closed_response(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    jac: &Matrix,
+) -> Result<ClosedResponse, Status> {
+    let k = c.topology().titrants.len();
+    let n = at.point.len();
+    if k == 0 || n != c.layout().unknown_count() || jac.rows() != n || jac.cols() != n {
+        return Err(Status::RankDeficient);
+    }
+    // The declaration rows are last, but dose columns precede the duals.
+    let cols = c.layout().columns();
+    let y: Vec<_> = (0..n)
+        .filter(|&j| !matches!(cols[j], Coordinate::Titrant(_)))
+        .collect();
+    let fy = Matrix::from_fn(n - k, n - k, |i, j| {
+        jac[(i, y[j])] * c.chart_scale(cols[y[j]])
+    });
+    let factor = EquilibratedFactor::new(&fy, policy_for(n - k)).map_err(solve_status)?;
+    if factor.diagnostics().rank != n - k {
+        return Err(Status::RankDeficient);
+    }
+    let mut response = Matrix::from_fn(k, k, |_, _| 0.);
+    for l in 0..k {
+        let col = c.layout().column(Coordinate::Titrant(l)).unwrap();
+        let rhs = (0..n - k).map(|i| -jac[(i, col)]).collect::<Vec<_>>();
+        let dy = factor.solve(&rhs).map_err(solve_status)?.value;
+        let mut tangent = vec![0.; n];
+        tangent[col] = 1.;
+        for (&j, v) in y.iter().zip(dy) {
+            tangent[j] = v * c.chart_scale(cols[j]);
+        }
+        let values = rows::evaluate_row_series(
+            c,
+            at,
+            &[at.point.clone(), tangent],
+            &vec![0.; rows::extended_control_width(c)],
+        )
+        .map_err(row_status)?;
+        if let Some((_, e)) = values.unavailable {
+            return Err(row_status(e));
+        }
+        for i in 0..k {
+            response[(i, l)] = values.condition_values[1][i];
+        }
+    }
+    let scaled = Matrix::from_fn(k, k, |i, j| {
+        response[(i, j)] * c.chart_scale(Coordinate::Titrant(j))
+    });
+    let f = EquilibratedFactor::new(&scaled, policy_for(k)).map_err(solve_status)?;
+    Ok(ClosedResponse {
+        matrix: response,
+        rank: f.diagnostics().rank,
+        condition: f.diagnostics().condition,
+        closed_condition: factor.diagnostics().condition,
+    })
 }
 
 #[cfg(test)]

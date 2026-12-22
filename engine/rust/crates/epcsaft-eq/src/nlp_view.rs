@@ -100,6 +100,11 @@ fn physical_bounds(c: &CompiledSystem) -> Vec<(f64, f64)> {
                     .ln(),
             ),
             Coordinate::Temperature | Coordinate::Pressure => (f64::EPSILON, inf),
+            Coordinate::Titrant(i) => {
+                let t = &c.topology().titrants[i];
+                (t.lower, t.upper)
+            }
+            Coordinate::PressureOffset(_) => (-c.seed_pressure(), inf),
             Coordinate::Loading => {
                 let a = c.inputs().loading.as_ref().unwrap();
                 (a.lower, a.upper)
@@ -148,7 +153,11 @@ impl EquilibriumNlpView {
         if let Some(j) = c.layout().prescribed_pressure() {
             chart[j] = start[j];
         }
-        if !physical_amounts && !c.layout().feasibility() {
+        if c.augmented() {
+            for (s, &col) in chart.iter_mut().zip(c.layout().columns()) {
+                *s = c.chart_scale(col);
+            }
+        } else if !physical_amounts && !c.layout().feasibility() {
             for &j in &self.layout.free_amounts {
                 chart[j] = start[j].max(policy::PHASE_DISAPPEARANCE_AMOUNT.value * c.feed_total());
             }

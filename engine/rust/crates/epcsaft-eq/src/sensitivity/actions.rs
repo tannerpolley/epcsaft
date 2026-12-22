@@ -23,7 +23,8 @@ use epcsaft_props::actions::PropertyObservable;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SolvedStateObservable {
     pub kind: Kind,
-    /// Phase ordinal, or solid ordinal for solid observables.
+    /// Phase ordinal, solid ordinal, or titrant ordinal for amount and condition reads.
+    /// PotentialDifference is phase minus the reference phase in component.
     pub phase: usize,
     pub component: usize,
     pub site: Option<usize>,
@@ -67,13 +68,22 @@ impl SolvedStateObservable {
                 | PhaseLogFugacityCoefficient
         ) || self.property == Some(PropertyObservable::LogFugacityCoefficient);
         require(
-            (if solid {
+            (if matches!(self.kind, TitrantAmount | ConditionValue) {
+                self.phase < c.topology().titrants.len()
+            } else if matches!(
+                self.kind,
+                PressureOffset | ConfinedCharge | PotentialDifference
+            ) {
+                self.phase < c.compartment_slots.len()
+            } else if solid {
                 self.phase < c.solids().len()
             } else if system {
                 self.phase == 0
             } else {
                 self.phase < c.phases().len()
-            }) && (if component {
+            }) && (if self.kind == PotentialDifference {
+                self.component < c.phases().len() && self.component != self.phase
+            } else if component {
                 self.component < c.inputs().species.len()
             } else {
                 self.component == 0
@@ -100,6 +110,10 @@ pub struct SolvedStateActionDirection {
     pub solid_log_k: Vec<f64>,
     /// Each direction uses the basis of its declared target.
     pub targets: Vec<(TargetKind, TargetValue)>,
+    pub condition_targets: Vec<f64>,
+    /// Compact blocks in fixed and free phase order, respectively.
+    pub pressure_offsets_pa: Vec<f64>,
+    pub phase_volumes_m3: Vec<f64>,
 }
 impl SolvedStateActionDirection {
     pub(super) fn control(&self, c: &CompiledSystem) -> problem::Result<Vec<f64>> {
@@ -136,6 +150,13 @@ impl SolvedStateActionDirection {
             c.solids().len(),
             &self.solid_log_k,
         )?;
+        let start = rows::series::extension_start(c);
+        let k = c.topology().titrants.len();
+        let free = c.topology().rigid_count();
+        let fixed = c.compartment_slots.len() - free;
+        copy(start, k, &self.condition_targets)?;
+        copy(start + k, fixed, &self.pressure_offsets_pa)?;
+        copy(start + k + fixed, free, &self.phase_volumes_m3)?;
         require(
             a.standard_gibbs_j_per_mol.is_empty()
                 || norm(self.reaction_coefficients.as_flattened()) == 0.,
@@ -435,6 +456,12 @@ impl<'a> Center<'a> {
         } else {
             None
         };
+        if !c.topology().titrants.is_empty() {
+            let response = closed_response(c, &at, &jacobian)?;
+            if response.rank < response.matrix.cols() {
+                return Err(Status::RankDeficient);
+            }
+        }
         let factor = factor(c, &at, &jacobian)?;
         Ok(Self {
             state: s.clone(),
@@ -477,6 +504,16 @@ impl<'a> Center<'a> {
                 },
                 TargetKind::Entropy => R * basis,
                 _ => R * t * basis,
+            };
+        }
+        let extension = rows::series::extension_start(c);
+        for (i, k) in c.topology().titrants.iter().enumerate() {
+            scale[extension + i] = k.condition.target().abs().max(1.);
+        }
+        for (p, s) in c.topology().compartments.iter().enumerate() {
+            scale[extension + c.compartment_slots[p]] = match s.offset {
+                crate::declared::PressureOffset::Fixed(v) => c.seed_pressure() + v,
+                crate::declared::PressureOffset::Free { volume_m3, .. } => volume_m3,
             };
         }
         d.iter()
@@ -1250,7 +1287,7 @@ pub(crate) fn relative_pressure_scale(c: &CompiledSystem, at: &PhasePoint) -> Ve
         .iter()
         .map(|row| {
             if row.kind == RowKind::Pressure {
-                R * at.temperature / (at.phases[row.phase].volume * at.pressure)
+                R * at.temperature / (at.phases[row.phase].volume * at.phases[row.phase].pressure)
             } else {
                 1.
             }

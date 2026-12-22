@@ -383,6 +383,23 @@ fn joint_box_exact_charge_and_affine_bubble_arithmetic() {
     };
     let check = |ks: &[Titrant]| validate_titrants(&top, &a, ks);
     check(std::slice::from_ref(&k)).unwrap();
+    assert!(
+        check(&[Titrant {
+            condition: OpenCondition::Fugacity {
+                species: 0,
+                target_pa: -1.
+            },
+            ..k.clone()
+        }])
+        .is_err()
+    );
+    let restricted = phase(Liquid, Free, &[0, 1, 2]);
+    for condition in [redox(RedoxTarget::Pe(1.), 1., 10.), loading(0.2)] {
+        condition
+            .validate(&a.species, &top.phases()[0], T, P)
+            .unwrap();
+        assert!(condition.validate(&a.species, &restricted, T, P).is_err());
+    }
     check(std::slice::from_ref(&second)).unwrap();
     assert!(check(&[k.clone(), second.clone()]).is_err());
     second.direction = vec![0., 0., 0., 1.];

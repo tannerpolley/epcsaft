@@ -390,6 +390,11 @@ pub enum SolvedStateObservableKind {
     PhaseFraction,
     PhaseEnthalpy,
     SolidEnthalpy,
+    TitrantAmount,
+    ConditionValue,
+    PressureOffset,
+    ConfinedCharge,
+    PotentialDifference,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolvedStateActionStatus {
