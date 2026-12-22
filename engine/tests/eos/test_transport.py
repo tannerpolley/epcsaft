@@ -455,6 +455,7 @@ def test_sequential_transport_refits_preserve_first_origin() -> None:
         assert current not in hashes
         hashes.add(current)
         assert Parameters.from_mapping(saved).eos_fingerprint == current
+        assert isinstance(saved["transport"], list)
         assert {r["origin_eos_fingerprint"] for r in saved["transport"]} == {origin}
         assert {r["eos_fingerprint"] for r in saved["transport"]} == {current}
         assert "epcsaft.asl.property.v6" in property_asl_record(Mixture(p))
