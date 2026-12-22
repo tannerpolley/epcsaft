@@ -1,0 +1,375 @@
+{
+  "packet": "figiel-2025-chloride-mixture-refit/5",
+  "design": [
+    "https://github.com/tannerpolley/epcsaft/issues/664#issuecomment-7966657378",
+    "https://github.com/tannerpolley/epcsaft/issues/664#issuecomment-7967146925"
+  ],
+  "conditions": {
+    "temperature_K": 298.15,
+    "pressure_Pa": 100000.0,
+    "molality_basis": "mol/kg water",
+    "I": "Half the sum of species molality times squared charge, in mol/kg water.",
+    "activity_basis": "Mean ionic activity coefficient on the molality scale. Hydronium consumes no water."
+  },
+  "inputs": [
+    {
+      "repository": "tannerpolley/epcsaft",
+      "commit": "106075685cdec9e8b86482c05bb431ba1418a3ed",
+      "sha256_by_path": {
+        "data/packets/el-guendouzi-2004-licl-nacl-observations/1/observations/el-guendouzi-2004-licl-nacl-from-lassin2015-fig22.csv": "28b511d458f0ada0b10fe7f571ceedd3db548d61997fbbb1e529bec7147154ac",
+        "data/packets/figiel-2025-chloride-mixture-refit/4/parameters/parameters.json": "6e2e81254d33ca2fd82f96893d1172030d21ef961c52bac2ae9348cfb1600892",
+        "data/packets/figiel-2025-chloride-mixture-refit/1/parameters/parameters.json": "1c27b1b14b17f59c931444574c41ffb71f4977e423ca7960bd0263b6afc1cc33",
+        "data/packets/hamer-wu-1972-aqueous-alkali-halides/1/observations/hamer-wu-1972-aqueous-alkali-halides.csv": "2f63e13f06a5b0f4e8bca2980b6a8d9d7fb0f839153c43e3a71952daf9796595",
+        "data/packets/mixed-chloride-water-observations/1/observations/rard-miller-1987-source-converted.csv": "07882f6fd1238febb2cba2228ae0d9ac4ba4f3bd9f7c18883c9049042ab810bd",
+        "data/packets/mixed-chloride-water-observations/1/observations/rard-miller-1987-table-iii-mgcl2.csv": "ec3c260f1adb7ea14f6a310881241c469507ae628ddb70af274053f35f77c110",
+        "data/packets/mixed-chloride-water-observations/1/observations/robinson-bower-1966-source-converted.csv": "88f16575a27bf8c452b6caa4b900276f1fdd0d82e8196cb963fd6f96944fee7e",
+        "data/packets/mixed-chloride-water-observations/1/observations/dinane-mounir-2003-table-1.csv": "a9667e6be812cdfd04f958c546cbb4266d0fd679802cedf950917eeb740e7a30",
+        "data/packets/robinson-covington-1968-kcl-cacl2-observations/1/observations/robinson-covington-1968-table1.csv": "2275421545191812af30b5a31585954f44f3ff19bfc6a6cbbad380b6788b63ee",
+        "data/packets/saad-padova-marcus-1980-nacl-kcl-cacl2-observations/1/observations/saad-padova-marcus-1980-tables-i-iii.csv": "79cbcfc3444fcc5dbea2abe4ef09c3cb5264e6bc983aa6ff72db0f3fc8bcf891"
+      }
+    },
+    {
+      "repository": "tannerpolley/Lithium_Extraction",
+      "commit": "a58439baa67337c21858d7548e8883bffef07329",
+      "sha256_by_path": {
+        "data/reference/extraction_models/tbp_fecl3/alkane_benchmark/split_manifest.json": "321f076c1babbbcb1ae601c87a31fc5601c7deb8f6dc82a9e39bbd87b91aa056",
+        "data/reference/thermodynamics/aqueous_chloride_parameters/evaluated.csv": "cda600657e41e8518b08211edf874a771cb8287a98398a7cf6df90d7e6f311fb",
+        "data/reference/thermodynamics/aqueous_chloride_parameters/yao1992-licl-mgcl2-table1.csv": "edbae25ae607f9c22cd4a34dad93bb9c622165737b5691e109ed2363660d4f8b",
+        "data/reference/extraction_models/tbp_fecl3/alkane_benchmark/aqueous_chloride/hamer_wu1972_licl_high_m.csv": "082a3f5c36c5f2e98c2d931a77e032bd448fef97f9b69555becacf1c6e9b32d9",
+        "data/reference/thermodynamics/aqueous_chloride_parameters/hcl-cation-mixing-comparison.csv": "05b5ae8e2e8ddcd7f3e28941ca108a068b2257d5cf27ad442d2bb4fed8f48584",
+        "analyses/tbp_fecl3_alkane_benchmark/results/audit.json": "36711ec3f503ece2e1c776b662ddf6cbff8ad104be90980192dd0e1584ba29ab"
+      }
+    },
+    {
+      "repository": "tannerpolley/epcsaft-validation",
+      "commit": "ecd7729fbe4e1be850fa9a382c942be769d9f089",
+      "sha256_by_path": {
+        "fits/2026-lithium-chloride-refit/inputs/fit-declaration.json": "7a51ef0526a89635daece010d95f0f13cf20e1542fb0e1b20cfe4147bbe170ca",
+        "fits/2026-lithium-chloride-refit/inputs/frozen-realizations.csv": "3028cf12973644b15481c2db749a0059b22ded1971181d1181d44aa11b1d9338",
+        "fits/2026-lithium-chloride-refit/inputs/cation-mixing-declaration.json": "a627712c39ba99513c0e98c1a69f861adf54b6cc2bf6f6abb32ecae464216df9",
+        "fits/2026-lithium-chloride-refit/inputs/lithium-f0-states.csv": "338612553e3387194bb5fb6560ee5b22b2c25127e825f261172fbf17df3515ef",
+        "fits/2026-lithium-chloride-refit/results/pitzer.json": "c1361905cd9d09374270ad89d348d6a9b29cd0c4043f6f15e921975a01f5f402",
+        "fits/2026-hydrochloric-acid-chloride-basis/inputs/fit-declaration-issue-15.json": "a9a7c2f6dbd9e7cb6cd4e25f44e0010d996e1e8e64bc31f716d7b6546f977633"
+      }
+    }
+  ],
+  "phase_3A": {
+    "freeze_sha256": "c63589a6cefd07f4a2cec4a943495489c38a7478b0dc47137f67a59653211f3c",
+    "register_sha256": "5284cb69c42df09d02c6fb6b9b1aeeb8ef61ee1a7d3c287046f1571125d47ae8"
+  },
+  "model": "Inherit version 4, including water, ion-fraction suppression, Born terms and all non-Li coefficients. Use the liquid branch. Preserve the Li Born diameter. New cation pairs start with zero mixing. For the fitted Li coefficients this declaration supersedes the inherited version 4 source locators.",
+  "solver": {
+    "implementation": "epcsaft.regression, native Rust with exact Jacobians",
+    "least_squares": "weighted Levenberg-Marquardt",
+    "workers": 4,
+    "maximum_iterations_per_fit": 300,
+    "maximum_elapsed_time_seconds_per_fit": 900,
+    "priors": []
+  },
+  "stage_1": {
+    "coordinate_columns": [
+      "quantity",
+      "unit",
+      "lower",
+      "upper",
+      "scale"
+    ],
+    "coordinates": [
+      [
+        "sigma(Li)",
+        "angstrom",
+        1.38,
+        8,
+        1
+      ],
+      [
+        "d_DH(Li)",
+        "angstrom",
+        1.38,
+        60,
+        10
+      ],
+      [
+        "k(Li,H2O)",
+        "1",
+        -15,
+        1,
+        1
+      ],
+      [
+        "k(Li,Cl)",
+        "1",
+        -40,
+        1,
+        10
+      ],
+      [
+        "theta(Li,Mg)",
+        "kg/mol",
+        -3,
+        3,
+        0.1
+      ],
+      [
+        "psi(Li,Mg,Cl)",
+        "kg^2/mol^2",
+        -1,
+        1,
+        0.01
+      ],
+      [
+        "theta(Li,Na)",
+        "kg/mol",
+        -3,
+        3,
+        0.1
+      ],
+      [
+        "psi(Li,Na,Cl)",
+        "kg^2/mol^2",
+        -1,
+        1,
+        0.01
+      ]
+    ],
+    "packing_diameter_Li": "0.88 times sigma(Li)",
+    "starts_physical": [
+      [
+        3.6555416629540853,
+        16.230077626394564,
+        -2.9961478792412892,
+        -8.841893823888611,
+        -0.2205,
+        0.024,
+        0.0,
+        0.0
+      ],
+      [
+        2.7,
+        9,
+        -6,
+        -12,
+        -0.6,
+        0.05,
+        -0.2,
+        0.02
+      ],
+      [
+        4.1,
+        22,
+        -2,
+        -7,
+        -0.15,
+        0.01,
+        0.1,
+        -0.01
+      ]
+    ],
+    "start_selection": "Use the converged start with the lowest weighted cost. Require agreement across all three starts.",
+    "lambda": [
+      0.1,
+      0.2,
+      0.3,
+      0.5
+    ],
+    "rows": {
+      "LiCl": "Use both properties for 26 LiCl rows in evaluated.csv and 17 in hamer_wu1972_licl_high_m.csv. The first three high-m rows complete the low-I buckets.",
+      "Yao": "Use printed phi and salt molalities. Exclude pure MgCl2 endpoints, illegible set 5 at I = 2.9504 and repeated I in set 9 at 7.4964. Use phi for sets 13 and 14. The 22 rows above 8.3 through 15 include 15 mixed and 7 LiCl endpoints. Report I > 15 at zero weight.",
+      "El Guendouzi": "Use m_LiCl, m_NaCl and phi from the 45 digitized points in Lassin 2015 Fig. 22.",
+      "trace": "Target version 4 gamma_pm(LiCl) at 1e-6 mol/kg LiCl in 1, 3 and 6 mol/kg NaCl. These are preservation targets."
+    },
+    "residual": "ln(model/target)",
+    "squared_residual_weight": "c / (n * (s * ln(10))^2). For each of the two mixed Yao buckets through I = 8.3 multiply by phi_obs^2 / mean(phi_obs^2) within that bucket.",
+    "bucket_columns": [
+      "bucket",
+      "n",
+      "c",
+      "s_decade"
+    ],
+    "buckets": [
+      [
+        "LiCl phi, I <= 6",
+        29,
+        4,
+        0.0033208
+      ],
+      [
+        "LiCl gamma_pm, I <= 6",
+        29,
+        0.1,
+        0.0158976
+      ],
+      [
+        "Yao mixed, I <= 3",
+        10,
+        1,
+        0.0041455
+      ],
+      [
+        "Yao mixed, 3 < I <= 8.3",
+        12,
+        1,
+        0.0030721
+      ],
+      [
+        "Yao LiCl endpoints, I <= 8.3",
+        8,
+        1,
+        0.003606
+      ],
+      [
+        "El Guendouzi 2004 phi",
+        45,
+        1,
+        0.0073554
+      ],
+      [
+        "LiCl phi, I > 6",
+        14,
+        "lambda",
+        0.03
+      ],
+      [
+        "LiCl gamma_pm, I > 6",
+        14,
+        "lambda",
+        0.03
+      ],
+      [
+        "Yao Li-bearing, 8.3 < I <= 15",
+        22,
+        "lambda",
+        0.03
+      ],
+      [
+        "Trace LiCl gamma_pm in NaCl",
+        3,
+        0.01,
+        0.01
+      ]
+    ],
+    "weight_basis": "Low-I scales use version 4 RMS errors. High-I scales are one fifth of 0.15 decade. Coefficients balance calibration gates, linked LiCl phi and gamma_pm, and trace preservation. They do not represent measurement precision.",
+    "report": [
+      "LiCl gamma_pm RMS and maximum through I = 6, maximum at 12 through 15 and above 15 in decades",
+      "Yao phi above I = 15",
+      "Conditional information for the two k coordinates after projecting out the other six coordinates"
+    ]
+  },
+  "stage_2": {
+    "fixed": "For each lambda freeze Stage 1. Fit each new pair independently against version 4 predictions. Fractions are shares of ionic strength.",
+    "coordinates": "Use the same theta and chloride psi bounds, units and scales as Stage 1. Compare with a separate theta-only fit at psi = 0 for every pair.",
+    "Li_Ca_and_Li_K": {
+      "maximum_I": {
+        "Li-Ca": 8.3,
+        "Li-K": 4.5
+      },
+      "fractions_of_maximum_I": [
+        0.25,
+        0.5,
+        0.75,
+        1
+      ],
+      "Li_fractions": [
+        0.005,
+        0.02,
+        0.1,
+        0.25,
+        0.5,
+        0.75,
+        0.9,
+        0.95
+      ],
+      "objective": "Equal squared log-ratio weights for phi and both gamma_pm."
+    },
+    "H_Li": {
+      "I": [
+        0.5,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "Li_fractions": [
+        0.005,
+        0.05,
+        0.1,
+        0.2,
+        0.3,
+        0.4,
+        0.5,
+        0.6,
+        0.7,
+        0.8,
+        0.9,
+        0.95
+      ],
+      "objective": "Minimize the largest absolute log10 ratio for gamma_pm of HCl and LiCl. Record local convergence and the achieved maximum separately.",
+      "start": "Weighted least squares on the same log-ratio rows with weights 3 for HCl and 1 for LiCl.",
+      "MinimaxRequest": {
+        "q": 0.01,
+        "tolerance": 1e-06,
+        "activity_distance": 1e-06,
+        "margin": 0.1
+      }
+    },
+    "report": "Compare theta-only and theta plus psi departures. Inspect both gamma_pm, phi and water activity at I = 12, 13, 14 and 15 along Li fractions 0.005 to 0.95 in steps of 0.005. Report maximum departures from version 4."
+  },
+  "eligibility": {
+    "order": "Evaluate G7 on Stage 1. Evaluate G1 through G6 and H-Li preservation after Stage 2. Require every limit for a candidate.",
+    "G1": "Absolute phi errors on the two mixed buckets from row_lists.Yao in the lithium fit declaration. In each bucket require RMS <= 0.0105 and maximum <= 0.027 for nominal values and all 455 frozen scenarios including nominal. Apply signed half-unit perturbations of 0.00005 to specified nonzero fields without rebucketing.",
+    "G2": "For the 29 Hamer-Wu LiCl rows through I = 6 require phi RMS <= 0.01 and maximum absolute error <= 0.03.",
+    "G3": "El Guendouzi water activity from phi using 0.0180153 kg/mol water and total ion molality. Require RMS and maximum absolute error <= 0.00144 and 0.00413 at I <= 3, and <= 0.0032 and 0.00758 above 3.",
+    "G4": "At each trace anchor require absolute theta_eff <= 0.04 kg/mol. Use ln(trace LiCl gamma_pm divided by the geometric mean of binary LiCl and NaCl gamma_pm at background molality) divided by background molality. Report margin against version 4.",
+    "G5": "Use lithium-f0-states.csv, lump Sr into Ca and balance chloride. For table1 and ms2 relative to fig7 require each transfer within 0.15 decade of the retained Pitzer reference. F2 uses log10(a_Li/a_Na). F4 uses log10(a_Na^2/a_M) for Mg and Ca.",
+    "G6": "For all four F4 transfers require absolute shifts from version 1 <= 0.01 decade.",
+    "G7": "Require FitCovariance rank 8, zero active bounds, weighted Jacobian condition number <= 10000 in the specified scales and coordinate ranges across starts <= 0.1 local standard error. Separately remove Yao above 8.3, Hamer-Wu above 15 and El Guendouzi. Refit from the full optimum with original row weights. Require each LiCl gamma_pm shift at I = 12, 13, 14 and 15 <= 0.03 decade in magnitude.",
+    "H_Li": "Require converged local minimax and maximum absolute log10 ratio <= 0.01 for each gamma_pm over the declared synthetic grid only, I = 0.5 to 7 and Li fraction = 0.005 to 0.95.",
+    "selection": "Minimize the maximum absolute LiCl gamma_pm error in decades at I = 12, 13, 14 and 15 among eligible lambdas. Stop if none qualifies."
+  },
+  "before_opening": {
+    "Li_free": "Compare version 4 and the selected candidate on Li-free benchmark states outside the independent holdout, including Rard-Miller and HCl with Na, Mg and Ca. Require relative error <= 1e-10 and absolute error <= 1e-12.",
+    "high_I": {
+      "I": [
+        12,
+        13,
+        14,
+        15
+      ],
+      "pure": [
+        "HCl",
+        "LiCl",
+        "MgCl2"
+      ],
+      "Li_Mg_Li_share": [
+        0.25,
+        0.5,
+        0.75
+      ],
+      "H_Li_and_H_Mg_H_share": [
+        0.1,
+        0.25
+      ],
+      "Na_mol_kg": [
+        0.1,
+        0.5
+      ],
+      "remaining_I_after_Na": "LiCl, MgCl2 or H-Li-Mg at shares 0.10, 0.45 and 0.45. Treat supersaturated states as metastable.",
+      "checks": "Liquid branch and native pressure closure, positive pressure slope, 0 < water activity < 1, finite positive phi and gamma_pm and finite exact fit-coordinate derivatives.",
+      "derivative_check": "At I = 15 with equal Li and Mg ionic strength shares, compare exact derivatives of phi, both gamma_pm and water activity to centered differences with steps 1e-5 times each coordinate scale for tied sigma, d_DH, both k, Li-Mg theta and psi."
+    },
+    "freeze": "Commit parameters and record SHA-256 before a single independent evaluation. Never retune against this holdout."
+  },
+  "holdout_accounting": {
+    "independent_holdout": 446,
+    "new_Li_in_scope": 41,
+    "new_Li_sources": "34 Azougen mixture rows and 7 Gibbard-Scatchard LiCl rows through I = 15 at 298.15 K.",
+    "Jiang_HCl_LiCl_preservation_previously_scored_on_v4": 36,
+    "unchanged_Li_free_at_298_15_K": 322,
+    "Gibbard_Scatchard_LiCl_at_I_18_585_report_only": 1,
+    "warmer_LiCl_report_only": 46,
+    "limits": "Use 298.15 K only for qualification. No independent mixed data at I >= 12. Calibration and synthetic preservation convey no independent validation credit. Individual fitted coordinates are not claimed as uniquely determined."
+  }
+}
