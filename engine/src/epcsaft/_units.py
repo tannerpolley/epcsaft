@@ -77,6 +77,7 @@ def quantity(value: Any, unit: str) -> Any:
 
 _F = _core.ParameterFamily
 _PARAMETER_UNITS = {
+    _F.Influence: "J*m**5/mol**2",
     _F.BornDiameter: "angstrom", _F.DebyeHuckelDiameter: "angstrom", _F.MsaDiameter: "angstrom",
     _F.PackingDiameter: "angstrom", _F.SigmaConstant: "angstrom",
     _F.DipoleMoment: "debye", _F.QuadrupoleMoment: "debye * angstrom", _F.SigmaTermAmplitude: "angstrom",

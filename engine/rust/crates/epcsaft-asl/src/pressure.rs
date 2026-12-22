@@ -24,6 +24,7 @@ use std::{
 
 pub(crate) struct Property {
     pub(crate) model: HelmholtzModel,
+    transport: Vec<Observable>,
     identity: bool,
     solvent: Option<usize>,
     solids: Vec<SolidRow>,
@@ -102,6 +103,10 @@ impl Property {
             })
             .transpose()?;
         Ok(Self {
+            transport: epcsaft_props::surface::asl_record::transport_rows(&model)
+                .into_iter()
+                .map(|(_, o)| o)
+                .collect(),
             model,
             identity: r.require_phase_identity,
             solvent,
@@ -147,8 +152,9 @@ impl Property {
     pub fn evaluate(&mut self, r: &Request<'_>, caloric: bool) -> Result<Row, String> {
         let c = self.model.parameters().component_count();
         let layout = property_asl_rows(c, self.solids.len());
-        let (solid, osmotic, response, end) =
+        let (solid, osmotic, response, transport) =
             (layout[3].1, layout[4].1, layout[7].1, layout[11].1 + 1);
+        let end = transport + self.transport.len();
         let q = r.q;
         if q.len() != solid + self.model.active_parameters().len() {
             return Err("argument count differs".into());
@@ -175,8 +181,10 @@ impl Property {
         }
         let (first, count) = if caloric {
             (end, caloric_asl_rows().len())
+        } else if row >= transport {
+            (row, 1)
         } else if row >= response {
-            (response, end - response)
+            (response, transport - response)
         } else if row >= osmotic {
             (osmotic, response - osmotic)
         } else if row >= solid {
@@ -264,6 +272,8 @@ impl Property {
                             TotalIsochoricHeatCapacity,
                             TotalGibbs,
                         ]
+                    } else if first >= transport {
+                        std::slice::from_ref(&self.transport[first - transport])
                     } else if first == response {
                         &[
                             CompressibilityFactor,
@@ -517,7 +527,11 @@ impl State {
                     } else {
                         (self.first + k).to_string()
                     };
-                    failure(status, &name, t)
+                    let mut message = failure(status, &name, t);
+                    if !density && let Some(detail) = batch.results[k].diagnostic {
+                        message.push_str(&format!(": {detail}"));
+                    }
+                    message
                 };
                 if initial {
                     if let Some(v) = value {

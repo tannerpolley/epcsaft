@@ -1,4 +1,5 @@
 //! Canonical row-major parameter coordinates shared by admission and differentiation.
+pub(crate) mod properties;
 use epcsaft_core::{
     Failure, Parameters, Scalar, WiderFloat, numerical_policy::CLOSE_PACKING_FRACTION,
     parameters::*,
@@ -58,7 +59,7 @@ macro_rules! families {
         }
 
         impl ParameterFamily {
-            pub const ALL: [Self; 28] = [$(Self::$variant,)*];
+            pub const ALL: [Self; [$(stringify!($variant),)*].len()] = [$(Self::$variant,)*];
 
             pub fn layout(self) -> Layout {
                 match self { $(Self::$variant => $layout,)* }
@@ -107,6 +108,13 @@ families! {
     ContactDistance => vector(contact_distance_angstrom), SitePair, None;
     KijQQ => vector(k_ij_qq), ComponentPair, None;
     KijMuQ => vector(k_ij_mu_q), ComponentPair, None;
+    Viscosity => vector(viscosity), Single, None;
+    ThermalConductivity => vector(thermal_conductivity), Single, None;
+    SelfDiffusion => vector(self_diffusion), Single, None;
+    BinaryDiffusion => vector(binary_diffusion), Single, None;
+    BinaryCorrection => vector(binary_correction), Single, None;
+    Influence => vector(influence), Single, None;
+    InfluenceCorrection => vector(influence_correction), Single, None;
 }
 use ParameterFamily::*;
 

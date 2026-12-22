@@ -24,6 +24,7 @@ type Components = Vec<Option<f64>>;
 #[derive(Clone, Debug, Default)]
 pub struct State {
     identity: Weak<()>,
+    transport_model: Option<HelmholtzModel>,
     pub(crate) thermal_refusal: Option<(usize, &'static str)>,
     pub(crate) formation_references: Vec<Option<crate::FormationReference>>,
     pub temperature: f64,
@@ -85,6 +86,30 @@ pub struct State {
     pub rank_records: Vec<NumericalRank>,
 }
 impl State {
+    /// Evaluate at this state's admitted density. No pressure solve or flash.
+    pub fn transport(&self, observable: crate::PropertyObservable) -> Result<Option<f64>, Failure> {
+        use crate::PropertyObservable::*;
+        let Some(model) = &self.transport_model else {
+            return Ok(None);
+        };
+        if !self.at(model, self.temperature, &self.composition)
+            || !matches!(observable, Viscosity | ThermalConductivity | SelfDiffusion)
+            || observable == SelfDiffusion && self.composition.len() != 1
+        {
+            return Ok(None);
+        }
+        Ok(model
+            .density_actions(
+                self.temperature,
+                self.molar_density,
+                &self.composition,
+                &[observable],
+                &[],
+            )?
+            .results[0]
+            .value)
+    }
+
     pub(crate) fn publish_density(&mut self, r: DensityRoot) {
         self.density_convergence = Some(r.convergence);
         self.density_pressure_closure = Some(r.pressure_closure);
@@ -579,6 +604,8 @@ impl HelmholtzModel {
         let msa = msa_screening(f.electrolyte_form);
         let mut out = State {
             identity: self.identity(),
+            transport_model: (!self.parameters().fixed.properties.rows.is_empty())
+                .then(|| self.clone()),
             temperature: t,
             composition: x.to_vec(),
             solver_options: self.solver_options().clone(),

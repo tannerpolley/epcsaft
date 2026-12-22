@@ -2223,7 +2223,10 @@ fn read(
     let mut decl = Declarations::default();
     let mut visits = vec![];
     for (number, e) in d.entries.iter().enumerate() {
-        if e.field.starts_with("group_") || e.field.starts_with("charge_graph_") {
+        if super::properties::is_property(e)
+            || e.field.starts_with("group_")
+            || e.field.starts_with("charge_graph_")
+        {
             continue;
         }
         let field = lookup.get(&e.field).ok_or_else(|| {
@@ -2382,6 +2385,7 @@ fn read(
         f.permittivity_solvent_normalized = false;
     }
     admit_structure(&mut p)?;
+    super::properties::bind(d, &mut p, &mut transfer)?;
     Ok(p)
 }
 pub fn build_parameters(d: &ParameterDocument) -> Result<Parameters> {
@@ -2392,21 +2396,40 @@ pub fn fitted_document(
     fitted: &Parameters,
 ) -> Result<ParameterDocument> {
     let mut output = start.clone();
-    read(start, |number, family, slot, scale, decoded| {
+    let original = read(start, |number, family, slot, scale, decoded| {
         if let Some(&value) = family.values(fitted).get(slot)
             && value.to_bits() != decoded.to_bits()
         {
             output.entries[number].magnitude = value / scale;
         }
     })?;
+    require(
+        original.fixed.properties.rows == fitted.fixed.properties.rows,
+        "fitted property source differs from document",
+    )?;
+    crate::parameters::properties::validate(fitted)?;
+    super::properties::refresh(&mut output);
     let decoded = build_parameters(&output)?;
     for field in schema(&output, &decoded.fixed) {
         if let Family(family) = field.target {
             verify_slots(field.name, family.values(&decoded), family.values(fitted))?;
         }
     }
+    for family in F::ALL.into_iter().skip(F::Viscosity as usize) {
+        verify_slots("property", family.values(&decoded), family.values(fitted))?;
+    }
+    let mut fixed = (*decoded.fixed).clone();
+    fixed.properties.native_binding = fitted.fixed.properties.native_binding;
+    for (a, b) in fixed
+        .properties
+        .rows
+        .iter_mut()
+        .zip(&fitted.fixed.properties.rows)
+    {
+        a.fingerprint.clone_from(&b.fingerprint);
+    }
     require(
-        decoded.fixed == fitted.fixed,
+        fixed == *fitted.fixed,
         "fitted fixed declarations differ from document",
     )?;
     Ok(output)

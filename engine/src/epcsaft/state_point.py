@@ -38,6 +38,9 @@ _FIELDS = {
     "jouleThomsonCoefficient": ("joule_thomson_coefficient", "K/Pa", None),
 }
 _BULK_FIELDS = {
+    "viscosity": ("viscosity", "Pa*s", None),
+    "thermalConductivity": ("thermal_conductivity", "W/(m*K)", None),
+    "diffusionCoefficient": ("self_diffusion", "m**2/s", None),
     "volume": ("molar_volume", "m**3/mol", "Mole"),
     "gibbsEnergy": ("total_gibbs", "J/mol", "Mole"),
     "helmholtzEnergy": ("total_helmholtz", "J/mol", "Mole"),
@@ -177,7 +180,7 @@ _REASONS = {
             "no native state field",
         ),
         ("activity activityCoefficient meanActivityCoefficient osmoticCoefficient", "requires a declared Reference from point.reference(...)"),
-        ("viscosity thermalConductivity diffusionCoefficient surfaceTension", "transport is an application property"),
+        ("surfaceTension", "interfacial transport requires a pair of coexisting phases"),
     )
     for name in names.split()
 }
@@ -400,6 +403,11 @@ class _Phase(_Reads):
                 value = self.state._free_energy(self[energy], self["entropy"])
                 return self.state._mass_specific(value) if mass else value
         field = _STATE_FIELDS[key][0]
+        if key in ("viscosity", "thermalConductivity", "diffusionCoefficient"):
+            value = getattr(self.state, field)
+            if value is None:
+                raise StatePointError(f"{name}: transport unavailable for this support or parameter record")
+            return value
         return getattr(self.state, _MASS_FIELDS.get(key, field) if mass else field)
 
     def _pressure_actions(

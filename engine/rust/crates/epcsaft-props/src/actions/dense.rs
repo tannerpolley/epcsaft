@@ -24,7 +24,7 @@ pub struct ThermodynamicFactor {
     pub neutral_status: Vec<Vec<PropertyActionStatus>>,
 }
 
-fn unit(o: PropertyObservable) -> &'static str {
+pub(super) fn unit(o: PropertyObservable) -> &'static str {
     match o {
         o if (o as usize) < 15 => {
             if o.kind() < 2 {
@@ -41,7 +41,11 @@ fn unit(o: PropertyObservable) -> &'static str {
         SpeedOfSound => "m/s",
         JouleThomsonCoefficient => "K/Pa",
         TotalGibbs => "J/mol",
-        _ => "1",
+        LogFugacityCoefficient | CompressibilityFactor => "1",
+        Viscosity => "Pa*s",
+        ThermalConductivity => "W/(m*K)",
+        SelfDiffusion => "m^2/s",
+        _ => unreachable!("caloric observables"),
     }
 }
 fn dense<D: Clone>(
@@ -62,7 +66,7 @@ fn dense<D: Clone>(
         let first = eval(std::slice::from_ref(axis))?;
         if a == 0 {
             for row in &first.results {
-                out.units.push(unit(row.observable));
+                out.units.push(row.unit);
                 out.jacobian.push(vec![]);
                 if hessian {
                     out.hessian.push(vec![vec![row.clone(); n]; n])

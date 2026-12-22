@@ -6367,3 +6367,32 @@ infeasibility proves no global infeasibility. No covariance, unique optimum,
 global certificate or physical validation follows from this local minimax
 estimate. `evaluate_minimax` evaluates the same compiled rows at a declared
 point without optimizing or publishing a stationarity certificate.
+
+## ALG-TRANSPORT
+
+Schema 1 accepts optional arrays `transport` and `influence`. Each row
+declares ordered component IDs in `components`, a `form`, `source_id`, `locator`,
+`domain`, `eos_basis` (pc-saft), `eos_fingerprint` (the original Parameters object's
+ordered EOS fingerprint), and a `coefficients` mapping. Each named slot carries
+magnitude and unit. Select `molecular_cubic` or pure `segment_cubic` (A, B, C, D),
+`internal_switch` (A, B, C, D with `mixture_rule` R6.B2_122_common), `self_cubic`
+(a, b, c) or `self_five_term` (A, B, C, D4, E8). The `binary_entropy` form
+admits pure and ordered tracer/solvent slots alpha2 and alpha3 and a separate
+reciprocal xi. Influence rows declare `geometric` or `explicit_pairs` with a
+positive component c in `J*m**5/mol**2`. Only `explicit_pairs` admits a reciprocal
+beta. All remaining slots have unit dimensionless. Each family flattens rows
+in declaration order with slots in the order above. A reciprocal row occurs
+once and a zero occupies its slot. Binary diffusion and influence declarations
+alone supply no calculated property.
+
+For a requested neutral phase, compute `neutral_transport_reference` at the
+resolved density. Evaluate `entropy_scaled_viscosity`, `entropy_scaled_conductivity`
+or `entropy_scaled_self_diffusion` only for the requested support. Missing
+fits, charged support, grouped segments and nonpositive references disable
+the affected row. Carry the labelled subsets of ALG-ACTIONS through entropy,
+temperature-dependent geometry and mixing. Pressure actions first close the
+density on the selected branch. Keep the center when a perturbation leaves
+supported composition. The ASL v6 pressure selectors follow the last
+response row in order of first declaration, with self-diffusion selected
+only on a single-component model. Use the same normalized-weight first and
+mixed second actions as the response rows. Legacy declarations retain v5.
