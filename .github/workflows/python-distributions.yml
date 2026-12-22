@@ -155,6 +155,7 @@ jobs:
         run: |
           build() {
             local root="wheels/$1"
+            local evidence="$root/evidence"
             case "$RUNNER_OS" in
               Windows) inspector=pefile==2024.8.26 ;;
               macOS) inspector=macholib==1.16.4 ;;
@@ -168,9 +169,9 @@ jobs:
             python=$root/verify/bin/python
             if [[ $RUNNER_OS == Windows ]]; then python=$root/verify/Scripts/python.exe; fi
             "$python" -m pip install "$inspector"
-            (cd source/engine && rustc -vV && cargo -V) > "$root/evidence/toolchain.txt"
+            (cd source/engine && rustc -vV && cargo -V) > "$evidence/toolchain.txt"
             "$python" source/tools/wheel_staging.py --wheel "$wheel" --archive "$ARCHIVE" --commit "$COMMIT" \
-              --toolchain "$(cat "$root/evidence/toolchain.txt")"
+              --toolchain "$(cat "$evidence/toolchain.txt")"
             "$python" tools/audit_wheel.py "$wheel"
             "$python" -m pip install --no-index --no-deps "$wheel"
             "$python" tools/verify-installed-wheel.py --wheel "$wheel"
@@ -180,7 +181,7 @@ jobs:
                 aarch64) digest=daedec8eee37001857cff8e048a301ccb6b70ac8e3c7200b6c431a8748028e96 ;;
                 *) exit 1 ;;
               esac
-              bash tools/check-wheel-container.sh "$wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)@sha256:$digest" "$ARCHIVE"
+              bash tools/check-wheel-container.sh "$wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)@sha256:$digest" "$ARCHIVE" "$evidence"
             fi
           }
           for python in $PYTHONS; do

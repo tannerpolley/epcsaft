@@ -273,8 +273,8 @@ chmod +x .venv/bin/python
     assert prepare("true") != 0
 
 
-@pytest.mark.parametrize("fail", ["", "3.13"])
-def test_wheel_loop(tmp_path, fail):
+@pytest.mark.parametrize("runner,fail", [("macOS", ""), ("macOS", "3.13"), ("Linux", "")])
+def test_wheel_loop(tmp_path, runner, fail):
     wheels = workflow("python-distributions")["jobs"]["wheels"]
     script, = (step["run"] for step in wheels["steps"] if "uv build" in step.get("run", ""))
     (tmp_path / "source/engine").mkdir(parents=True)
@@ -286,7 +286,8 @@ case "$1" in
   build)
     echo "building $3"
     if [[ $3 == "$FAIL" ]]; then exit 42; fi
-    touch "$6/$3.whl" ;;
+    abi=cp${3/./}
+    touch "$6/epcsaft-1-$abi-$abi-test.whl" ;;
   venv)
     mkdir -p "$5/bin"
     echo '#!/bin/bash' > "$5/bin/python"
@@ -296,7 +297,14 @@ case "$1" in
 esac
 """)
     uv.chmod(0o755)
-    env = dict(os.environ, **wheels["env"], RUNNER_OS="macOS", FAIL=fail, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    env = dict(os.environ, **wheels["env"], RUNNER_OS=runner, FAIL=fail, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    if runner == "Linux":
+        (tmp_path / "tools").symlink_to(Path(__file__).resolve().parents[1])
+        env["ARCHIVE"] = "candidate.tar.gz"
+        (tmp_path / env["ARCHIVE"]).touch()
+        docker = tmp_path / "docker"
+        docker.write_text('#!/bin/bash\necho "${@: -2}"\n')
+        docker.chmod(0o755)
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, cwd=tmp_path)
     assert result.returncode == (42 if fail else 0)
     if fail:
@@ -305,7 +313,12 @@ esac
         return
     for version in wheels["env"]["PYTHONS"].split():
         root = tmp_path / "wheels" / version
-        wheel = root / "upload/dist" / f"{version}.whl"
+        abi = "cp" + version.replace(".", "")
+        wheel = root / "upload/dist" / f"epcsaft-1-{abi}-{abi}-test.whl"
+        if runner == "Linux":
+            assert not (tmp_path / "wheel-evidence").exists()
+            for runtime in ("baseline", "trixie"):
+                assert (root / "evidence" / f"{runtime}.log").read_text().strip() == f"{runtime} {abi}"
         assert list((root / "upload/dist").iterdir()) == [wheel]
         log = (root / "evidence/build.log").read_text()
         assert f"wheels/{version}/verify/bin/python tools/verify-installed-wheel.py --wheel {wheel.relative_to(tmp_path)}" in log
