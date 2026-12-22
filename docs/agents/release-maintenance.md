@@ -38,8 +38,10 @@ It shares the Git archive's filename but has its own digest and contents.
 
 - The [Python build](../../.github/workflows/python-distributions.yml)
   uses one runner per platform. Each of the five runners builds CPython
-  3.12, 3.13 and 3.14 wheels in sequence with the pinned Rust toolchain
-  and `engine/tools/build_backend.py`. Verify each wheel in a fresh
+  3.12, 3.13 and 3.14 wheels with the pinned Rust toolchain
+  and `engine/tools/build_backend.py`. On Intel macOS, both wheel and Conda
+  jobs build 3.12 first, then build 3.13 and 3.14 in parallel with separate
+  copies of the warmed caches. Verify each wheel in a fresh
   environment and retain its evidence separately. Keep the
   fifteen wheel artifacts separate until their target keys match. Supply
   extra corresponding sources under `wheel-sources/` by archive basename.

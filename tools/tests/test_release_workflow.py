@@ -273,8 +273,92 @@ chmod +x .venv/bin/python
     assert prepare("true") != 0
 
 
-@pytest.mark.parametrize("runner,fail", [("macOS", ""), ("macOS", "3.13"), ("Linux", "")])
-def test_wheel_loop(tmp_path, runner, fail):
+def test_release_cargo_caches():
+    for workflow_name, job, prefix, paths in (
+        ("python-distributions", "wheels", "cargo-wheels-v1-${{ matrix.platform }}-", ["epcsaft-cargo-target"]),
+        ("conda-packages", "build", "cargo-conda-v1-${{ inputs.platform || 'win-64' }}-",
+         ["epcsaft-cargo/target", "epcsaft-cargo/home/registry/cache"]),
+    ):
+        steps = workflow(workflow_name)["jobs"][job]["steps"]
+        cache, = (step for step in steps if step.get("with", {}).get("key", "").startswith(prefix))
+        assert cache["uses"] == "actions/cache@caa296126883cff596d87d8935842f9db880ef25"
+        assert cache["with"]["path"].splitlines() == ["${{ runner.temp }}/" + path for path in paths]
+        inputs = "'engine/rust-toolchain.toml', 'engine/rust/Cargo.lock'"
+        if job == "build":
+            assert cache["if"] == "inputs.platform != 'linux-64'"
+            inputs += ", 'packaging/conda-forge/variants*.yaml'"
+        restore = prefix + "${{ hashFiles(" + inputs + ") }}-"
+        assert cache["with"]["restore-keys"] == restore
+        assert cache["with"]["key"] == restore + (
+            "${{ hashFiles('engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml') }}"
+        )
+
+
+# Both Intel jobs must overlap even when one ABI fails.
+PARALLEL_BARRIER = """
+if [[ ( $PLATFORM == osx-64 || $PLATFORM == macosx_x86_64 ) && $version != 3.12 ]]; then
+    touch "started-$version"
+    for i in {1..100}; do
+        if [[ -f started-3.13 && -f started-3.14 ]]; then break; fi
+        sleep 0.05
+    done
+    test -f started-3.13 && test -f started-3.14 || exit 99
+fi
+"""
+
+
+@pytest.mark.parametrize("fail", ["", "3.13", "3.14"])
+def test_intel_conda_build(tmp_path, fail):
+    steps = workflow("conda-packages")["jobs"]["build"]["steps"]
+    script, = (step["run"] for step in steps if step.get("name") == "Build and test macOS packages")
+    curl = tmp_path / "curl"
+    curl.write_text("#!/bin/bash\ncp stub rattler-build\n")
+    curl.chmod(0o755)
+    (tmp_path / "stub").write_text("""#!/bin/bash -e
+while (( $# )); do
+    case "$1" in
+        --recipe) recipe=$2 ;;
+        --output-dir) out=$2 ;;
+        --variant) variant=$2 ;;
+    esac
+    shift
+done
+version=${variant:7:4}
+echo "$variant $recipe $out $RATTLER_CACHE_DIR"
+if [[ $version == 3.12 ]]; then
+    mkdir -p "$RUNNER_TEMP/epcsaft-cargo/target/wheels" "$RATTLER_CACHE_DIR"
+    touch "$RATTLER_CACHE_DIR/warm" "$RUNNER_TEMP/epcsaft-cargo/target/warm"
+else
+    test -f "$RATTLER_CACHE_DIR/warm"
+    test -f "$RUNNER_TEMP/epcsaft-cargo-3.14/target/warm"
+fi
+""" + PARALLEL_BARRIER + """
+if [[ $version == "$FAIL" ]]; then exit 42; fi
+mkdir -p "$out/osx-64"
+touch "$out/osx-64/$version.conda"
+""")
+    cache = tmp_path / "rattler-cache"
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), RATTLER_CACHE_DIR=str(cache), PLATFORM="osx-64",
+               FAIL=fail, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env)
+    assert result.returncode == (42 if fail else 0)
+    recipe = "packaging/conda-forge/build-recipe"
+    assert (tmp_path / "build.log").read_text().splitlines() == [
+        f"python=3.12.* *_cpython {recipe}.yaml out {cache}",
+        f"python=3.13.* *_cp313 {recipe}.yaml out-3.13 {cache}",
+        f"python=3.14.* *_cp314 {recipe}-3.14.yaml out-3.14 {cache}-3.14",
+    ]
+    assert {p.stem for p in (tmp_path / "out/osx-64").glob("*.conda")} == {"3.12", "3.13", "3.14"} - {fail}
+    for path in ("rattler-cache-3.14", "epcsaft-cargo-3.14", "epcsaft-cargo/target/wheels"):
+        assert not (tmp_path / path).exists()
+
+
+@pytest.mark.parametrize("platform,fail", [
+    ("macosx_arm64", ""), ("macosx_arm64", "3.13"), ("manylinux_2_28_x86_64", ""),
+    ("macosx_x86_64", ""), ("macosx_x86_64", "3.13"), ("macosx_x86_64", "3.14"),
+])
+def test_wheel_loop(tmp_path, platform, fail):
+    runner = "macOS" if platform.startswith("macosx") else "Linux"
     wheels = workflow("python-distributions")["jobs"]["wheels"]
     script, = (step["run"] for step in wheels["steps"] if "uv build" in step.get("run", ""))
     (tmp_path / "source/engine").mkdir(parents=True)
@@ -284,7 +368,15 @@ def test_wheel_loop(tmp_path, runner, fail):
     uv.write_text("""#!/bin/bash -e
 case "$1" in
   build)
-    echo "building $3"
+    version=$3
+    echo "building $3 $MACOSX_DEPLOYMENT_TARGET $CARGO_TARGET_DIR"
+    if [[ $3 == 3.12 ]]; then
+        mkdir -p "$CARGO_TARGET_DIR/wheels"
+        touch "$CARGO_TARGET_DIR/warm"
+    else
+        test -f "$CARGO_TARGET_DIR/warm"
+    fi
+""" + PARALLEL_BARRIER + """
     if [[ $3 == "$FAIL" ]]; then exit 42; fi
     abi=cp${3/./}
     touch "$6/epcsaft-1-$abi-$abi-test.whl" ;;
@@ -297,7 +389,9 @@ case "$1" in
 esac
 """)
     uv.chmod(0o755)
-    env = dict(os.environ, **wheels["env"], RUNNER_OS=runner, FAIL=fail, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    target = tmp_path / "epcsaft-cargo-target"
+    env = dict(os.environ, **wheels["env"], RUNNER_OS=runner, FAIL=fail, PATH=f"{tmp_path}:{os.environ['PATH']}",
+               PLATFORM=platform, CARGO_TARGET_DIR=str(target), RUNNER_TEMP=str(tmp_path), MACOSX_DEPLOYMENT_TARGET="")
     if runner == "Linux":
         (tmp_path / "tools").symlink_to(Path(__file__).resolve().parents[1])
         env["ARCHIVE"] = "candidate.tar.gz"
@@ -307,12 +401,20 @@ esac
         docker.chmod(0o755)
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, cwd=tmp_path)
     assert result.returncode == (42 if fail else 0)
-    if fail:
-        assert not (tmp_path / "wheels/3.14").exists()
-        assert "building 3.13" in (tmp_path / "wheels/3.13/evidence/build.log").read_text()
-        return
+    assert not (target / "wheels").exists()
+    assert not (tmp_path / "epcsaft-cargo-target-3.14").exists()
+    intel = platform == "macosx_x86_64"
+    deployment = {"macosx_arm64": "11.0", "macosx_x86_64": "10.12"}.get(platform, "")
     for version in wheels["env"]["PYTHONS"].split():
         root = tmp_path / "wheels" / version
+        if fail and not intel and version == "3.14":
+            assert not root.exists()
+            continue
+        log = (root / "evidence/build.log").read_text()
+        expected = f"{target}-3.14" if intel and version == "3.14" else str(target)
+        assert log.splitlines()[0] == f"building {version} {deployment} {expected}"
+        if version == fail:
+            continue
         abi = "cp" + version.replace(".", "")
         wheel = root / "upload/dist" / f"epcsaft-1-{abi}-{abi}-test.whl"
         if runner == "Linux":
@@ -320,7 +422,6 @@ esac
             for runtime in ("baseline", "trixie"):
                 assert (root / "evidence" / f"{runtime}.log").read_text().strip() == f"{runtime} {abi}"
         assert list((root / "upload/dist").iterdir()) == [wheel]
-        log = (root / "evidence/build.log").read_text()
         assert f"wheels/{version}/verify/bin/python tools/verify-installed-wheel.py --wheel {wheel.relative_to(tmp_path)}" in log
 
 
