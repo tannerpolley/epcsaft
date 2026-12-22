@@ -1,0 +1,34 @@
+{
+  "schema": "pure-solid-caloric-records",
+  "schema_version": 2,
+  "solids": [
+    {
+      "solid_id": "pirssonite",
+      "formula": {
+        "calcium-cation": 1,
+        "sodium-cation": 2,
+        "carbonate-anion": 2,
+        "water": 2
+      },
+      "molar_volume_m3_per_mol": 0.0001035115705001386,
+      "dissolution": {
+        "source_basis": "molality-infinite-dilution",
+        "reference_pressure_Pa": 101325.0,
+        "T_ref_K": 298.15,
+        "valid_K": [
+          273.15,
+          363.15
+        ],
+        "form": "reaction_constant_ln_polynomial",
+        "coefficients": {
+          "a": -16.65190625565222,
+          "b": -1152.0892409391988,
+          "c": 0,
+          "d": 0.0,
+          "e": 0.0,
+          "f": 0.0
+        }
+      }
+    }
+  ]
+}

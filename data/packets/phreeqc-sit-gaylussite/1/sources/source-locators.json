@@ -1,0 +1,49 @@
+{
+  "phreeqc-sit": {
+    "revision": "5c2475cadd37ec1e1b7124a86bc33366597b9b6e",
+    "activity_basis": "Unit activity for the pure solid, ions on the infinite-dilution molality scale (standard molality 1 mol/kg water), and solvent water relative to pure liquid water at the same temperature and pressure.",
+    "reference_pressure_Pa": 101325.0,
+    "url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/sit.dat",
+    "sha256": "0b1f1c6731099de9a05f11e2c810d73da0a05b01e8dc6f1d34ab13b10392959b",
+    "retrieved_on": "2026-12-22",
+    "rows": [
+      {
+        "lines": [
+          10432,
+          10437
+        ],
+        "reaction": "CaNa2(CO3)2:5H2O = Ca+2 + 2 Na+ + 2 CO3-2 + 5 H2O",
+        "analytic_line": 10437,
+        "analytic": [
+          -3.981689,
+          0.0,
+          -1624.414,
+          0.0,
+          0.0
+        ],
+        "log_k": -9.43,
+        "delta_h_kJ_per_mol": 31.099
+      }
+    ],
+    "source_expression": "For each row log10 K = A1 + A2 T + A3/T + A4 log10(T) + A5/T², T in K.",
+    "coefficient_mapping": "For A = Gaylussite, L = ln(10), a = L A1 + A4 ln(298.15), b = L A3, c = A4, d = L A2, e = L A5, f = 0.",
+    "comparison": "The scalar log10 K of −9.43 differs by −0.009 from pitzer.dat (−9.421) at 298.15 K.",
+    "combined_analytic": [
+      -3.981689,
+      0,
+      -1624.414,
+      0,
+      0,
+      0.0
+    ]
+  },
+  "dickens-brown-1969": {
+    "space_group": "C2/c",
+    "a_angstrom": 14.361,
+    "b_angstrom": 7.781,
+    "c_angstrom": 11.209,
+    "beta_degrees": 127.84,
+    "Z": 4,
+    "volume_mapping": "Vm = a b c sin(β) × 10^-30 × 6.02214076 × 10^23 / Z in m³/mol of formula units."
+  }
+}

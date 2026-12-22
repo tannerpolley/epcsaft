@@ -1,0 +1,65 @@
+{
+  "phreeqc-llnl": {
+    "revision": "5c2475cadd37ec1e1b7124a86bc33366597b9b6e",
+    "activity_basis": "Unit activity for the pure solid, ions on the infinite-dilution molality scale (standard molality 1 mol/kg water), and solvent water relative to pure liquid water at the same temperature and pressure.",
+    "reference_pressure_Pa": 101325.0,
+    "url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/llnl.dat",
+    "sha256": "1324b807f0f864806fc42df308f6ca7c5e8ce2ed8060d76351452f76beeb819b",
+    "retrieved_on": "2026-12-22",
+    "rows": [
+      {
+        "lines": [
+          14875,
+          14881
+        ],
+        "reaction": "Ca(OH)2 + 2 H+ = Ca+2 + 2 H2O",
+        "analytic_line": 14880,
+        "analytic": [
+          -83.848,
+          -0.018373,
+          9315.4,
+          32.584,
+          145.38
+        ],
+        "log_k": 22.5552,
+        "delta_h_kJ_per_mol": -128.686
+      },
+      {
+        "lines": [
+          6437,
+          6443
+        ],
+        "reaction": "H2O = OH- + H+",
+        "analytic_line": 6442,
+        "analytic": [
+          -67.506,
+          -0.030619,
+          -1990.1,
+          28.004,
+          -31.033
+        ],
+        "log_k": -13.9951,
+        "delta_h_kJ_per_mol": 55.8146
+      }
+    ],
+    "source_expression": "For each row log10 K = A1 + A2 T + A3/T + A4 log10(T) + A5/T², T in K.",
+    "coefficient_mapping": "For A = Portlandite + 2 × water, L = ln(10), a = L A1 + A4 ln(298.15), b = L A3, c = A4, d = L A2, e = L A5, f = 0.",
+    "comparison": "At 298.15 K the combined scalar fields give log10 K = −5.4350 and ΔH = −17.0568 kJ/mol, while the analytical law gives −5.485605 and −18.021 kJ/mol. Use the analytical law and its derivative throughout.",
+    "combined_analytic": [
+      -218.86,
+      -0.079611,
+      5335.2,
+      88.592,
+      83.314,
+      0.0
+    ]
+  },
+  "phreeqc-sit": {
+    "url": "https://raw.githubusercontent.com/usgs-coupled/phreeqc3/5c2475cadd37ec1e1b7124a86bc33366597b9b6e/database/sit.dat",
+    "revision": "5c2475cadd37ec1e1b7124a86bc33366597b9b6e",
+    "sha256": "0b1f1c6731099de9a05f11e2c810d73da0a05b01e8dc6f1d34ab13b10392959b",
+    "volume_mapping": "Multiply PHREEQC Vm in cm³/mol by 1e-6 to obtain m³/mol of solid formula units.",
+    "retrieved_on": "2026-12-22",
+    "phase_reference": "Portlandite Vm line 12733, 33.06 cm³/mol (Robie & Hemingway 1995, USGS Bulletin 2131)."
+  }
+}

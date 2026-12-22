@@ -64,8 +64,12 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `phreeqc-celestite` | 1 | 1 | Celestite SrSO₄ dissolution on the common molality standard using the pinned PHREEQC temperature law. Liquid parameters are separate. |
 | `phreeqc-gaylussite` | 1 | 1 | Gaylussite CaNa2(CO3)2:5H2O dissolution on the infinite-dilution molality standard at 298.15 K only. Includes 5 solvent waters per formula unit. |
 | `phreeqc-llnl-brucite` | 1 | 1 | Brucite dissolution from PHREEQC LLNL analytical rows at 273.15–373.15 K. |
+| `phreeqc-llnl-portlandite` | 1 | 1 | Portlandite dissolution from PHREEQC LLNL analytical rows at 273.15–373.15 K. |
 | `phreeqc-pirssonite` | 1 | 1 | Pirssonite Na2Ca(CO3)2:2H2O dissolution on the infinite-dilution molality standard at 298.15 K only. Includes 2 solvent waters per formula unit. |
 | `phreeqc-portlandite` | 1 | 1 | Portlandite Ca(OH)2 dissolution on the infinite-dilution molality standard at 298.15 K only. |
+| `phreeqc-sit-gaylussite` | 1 | 1 | Gaylussite dissolution from PHREEQC SIT analytical rows at 273.15–363.15 K. |
+| `phreeqc-sit-pirssonite` | 1 | 1 | Pirssonite dissolution from PHREEQC SIT analytical rows at 273.15–363.15 K. |
+| `phreeqc-sit-portlandite` | 1 | 1 | Portlandite dissolution from PHREEQC SIT analytical rows at 273.15–363.15 K. |
 | `phreeqc-sodium-sulfates` | 1 | 1 | Mirabilite Na₂SO₄·10H₂O and thenardite Na₂SO₄ dissolution on the common molality standard, with solvent-water activity for mirabilite. |
 | `phreeqc-strontianite` | 1 | 1 | Strontianite SrCO₃ dissolution on the common molality standard using the pinned PHREEQC temperature law. Liquid parameters are separate. |
 | `phreeqc-sylvite` | 1 | 1 | Sylvite KCl dissolution on the common molality standard; pair with separately selected liquid parameters for single-salt or halite/sylvite SLE. |
