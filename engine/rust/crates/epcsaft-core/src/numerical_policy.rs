@@ -54,11 +54,6 @@ pub static ENTRIES:[Tolerance;91]=[$($id),*];
 };
 }
 registry! {
-    DIFFUSION_ROUNDOFF = root("DIFFUSION_ROUNDOFF", 64.0 * f64::EPSILON, Category::AlgorithmTolerance, "ALG-TRANSPORT scaled critical rank, dilute entropy and local collision value resolution");
-    DIFFUSION_RESIDUAL = derived(DIFFUSION_ROUNDOFF, 2.0, "DIFFUSION_RESIDUAL", "ALG-TRANSPORT two-sided cancellation in scaled critical residuals and relative collision gradient");
-    DIFFUSION_LOCATION = root("DIFFUSION_LOCATION", 1.0e-12, Category::AlgorithmTolerance, "ALG-TRANSPORT maximum remaining Newton correction in log temperature at a stationary minimum");
-    DIFFUSION_DESCENT = root("DIFFUSION_DESCENT", 1.0e-4, Category::AlgorithmTolerance, "ALG-TRANSPORT sufficient decrease as a fraction of predicted local collision descent");
-    DIFFUSION_EXP_SWITCH = root("DIFFUSION_EXP_SWITCH", 0.5, Category::AlgorithmTolerance, "ALG-TRANSPORT evaluate the small logarithmic correction with expm1 near unity");
     CHARGE_FORM_FACTOR_SERIES_SWITCH = root("CHARGE_FORM_FACTOR_SERIES_SWITCH", 0.5, Category::AlgorithmTolerance, "charge_form_factor_recurrence: sinc and variance through degree 20");
     EQUILIBRIUM_WARM_PUSH = root("EQUILIBRIUM_WARM_PUSH", 1.0e-6, Category::AlgorithmTolerance, "Ipopt 3.11.9 manual, Warm-Starting Capabilities via AMPL; #505");
     EQUILIBRIUM_WARM_MU = root("EQUILIBRIUM_WARM_MU", 1.0e-6, Category::AlgorithmTolerance, "Ipopt 3.11.9 manual, monotone initial barrier for similar active sets; #505");
@@ -145,6 +140,11 @@ registry! {
     SCREENING_SERIES_SWITCH = root("SCREENING_SERIES_SWITCH", 0.2, Category::AlgorithmTolerance, "crossover of closed-form cancellation and the 24-term series truncation in chi and its derivatives");
     FLOOR_MARGIN = root("FLOOR_MARGIN", 10.0, Category::AlgorithmTolerance, "provisional guessed decade of slack across first-order bound norm inequalities; predicate: residual <= FLOOR_MARGIN * floor; failure meaning: classified converged_to_floor; numerical adequacy/calibration remains open, not an accuracy bound");
     STALL_WINDOW = root("STALL_WINDOW", 5.0, Category::AlgorithmTolerance, "provisional guessed window below Ipopt acceptable_iter default 15; predicate: residual history has STALL_WINDOW entries without contraction; failure meaning: classified stalled; numerical adequacy/calibration remains open, not an accuracy bound");
+    DIFFUSION_ROUNDOFF = root("DIFFUSION_ROUNDOFF", 64.0 * f64::EPSILON, Category::AlgorithmTolerance, "ALG-TRANSPORT scaled critical rank, dilute entropy and local collision value resolution");
+    DIFFUSION_RESIDUAL = derived(DIFFUSION_ROUNDOFF, 2.0, "DIFFUSION_RESIDUAL", "ALG-TRANSPORT two-sided cancellation in scaled critical residuals and relative collision gradient");
+    DIFFUSION_LOCATION = root("DIFFUSION_LOCATION", 1.0e-12, Category::AlgorithmTolerance, "ALG-TRANSPORT maximum remaining Newton correction in log temperature at a stationary minimum");
+    DIFFUSION_DESCENT = root("DIFFUSION_DESCENT", 1.0e-4, Category::AlgorithmTolerance, "ALG-TRANSPORT sufficient decrease as a fraction of predicted local collision descent");
+    DIFFUSION_EXP_SWITCH = root("DIFFUSION_EXP_SWITCH", 0.5, Category::AlgorithmTolerance, "ALG-TRANSPORT evaluate the small logarithmic correction with expm1 near unity");
 }
 pub const EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION: usize = 131;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
