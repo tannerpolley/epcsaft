@@ -345,7 +345,7 @@ pub(super) fn row<S: Lanes<Real = f64>>(
                 }
             }
             (value - dot(b, &g.feed))
-                / if a.loading.is_some() {
+                / if a.loading.is_some() || c.augmented() {
                     g.total
                 } else {
                     k(c.feed_total())

@@ -100,6 +100,11 @@ impl<'a, 's> Projection<'a, 's> {
             a[a.len() - 2]
         })
     }
+    fn pressure(&self, p: usize) -> Poly {
+        self.poly(|k| {
+            self.rows.pressure[k] + self.rows.pressure_offsets.get(k).map_or(0., |v| v[p])
+        })
+    }
     fn volume(&self, p: usize) -> Poly {
         self.poly(|k| self.rows.phase[k][p][1])
     }
@@ -199,9 +204,7 @@ impl<'a, 's> Projection<'a, 's> {
             let ideal = match eos {
                 O::ResidualEnthalpy => h,
                 O::ResidualEntropy => s,
-                O::ResidualInternalEnergy => {
-                    h - Poly::constant(R) * t - self.poly(|j| self.rows.pressure[j]) * gp
-                }
+                O::ResidualInternalEnergy => h - Poly::constant(R) * t - self.pressure(p) * gp,
                 O::ResidualIsobaricHeatCapacity => cp,
                 _ => {
                     let vt = self.property(p, O::MolarVolumeTemperatureDerivative, i)?;
@@ -510,6 +513,45 @@ impl<'a, 's> Projection<'a, 's> {
         let y = match o.kind {
             Temperature => self.poly(|k| self.rows.temperature[k]),
             Pressure => self.poly(|k| self.rows.pressure[k]),
+            TitrantAmount => {
+                let col = c
+                    .layout()
+                    .column(Coordinate::Titrant(p))
+                    .ok_or(Status::CentralPropertyUnavailable)?;
+                self.poly(|k| self.state[k][col])
+            }
+            ConditionValue => self.poly(|k| self.rows.condition_values[k][p]),
+            PressureOffset => self.poly(|k| self.rows.pressure_offsets[k][p]),
+            ConfinedCharge => {
+                let feed = (0..c.n_feed().len())
+                    .map(|s| self.poly(|k| self.rows.feed[k][s]))
+                    .collect::<Vec<_>>();
+                c.topology().compartments[p]
+                    .confined_charge(&c.inputs().species, &feed)
+                    .map_err(super::admission::row_status)?
+            }
+            PotentialDifference => {
+                let gauges = c
+                    .gauges
+                    .as_ref()
+                    .ok_or(Status::CentralPropertyUnavailable)?;
+                let phi = c
+                    .layout()
+                    .phases()
+                    .iter()
+                    .map(|b| {
+                        b.charge_dual
+                            .map_or(Poly::ZERO, |j| self.poly(|k| self.state[k][j]))
+                    })
+                    .collect::<Vec<_>>();
+                let x = (0..c.phases().len())
+                    .map(|j| self.composition(j))
+                    .collect::<Vec<_>>();
+                gauges
+                    .voltage(self.poly(|k| self.rows.temperature[k]), &phi, &x, i, p)
+                    .map_err(super::admission::row_status)?
+                    .ok_or(Status::CentralPropertyUnavailable)?
+            }
             Loading => {
                 let j = c
                     .layout()
@@ -524,6 +566,7 @@ impl<'a, 's> Projection<'a, 's> {
             PhaseVolume => self.amount(p) * self.volume(p),
             PhaseMolarDensity => self.density(p),
             PhasePackingFraction => self.poly(|k| *self.rows.phase[k][p].last().unwrap()),
+            PhasePressure if !c.compartment_slots.is_empty() => self.pressure(p),
             PhasePressure => self.property(p, O::Pressure, 0)?,
             PhaseResidualChemicalPotentialOverRt => self.mu(p, i)?,
             PhaseLogActivity => {

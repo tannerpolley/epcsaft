@@ -42,7 +42,7 @@
     "feos-rehner2023-homo": "Rehner 2023 homosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions.",
     "feos-rehner2023-hetero": "Rehner 2023 heterosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions.",
     "figiel-2025-aqueous-iodides": "Figiel 2025 aqueous NaI and KI at 298.15 K and 1 bar.",
-    "figiel-2025-chloride-mixture-refit": "Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. See each packet's domain and claim limits.",
+    "figiel-2025-chloride-mixture-refit": "Aqueous chloride brines at 298.15 K: /2 adds the issue-658 Li calibration and opt-in Li-Mg term under owner-amended limits; Yao is calibration, covariance is withheld at the Born bound. The unchanged /1 Na/Mg/Ca basis retains its r1408 exception. /5 calibrates LiCl and LiCl–MgCl2 to I = 15 mol/kg with independent mixtures through 11.25. Na/K/Ca and HCl mixture limits remain 9.9 and 7 mol/kg, respectively. See each packet's domain and claim limits.",
     "figiel-2025-chloride-activity-refit": "Provisional (relaxed target): aqueous MgCl2 and CaCl2 refit on the Figiel 2025 set; the packet description states its measured errors.",
     "figiel-2025-reference-electrolytes": "Figiel 2025 alkali halides in water, methanol and ethanol (modified Born term).",
     "figiel-2025-validation-parameters": "Figiel 2025 validation-side transcription, including the iodide; for validation, not a separate model.",

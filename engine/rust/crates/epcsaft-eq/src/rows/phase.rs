@@ -18,6 +18,7 @@ pub struct PrepareOptions {
 }
 #[derive(Clone, Debug)]
 pub struct PhaseEvaluation {
+    pub pressure: f64,
     pub composition: Vec<f64>,
     pub amount: f64,
     pub volume: f64,
@@ -39,6 +40,9 @@ pub struct PhasePoint {
     pub(super) thermal: bool,
 }
 pub(super) struct Fluid<S> {
+    pub pressure: S,
+    pub offset: S,
+    pub rigid: bool,
     pub x: Vec<S>,
     pub amount: S,
     pub v: S,
@@ -143,13 +147,22 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
             .loading
             .as_ref()
             .map(|a| (a, col(Coordinate::Loading).unwrap()));
-        for (i, &base) in c.n_feed().iter().enumerate() {
+        let initial = if c.base_feed.is_empty() {
+            c.n_feed()
+        } else {
+            &c.base_feed
+        };
+        for (i, &base) in initial.iter().enumerate() {
             let v = if let Some((a, amount)) = loading {
                 k(a.initial[i]) + amount * k(a.direction[i])
             } else {
                 k(base)
             };
             feed.push(v + delta(2 + i));
+        }
+        for (i, t) in c.topology().titrants.iter().enumerate() {
+            let extent = col(Coordinate::Titrant(i)).unwrap();
+            crate::loading::add_direction(&mut feed, extent, &t.direction)?;
         }
         let total = if feed.is_empty() {
             k(c.feed_total())
@@ -166,6 +179,9 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
             );
         }
         phases.resize_with(c.phases().len(), || Fluid {
+            pressure: S::ZERO,
+            offset: S::ZERO,
+            rigid: false,
             x: Vec::with_capacity(n),
             amount: S::ZERO,
             v: S::ZERO,
@@ -173,6 +189,11 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
         });
         for (pidx, (block, spec)) in c.layout().phases().iter().zip(c.phases()).enumerate() {
             let phase = &mut phases[pidx];
+            (phase.pressure, phase.offset) = membrane::pressure(c, pidx, p, y, control)?;
+            phase.rigid = matches!(
+                c.topology().compartments.get(pidx).map(|s| s.offset),
+                Some(crate::declared::PressureOffset::Free { .. })
+            );
             let x = &mut phase.x;
             let amount = || match spec.amount {
                 AmountKind::Free => block.amount.map_or(total, |i| y[i]),
@@ -300,6 +321,7 @@ pub fn prepare_point(
             derivative.hessian = vec![0.; w * w];
         }
         phases.push(PhaseEvaluation {
+            pressure: f.pressure,
             composition: f.x,
             amount: f.amount,
             volume: f.v,

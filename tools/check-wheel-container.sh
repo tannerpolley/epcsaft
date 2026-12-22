@@ -4,7 +4,9 @@
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 wheel="$(realpath "$1")"
-if [[ $# == 3 ]]; then
+if [[ $# == 3 || $# == 4 ]]; then
+    evidence_dir=${4:-wheel-evidence}
+    mkdir -p "$evidence_dir"
     baseline=$2 archive=$(realpath "$3")
     case "${wheel##*/}" in
         *-cp312-cp312-*) abi=cp312 digest=5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 ;;
@@ -39,7 +41,7 @@ if [[ $# == 3 ]]; then
                 python -m pip check
                 python -m pytest -q -p no:cacheprovider tests/test_release_compatibility.py::test_frozen_property_v5 \
                     tests/test_release_compatibility.py::test_frozen_equilibrium_v9
-            ' bash "$runtime" "$abi" 2>&1 | tee "wheel-evidence/$runtime.log"
+            ' bash "$runtime" "$abi" 2>&1 | tee "$evidence_dir/$runtime.log"
     done
     exit 0
 fi

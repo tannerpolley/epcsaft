@@ -188,8 +188,14 @@ def test_reviewed_workflow_and_shared_matrix():
     assert candidate_jobs["pypi-build"]["uses"] == tag_jobs["build"]["uses"] == "./.github/workflows/python-distributions.yml"
     assert all("environment" not in job and "id-token" not in job.get("permissions", {}) for job in shared.values())
     matrix = shared["wheels"]["strategy"]["matrix"]
-    assert sorted(matrix["python"]) == list(PYTHONS)
-    assert sorted(matrix["platform"]) == sorted(PLATFORMS)
+    uploads = [step["with"] for step in shared["wheels"]["steps"]
+               if step.get("uses", "").startswith("actions/upload-artifact@")]
+    actual = [(upload["name"].replace("${{ matrix.platform }}", platform), upload["path"])
+              for upload in uploads for platform in matrix["platform"]]
+    expected = [(f"{prefix}-{python}-{platform}", f"wheels/{python}/{folder}/")
+                for python in release.PYTHONS.values() for platform in release.PLATFORMS
+                for prefix, folder in (("dist-wheel", "upload"), ("wheel-evidence", "evidence"))]
+    assert sorted(actual) == sorted(expected)
     conda = candidate_jobs["conda"]
     assert sorted(conda["strategy"]["matrix"]["platform"]) == sorted(CONDA)
     assert conda["with"]["source_mode"] == "archive" and not conda["with"].get("upload_to_anaconda")

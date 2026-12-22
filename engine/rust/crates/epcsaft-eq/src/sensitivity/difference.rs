@@ -24,6 +24,13 @@ impl RowKind {
     pub fn name(self) -> &'static str {
         use RowKind::*;
         match self {
+            Fugacity => "fugacity",
+            PartialPressure => "partial_pressure",
+            WaterActivity => "water_activity",
+            PH => "pH",
+            Redox => "redox",
+            LoadingRatio => "loading_ratio",
+            PhaseVolume => "phase_volume",
             SaturationPressure => "saturation_pressure",
             ReactionMassAction => "ideal_mole_fraction_reaction",
             ReactionMolarity => "ideal_molarity_reaction",
@@ -64,7 +71,12 @@ impl CompiledSystem {
         let mut checks = Vec::new();
         for (j, label) in self.coordinate_labels().iter().enumerate() {
             let (mut plus, mut minus) = (point.to_vec(), point.to_vec());
-            let h = relative_step * point[j].abs().max(1.);
+            let h = relative_step
+                * if self.augmented() {
+                    self.chart_scale(self.layout().columns()[j])
+                } else {
+                    point[j].abs().max(1.)
+                };
             plus[j] += h;
             minus[j] -= h;
             let up = rows::evaluate(self, &plus)?;
@@ -99,6 +111,11 @@ pub fn solved_state_observable_id(o: &SolvedStateObservable) -> String {
     use SolvedStateObservableKind::*;
     let i = o.component;
     let name = match o.kind {
+        TitrantAmount => return format!("titrant[{}].amount", o.phase),
+        ConditionValue => return format!("titrant[{}].condition", o.phase),
+        PressureOffset => "pressure_offset".into(),
+        ConfinedCharge => "confined_charge".into(),
+        PotentialDifference => format!("potential_difference_from[{i}]"),
         Temperature => return "temperature".into(),
         Pressure => return "pressure".into(),
         SpeciesStandardMinusPlane => return format!("standard_minus_plane[{i}]"),
@@ -188,13 +205,14 @@ pub fn solved_state_difference(
     let zero = |v: &[f64]| v.iter().all(|&x| x == 0.);
     let mut d = d.clone();
     if c.model().helmholtz().is_none()
-        || !zero(&d.active_parameters)
         || !zero(d.reaction_coefficients.as_flattened())
         || !zero(&d.solid_log_k)
     {
         return Ok(out);
     }
-    d.active_parameters.clear();
+    if zero(&d.active_parameters) {
+        d.active_parameters.clear();
+    }
     d.reaction_coefficients.clear();
     d.solid_log_k.clear();
     if zero(&d.feed_amounts_mol) {
@@ -229,17 +247,79 @@ pub fn solved_state_difference(
         if !d.feed_amounts_mol.is_empty() {
             a.feed = Feed {
                 kind: FeedKind::Amounts,
-                values: c
-                    .n_feed()
-                    .iter()
-                    .zip(&d.feed_amounts_mol)
-                    .map(|(x, v)| x + h * v)
-                    .collect(),
+                values: (if c.base_feed.is_empty() {
+                    c.n_feed()
+                } else {
+                    &c.base_feed
+                })
+                .iter()
+                .zip(&d.feed_amounts_mol)
+                .map(|(x, v)| x + h * v)
+                .collect(),
                 solvent: vec![],
                 solvent_mass_kg: 1.,
             }
         }
-        let next = rebuild(c, c.model(), a)?.with_solid_calorics(c.solid_calorics().to_vec())?;
+        let varied;
+        let model = if d.active_parameters.is_empty() {
+            c.model()
+        } else {
+            let m = c.model().helmholtz().unwrap();
+            let values = m
+                .active_parameter_values()
+                .into_iter()
+                .zip(&d.active_parameters)
+                .map(|(v, s)| v + h * s)
+                .collect::<Vec<_>>();
+            varied = crate::compile::CompiledModel::Helmholtz(
+                m.with_active_values(&values).map_err(invalid)?,
+            );
+            &varied
+        };
+        let next = if c.augmented() {
+            use crate::open::{OpenCondition::*, RedoxTarget::*};
+            let mut top = c.problem().unwrap().topology().clone();
+            for (k, &delta) in top.titrants.iter_mut().zip(&d.condition_targets) {
+                let v = match &mut k.condition {
+                    Fugacity { target_pa, .. } | PartialPressure { target_pa, .. } => target_pa,
+                    WaterActivity { target, .. }
+                    | PH { target, .. }
+                    | LoadingRatio { target, .. }
+                    | Redox {
+                        target: Pe(target) | EhV(target),
+                        ..
+                    } => target,
+                };
+                *v += h * delta;
+            }
+            let mut offsets = d.pressure_offsets_pa.iter();
+            let mut volumes = d.phase_volumes_m3.iter();
+            for s in &mut top.compartments {
+                match &mut s.offset {
+                    crate::declared::PressureOffset::Fixed(v) => {
+                        *v += h * offsets.next().copied().unwrap_or(0.)
+                    }
+                    crate::declared::PressureOffset::Free { volume_m3, .. } => {
+                        *volume_m3 += h * volumes.next().copied().unwrap_or(0.)
+                    }
+                }
+            }
+            crate::compile::compile_declared(
+                model,
+                &crate::declared::DeclaredProblem::new(top, a)?,
+            )?
+        } else {
+            rebuild(c, model, a)?
+        }
+        .with_solid_calorics(c.solid_calorics().to_vec())?;
+        if next.layout().columns() != c.layout().columns()
+            || next.layout().rows() != c.layout().rows()
+        {
+            for check in &mut out {
+                check.status = "branch_changed".into();
+            }
+            return Ok(out);
+        }
         // Pure coexistence eliminates pressure in the two-density Newton
         // chart. A coordinate restart would instead invoke the NLP with
         // an independent pressure, even far below one pascal.

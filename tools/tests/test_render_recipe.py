@@ -58,3 +58,22 @@ def test_placeholder_must_be_unique(replacement: str) -> None:
 def test_missing_release_source() -> None:
     with pytest.raises(ValueError, match="first recipe source"):
         render(RECIPE.read_text().replace(URL, ""), release_sha256="a" * 64)
+
+
+def test_cargo_cache_only_changes_build_environment(tmp_path):
+    import subprocess
+
+    recipe = RECIPE.read_text()
+    digest = "a" * 64
+    plain = recipe.replace(PLACEHOLDER, f'  source_sha256: "{digest}"\n')
+    assert render(recipe, release_sha256=digest) == plain
+    assert "CARGO_HOME" not in recipe and "CARGO_TARGET_DIR" not in recipe
+    cache = tmp_path / "cargo cache"
+    output = tmp_path / "build-recipe.yaml"
+    subprocess.run([sys.executable, RECIPE.with_name("render_recipe.py"), "--release-sha256", digest,
+                    "--cargo-cache", cache, "--output", output], check=True)
+    expected = yaml.safe_load(plain)
+    expected["build"]["script"]["env"].update(
+        CARGO_HOME=(cache / "home").as_posix(), CARGO_TARGET_DIR=(cache / "target").as_posix()
+    )
+    assert yaml.safe_load(output.read_text()) == expected
