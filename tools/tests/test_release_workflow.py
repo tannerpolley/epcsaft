@@ -285,7 +285,7 @@ def test_release_cargo_caches():
         assert cache["with"]["path"].splitlines() == ["${{ runner.temp }}/" + path for path in paths]
         assert "restore-keys" not in cache["with"]
         inputs = (
-            "'engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/asl.def', "
+            "'engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/VERSION.txt', 'engine/asl.def', "
             "'engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml', "
             "'engine/rust/crates/**/*.h', 'engine/rust/crates/**/*.map', 'engine/rust/crates/**/*.def'"
         )

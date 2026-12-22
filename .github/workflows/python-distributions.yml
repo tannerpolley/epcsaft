@@ -150,7 +150,7 @@ jobs:
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
         with:
           path: ${{ runner.temp }}/epcsaft-cargo-target
-          key: cargo-wheels-v2-${{ matrix.platform }}-${{ hashFiles('engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/asl.def', 'engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml', 'engine/rust/crates/**/*.h', 'engine/rust/crates/**/*.map', 'engine/rust/crates/**/*.def') }}
+          key: cargo-wheels-v2-${{ matrix.platform }}-${{ hashFiles('engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/VERSION.txt', 'engine/asl.def', 'engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml', 'engine/rust/crates/**/*.h', 'engine/rust/crates/**/*.map', 'engine/rust/crates/**/*.def') }}
       - name: Build, stage and verify the installed release wheel
         shell: bash
         env:
