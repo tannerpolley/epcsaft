@@ -465,8 +465,8 @@ $$
 S=\frac{dc}{d\xi}=c_\xi-c_yF_y^{-1}F_\xi .
 $$
 
-S10 and S11 are mutually exclusive and both exclude `Discover`. S10 also
-excludes free global intensives, caloric pairs, phase pins and path conditions.
+S10 and S11 are mutually exclusive and both exclude `Discover`. Both also
+exclude free global intensives, caloric pairs, phase pins and path conditions.
 
 ### Confined carriers and compartment pressures (S11)
 

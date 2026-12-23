@@ -149,10 +149,15 @@ fn compile(
     record: &Record,
     model: &HelmholtzModel,
     o: Observable,
+    anchor: bool,
 ) -> Result<CompiledSystem, String> {
-    let declaration = record
-        .declaration(model)
-        .map_err(|e| failure(o, Status::OutsideInterval, &format!("{e:?}")))?;
+    let declaration = record.declaration(model).map_err(|e| {
+        if anchor {
+            format!("invalid anchor declaration: {e:?}")
+        } else {
+            failure(o, Status::OutsideInterval, &format!("{e:?}"))
+        }
+    })?;
     compile_declared(&CompiledModel::Helmholtz(model.clone()), &declaration)
         .map_err(|e| failure(o, Status::CentralSolveUnavailable, &format!("{e:?}")))
 }
@@ -216,7 +221,7 @@ impl Equilibrium {
     pub fn prepare(raw: &str, o: Observable) -> Result<Self, String> {
         let record = Record::decode(raw)?;
         let model = record.model.build_model().map_err(|e| e.to_string())?;
-        let anchor = cold(&record, &compile(&record, &model, o)?, o)?;
+        let anchor = cold(&record, &compile(&record, &model, o, true)?, o)?;
         // Reuse the model codec's validated ideal correlations for each solid.
         let mut thermal = vec![];
         for s in &record.solids {
@@ -640,7 +645,7 @@ fn solve(
     current.temperature = q[0];
     current.pressure = q[1];
     controls.apply(&mut current)?;
-    let target = compile(&current, &model, o)?;
+    let target = compile(&current, &model, o, false)?;
     if r.map.warm_start {
         let distance = |s: &Solution| {
             s.compiled
