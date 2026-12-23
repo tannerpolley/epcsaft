@@ -46,10 +46,14 @@ It shares the Git archive's filename but has its own digest and contents.
   uses one runner per platform. Each of the five runners builds CPython
   3.12, 3.13 and 3.14 wheels with the pinned Rust toolchain
   and `engine/tools/build_backend.py`. On Intel macOS, the wheel
-  job pre-warms `epcsaft-asl` (standard flags) and `epcsaft-fit` (with
-  maturin's macOS `CARGO_ENCODED_RUSTFLAGS` so the shared PyO3 dependency
-  graph compiles once), then builds all three wheels in parallel. Python
-  3.12 uses the cached Cargo target directory and 3.13 and 3.14 each use
+  job first builds `epcsaft-asl` with standard flags. It then builds an
+  `epcsaft-py` rlib with `extension-module`, maturin's macOS
+  `CARGO_ENCODED_RUSTFLAGS` and `PYO3_PYTHON` from `uv python find 3.13`.
+  Only this temporary binding build uses optimization level 0 and 16
+  codegen units. Its dependencies retain their release settings and the
+  features selected by PyO3. All three wheels build in parallel with
+  normal release settings. Python 3.13 uses the cached Cargo target
+  directory and 3.12 and 3.14 each use
   a temporary copy. Verify each wheel in a fresh
   environment and retain its evidence separately. Keep the
   fifteen wheel artifacts separate until their target keys match. Supply

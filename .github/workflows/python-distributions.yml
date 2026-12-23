@@ -201,20 +201,24 @@ jobs:
           esac
           trap 'rm -rf "$CARGO_TARGET_DIR/wheels"' EXIT
           if [[ "$PLATFORM" == macosx_x86_64 ]]; then
-            # Warm the ASL graph without PyO3 flags, then the shared PyO3 graph
-            # with maturin's exact macOS CARGO_ENCODED_RUSTFLAGS before cloning.
+            # Match maturin's extension features and flags. Only the throwaway
+            # epcsaft-py rlib gets cheaper settings, preserving release dependencies.
             (cd source/engine && cargo build --manifest-path rust/Cargo.toml -p epcsaft-asl --locked --release)
-            (cd source/engine && CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=-undefined\x1f-C\x1flink-arg=dynamic_lookup' \
-              cargo build --manifest-path rust/Cargo.toml -p epcsaft-fit --locked --release)
-            clone13="$RUNNER_TEMP/epcsaft-cargo-target-3.13"
+            (cd source/engine && PYO3_PYTHON="$(uv python find 3.13)" \
+              CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=-undefined\x1f-C\x1flink-arg=dynamic_lookup' \
+              cargo rustc --manifest-path rust/Cargo.toml -p epcsaft-py --lib --features extension-module \
+                --crate-type rlib --locked --release \
+                --config 'profile.release.package.epcsaft-py.opt-level=0' \
+                --config 'profile.release.package.epcsaft-py.codegen-units=16')
+            clone12="$RUNNER_TEMP/epcsaft-cargo-target-3.12"
             clone14="$RUNNER_TEMP/epcsaft-cargo-target-3.14"
-            trap 'rm -rf "$CARGO_TARGET_DIR/wheels" "$clone13" "$clone14"' EXIT
-            for clone in "$clone13" "$clone14"; do
+            trap 'rm -rf "$CARGO_TARGET_DIR/wheels" "$clone12" "$clone14"' EXIT
+            for clone in "$clone12" "$clone14"; do
               cp -c -R "$CARGO_TARGET_DIR" "$clone" || cp -R "$CARGO_TARGET_DIR" "$clone"
             done
-            run_wheel 3.12 &
+            CARGO_TARGET_DIR="$clone12" run_wheel 3.12 &
             pid12=$!
-            CARGO_TARGET_DIR="$clone13" run_wheel 3.13 &
+            run_wheel 3.13 &
             pid13=$!
             CARGO_TARGET_DIR="$clone14" run_wheel 3.14 &
             pid14=$!

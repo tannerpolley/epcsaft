@@ -428,7 +428,9 @@ case "$*" in
     test -z "${CARGO_ENCODED_RUSTFLAGS-}"
     mkdir "$CARGO_TARGET_DIR/warm-asl"
     ;;
-  "build --manifest-path rust/Cargo.toml -p epcsaft-fit --locked --release")
+  "rustc --manifest-path rust/Cargo.toml -p epcsaft-py --lib --features extension-module --crate-type rlib --locked --release "\
+"--config profile.release.package.epcsaft-py.opt-level=0 --config profile.release.package.epcsaft-py.codegen-units=16")
+    test "$PYO3_PYTHON" = "$RUNNER_TEMP/python3.13"
     test "${CARGO_ENCODED_RUSTFLAGS-}" = $'-C\\x1flink-arg=-undefined\\x1f-C\\x1flink-arg=dynamic_lookup'
     test -d "$CARGO_TARGET_DIR/warm-asl"
     mkdir "$CARGO_TARGET_DIR/warm-pyo3"
@@ -443,6 +445,9 @@ esac
     uv = tmp_path / "uv"
     uv.write_text("""#!/bin/bash -e
 case "$1" in
+  python)
+    test "$*" = "python find 3.13"
+    echo "$RUNNER_TEMP/python3.13" ;;
   build)
     version=$3
     echo "building $3 $MACOSX_DEPLOYMENT_TARGET $CARGO_TARGET_DIR"
@@ -487,7 +492,7 @@ esac
             assert not root.exists()
             continue
         log = (root / "evidence/build.log").read_text()
-        expected = f"{target}-{version}" if intel and version != "3.12" else str(target)
+        expected = f"{target}-{version}" if intel and version != "3.13" else str(target)
         assert log.splitlines()[0] == f"building {version} {deployment} {expected}"
         if version == fail:
             continue
