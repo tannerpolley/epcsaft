@@ -124,8 +124,28 @@ solved_state_first_actions = _core.solved_state_first_actions
 cooling_onset = _core.cooling_onset
 stability_grid = _core.stability_grid
 stability_test = _core.stability_test
+stability_test_global = _core.stability_test_global
+GlobalStabilityReport = _core.GlobalStabilityReport
+CertifiedOutcome = _core.CertifiedOutcome
+StabilityInterval = _core.StabilityInterval
 StabilityOptions = _core.StabilityOptions
 PreparedSuppliedTrials = _core.PreparedSuppliedTrials
+
+
+def stability_test_certified(
+    model: _Model, temperature: float, pressure: float, composition: Sequence[float],
+    density: float, *, boxes: int, candidates: Sequence[Sequence[float]] = (),
+) -> CertifiedOutcome:
+    """Test an exact single parent by interval subdivision at temperature [K] and pressure [Pa].
+
+    Supply positive mole fractions in component order and a molar density root
+    [mol/m³]. Optional candidate rows are partial densities [mol/m³]. Only
+    certified_stable and certified_unstable establish a proof. See ALG-STABILITY.
+    """
+    return _call(model, _core.stability_test_certified, si(temperature, "K", "temperature"),
+                 si(pressure, "Pa", "pressure"), composition, si(density, "mol/m**3", "density"),
+                 boxes=boxes, candidates=candidates)
+
 
 def prepare_supplied_trials(model: _Model, temperature: float, trials: list[_core.PhaseSpec]) -> PreparedSuppliedTrials:
     """Prepare ordered supplied points at temperature [K] for this fluid model."""
@@ -290,6 +310,11 @@ __all__ = (
     "InventoryBound",
     "cooling_onset",
     "stability_grid",
+    "stability_test_global",
+    "stability_test_certified",
+    "GlobalStabilityReport",
+    "CertifiedOutcome",
+    "StabilityInterval",
     "stability_test",
     "StabilityOptions",
     "PreparedSuppliedTrials",
