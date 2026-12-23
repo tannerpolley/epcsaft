@@ -8,8 +8,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, Mixture, ParameterError, equilibrium as eq
-from tests.equilibrium.test_open_specs import A, B, D, H, K, Observable, W, close, electrolyte, solve
+from epcsaft import GAS_CONSTANT_J_PER_MOL_K as R, DensityBranch, Mixture, ParameterError, StatePoint, equilibrium as eq
+from tests.equilibrium.test_open_specs import A, B, D, H, K, Observable, REFERENCE, W, close, electrolyte, open_case, solve
 
 T, P = 298.15, 5e6
 F = 1.602176634e-19 * 6.02214076e23  # 2019 SI exact e N_A, C/mol
@@ -160,3 +160,51 @@ def test_compartment_actions(rigid: bool) -> None:
             plus, minus = first(h), first(-h)
             rounding = np.finfo(float).eps * (abs(plus)+abs(minus))/(2*h)
             assert abs(exact - (plus-minus)/(2*h)) <= 1e-6*abs(exact) + 10*rounding
+
+
+@pytest.mark.parametrize("charge", [0, 1])
+def test_local_pressure_state_and_reaction_actions(charge: int) -> None:
+    m = electrolyte((0, charge, -charge, 0), kij=0.)
+    phase = eq.Phase("L", kind="liquid", pressure_offset_pa=50e6)
+    feed = eq.Amounts({W: 1., H: .02, A: .02, B: .1})
+    point = StatePoint(m, temperature=T, pressure=P, feed=feed, phase=phase)
+    direct = StatePoint(m, temperature=T, pressure=P+50e6, feed=feed, phase="Liquid")
+    for name in ("pressure", "density", "logFugacityCoefficient.Dpressure"):
+        close(point.phase("L")[name], direct.phase("L")[name])
+
+    p = eq.Problem(T=T, P=P, feed=feed, phases=[phase],
+        neutral_reference=eq.NeutralReference(solvent=W, solute_molality_ratios={H: 1., A: 1., B: 1.},
+                                              standard_molality_mol_per_kg=1.),
+        reactions=[eq.Reaction({H: 1., A: 1., B: -1.}, name="HA", equilibrium_constant=1e-5, reference=REFERENCE)])
+    rows = []
+    for problem in (p, replace(p, P=P+50e6, phases=[replace(phase, pressure_offset_pa=0.)])):
+        r = solve(m, problem)
+        assert r.identified_phase_states(eq.compile_problem(m, problem)) == [DensityBranch.Liquid]
+        row, = eq.reaction_activities(m, r)
+        dt, dp, dw, dh, da, db = row.log_pressure_quotient_actions
+        # Single-ion directions violate charge balance. All neutral columns must be finite.
+        if charge:
+            assert dh is None and da is None
+        rows.append([row.log_quotient, row.log_pressure_quotient, dt, dp, dw, db] + ([] if charge else [dh, da]))
+    close(*rows)
+
+
+def test_osmotic_state_point() -> None:
+    m = electrolyte(kij=0.)
+    p = osmotic(m)
+    point = StatePoint(m, temperature=T, pressure=P, feed=p.feed, phase=p.phases)
+    r = solve(m, p)
+    for i, label in enumerate(("water", "salt")):
+        view = point.phase(label)
+        pressure = r.phase_pressure_closures[i].target_pressure_pa
+        direct = StatePoint(m, temperature=T, pressure=pressure, fraction=r.phase_mole_fractions(i), phase="Liquid")
+        for name in ("pressure", "density", "logFugacityCoefficient.Dpressure"):
+            close(view[name], direct.phase("L")[name])
+
+
+def test_titrant_state_point() -> None:
+    m = electrolyte()
+    p, closed = open_case(m, eq.PH("L", H, W, 5.))
+    point = StatePoint(m, temperature=p.T, pressure=p.P, feed=p.feed, phase=p.phases, titrants=p.titrants)
+    assert point.result is not None and point.success
+    close(point.result.solved_feed_mol, closed.solved_feed_mol)

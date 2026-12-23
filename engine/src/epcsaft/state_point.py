@@ -519,6 +519,7 @@ class StatePoint(_Reads):
         fraction: _Composition | None = None,
         feed: eq.Feed | None = None,
         reactions: Sequence[eq.Reaction] | None = None,
+        titrants: Sequence[eq.Titrant] | None = None,
         solids: Sequence[eq.Solid] | None = None,
         neutral_reference: eq.NeutralReference | None = None,
         row_tolerance: float | None = None,
@@ -527,7 +528,7 @@ class StatePoint(_Reads):
     ) -> None:
         self._model = model
         self._chemistry = _chemistry_fields(
-            reactions=reactions, solids=solids, neutral_reference=neutral_reference,
+            reactions=reactions, titrants=titrants, solids=solids, neutral_reference=neutral_reference,
             standard_gibbs_j_per_mol=standard_gibbs_j_per_mol, row_tolerance=row_tolerance,
         )
         if fraction is not None and feed is not None:
@@ -606,6 +607,8 @@ class StatePoint(_Reads):
         phases: dict[str, _Phase] = {}
         result = compiled = None
         single = declared[0] if route is _PairRoute.TP and isinstance(declared, tuple) and len(declared) == 1 else None
+        if single is not None and (single.pressure_offset_pa != 0 or single.volume_m3 is not None or single.confined_carriers):
+            single = None
         if route is _PairRoute.TRHO or (single is not None and not self._chemistry):
             T = pair["temperature"]
             # Native compilation admits any support and guesses attached to a Phase.
@@ -660,13 +663,13 @@ class StatePoint(_Reads):
         assert declaration is not None and result.temperature is not None
         identified = result.identified_phase_states(compiled) if discovered else []
         phases = {}
-        fluids = zip(declaration.phases, result.molar_densities, result.phase_fractions, strict=True)
-        for k, (fluid, density, share) in enumerate(fluids):
+        fluids = zip(declaration.phases, result.molar_densities, result.phase_fractions, result._local_pressures(), strict=True)
+        for k, (fluid, density, share, pressure) in enumerate(fluids):
             composition = result.phase_mole_fractions(k)
             state = self._model.state(result.temperature, rho=density, x=composition, derived_properties=True)
             kind = _BRANCH[identified[k]] if discovered else ("Liquid" if fluid.kind == _core.PhaseKind.Liquid else "Vapor")
             phases[fluid.name] = _Phase(
-                self._model, fluid.name, kind, state, result.temperature, result.pressure, tuple(composition),
+                self._model, fluid.name, kind, state, result.temperature, pressure, tuple(composition),
                 result, k, compiled, share,
             )
         for k, solid in enumerate(declaration.solids):

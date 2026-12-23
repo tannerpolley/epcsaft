@@ -29,6 +29,14 @@ def brine() -> StateBatch:
     return model_for("salt").states([298.15] * 2, P=1e5, phase="liquid", x=[[.98, .01, .01], [.98, .012, .008]])
 
 
+def test_failed_equilibrium_without_state_exports() -> None:
+    problem = replace(bubble(1.), P=1e5, phases=[eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor")])
+    result = eq.solve_equilibrium(mixture(), problem)
+    assert result.success is False and result.solved_feed_mol is None
+    assert record(result)["confined_charge"] == []
+    assert result.to_numpy()["attrs"]["confined_charge"] == []
+
+
 def test_state_rows_keep_failed_and_unavailable_values() -> None:
     batch = brine()
     assert type(batch) is _core.StateBatch

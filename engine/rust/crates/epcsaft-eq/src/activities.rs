@@ -739,7 +739,13 @@ pub fn reaction_activities(
     let a = c.inputs();
     let mut columns = None;
     let diagnostics = if let (Some(m), Some(d)) = (c.model().helmholtz(), &a.source_reference) {
-        references(m, d, &a.reactions, t, p, 0)?
+        // Compartments share the declared fixed base pressure for reaction standards.
+        let base = if c.topology().compartments().is_empty() {
+            p
+        } else {
+            c.seed_pressure()
+        };
+        references(m, d, &a.reactions, t, base, 0)?
     } else {
         vec![]
     };

@@ -579,7 +579,7 @@ fn reaction_activities(
         let s = act::PhaseSnapshot {
             kind: c.phases()[i].kind,
             temperature: a.temperature,
-            pressure: a.pressure,
+            pressure: f.pressure,
             mole_fractions: &f.composition,
             amount_mol: Some(f.amount),
             molar_density: (!c.inputs().model.is_ideal_solution()).then(|| solve::density(f)),

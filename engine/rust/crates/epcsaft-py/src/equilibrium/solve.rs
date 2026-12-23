@@ -923,7 +923,13 @@ impl EquilibriumResult {
     }
     #[getter]
     fn confined_charge(&self) -> PyResult<Vec<f64>> {
+        if self.0.state.is_none() || self.0.compiled.topology().compartments().is_empty() {
+            return Ok(Vec::new());
+        }
         self.0.confined_charge().map_err(error)
+    }
+    fn _local_pressures(&self) -> Vec<f64> {
+        self.phases().iter().map(|f| f.pressure).collect()
     }
     fn relative_pressure_pa(&self, phase: usize) -> PyResult<f64> {
         self.0.relative_pressure_pa(phase).map_err(error)
@@ -1644,7 +1650,7 @@ impl EquilibriumResult {
                 };
                 let root = match m.density_root(
                     self.temperature().unwrap(),
-                    self.pressure().unwrap(),
+                    f.pressure,
                     &f.composition,
                     DensityRequest {
                         branch,
