@@ -2636,8 +2636,10 @@ coordinate directions and optimizer multipliers.
 The explicit native tangent-plane test and closed-system discovery
 reuse `CompiledSystem`,
 `run_driver`, density/association owners and exact jet value/derivative chains.
-No production finite differences or Python search loop is admitted. One second minimizer is admitted: the native Michelsen trial minimizer below, for all-neutral, non-reacting systems only. It
-changes no acceptance check. The [formulation](../equilibrium/formulation.md#discovery-and-global-claims)
+No production finite differences or Python search loop is admitted. Search may also use the native
+Michelsen minimizer below for all-neutral, non-reacting systems only.
+The explicit declared margin uses that minimizer separately under the
+2026-12-23 addendum to ADR 0012. Search acceptance checks are unchanged. The [formulation](../equilibrium/formulation.md#discovery-and-global-claims)
 owns physical admission and claim meaning; EqID: `tangent_plane_distance` owns
 the reduced molar objective. The analysis (private research repository)
 retains numerical qualification on the stated neutral and admitted
@@ -3184,7 +3186,7 @@ budget is checked before its seed root solve. This start receives no guarded
 retry. If it takes the last slot and guarded retries are pending, the search
 reports trial-budget exhaustion and keeps the completed trials.
 
-For systems whose fed-plus-participant species are all neutral and that declare no reactions, minimize each
+In search, for systems whose fed-plus-participant species are all neutral and that declare no reactions, minimize each
 enumerated distinct start natively with Michelsen's modified tangent-plane objective (EqID:
 `michelsen_modified_tangent_plane`). Take `TANGENT_PLANE_SUBSTITUTIONS` direct substitutions (Michelsen 1982 eq.
 19), then second-order steps in αᵢ = 2√Wᵢ with the exact T,P Jacobian (eqs. 25–27). Take a step when its
@@ -3210,6 +3212,80 @@ EqID: `tangent_plane_shift_log_curvature` at arbitrary points. Exact weighted
 curvature, box admission, polish and local inertia remain shared. The normalized
 trial affinity follows EqID: `normalized_trial_reaction_affinity`; the trial is
 not required to satisfy the original zero-affinity rows.
+
+### Declared trial phase margin
+
+Only `epcsaft_phase_margin` and `epcsaft_phase_margin_first_order` use
+EqID: `declared_trial_phase_margin`. Freeze the homogeneous parent plane
+on S and set it to $-\infty$ elsewhere. An electrolyte parent is allowed.
+For reacting parents the caller holds reaction equilibrium in process rows.
+No reaction-coupled trial, search, restart or driver fallback is available.
+
+Run `minimize_margin` once from the record composition, using
+`IsothermalPhaseGradient` for a neutral trial with absent ions. After
+convergence attempt one Newton polish and keep it only for a smaller
+residual. Check Cholesky at the retained composition. Use one final
+`pressure_center` there for the margin, residual, branch and all actions.
+Require `DensityRoot::regular()` on both phases. Accept an unspecified
+side and refuse a resolved opposite side.
+
+Apply `MarginRefusal` in this order for values. Report
+`epcsaft_phase_margin:<status>:<selector>:<phase>: <original cause>`
+with phase `parent`, `trial` or `none`, preserving ASL quote prefixes.
+
+1. `invalid_support` for empty, duplicate or out-of-range indices or a nonpositive supported start.
+2. `charged_trial_support` for any ion in S (#727).
+3. `invalid_input` for nonpositive T or P, negative weights, zero total or charge imbalance.
+4. `parent_support_absent` for zero parent weight on S.
+5. `parent_density_unavailable` or `parent_branch_mismatch` under the property rules.
+6. `trial_density_unavailable` for a density failure or missing or irregular final root.
+7. `trial_support_lost` if a trial amount underflows to zero.
+8. `trial_unconverged` if the residual exceeds `EQUILIBRIUM_ROW_RESIDUAL` at the iteration limit or final root. Keep earlier factor errors as history only.
+9. `trial_branch_mismatch` only for a converged trial on a regular opposite root.
+10. `returned_to_parent` when $\max(\max_i|w_i-x_i|,|\ln(\rho^\beta/\rho^\alpha)|)$ over all species is at most `PHASE_COINCIDENCE_DISTANCE`.
+11. `trial_saddle` for `NotPositiveDefinite` at the final Cholesky check.
+12. `inactive_support` for a composition selector outside S.
+
+At orders 0–2 classify the inner property failure of `TpdError::Model`
+first. Preserve `support_change`, `ionic_insertion`, `association_*`,
+`pressure_singular` and `energy_order_unavailable`. Density failures use
+the phase-specific density status. Nonfinite property, trial or math
+results give `nonfinite`. Other property failures (missing data, unavailable
+center, unlike-energy root, interval or thermal boundary) give
+`property_unavailable`. Read action statuses only on S.
+
+For derivatives use `pressure_first_actions_at_root` or
+`pressure_actions_at_root` with density closed by `Path::close`.
+Form $w_i y_{i,a}=(w_i/x_i)x_{i,a}$. For $m=1$ skip the zero tangent
+action, use $B=((1,-1),(1,0))$ with unit determinant and return zero
+composition derivatives. Factor the same $(m+1)$-square B for
+both orders with `EquilibratedFactor` and `policy_for(m + 1)`. Its
+singularity coincides with that of the stationary Cholesky matrix H.
+Use the assembly defect (`assembly_defect`) and equilibrated norm in the forward error bound.
+
+$$
+\begin{aligned}
+\delta_{\rm assembly}&=\max\left(\max_j\left|\sum_i w_iJ_{ij}\right|,
+\max_{ij}\sqrt{w_iw_j}|J_{ij}-J_{ji}|\right),\\
+\eta&=\max\left(\text{backward error},(m+1)\epsilon_{\rm machine},
+\delta_{\rm assembly}/\|B_{\rm equilibrated}\|\right).
+\end{aligned}
+$$
+
+Report `ill_conditioned` for a conditioning failure or when twice the
+condition estimate times $\eta$ exceeds `EQUILIBRIUM_ACTION_FORWARD_ERROR`.
+Rank loss or singularity gives `rank_deficient`, excess backward error or
+solve residual gives `linear_solve_residual`, and overflow gives `nonfinite`.
+Retain admitted values on derivative refusal. Do not regularize near
+coalescence. Tie handling stays with `stability_measure`.
+
+Store gradients before Hessians. Normalization and charge projection in
+`Composition::store` can cost about $\epsilon_{\rm machine}(w_i/x_i)$
+in raw-weight mixed Hessians (about $10^{-11}$ at $w_i/x_i=10^5$).
+Cache the shared `Point` by record and bitwise inputs q, including parent
+root, trial, factor and any point-wide value refusal before returning an
+error. Selectors share even a failed minimization. Keep rows and highest
+derivative order separately for each input mask.
 
 ### Reconstruction, uncertainty and finite descent
 

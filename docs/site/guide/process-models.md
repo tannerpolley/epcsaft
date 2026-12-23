@@ -213,6 +213,34 @@ coincident points can incur an extra density search. The longer
 [methane property notebook](../examples/index.md#methane-property-transport)
 retains the local property-transport verification.
 
+### Margin for one declared trial phase
+
+Use `epcsaft.eos.phase_margin_asl_record(model, *, parent, trial, composition)`
+to declare the homogeneous parent, trial phase, trial support and starting
+composition in an `epcsaft.asl.phase_margin.v1` record. Bind
+`epcsaft_phase_margin` through IDAES `PropertyExternalFunction` for values,
+gradients and Hessians, or `epcsaft_phase_margin_first_order` through gradients.
+Pass real arguments in order (T in K, P in Pa, C parent weights, active
+model parameters θ) and strings (record, selector). Selector `0` returns
+the dimensionless stationary margin $\tau=\mathrm{TPD}^*/(RT)$.
+Selector `1+i` returns the normalized trial mole fraction for zero-based
+component i on the support. Off-support selectors raise `inactive_support`.
+
+Choose neutral trial species with positive parent weights. This admits
+bubble, dew and neutral liquid–liquid trials, including ion-free vapor over
+brine. Any trial ion raises `charged_trial_support`, so ionic liquid–liquid
+onset remains excluded ([#727](https://github.com/tannerpolley/epcsaft/issues/727)).
+Justify omitted neutrals. Even an ideal same-kind trial omitting one parent
+species j gives $\tau=-\ln(1-x_j)>0$. A negative margin indicates a
+Gibbs-energy decrease and zero marks onset on the declared support alone.
+A positive margin certifies neither other trials nor global stability.
+
+Each new point starts cold from the supplied composition. The stationary
+composition can jump between basins as inputs change. Derivatives apply
+within one regular basin and do not differentiate through a flash.
+For a reacting parent, process equations must hold reaction equilibrium.
+The trial uses a frozen parent plane and carries no reacting qualification.
+
 ## Equilibrium callbacks
 
 Prepare `equilibrium.asl_record` for the phase-component-amount callback.
