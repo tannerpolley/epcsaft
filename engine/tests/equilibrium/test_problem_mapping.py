@@ -29,7 +29,7 @@ def test_problem_field_coverage() -> None:
     assert {field.name for field in fields(eq.Problem)} == {
         *BASE, *TARGETS, "prescribed_liquid_composition", "reactions", "standard_gibbs_j_per_mol",
         "topology_declared", "row_tolerance", "neutral_reference", "critical", "spinodal",
-        "envelope", "azeotrope", "solids",
+        "envelope", "azeotrope", "solids", "titrants",
     }
 
 
