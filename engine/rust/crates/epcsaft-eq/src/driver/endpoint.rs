@@ -86,9 +86,6 @@ fn controls() -> JacobiControls {
         max_sweeps: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
     }
 }
-fn has(c: &CompiledSystem, kind: TargetKind) -> bool {
-    c.inputs().specification.targets.iter().any(|x| x.0 == kind)
-}
 fn branches(
     c: &CompiledSystem,
     at: &PhasePoint,
@@ -188,7 +185,8 @@ fn branches(
         {
             return Err(DeclaredError::InvalidInput(detail));
         }
-        if has(c, TargetKind::InternalEnergy) {
+        if c.inputs().specification.pair() == Some(FlashPair::Uv) && c.inputs().reactions.is_empty()
+        {
             let state = m
                 .state(at.temperature, rho, &x, true, Default::default())
                 .map_err(refusal)?;
@@ -266,8 +264,9 @@ struct Curvature {
     weights: Vec<f64>,
 }
 fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Result<Curvature> {
-    let uv = has(c, TargetKind::InternalEnergy);
-    let volume = has(c, TargetKind::Volume);
+    let pair = c.inputs().specification.pair();
+    let uv = pair == Some(FlashPair::Uv);
+    let volume = pair.is_some_and(FlashPair::isochoric);
     // PH and PS are judged on the fixed-TP manifold. At fixed V the
     // pressure term is the Lagrange multiplier of the volume row.
     let fixed;
@@ -281,11 +280,19 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
         };
         fixed = crate::compile::compile_declared(
             c.model(),
-            &crate::declared::DeclaredProblem::new(c.topology().clone(), inputs)?,
+            &crate::declared::DeclaredProblem::new(c.topology().clone(), inputs)?
+                .with_solid_calorics(c.solid_calorics().to_vec())?,
         )?;
         let mut y = at.point[..fixed.layout().primal_size()].to_vec();
         attempt::multipliers(&fixed, &mut y)?;
-        state = rows::prepare_point(&fixed, &y, Default::default())?;
+        state = rows::prepare_point(
+            &fixed,
+            &y,
+            rows::PrepareOptions {
+                solid_present: Some(at.present.clone()),
+                ..Default::default()
+            },
+        )?;
         (&fixed, &state)
     } else {
         (c, at)
@@ -319,7 +326,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
             let row = base.layout().rows()[i];
             match row.kind {
                 RowKind::Moiety => -p.feed_total * p.point[base.layout().primal_size() + row.index],
-                RowKind::Electro if !volume => {
+                RowKind::Electro => {
                     -p.phases[row.phase].amount
                         * p.point[base.layout().phases()[row.phase].charge_dual.unwrap()]
                 }
@@ -350,11 +357,15 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
         || {
             (0..n)
                 .map(|i| {
-                    if mag[(i, i)] > 0. {
-                        mag[(i, i)].sqrt().recip()
+                    // UV can cancel a log-composition diagonal exactly on a
+                    // normalized pure phase. Its off-diagonal couplings still
+                    // set a finite scale. Never magnify residual roundoff.
+                    let size = if uv {
+                        mag.row(i).iter().copied().fold(0., f64::max)
                     } else {
-                        1.
-                    }
+                        mag[(i, i)]
+                    };
+                    if size > 0. { size.sqrt().recip() } else { 1. }
                 })
                 .collect::<Vec<_>>()
         },
@@ -465,6 +476,20 @@ pub(super) fn resolved_curvature(c: &CompiledSystem, y: &[f64]) -> bool {
 
 fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<()> {
     let at = &p.at;
+    // A scalar row evaluator can represent an overcomplete ionic chart.
+    // Admission additionally needs independent neutral amount columns.
+    if !c.augmented()
+        && c.condition().is_none()
+        && c.inputs().loading.is_none()
+        && c.inputs().prescribed_liquid_composition.is_none()
+        && !c.stability_trial
+    {
+        let bulk = c.layout().free_amounts().count() + at.present.iter().filter(|&&x| x).count();
+        require(
+            bulk <= c.layout().amount_rank() + c.inputs().specification.targets.len(),
+            "phase count exceeds balance rank on the neutral support",
+        )?;
+    }
     let scale = p.scale(c);
     let width = at.point.len();
     let j = Matrix::new(width, width, rows::jacobian_at(c, at, false)?).map_err(refusal)?;
@@ -543,9 +568,18 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
         r.reduced_hessian_ok = true;
         return Ok(());
     }
-    let isochoric = has(c, TargetKind::Volume) && c.inputs().specification.pressure.is_free();
+    let isochoric = c
+        .inputs()
+        .specification
+        .pair()
+        .is_some_and(FlashPair::isochoric);
     let gibbs = !c.inputs().specification.targets.is_empty() && !isochoric;
-    if !c.layout().feasibility() || isochoric || (gibbs && c.phases().len() <= c.rank()) {
+    if !c.layout().feasibility()
+        || isochoric
+        || (gibbs
+            && c.phases().len() + at.present.iter().filter(|&&x| x).count()
+                <= c.layout().amount_rank())
+    {
         let cur = curvature(c, at, None)?;
         let mut band = cur.band;
         if !r.correction.is_empty() {
@@ -652,6 +686,7 @@ pub(super) fn qualify(
         if !c.topology().titrants.is_empty() {
             system.feed_total = p.at.feed_total;
         }
+        system.update(&p.at)?;
         let base = c.layout().primal_size();
         for (i, s) in c.solids().iter().enumerate() {
             let row = system

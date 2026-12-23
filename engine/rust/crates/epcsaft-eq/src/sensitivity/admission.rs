@@ -49,7 +49,11 @@ impl<'a> QualifiedState<'a> {
         let start = system.layout().primal_size();
         if !system.solids().is_empty()
             && let Some(lambda) = point.get(start..start + system.rank())
-            && let Ok(solids) = admit_solids(system, SolidRequest::PureEquilibrium)
+            && let Ok(mut solids) = admit_solids(system, SolidRequest::PureEquilibrium)
+            && (!system.inputs().specification.temperature.is_free()
+                || rows::prepare_point(system, point, PrepareOptions::default())
+                    .and_then(|at| solids.update(&at))
+                    .is_ok())
         {
             for (i, solid) in system.solids().iter().enumerate() {
                 if solid.column.is_some_and(|j| point[j] == 0.)

@@ -141,6 +141,9 @@ impl<'a> SolidSystem<'a> {
 }
 
 impl SolidActiveSetState<'_> {
+    pub(crate) fn update(&mut self, at: &crate::rows::PhasePoint) -> crate::problem::Result<()> {
+        self.system.update(at)
+    }
     pub(crate) fn set_feed_total(&mut self, total: f64) {
         self.system.feed_total = total;
     }
@@ -179,6 +182,9 @@ impl SolidActiveSetState<'_> {
             match solid.column {
                 None => 0.0,
                 Some(i) if self.present[s] => f64::from(i == j),
+                Some(_) if c.layout().columns()[j] == crate::layout::Coordinate::Temperature => {
+                    -self.system.slopes[s]
+                }
                 Some(_) if (start..start + c.rank()).contains(&j) => solid.balance[j - start],
                 _ => 0.0,
             }
@@ -289,7 +295,12 @@ impl SolidActiveSetState<'_> {
         }
         let feasible = point.classified_residual_norm <= tol;
         if feasible && let Some(base) = &self.baseline {
-            verify_decrease(base, at, point.fluid_change)?;
+            verify_decrease(
+                base,
+                at,
+                point.fluid_change,
+                c.inputs().specification.temperature.is_free(),
+            )?;
             self.baseline = None;
             self.baseline_round = None;
         }
@@ -409,20 +420,24 @@ fn verify_decrease(
     base: &SolidCandidate,
     at: &SolidCandidate,
     fluid: Option<GibbsChange>,
+    caloric: bool,
 ) -> Result<()> {
     let mut delta = fluid.ok_or(SolidError::MissingFluidChange)?;
     if !nonnegative(delta.error) {
         return Err(SolidError::UnresolvedDecrease(delta));
     }
-    for (s, (a, b)) in base.rows.iter().zip(&at.rows).enumerate() {
-        let dn = b.amount_mol - a.amount_mol;
-        delta.change -= dn * a.affinity;
-        delta.error += dn.abs()
-            * if base.status[s] == SolidStatus::Present {
-                a.affinity.abs()
-            } else {
-                base.margins[s]
-            };
+    // The caloric comparison already includes the entire system.
+    if !caloric {
+        for (s, (a, b)) in base.rows.iter().zip(&at.rows).enumerate() {
+            let dn = b.amount_mol - a.amount_mol;
+            delta.change -= dn * a.affinity;
+            delta.error += dn.abs()
+                * if base.status[s] == SolidStatus::Present {
+                    a.affinity.abs()
+                } else {
+                    base.margins[s]
+                };
+        }
     }
     if !delta.change.is_finite() || !delta.error.is_finite() || delta.change >= -delta.error {
         return Err(SolidError::UnresolvedDecrease(delta));

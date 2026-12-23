@@ -34,6 +34,7 @@ pub struct PhasePoint {
     pub feed_total: f64,
     pub phases: Vec<PhaseEvaluation>,
     pub standard: StandardTerm,
+    pub(crate) solid_log_k: Vec<f64>,
     pub parameter_actions: bool,
     pub clamped: Vec<Option<usize>>,
     pub present: Vec<bool>,
@@ -363,6 +364,29 @@ pub fn prepare_point(
         feed_total: geo.total,
         phases,
         standard,
+        solid_log_k: c
+            .solids()
+            .iter()
+            .zip(&c.inputs().solids)
+            .map(|(s, spec)| {
+                if geo.t == c.seed_temperature() {
+                    return Ok(s.log_k);
+                }
+                Ok(crate::activities::solid_log_k_and_slope(
+                    c.model()
+                        .helmholtz()
+                        .ok_or_else(|| invalid("solid requires EOS"))?,
+                    c.inputs()
+                        .source_reference
+                        .as_ref()
+                        .ok_or_else(|| invalid("missing solid reference"))?,
+                    spec,
+                    geo.t,
+                    geo.p,
+                )?
+                .log_k)
+            })
+            .collect::<Result<_>>()?,
         parameter_actions: options.parameter_actions,
         thermal,
         clamped,

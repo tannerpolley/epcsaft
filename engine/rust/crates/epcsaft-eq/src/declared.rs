@@ -460,13 +460,21 @@ pub(crate) fn validate_common(
         }
     }
     require(
-        a.solids.is_empty() || !(spec.temperature.is_free() || spec.pressure.is_free()),
-        "solids require fixed T and P",
+        a.solids.is_empty()
+            || matches!(
+                spec.pair(),
+                Some(
+                    crate::problem::FlashPair::Tp
+                        | crate::problem::FlashPair::Ph
+                        | crate::problem::FlashPair::Ps
+                )
+            ),
+        "solids require fixed T and P or a PH/PS specification",
     )?;
     for (i, (kind, _)) in spec.targets.iter().enumerate() {
         require(
             !spec.targets[..i].iter().any(|(k, _)| k == kind),
-            "a target cannot be both extensive and molar",
+            &format!("duplicate {kind:?} target: a target cannot be both extensive and molar"),
         )?;
     }
     require(

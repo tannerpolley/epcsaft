@@ -646,8 +646,9 @@ pub(crate) fn boundary_start_with_failure(
     if c.phases().len() == 1 && !a.reactions.is_empty() && !a.model.is_ideal_solution() {
         speciate_phase(c, &mut y, 0, first)?;
     }
-    if let Some((TargetKind::Volume, TargetValue::Extensive(volume))) =
-        a.specification.targets.first()
+    if a.specification.pair().is_some_and(FlashPair::isochoric)
+        && let Some((TargetKind::Volume, TargetValue::Extensive(volume))) =
+            a.specification.targets.first()
         && c.phases().len() == 1
     {
         let rho = c.feed_total() / volume;
@@ -1228,6 +1229,9 @@ pub fn caloric_start(
         .helmholtz()
         .ok_or_else(|| refused("caloric start requires EOS"))?;
     let pure = c.n_feed().len() == 1 && c.phases().len() == 2;
+    if !pure && c.phases().len() > c.rank() {
+        return boundary_start(c);
+    }
     let mut a = declared(c).clone();
     let mut phases = c.phases().to_vec();
     a.specification.targets.clear();
@@ -1241,7 +1245,10 @@ pub fn caloric_start(
         a.specification.pressure = Intensive::Fixed(c.seed_pressure())
     }
     let topology = DeclaredTopology::new(phases.remove(0), phases)?;
-    let aux = compile_declared(c.model(), &DeclaredProblem::new(topology, a)?)?;
+    let aux = compile_declared(
+        c.model(),
+        &DeclaredProblem::new(topology, a)?.with_solid_calorics(c.solid_calorics().to_vec())?,
+    )?;
     let start = boundary_start(&aux)?;
     let before = w.consumed.iterations;
     let remaining = w.remaining.iterations;
@@ -1270,6 +1277,9 @@ pub fn caloric_start(
         }
     }
     let mut values = vec![];
+    if !c.solids().is_empty() {
+        return Ok(StartPoint::coordinates(y));
+    }
     let mut capacity = 0.;
     let mut total = 0.;
     for (phase, f) in at.phases.iter().enumerate() {

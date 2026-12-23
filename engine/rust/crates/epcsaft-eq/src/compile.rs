@@ -933,6 +933,18 @@ fn compile(
     };
     let mut solids = vec![];
     for (i, s) in a.solids.iter().enumerate() {
+        if !fixed && s.amount == AmountKind::Free {
+            require(
+                matches!(s.dissolution.law, ReactionLaw::Correlation(_))
+                    && problem.is_some_and(|d| {
+                        epcsaft_props::ideal::interval(&d.solid_calorics()[i], t).is_some()
+                    }),
+                &format!(
+                    "solid {} requires thermal records and a temperature-dependent ln K for PH/PS",
+                    s.dissolution.name
+                ),
+            )?;
+        }
         let mut law = activities::solid_log_k_and_slope(
             model
                 .helmholtz()

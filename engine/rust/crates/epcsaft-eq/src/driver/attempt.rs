@@ -577,7 +577,7 @@ pub(super) fn run(
     // A feasibility chart needs the S6 face before Pounce evaluates its
     // first constraint. Preserve the face of a closed or warm seed.
     let mut seeded;
-    let c = if !c.topology().titrants.is_empty() && !c.solids().is_empty() {
+    let c = if c.layout().feasibility() && !c.solids().is_empty() {
         seeded = c.clone();
         seeded.seed_solid_face(seed);
         &seeded
@@ -689,7 +689,7 @@ pub(super) fn run(
             // An initial S10 feasibility chart can hold solids absent. A
             // positive affinity can require another S6 face even if the
             // absent-face targets cannot be reached within the dose box.
-            let provisional_face = !c.topology().titrants.is_empty()
+            let provisional_face = c.layout().feasibility()
                 && !c.solids().is_empty()
                 && out.status == Status::InfeasibleProblemDetected;
             can_correct =

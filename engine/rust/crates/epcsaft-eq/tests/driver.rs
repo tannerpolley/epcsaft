@@ -942,3 +942,322 @@ fn associating_bubble_from_distinct_roots() {
     assert!((state.pressure / 341_373.071_634_876_4 - 1.).abs() <= 1e-12);
     assert!((state.phases[1].composition[0] - 0.977_592_741_058_657_9).abs() <= 1e-12);
 }
+
+#[test]
+fn solid_caloric_targets_replay_tp_with_temperature_dependent_transfer() {
+    use epcsaft_eq::sensitivity::{
+        QualifiedState, SolvedStateObservable, solved_state_observable_value,
+    };
+    let record = Interval {
+        lower: 200.,
+        upper: 500.,
+        lower_inclusive: true,
+        upper_inclusive: true,
+        correlation: Correlation {
+            source_pressure: 1e5,
+            form: Form::Polynomial(
+                vec![35., 0.1],
+                Anchor {
+                    t: 300.,
+                    h: 1000.,
+                    s: 40.,
+                },
+            ),
+        },
+    };
+    let m = HelmholtzModel::with_options(
+        model(&[0, 1, -1, 0]).parameters().clone(),
+        vec![],
+        Some(ThermochemistryRecord {
+            standard_pressure: 1e5,
+            component_intervals: vec![vec![record.clone()], vec![], vec![], vec![record.clone()]],
+            formation_references: vec![],
+        }),
+        Default::default(),
+    )
+    .unwrap();
+    let mut a = inputs(&m, vec![2., 0.1, 0.1, 1.]);
+    a.source_reference = Some(reference());
+    let mut rx = reaction(&[0., 1., 1., 0.], 0.01);
+    rx.reference = Some(source());
+    rx.law = ReactionLaw::Correlation(ReactionLogPolynomial {
+        coefficients: [0.01_f64.ln(), 0., 0., 0., 0., 0.],
+        reference_temperature: 280.,
+        temperature_min: 200.,
+        temperature_max: 500.,
+        standard_state_id: "molality".into(),
+    });
+    a.solids.push(SolidSpec {
+        dissolution: rx,
+        amount: Free,
+        molar_volume_m3_per_mol: 2.7e-5,
+        pressure_min_pa: Some(1e5),
+        pressure_max_pa: Some(6e6),
+    });
+    let model = CompiledModel::Helmholtz(m);
+    let cell = |input| {
+        compile_declared(
+            &model,
+            &DeclaredProblem::new(one(4), input)
+                .unwrap()
+                .with_solid_calorics(vec![vec![record.clone()]])
+                .unwrap(),
+        )
+        .unwrap()
+    };
+    use epcsaft_eq::sensitivity::{SolvedStateActionDirection as Direction, solved_state_actions};
+    let derivative = |r: &EquilibriumResult, o, d: &[Direction]| {
+        let mut q = QualifiedState::new(&r.compiled, r.coordinates());
+        q.active_solids.clone_from(&r.active_solids);
+        let batch = solved_state_actions(&q, &[SolvedStateObservable::new(o)], d).unwrap();
+        batch.results[0]
+            .action
+            .unwrap_or_else(|| panic!("{batch:?}"))
+    };
+    let dt = || Direction {
+        temperature_k: 1.,
+        ..Default::default()
+    };
+    let base = cell(a.clone());
+    let reference = solve_compiled(&base).unwrap();
+    assert!(reference.success && reference.active_solids == [true]);
+    let mut q = QualifiedState::new(&base, reference.coordinates());
+    q.active_solids.clone_from(&reference.active_solids);
+    for (kind, o) in [
+        (
+            TargetKind::Enthalpy,
+            SolvedStateObservableKind::SystemEnthalpy,
+        ),
+        (
+            TargetKind::Entropy,
+            SolvedStateObservableKind::SystemEntropy,
+        ),
+    ] {
+        let target = solved_state_observable_value(&q, SolvedStateObservable::new(o)).unwrap();
+        let first = derivative(&reference, o, &[dt()]);
+        let second = derivative(&reference, o, &[dt(), dt()]);
+        let check = |offset, order| {
+            let mut tp = a.clone();
+            tp.specification.temperature = Intensive::Fixed(280. + offset);
+            let r = solve_compiled(&cell(tp)).unwrap();
+            assert!(r.success && r.active_solids == [true]);
+            if order == 2 {
+                derivative(&r, o, &[dt()])
+            } else {
+                let mut q = QualifiedState::new(&r.compiled, r.coordinates());
+                q.active_solids.clone_from(&r.active_solids);
+                solved_state_observable_value(&q, SolvedStateObservable::new(o))
+                    .unwrap()
+                    .value
+                    .unwrap()
+            }
+        };
+        // Same fourth-order centered verification stencil as the action suite.
+        for (order, expected) in [(1, first), (2, second)] {
+            let h = 0.05;
+            let measured = (8. * (check(h, order) - check(-h, order))
+                - (check(2. * h, order) - check(-2. * h, order)))
+                / (12. * h);
+            assert!(
+                (measured - expected).abs() <= 1e-8 * expected.abs().max(1.),
+                "{kind:?} order {order} {measured} {expected}"
+            );
+        }
+        let mut input = a.clone();
+        input.specification.targets.push((
+            kind,
+            TargetValue::Extensive(target.value.unwrap_or_else(|| panic!("{target:?}"))),
+        ));
+        for guess in [260., 300.] {
+            input.specification.temperature = Intensive::Free(Some(guess));
+            let missing = DeclaredProblem::new(one(4), input.clone()).unwrap();
+            assert!(
+                matches!(compile_declared(&model,&missing),Err(DeclaredError::InvalidInput(detail)) if detail.contains("thermal records"))
+            );
+            let c = cell(input.clone());
+            let s = solve_compiled(&c).unwrap();
+            assert!(
+                s.success,
+                "{kind:?} {guess} residual {} failure {:?}",
+                s.residual_norm,
+                s.failure
+                    .as_ref()
+                    .map(|e| format!("{e:?}").chars().take(210).collect::<String>())
+            );
+            let at = s.state.as_ref().unwrap();
+            assert!((at.temperature / 280. - 1.).abs() < 1e-10);
+            assert!(
+                (at.point[c.solids()[0].column.unwrap()]
+                    / reference.coordinates()[base.solids()[0].column.unwrap()]
+                    - 1.)
+                    .abs()
+                    < 1e-10
+            );
+            assert!(epcsaft_eq::rows::solid_affinity(&c, at, 0).unwrap().abs() < 1e-10);
+            let dy = || Direction {
+                targets: vec![(kind, TargetValue::Extensive(1.))],
+                ..Default::default()
+            };
+            let t = SolvedStateObservableKind::Temperature;
+            let inv = derivative(&s, t, &[dy()]);
+            let curvature = derivative(&s, t, &[dy(), dy()]);
+            assert!((inv * first - 1.).abs() < 1e-10);
+            assert!((curvature * first.powi(3) + second).abs() <= 1e-10 * second.abs().max(1.));
+        }
+    }
+
+    // Put the manufactured solubility threshold between the two TP starts.
+    // The pinned probe reports ln(IAP) in precisely the transferred gauge.
+    let mut probe = a.clone();
+    probe.solids[0].amount = AmountKind::Pinned(0.);
+    probe.solids[0].dissolution.law = ReactionLaw::EquilibriumConstant(1.);
+    let probe = solve_compiled(&cell(probe)).unwrap();
+    assert!(probe.success);
+    let center = probe.solid_candidate.unwrap().rows[0].affinity;
+    let ReactionLaw::Correlation(law) = &mut a.solids[0].dissolution.law else {
+        unreachable!()
+    };
+    law.coefficients = [center + 1200. / 280., -1200., 0., 0., 0., 0.];
+    for (temperature, guess, present) in [(270., 290., true), (290., 270., false)] {
+        a.specification.temperature = Intensive::Fixed(temperature);
+        let tp = cell(a.clone());
+        let reference = solve_compiled(&tp).unwrap();
+        assert!(
+            reference.success && reference.active_solids == [present],
+            "TP {temperature} {:?} {:?}",
+            reference.active_solids,
+            reference.failure
+        );
+        let mut q = QualifiedState::new(&tp, reference.coordinates());
+        q.active_solids.clone_from(&reference.active_solids);
+        for (kind, o) in [
+            (
+                TargetKind::Enthalpy,
+                SolvedStateObservableKind::SystemEnthalpy,
+            ),
+            (
+                TargetKind::Entropy,
+                SolvedStateObservableKind::SystemEntropy,
+            ),
+        ] {
+            let mut input = a.clone();
+            input.specification.temperature = Intensive::Free(Some(guess));
+            let target = solved_state_observable_value(&q, SolvedStateObservable::new(o))
+                .unwrap()
+                .value
+                .unwrap();
+            input
+                .specification
+                .targets
+                .push((kind, TargetValue::Extensive(target)));
+            let s = solve_compiled(&cell(input.clone())).unwrap();
+            assert!(
+                s.success && s.active_solids == [present],
+                "switch {kind:?} T={temperature} face={:?} residual={} failure={:?} solids={:?}",
+                s.active_solids,
+                s.residual_norm,
+                s.failure,
+                s.solid_candidate
+            );
+            assert!((s.state.as_ref().unwrap().temperature / temperature - 1.).abs() < 1e-10);
+            use epcsaft_eq::stability::{StabilityOptions, discover_with_solid_calorics};
+            let d = discover_with_solid_calorics(
+                &mut PounceBackend,
+                model.helmholtz().unwrap(),
+                &input,
+                tp.solid_calorics(),
+                &StabilityOptions {
+                    trials: Some(tp.phases().to_vec()),
+                    ..Default::default()
+                },
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(
+                d.completed(),
+                "solid {kind:?} T={temperature} {} {:?} {:?}",
+                d.message,
+                d.failures,
+                d.rounds
+                    .iter()
+                    .map(|r| (&r.message, &r.projection_failure))
+                    .collect::<Vec<_>>()
+            );
+            let found = d.candidate.as_ref().unwrap();
+            let at = found.state.as_ref().unwrap();
+            // The synthetic ionic mixture has a second, salt-rich liquid.
+            // An unconstrained search can therefore leave the one-liquid
+            // face. Check the correct fixed-target potential, not G(T).
+            let compare = |r: &EquilibriumResult, k| {
+                let mut state = QualifiedState::new(&r.compiled, r.coordinates());
+                state.active_solids.clone_from(&r.active_solids);
+                solved_state_observable_value(&state, SolvedStateObservable::new(k))
+                    .unwrap()
+                    .value
+                    .unwrap()
+            };
+            assert!((compare(found, o) / target - 1.).abs() < 1e-10);
+            let entropy = SolvedStateObservableKind::SystemEntropy;
+            let enthalpy = SolvedStateObservableKind::SystemEnthalpy;
+            let gain = if kind == TargetKind::Enthalpy {
+                compare(found, entropy) - compare(&s, entropy)
+            } else {
+                compare(&s, enthalpy) - compare(found, enthalpy)
+            };
+            eprintln!(
+                "solid {kind:?} reference={temperature} found={} phases={} residual={} gain={gain}",
+                at.temperature,
+                at.phases.len(),
+                found.residual_norm
+            );
+            assert!(gain > 0. && at.phases.len() == 2);
+            let declaration = d.declaration().unwrap();
+            let replay = compile_declared(&model, &declaration).unwrap();
+            assert!(!replay.solid_calorics()[0].is_empty());
+            let mut fixed = input;
+            fixed.specification.targets.clear();
+            fixed.specification.temperature = Intensive::Fixed(at.temperature);
+            let tp_cell = compile_declared(
+                &model,
+                &DeclaredProblem::new(declaration.topology().clone(), fixed)
+                    .unwrap()
+                    .with_solid_calorics(replay.solid_calorics().to_vec())
+                    .unwrap(),
+            )
+            .unwrap();
+            let mut y = found.coordinates().to_vec();
+            y.remove(replay.layout().primal_size() - 1);
+            let repeated = try_solve_compiled(
+                &tp_cell,
+                &StartPoint::coordinates(y),
+                &mut PounceBackend,
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(repeated.success && repeated.active_solids == found.active_solids);
+            assert!((compare(&repeated, o) / target - 1.).abs() < 1e-10);
+        }
+    }
+}
+
+#[test]
+fn volume_excludes_system_pressure_reaction_reference_by_name() {
+    let m = model(&[0, 1, -1, 0]);
+    let mut input = inputs(&m, vec![2., 0.1, 0.1, 1.]);
+    input.source_reference = Some(reference());
+    let mut rx = reaction(&[0., 1., 1., -1.], 1.);
+    rx.reference = Some(ReactionReference {
+        reference_pressure_pa: None,
+        ..source()
+    });
+    rx.name = "dissociation".into();
+    input.reactions.push(rx);
+    input.specification.pressure = Intensive::Free(Some(5e6));
+    input
+        .specification
+        .targets
+        .push((TargetKind::Volume, TargetValue::Extensive(0.001)));
+    assert!(
+        matches!(DeclaredProblem::new(one(4),input),Err(DeclaredError::InvalidInput(s)) if s.contains("dissociation") && s.contains("system-pressure"))
+    );
+}

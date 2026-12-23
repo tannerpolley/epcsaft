@@ -89,6 +89,8 @@ pub struct StabilityReport {
     pub message: String,
     pub trials: Vec<StabilityTrial>,
     pub candidate_coordinates: Vec<f64>,
+    /// Unrepaired original-cell point used to define the supporting plane.
+    pub parent_coordinates: Vec<f64>,
     pub standard_over_rt: Vec<f64>,
     pub plane_over_rt: Vec<f64>,
     pub present_phases: Vec<Values>,
@@ -103,6 +105,9 @@ pub struct StabilityReport {
     pub plane_uncertainty_over_rt: Vec<f64>,
     /// Positive affinities of pinned-absent solids cannot authorize precipitation.
     pub prevented_precipitation: Vec<usize>,
+    /// Same declaration order, classified face and uncertainties as the driver.
+    pub solid_candidate: Option<crate::solids::SolidCandidate>,
+    pub saturation_indices: Vec<f64>,
 }
 impl StabilityReport {
     /// Only shared-driver trials have a native equilibrium endpoint.
@@ -561,7 +566,14 @@ impl<'a> Parent<'a> {
             "parent residual or phase identity mismatch",
         )?;
         at = replay;
+        report.parent_coordinates.clone_from(&at.point);
         if let Some(solids) = &r.solid_candidate {
+            report.solid_candidate = Some(solids.clone());
+            report.saturation_indices = solids
+                .rows
+                .iter()
+                .map(|s| s.affinity / std::f64::consts::LN_10)
+                .collect();
             for (j, row) in solids.rows.iter().enumerate() {
                 if c.solids()[j].column.is_none() && row.affinity > solids.margins[j] {
                     report.prevented_precipitation.push(j);
@@ -988,8 +1000,12 @@ impl Search<'_, '_> {
                 kind: t.phase.kind,
                 d: a.shift.clone(),
             };
+            let rho = eta
+                / a.model
+                    .packing_fraction_coefficient(at.temperature, x)
+                    .map_err(invalid)?;
             let search = epcsaft_props::workspace::with_trace_span("tangent_plane_trial", || {
-                Ok(plane.minimize_shifted(x))
+                Ok(plane.minimize_shifted(x, rho))
             })
             .map_err(invalid)?;
             t.quantities
@@ -1173,11 +1189,25 @@ impl Search<'_, '_> {
                 t.raw_residuals = rows::evaluate(&system, &t.raw_coordinates)?.values;
             }
         }
-        let v = a
+        let coefficient = a
             .model
             .packing_fraction_coefficient(temp, &x)
-            .map_err(invalid)?
-            / eta;
+            .map_err(invalid)?;
+        let mut v = coefficient / eta;
+        // Only the neutral Michelsen path uses local density starts. Reclose
+        // the reconstructed composition cold before evaluating any verdict.
+        let cold = if x.len() == 2 && dual.is_some() && t.optimizer.is_none() {
+            let root = root(a.model, temp, p, &x, t.phase.kind)?;
+            require(
+                (root.molar_density * v).ln().abs() <= policy.tolerances.row,
+                "trial stationary point left the cold density root",
+            )?;
+            v = root.molar_density.recip();
+            eta = coefficient * root.molar_density;
+            Some(root)
+        } else {
+            None
+        };
         if a.reservoir.is_some() {
             let parent = &a.at.phases[0];
             if difference(&parent.composition, &x).max((v / parent.volume).ln().abs())
@@ -1196,7 +1226,10 @@ impl Search<'_, '_> {
                 a.model.parameters().fixed.permittivity_form,
             );
         if !supplied || t.phase.packing_guess.is_none() || charged {
-            let mut density = root(a.model, temp, p, &x, t.phase.kind)?;
+            let mut density = match cold {
+                Some(density) => density,
+                None => root(a.model, temp, p, &x, t.phase.kind)?,
+            };
             // An unrestricted minimum can migrate from its seed. Identify
             // the stable root by the optimized volume, including its sibling.
             if !supplied
@@ -1323,7 +1356,27 @@ impl Search<'_, '_> {
             "no_resolved_descent"
         }
         .into();
-        if supplied || tpd < 0. || a.reservoir.is_some() {
+        // At a target-constrained endpoint a new copy of an existing
+        // branch cannot release the extensive constraints. Do not price a
+        // transfer between copies inside the projected plane uncertainty.
+        let same_branch = !supplied
+            && !a.c.inputs().specification.targets.is_empty()
+            && t.present_phase_comparisons.iter().any(|d| {
+                d.added_species.is_empty()
+                    && d.missing_species.is_empty()
+                    && d.composition_max_distance.max(d.volume_log_distance)
+                        <= policy::PHASE_COINCIDENCE_DISTANCE.value
+            });
+        if same_branch
+            && a.errors.iter().all(|e| e.is_finite())
+            && a.feasibility.is_finite()
+            && tpd.abs()
+                <= t.quantities["tpd_error_estimate_over_rt"]
+                    + dot(&t.composition, &a.errors)
+                    + a.feasibility
+        {
+            t.disposition = TrialDisposition::ReturnedToParent;
+        } else if supplied || tpd < 0. || a.reservoir.is_some() {
             split::verify(self, r, t)?;
         }
         let q = &mut t.quantities;

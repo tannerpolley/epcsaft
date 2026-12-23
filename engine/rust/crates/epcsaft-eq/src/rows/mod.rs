@@ -141,12 +141,8 @@ fn kernel_at<S: Lanes<Real = f64>>(
     out.entropy = S::ZERO;
     out.internal = S::ZERO;
     out.volume = S::ZERO;
-    let isochoric = c
-        .inputs()
-        .specification
-        .targets
-        .iter()
-        .any(|(kind, _)| *kind == TargetKind::Volume);
+    let pair = c.inputs().specification.pair();
+    let isochoric = pair.is_some_and(FlashPair::isochoric);
     let thermal = out.calorics || phase::has_calorics(c);
     for (p, f) in geo.phases.iter().enumerate() {
         if c.inputs().model.is_ideal_solution() {
@@ -168,17 +164,28 @@ fn kernel_at<S: Lanes<Real = f64>>(
         }
         out.volume += f.amount * f.v;
         if thermal {
-            targets::caloric(c, geo, p, a, control, out)?;
+            targets::caloric(c, geo, p, a, control, &at.present, out)?;
         }
     }
-    reaction::solids(c, geo, y, control, out)?;
-    if isochoric
-        && c.inputs()
-            .specification
-            .targets
-            .iter()
-            .any(|(kind, _)| *kind == TargetKind::InternalEnergy)
-    {
+    reaction::solids(c, at, geo, y, control, out)?;
+    if thermal {
+        for (i, solid) in c.solids().iter().enumerate() {
+            let Some(j) = solid.column else { continue };
+            let spec = &c.inputs().solids[i];
+            let th = targets::solid_reference(c, i, geo.t)?;
+            let p0 = spec
+                .dissolution
+                .reference
+                .and_then(|r| r.reference_pressure_pa)
+                .ok_or_else(|| invalid("missing solid reference pressure"))?;
+            let v = k(spec.molar_volume_m3_per_mol);
+            out.enthalpy += y[j] * (th.h + v * (geo.p - k(p0)));
+            out.entropy += y[j] * th.s;
+            out.internal += y[j] * (th.h - v * k(p0));
+            out.volume += y[j] * v;
+        }
+    }
+    if pair == Some(FlashPair::Uv) {
         out.objective = -out.entropy / k(R);
     }
     let mut log_volume = None;

@@ -128,6 +128,7 @@ pub struct Layout {
     columns: Vec<Coordinate>,
     rows: Vec<Row>,
     phases: Vec<PhaseBlock>,
+    amount_rank: usize,
     primal_size: usize,
     feasibility: bool,
     prescribed_pressure: Option<usize>,
@@ -239,6 +240,11 @@ impl Layout {
     }
     pub fn policy(&self) -> &EquilibriumPolicy {
         &self.policy
+    }
+    /// Rank available to neutral phase amounts. Charge gauges retain
+    /// independent species balances but cannot carry a phase inventory.
+    pub fn amount_rank(&self) -> usize {
+        self.amount_rank
     }
     pub fn free_amounts(&self) -> impl Iterator<Item = usize> + '_ {
         self.phases.iter().filter_map(|p| p.amount)
@@ -476,6 +482,16 @@ impl Layout {
                 add(R::PhaseVolume, p, p);
             }
         }
+        let gauges = if ideal {
+            0
+        } else {
+            phases
+                .iter()
+                .filter(|p| p.support.iter().any(|&i| a.species[i].charge != 0))
+                .count()
+                - charged.len()
+        };
+        let amount_rank = rank.saturating_sub(gauges);
         let primal_size = columns.len();
         if !ideal {
             columns.extend((0..rank).map(C::MoietyDual));
@@ -488,6 +504,7 @@ impl Layout {
             columns,
             rows,
             phases: blocks,
+            amount_rank,
             primal_size,
             feasibility,
             prescribed_pressure: prescribed.then_some(primal_size - 1),
@@ -559,28 +576,36 @@ pub(crate) fn validate_specification(
     if targets != 0 {
         use TargetKind::*;
         let has = |k| spec.targets.iter().any(|(kind, _)| *kind == k);
-        let ph_ps = targets == 1 && t && !p && (has(Enthalpy) || has(Entropy));
-        let tv_uv = has(Volume) && p && t == has(InternalEnergy) && targets == 1 + usize::from(t);
         require(
-            !(has(InternalEnergy) && t && p && !has(Volume)),
-            "UV requires volume with internal energy when both T and P are free",
+            !(t && p && has(InternalEnergy)) || has(Volume),
+            "UV requires a Volume target in addition to InternalEnergy",
         )?;
         require(
-            pins == 0 && (ph_ps || tv_uv || pair) && condition.is_none() && a.loading.is_none(),
-            "unsupported flash specification: declare free phase amounts and an admitted T/P, volume, enthalpy, entropy or internal-energy pair",
+            pins == 0 && spec.pair().is_some() && condition.is_none() && a.loading.is_none(),
+            &format!(
+                "unsupported flash specification: incompatible targets {:?} with temperature {:?}, pressure {:?}, {pins} pins",
+                spec.targets, spec.temperature, spec.pressure
+            ),
         )?;
         require(
-            ph_ps || neutral_fluid,
-            "volume and new caloric pairs require declared neutral nonreacting free phases",
+            !pair || neutral_fluid,
+            "new caloric pairs require declared neutral nonreacting free phases",
         )?;
         require(
             !pair || (spec.temperature.seed().is_some() && spec.pressure.seed().is_some()),
             "flash specification requires an explicit guess for each free temperature or pressure",
         )?;
-        require(
-            !tv_uv || !t || phases.len() <= 2,
-            "UV requires volume and one or two declared phases",
-        )?;
+        if (has(Volume) || has(InternalEnergy))
+            && let Some(r) = a.reactions.iter().find(|r| {
+                r.reference
+                    .is_some_and(|d| d.reference_pressure_pa.is_none())
+            })
+        {
+            return Err(DeclaredError::InvalidInput(format!(
+                "reaction {}: V/U requires a fixed-source standard, not a system-pressure standard",
+                r.name
+            )));
+        }
     }
     let extra = match condition {
         Some(Condition::Critical { .. }) => 2,

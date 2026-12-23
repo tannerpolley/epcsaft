@@ -79,6 +79,54 @@ pub fn jacobian_at(
     }
     Ok(jac)
 }
+/// PH compares -S/R, PS compares H/R. Project each extensive value on
+/// the defining face before comparing two independently corrected states.
+pub(crate) fn face_potential(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    d: &crate::solids::DefiningRows<'_>,
+) -> Result<(f64, f64)> {
+    let mut a = Kernel::new(false, true);
+    let mut gradient = Vec::with_capacity(at.point.len());
+    let mut value = 0.;
+    for j in 0..at.point.len() {
+        a.evaluate(c, at, &first(at, j), &[])?;
+        let v = if c.inputs().specification.pair() == Some(FlashPair::Ph) {
+            -a.entropy
+        } else {
+            a.enthalpy
+        };
+        value = v.center() / R;
+        gradient.push(v.mixed() / R);
+    }
+    // A provisional face may still have a supersaturated absent solid.
+    // Use its defining rows directly, before final KKT admission.
+    let g = crate::math::Matrix::new(1, gradient.len(), gradient).map_err(invalid)?;
+    let error = crate::sensitivity::linear_error(
+        d.jacobian,
+        d.physical_scale,
+        d.residual,
+        d.row_floor,
+        &g,
+        d.policy,
+    )
+    .map_err(invalid)?
+    .radius[0];
+    Ok((value, error + f64::EPSILON * value.abs()))
+}
+
+pub(crate) fn solid_temperature_slopes(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f64>> {
+    let Some(j) = c.layout().column(Coordinate::Temperature) else {
+        return Ok(vec![0.; c.solids().len()]);
+    };
+    let y = first(at, j);
+    let geo = Geometry::new(c, &y, &[])?;
+    let mut a = Kernel::new(false, false);
+    reaction::standards(c, at, &geo, &[], &mut a.standards)?;
+    reaction::solids(c, at, &geo, &y, &[], &mut a)?;
+    Ok(a.solid_gibbs.iter().map(|x| x.mixed()).collect())
+}
+
 fn first(at: &PhasePoint, j: usize) -> Vec<Jet<f64, 2>> {
     let mut y = Vec::with_capacity(at.point.len());
     seed_first(at, j, &mut y);
@@ -306,9 +354,8 @@ pub(crate) fn thermodynamic_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> R
         // at the solved pressure (a fixed multiplier in this differentiation).
         if c.inputs()
             .specification
-            .targets
-            .iter()
-            .any(|(k, _)| *k == TargetKind::Volume)
+            .pair()
+            .is_some_and(FlashPair::isochoric)
         {
             Ok(terms.objective + Jet::from_f64(at.pressure / (R * at.temperature)) * terms.volume)
         } else {
@@ -439,25 +486,31 @@ pub fn hessian_at(c: &CompiledSystem, at: &PhasePoint, lambda: &[f64]) -> Result
 /// UV entropy Lagrangian with endpoint multipliers 1/T, P/T and frozen
 /// species chemical potentials. Account for the phase normalization rows.
 pub fn entropy_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f64>> {
-    let m = c
-        .model()
-        .helmholtz()
-        .and_then(|m| m.thermochemistry())
-        .ok_or_else(|| unavailable("missing entropy reference"))?;
-    let mut mu = vec![0.; c.inputs().species.len()];
+    let g = Geometry::new(c, &at.point, &[])?;
+    let (thermal, pressure) = targets::thermal_reference(c, &g, &[], &at.present, &[], None)?;
     let rt = R * at.temperature;
-    for (p, f) in at.phases.iter().enumerate() {
-        for &i in &c.phases()[p].support {
-            let interval = ideal::interval(&m.component_intervals[i], at.temperature)
-                .ok_or_else(|| unavailable("missing entropy interval"))?;
-            let th = ideal::thermal(&interval.correlation, at.temperature, m.standard_pressure)
-                .map_err(invalid)?;
-            mu[i] = (f.composition[i] * rt / (f.volume * m.standard_pressure)).ln()
-                + f.derivative.gradient[2 + i]
-                + th.h / rt
-                - th.s / R;
-        }
-    }
+    // The physical plane differs from the density gauge by a conserved
+    // reference offset. Each phase has its own electroneutrality multiplier.
+    let mu = c
+        .layout()
+        .phases()
+        .iter()
+        .map(|b| {
+            let electric = b.charge_dual.map_or(0., |j| at.point[j]);
+            thermal
+                .iter()
+                .enumerate()
+                .map(|(i, th)| {
+                    reaction::species_plane(c, &at.point, i)
+                        + electric * f64::from(c.inputs().species[i].charge)
+                        - at.standard.derivative[0][i]
+                        + (rt / pressure).ln()
+                        + th[0] / rt
+                        - th[1] / R
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
     let mut grad = vec![0.; at.point.len()];
     type J = Jet<f64, 4>;
     let mut a = Kernel::new(true, true);
@@ -467,7 +520,8 @@ pub fn entropy_hessian_at(c: &CompiledSystem, at: &PhasePoint) -> Result<Vec<f64
         let material = g
             .phases
             .iter()
-            .fold(J::ZERO, |s, f| s + f.amount * dot(&mu, &f.x));
+            .zip(&mu)
+            .fold(J::ZERO, |s, (f, plane)| s + f.amount * dot(plane, &f.x));
         let v = -a.entropy / J::from_f64(R)
             + (a.internal + J::from_f64(at.pressure) * a.volume) / J::from_f64(rt)
             - material;
