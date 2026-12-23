@@ -77,7 +77,11 @@ impl ContinuationResult {
                 self.failure = r.failure.clone();
                 // The path retains the admission failure. Its last_result
                 // reports the independent corrector outcome and no warm dual.
-                if r.compiled.path.is_none() && r.branch_refused && r.converged {
+                if r.compiled.path.is_none()
+                    && r.compiled.layout().mode_rows().is_empty()
+                    && r.branch_refused
+                    && r.converged
+                {
                     r.success = true;
                     r.failure = None;
                 }
