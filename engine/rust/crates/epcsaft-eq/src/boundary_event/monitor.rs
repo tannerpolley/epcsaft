@@ -46,6 +46,12 @@ fn separation(a: &StabilityTrial, b: &StabilityTrial) -> f64 {
         .map(|(x, y)| (x - y).abs())
         .fold((density(a) / density(b)).ln().abs(), f64::max)
 }
+fn returned(t: &StabilityTrial) -> bool {
+    t.disposition == TrialDisposition::ReturnedToParent
+        && t.quantities.get("optimizer_success") == Some(&1.)
+        && !t.resolved_descent
+}
+
 fn minimum(t: &StabilityTrial, tol: f64, lineage: usize) -> Option<Minimum> {
     let q = &t.quantities;
     let distance = *q.get("tpd_over_rt")?;
@@ -185,7 +191,7 @@ impl MonitorEvidence {
         for old in previous {
             let report = self.scan(run, o, id, r, Some(old))?;
             let trial = &report.trials[0];
-            if trial.disposition == TrialDisposition::ReturnedToParent && old.distance > old.error {
+            if returned(trial) && old.distance > old.error {
                 self.retired.push((id, old.lineage));
                 full = true;
                 continue;
@@ -211,17 +217,34 @@ impl MonitorEvidence {
         }
         if full {
             let report = self.scan(run, o, id, r, None)?;
-            let trials: Vec<_> = report
-                .trials
-                .iter()
-                .filter_map(|t| minimum(t, tol, 0))
-                .collect();
+            // A completed search may contain an unconverged finite-split
+            // witness or an unresolved neutral minimization. Neither permits
+            // admission. A resolved negative stationary distance still brackets
+            // an onset independently of the finite-split classification.
+            let mut trials = vec![];
+            let undecided = report.undecided();
+            for (i, t) in report.trials.iter().enumerate() {
+                if returned(t) || (!t.resolved_descent && t.evidence == "no_liquid_root") {
+                    continue;
+                }
+                let m = minimum(t, tol, 0).ok_or_else(|| refused("unresolved full trial"))?;
+                require(
+                    (!t.resolved_descent && !undecided.contains(&i)) || m.distance < -m.error,
+                    "unresolved descent witness",
+                )?;
+                trials.push(m);
+            }
             for mut m in trials {
-                if !next.iter().any(|p| {
+                if let Some(tracked) = next.iter().find(|p| {
                     same(&p.trial, &m.trial)
                         && separation(&p.trial, &m.trial)
                             <= policy::PHASE_COINCIDENCE_DISTANCE.value
                 }) {
+                    require(
+                        m.distance >= -m.error || tracked.distance < -tracked.error,
+                        "unresolved minimum sign",
+                    )?;
+                } else {
                     m.lineage = self.next;
                     self.next += 1;
                     next.push(m);

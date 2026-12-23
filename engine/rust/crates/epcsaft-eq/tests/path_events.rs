@@ -217,14 +217,9 @@ fn sulfate_invariant() {
         );
         r.active_solids
     });
-    let changes: Vec<_> = faces
-        .windows(2)
-        .enumerate()
-        .filter(|(_, f)| f[0] != f[1])
-        .map(|(i, _)| i)
-        .collect();
-    assert_eq!(changes.len(), 1);
-    let (low, high) = (grid[changes[0]], grid[changes[0] + 1]);
+    assert!(faces[..4].iter().all(|face| face == &[true, false]));
+    assert_eq!(faces[4], [false, true]);
+    let (low, high) = (grid[3], grid[4]);
     for (t, target) in [(low, high), (high, low)] {
         let c = compile(&m, one(3), sulfate_input(&m, t));
         let r = solve_compiled(&c).unwrap();
@@ -269,6 +264,10 @@ fn sulfate_invariant() {
             (info.rank, info.columns.len(), info.directions.len()),
             (2, 3, 1)
         );
+        let band = mid.reduced_hessian_band.unwrap();
+        assert!(info.spectrum[0].abs() <= band);
+        assert!(info.projected_residuals[0] <= band);
+        assert!(info.spectrum[1..].iter().all(|&v| v > band));
         let end = trace.path.states.last().unwrap();
         let cold = solve_compiled(&compile(&m, one(3), sulfate_input(&m, target))).unwrap();
         assert_eq!(end.active_solids, cold.active_solids);
@@ -529,7 +528,7 @@ fn salt_temperature_and_prescribed_lle() {
         pt.pressure,
         right.state.as_ref().unwrap().pressure
     );
-    assert!((pt.pressure / right.state.as_ref().unwrap().pressure - 1.).abs() < 1e-8);
+    assert!((pt.pressure / right.state.as_ref().unwrap().pressure - 1.).abs() < 1e-10);
 }
 
 #[allow(dead_code)]
@@ -723,6 +722,7 @@ fn monitored_reverse_bubble_and_dew() {
                 }
             }
         }
+        assert!(trace.path.success());
         let event = &trace.events[0];
         assert_eq!(event.transition, Transition::FluidAppears);
         let pin = trace.path.result(event.located);
@@ -868,16 +868,38 @@ fn vlle_redistribution_to_both_ends() {
         o.sign = sign;
         o.initial_axis = Pressure;
         o.pressure = [1e3, 1e4];
-        o.target = None;
-        let mut req = request(o);
-        req.policy = EventPolicy::Stop;
+        let target = if sign < 0. { 5000. } else { 2000. };
+        o.target = Some((Pressure, target));
+        let req = request(o);
         let trace = run(&path, &seed, &req);
         let event = &trace.events[0];
+        assert_eq!(event.status, EventStatus::Crossed);
+        assert_eq!(event.ordinal, if sign < 0. { 2 } else { 0 });
+        assert!(trace.path.success());
+        assert!(
+            (trace
+                .path
+                .states
+                .last()
+                .unwrap()
+                .state
+                .as_ref()
+                .unwrap()
+                .pressure
+                - target)
+                .abs()
+                < 1e-6
+        );
         vanished.push(event.ordinal);
         let pin = trace.path.result(event.located);
         let pt = pin.state.as_ref().unwrap();
         assert_eq!(pt.phases[event.ordinal].amount, 0.);
-        for r in &trace.path.states {
+        for r in trace
+            .path
+            .states
+            .iter()
+            .take_while(|r| r.compiled.phases().len() == 3)
+        {
             let redis = r.redistribution.as_ref().unwrap();
             assert_eq!((redis.rank, redis.directions.len()), (2, 1));
             let at = r.state.as_ref().unwrap();
@@ -1106,6 +1128,15 @@ fn branch_and_boundary_work_exhaustion() {
     );
     assert_eq!(work.budget_spent().evaluations, prefix + 1);
     assert!(interrupted.events.is_empty());
+    assert_eq!(interrupted.status, Some(EventStatus::Unlocated));
+    assert_eq!(
+        interrupted.path.arc.bracket,
+        Some([
+            Record::Accepted(interrupted.path.states.len() - 1),
+            Record::Rejected(interrupted.path.rejected.len() - 1)
+        ])
+    );
+    assert!(interrupted.path.arc.unlocated);
     req.max_branches = 2;
     let crossed = run(&path, &start, &req);
     assert_eq!(crossed.events[0].status, EventStatus::Crossed);
@@ -1193,6 +1224,13 @@ fn two_liquid_minima_at_simultaneous_vlle_onset() {
     );
     assert_eq!(first.len(), 2);
     assert_ne!(first[0].lineage, first[1].lineage);
+    for (_, m) in &result.monitor.minima {
+        let initial = first.iter().find(|p| p.lineage == m.lineage).unwrap();
+        assert_eq!(
+            initial.trial.composition[0] > 0.5,
+            m.trial.composition[0] > 0.5
+        );
+    }
     assert!((first[0].trial.composition[0] - first[1].trial.composition[0]).abs() > 0.5);
     assert!(result.events.is_empty());
     assert_eq!(result.status, Some(EventStatus::Simultaneous));
@@ -1363,19 +1401,29 @@ fn exchanged_liquid_labels_are_never_admitted() {
             Ok(out)
         }
     }
-    let m = vlle::c4();
-    let [l1, l2, _] = c4_phases();
+    // Symmetric unlike repulsion gives equal densities on opposite liquid
+    // branches, so a swap passes both density anchors.
+    let mut params = model(&[0, 0]).parameters().clone();
+    params.segment_count[1] = params.segment_count[0];
+    params.sigma_constant[1] = params.sigma_constant[0];
+    params.dispersion_energy_over_k[1] = params.dispersion_energy_over_k[0];
+    params.k_ij[1] = 0.5;
+    params.k_ij[2] = 0.5;
+    let m = HelmholtzModel::new(params, vec![]).unwrap();
+    let [mut l1, mut l2, _] = c4_phases();
+    l1.composition_guess = vec![0.99, 0.01];
+    l2.composition_guess = vec![0.01, 0.99];
     let top = DeclaredTopology::new(l1, vec![l2]).unwrap();
     let mut input = inputs(&m, vec![0.5, 0.5]);
-    input.specification.temperature = Intensive::Fixed(298.15);
-    input.specification.pressure = Intensive::Fixed(1e5);
+    input.specification.temperature = Intensive::Fixed(135.);
     let parent = compile(&m, top, input);
     let c = release_intensive(&parent, Pressure).unwrap();
     let start = path_start(&c, &parent, solved(&parent).coordinates()).unwrap();
     let mut req = request(options());
     req.arc.initial_axis = Pressure;
     req.arc.options.max_retries_per_step = 0;
-    req.arc.target = Some((Pressure, 1.1e5));
+    req.arc.temperature = [100., 350.];
+    req.arc.target = Some((Pressure, 5.1e6));
     let result = trace_segments(
         &mut Exchange(0),
         &c,
@@ -1387,6 +1435,7 @@ fn exchanged_liquid_labels_are_never_admitted() {
     assert!(!result.path.success());
     assert_eq!(result.path.states.len(), 1);
     assert_eq!(result.path.rejected.len(), 1);
+    assert_eq!(result.status, Some(EventStatus::AmbiguousIdentity));
     let rejected = result.path.rejected[0].state.as_ref().unwrap();
     assert!(rejected.phases[0].composition[0] < rejected.phases[1].composition[0]);
     assert!(result.events.is_empty());
@@ -1415,6 +1464,10 @@ fn positive_liquid_minimum_returning_to_vapor_is_rescanned() {
         phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
     });
     let trace = run(&path, &seed, &req);
+    assert!(
+        matches!(&trace.path.failure, Some(DeclaredError::InvalidInput(msg)) if msg == "ambiguous minimum identity")
+    );
+    assert!(trace.path.retries > 0);
     let initial = trace.monitor.minima.first().unwrap();
     assert!(initial.1.distance > initial.1.error);
     let (id, retired) = trace.monitor.retired[0];
@@ -1430,4 +1483,265 @@ fn positive_liquid_minimum_returning_to_vapor_is_rescanned() {
     );
     assert!(trace.events.is_empty());
     assert!(trace.path.success());
+}
+
+fn c4_lle(t: f64, p: f64, x: f64) -> CompiledSystem {
+    let m = vlle::c4();
+    let [l1, l2, _] = c4_phases();
+    let mut a = inputs(&m, vec![x, 1. - x]);
+    a.specification.temperature = Intensive::Fixed(t);
+    a.specification.pressure = Intensive::Fixed(p);
+    compile(&m, DeclaredTopology::new(l1, vec![l2]).unwrap(), a)
+}
+
+fn vapor_monitor() -> Option<MonitorOptions> {
+    Some(MonitorOptions {
+        cadence: 5,
+        searches: 5000,
+        trials: 5000,
+        phases: Some(vec![phase(Vapor, Free, &[0, 1])]),
+    })
+}
+
+#[test]
+fn positive_vapor_shadow_on_fixed_tp_lever() {
+    for p in [4000., 6000.] {
+        let c = c4_lle(298.15, p, 0.5);
+        let path = straight_cell(&c, &c4_lle(298.15, p, 0.6), &[]).unwrap();
+        let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+        let mut req = request(options());
+        req.arc.pressure = [1e3, 1e4];
+        req.arc.initial_axis = Lever(0);
+        req.arc.target = Some((Lever(0), 1.));
+        let reference = run(&path, &seed, &req);
+        req.monitor = vapor_monitor();
+        let trace = run(&path, &seed, &req);
+        assert!(trace.path.success() && trace.events.is_empty());
+        assert!(!trace.monitor.minima.is_empty());
+        assert!(
+            trace
+                .monitor
+                .minima
+                .iter()
+                .all(|(_, m)| m.distance > m.error)
+        );
+        assert_eq!(reference.path.states.len(), trace.path.states.len());
+        for (a, b) in trace.path.states.iter().zip(reference.path.states) {
+            assert_eq!(a.coordinates(), b.coordinates());
+        }
+    }
+}
+
+#[test]
+fn vapor_onset_precedes_predicted_liquid_loss() {
+    for x in [0.476318, 0.475859] {
+        let c = c4_lle(366.14052, 1e5, x);
+        let path = release_intensive(&c, Temperature).unwrap();
+        let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+        let mut req = request(options());
+        req.arc.temperature = [310., 420.];
+        req.arc.pressure = [1e4, 1e6];
+        req.arc.target = Some((Temperature, 374.14052));
+        req.monitor = vapor_monitor();
+        let onset = [0.05, 0.002].map(|h| {
+            req.arc.options.initial_step = h;
+            req.arc.maximum_step = h;
+            req.arc.options.max_steps = 3000;
+            let trace = run(&path, &seed, &req);
+            assert!(trace.path.success());
+            let event = &trace.events[0];
+            assert_eq!(event.transition, Transition::FluidAppears);
+            assert_eq!(event.status, EventStatus::Crossed);
+            let t = trace
+                .path
+                .result(event.located)
+                .state
+                .as_ref()
+                .unwrap()
+                .temperature;
+            if h == 0.05 {
+                assert!(trace.metastable.iter().any(|&id| {
+                    let pin = trace.path.result(id);
+                    pin.compiled.phases().iter().any(|p| p.amount == Pinned(0.))
+                        && pin.state.as_ref().unwrap().temperature > t
+                        && trace
+                            .monitor
+                            .minima
+                            .iter()
+                            .any(|(r, m)| *r == id && m.distance < -m.error)
+                }));
+            }
+            t
+        });
+        assert!((onset[0] - 369.14052).abs() < 1e-5);
+        assert!((onset[0] - onset[1]).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn monitored_lle_crosses_vlle_to_lv() {
+    let c = c4_lle(298.15, 5000., 0.5);
+    let path = release_intensive(&c, Pressure).unwrap();
+    let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.sign = -1.;
+    req.arc.pressure = [1000., 1e4];
+    req.arc.target = Some((Pressure, 2000.));
+    req.monitor = vapor_monitor();
+    let trace = run(&path, &seed, &req);
+    assert!(trace.path.success());
+    assert_eq!(trace.events.len(), 2);
+    assert_eq!(trace.events[0].transition, Transition::FluidAppears);
+    assert_eq!(trace.events[1].transition, Transition::FluidDisappears);
+    for (i, e) in trace.events.iter().enumerate() {
+        assert_eq!(e.status, EventStatus::Crossed);
+        let pin = trace.path.result(e.located).state.as_ref().unwrap();
+        assert!((pin.pressure - 3546.156614).abs() < 1e-6);
+        assert_eq!(pin.phases[e.ordinal].amount, 0.);
+        assert_eq!(
+            trace
+                .path
+                .result(e.restart.unwrap())
+                .compiled
+                .phases()
+                .len(),
+            3 - i
+        );
+    }
+    let end = trace.path.states.last().unwrap();
+    assert_eq!(end.compiled.phases()[1].kind, Vapor);
+    assert!((end.state.as_ref().unwrap().pressure - 2000.).abs() < 1e-6);
+}
+
+#[test]
+fn sparse_scan_backtracks_dew_and_relabels_metastable_states() {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![2., 2.]);
+    a.specification.temperature = Intensive::Fixed(310.);
+    a.specification.pressure = Intensive::Fixed(4e5);
+    let c = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let path = release_intensive(&c, Temperature).unwrap();
+    let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.temperature = [180., 350.];
+    req.arc.sign = -1.;
+    req.arc.target = Some((Temperature, 192.));
+    let onset = [1000, 12].map(|cadence| {
+        req.monitor = Some(MonitorOptions {
+            cadence,
+            searches: 1000,
+            trials: 2000,
+            phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+        });
+        let trace = run(&path, &seed, &req);
+        assert!(trace.path.success());
+        let event = &trace.events[0];
+        assert_eq!(event.status, EventStatus::Crossed);
+        let temp = |id| trace.path.result(id).state.as_ref().unwrap().temperature;
+        let dew = temp(event.located);
+        eprintln!(
+            "cadence {cadence} dew {dew} metastable {}",
+            trace.metastable.len()
+        );
+        if cadence == 1000 {
+            assert!(trace.metastable.len() > 1);
+            assert!(
+                trace
+                    .metastable
+                    .iter()
+                    .any(|&id| (temp(id) - 192.).abs() < 1e-10)
+            );
+            for &id in &trace.metastable {
+                assert!(matches!(id, Record::Auxiliary(_)) && temp(id) < dew);
+                assert!(trace.monitor.scans.iter().any(|s| s.state == id));
+                assert!(
+                    trace
+                        .monitor
+                        .minima
+                        .iter()
+                        .any(|(r, m)| *r == id && m.distance < -m.error)
+                );
+                assert!(trace.path.arc.log.iter().any(|a| a.result == Some(id)
+                    && matches!(a.operation, Operation::Step | Operation::Target)));
+            }
+        }
+        for (id, m) in &trace.monitor.minima {
+            if matches!(id, Record::Accepted(_)) {
+                assert!(m.distance > m.error);
+            }
+        }
+        dew
+    });
+    assert!((onset[0] - 197.95102).abs() < 1e-5);
+    assert!((onset[0] - onset[1]).abs() < 1e-6);
+}
+
+#[test]
+fn unstationary_descent_witness_cannot_admit_a_seed() {
+    use epcsaft_eq::nlp::*;
+    struct Stall(usize);
+    impl NlpBackend for Stall {
+        fn solve(
+            &mut self,
+            p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
+            s: &Start,
+            o: &Options,
+        ) -> Result<SolveOutcome, DriverDefect> {
+            let mut out = PounceBackend.solve(p, s, o)?;
+            if out.status == Status::SolveSucceeded
+                && out
+                    .evidence
+                    .endpoint
+                    .as_ref()
+                    .is_some_and(|e| e.x.len() != self.0)
+            {
+                out.status = Status::ErrorInStepComputation;
+                if let Some(e) = out.evidence.endpoint.as_mut() {
+                    for x in e.x.iter_mut().take(3) {
+                        *x += 1e-2;
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+    let m = vlle::khudaida();
+    let (top, a) = ionic(&m);
+
+    let mut l = top.phases()[0].clone();
+    l.composition_guess.clear();
+    let c = compile(&m, DeclaredTopology::new(l, vec![]).unwrap(), a);
+    let path = release_intensive(&c, Pressure).unwrap();
+    let start = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.target = Some((Pressure, 2e5));
+    req.monitor = Some(MonitorOptions {
+        cadence: 5,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(top.phases().to_vec()),
+    });
+    let trace = trace_segments(
+        &mut Stall(path.layout().unknown_count()),
+        &path,
+        &start,
+        &req,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    let report = &trace.monitor.scans[0].report;
+    assert!(
+        report
+            .witnesses()
+            .any(|t| t.quantities.get("optimizer_success") == Some(&0.))
+    );
+    assert_eq!(trace.status, Some(EventStatus::UnresolvedTrial));
+    assert!(!trace.path.success());
+    assert_eq!(trace.path.states.len(), 1);
 }

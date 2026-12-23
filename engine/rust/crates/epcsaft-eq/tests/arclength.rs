@@ -3,6 +3,7 @@ use AmountKind::{Free, Pinned};
 use PhaseKind::{Liquid, Vapor};
 use epcsaft_eq::{
     boundary::boundary_start,
+    boundary_event::{EventPolicy, SegmentRequest, trace_segments},
     characteristic::{ContinuationOptions, ContinuationStop},
     compile::*,
     continuation::*,
@@ -62,6 +63,48 @@ fn envelope(dew: bool) -> (CompiledSystem, StartPoint) {
 fn at(r: &EquilibriumResult) -> &PhasePoint {
     r.state.as_ref().unwrap()
 }
+fn segments(c: &CompiledSystem, start: &StartPoint, arc: ArclengthRequest) -> ContinuationResult {
+    let req = SegmentRequest {
+        arc,
+        policy: EventPolicy::Stop,
+        monitor: None,
+        max_branches: 1,
+        max_subsets: 0,
+    };
+    trace_segments(
+        &mut PounceBackend,
+        c,
+        start,
+        &req,
+        &mut DriverLimits::default(),
+    )
+    .unwrap()
+    .path
+}
+
+#[test]
+fn segment_cricondentherm() {
+    let (c, seed) = envelope(true);
+    let path = segments(
+        &c,
+        &seed,
+        ArclengthRequest {
+            straddle: false,
+            target: None,
+            ..options()
+        },
+    );
+    let turn = path
+        .arc
+        .turns
+        .iter()
+        .find(|t| t.coordinate == Temperature)
+        .unwrap();
+    eprintln!("segment fold {} K", turn.extremum);
+    assert!(turn.simple && turn.second_derivative < 0.);
+    assert!((turn.extremum - 270.01312).abs() < 1e-5);
+}
+
 #[test]
 fn folds() {
     let (c, seed) = envelope(true);
@@ -981,6 +1024,12 @@ fn free_amount_stops_on_loss_of_local_stability() {
             )
     );
     assert!(at(path.states.last().unwrap()).pressure < at(rejected).pressure);
+    let segmented = segments(&c, &start, o);
+    assert_eq!(segmented.stop, ContinuationStop::BranchLost);
+    let lost = segmented.result(segmented.arc.lost_minimum.unwrap());
+    assert!(lost.unstable && lost.converged);
+    assert!(at(segmented.states.last().unwrap()).pressure < at(lost).pressure);
+    assert!(segmented.states.iter().all(|r| !r.unstable));
 }
 
 #[test]

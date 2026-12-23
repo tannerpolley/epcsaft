@@ -1264,7 +1264,9 @@ impl Search<'_, '_> {
         // onto the other present phase. Reclose on that phase's cold root
         // and still require the original row tolerance on the volume.
         let cold = if x.len() == 2 && dual.is_some() && t.optimizer.is_none() {
-            let kind = if constrained && let Some(j) = present_branch(&x, v) {
+            let kind = if (constrained || a.c.path.is_some())
+                && let Some(j) = present_branch(&x, v)
+            {
                 a.c.phases()[j].kind
             } else {
                 t.phase.kind

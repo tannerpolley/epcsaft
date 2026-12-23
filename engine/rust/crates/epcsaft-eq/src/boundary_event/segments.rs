@@ -94,6 +94,19 @@ pub struct SegmentResult {
     /// A common fluid ordinal can belong to several distinct stationary minima.
     pub competing_lineages: Vec<Option<usize>>,
 }
+impl SegmentResult {
+    fn relabel(&mut self, from: Record, to: Record) {
+        self.monitor.relabel(from, to);
+        for contact in &mut self.contacts {
+            for id in &mut contact.bracket {
+                if *id == from {
+                    *id = to;
+                }
+            }
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Candidate {
     kind: Transition,
@@ -153,6 +166,8 @@ fn map_point(
             }
             Ok(match col {
                 Amount(_) | SolidAmount(_) | ChargeDual(_) => 0.,
+                Pressure if trial.is_some() => src.seed_pressure(),
+                Temperature if trial.is_some() => src.seed_temperature(),
                 LogMoleFraction { species, .. } if trial.is_some() => {
                     trial.unwrap().trial.composition[species].ln()
                 }
@@ -272,6 +287,19 @@ fn fluid_chart(c: &CompiledSystem, mut phases: Vec<PhaseSpec>) -> Result<Compile
     chart.with_solid_presence(&c.solids().iter().map(|s| s.present).collect::<Vec<_>>())
 }
 
+fn with_trial(c: &CompiledSystem, m: &Minimum, amount: AmountKind) -> Vec<PhaseSpec> {
+    let mut phases = c.phases().to_vec();
+    let mut p = m.trial.phase.clone();
+    p.amount = amount;
+    if phases.iter().any(|f| f.name == p.name) {
+        p.name = format!("{}-{}", p.name, m.lineage);
+    }
+    p.composition_guess.clear();
+    p.packing_guess = None;
+    phases.push(p);
+    phases
+}
+
 fn charts(c: &CompiledSystem, e: &Candidate) -> Result<(CompiledSystem, CompiledSystem)> {
     let out = match e.kind {
         Transition::SolidAppears | Transition::SolidExhausts => {
@@ -284,19 +312,10 @@ fn charts(c: &CompiledSystem, e: &Candidate) -> Result<(CompiledSystem, Compiled
             phases.remove(e.ordinal);
             fluid_chart(c, phases)?
         }
-        Transition::FluidAppears => {
-            let mut phases = c.phases().to_vec();
-            let m = e.minimum.as_ref().unwrap();
-            let mut p = m.trial.phase.clone();
-            p.amount = AmountKind::Free;
-            if phases.iter().any(|f| f.name == p.name) {
-                p.name = format!("{}-{}", p.name, m.lineage);
-            }
-            p.composition_guess.clear();
-            p.packing_guess = None;
-            phases.push(p);
-            fluid_chart(c, phases)?
-        }
+        Transition::FluidAppears => fluid_chart(
+            c,
+            with_trial(c, e.minimum.as_ref().unwrap(), AmountKind::Free),
+        )?,
     };
     let pin = if e.appears() { &out } else { c }.boundary_pin(e.col())?;
     Ok((pin, out))
@@ -506,6 +525,37 @@ fn promote(run: &mut Run<'_>, monitor: &mut MonitorEvidence, id: Record) -> Reco
     next
 }
 
+fn shadow_pin(c: &CompiledSystem, at: &PhasePoint, m: &Minimum) -> Result<CompiledSystem> {
+    // The shadow chemical and pressure rows depend on the solved intensives
+    // and multipliers. A feed lever enters through their tangent. Give the pin
+    // a pressure (or temperature) column even on a fixed-TP path, where its
+    // contraction is zero. No free amount or redistribution is needed.
+    let mut phases = with_trial(c, m, AmountKind::Pinned(0.));
+    let top = DeclaredTopology::new(phases.remove(0), phases)?;
+    let mut a = c.inputs().clone();
+    a.specification = c.path.as_ref().unwrap().physical.clone();
+    let spec = &mut a.specification;
+    if spec.pressure.is_free()
+        || (!spec.temperature.is_free() && c.layout().column(Temperature).is_some())
+    {
+        require(!spec.temperature.is_free(), "no intensive for shadow pin")?;
+        spec.temperature = Intensive::Free(Some(at.temperature));
+    } else {
+        spec.pressure = Intensive::Free(Some(at.pressure));
+    }
+    let mut pin = compile_declared(
+        c.model(),
+        &DeclaredProblem::new(top, a)?.with_solid_calorics(c.solid_calorics().to_vec())?,
+    )?;
+    require(pin.b() == c.b(), "different conserved basis")?;
+    for col in [Temperature, Pressure] {
+        if c.layout().column(col).is_some() && pin.layout().column(col).is_none() {
+            pin = release_intensive(&pin, col)?;
+        }
+    }
+    Ok(pin)
+}
+
 /// The stationary distance can be differentiated on an off-zero shadow
 /// without differentiating the minimizer. Relaxation of its internal
 /// variables has zero first variation at a stationary point.
@@ -516,19 +566,13 @@ fn distance_rate(
     m: &Minimum,
 ) -> Result<(f64, f64)> {
     let c = &r.compiled;
-    let candidate = Candidate {
-        kind: Transition::FluidAppears,
-        ordinal: c.phases().len(),
-        step: 0.,
-        minimum: Some(m.clone()),
-    };
-    let (pin, _) = charts(c, &candidate)?;
+    let pin = shadow_pin(c, point(r), m)?;
     let before = run.w.budget_spent();
     run.charge(false)?;
     let y = map_point(&pin, c, r.coordinates(), Some(m))?;
     run.log(Operation::Indicator, m.distance, y.clone(), before);
     let at = rows::prepare_point(&pin, &y, Default::default())?;
-    let gradient = shadow_gradient(&pin, &at, candidate.col())?;
+    let gradient = shadow_gradient(&pin, &at, Amount(c.phases().len()))?;
     let mut slope = 0.;
     let mut error = 0.;
     for (&col, &a) in pin.layout().columns().iter().zip(&gradient) {
@@ -580,6 +624,16 @@ fn possible_contact(
     Ok(None)
 }
 
+fn classify_sides(incoming: f64, in_error: f64, outgoing: f64, out_error: f64) -> EventStatus {
+    if incoming.abs() <= in_error || outgoing.abs() <= out_error {
+        EventStatus::Grazing
+    } else if incoming > 0. || outgoing < 0. {
+        EventStatus::InconsistentSide
+    } else {
+        EventStatus::Located
+    }
+}
+
 fn locate(run: &mut Run<'_>, e: &Candidate, right: Option<Record>, h: f64) -> Result<PathEvent> {
     let index = run.out.states.len() - 1;
     let left = run.out.states[index].clone();
@@ -629,6 +683,9 @@ fn locate(run: &mut Run<'_>, e: &Candidate, right: Option<Record>, h: f64) -> Re
     let result = run.correct(&pin, &start, Operation::Boundary, q);
     if !result.as_ref().is_ok_and(admitted) {
         let stop = run.reject(q, result)?;
+        if let Some(id) = right.or(run.out.arc.log.last().unwrap().result) {
+            run.out.arc.bracket = Some([Record::Accepted(index), id]);
+        }
         return Err(refused(("boundary correction", stop)));
     }
     let r = result?;
@@ -667,13 +724,7 @@ fn locate(run: &mut Run<'_>, e: &Candidate, right: Option<Record>, h: f64) -> Re
     let gradient = shadow_gradient(&pin, at, e.col())?;
     let before = side(run, &r, c, e, Some(&t), &gradient)?;
     let after = side(run, &r, &out, e, None, &gradient)?;
-    let status = if before.slope.abs() <= before.error || after.slope.abs() <= after.error {
-        EventStatus::Grazing
-    } else if before.slope > 0. || after.slope < 0. {
-        EventStatus::InconsistentSide
-    } else {
-        EventStatus::Located
-    };
+    let status = classify_sides(before.slope, before.error, after.slope, after.error);
     let mut shadow = vec![0.; out.layout().unknown_count()];
     for (&col, &g) in pin.layout().columns().iter().zip(&gradient) {
         if let Some(j) = source_col(&pin, &out, col) {
@@ -745,10 +796,15 @@ fn restart(
     if hit.is_some() {
         h = limit / 2.;
     }
+    // path.failure is historical. Only this attempted restart can determine
+    // its side classification and cause.
+    let mut unresolved_trial = false;
     for retry in 0..=run.o.options.max_retries_per_step {
         if h < run.o.options.minimum_step {
             break;
         }
+        unresolved_trial = false;
+        event.cause = None;
         let start = projected(at, t, h);
         let q = start.coordinates[c.layout().column(run.o.initial_axis).unwrap()];
         let cell = c.with_section(Section {
@@ -787,6 +843,8 @@ fn restart(
                     }
                     Err(e) => {
                         qualified = false;
+                        unresolved_trial = true;
+                        event.cause = Some(e.clone());
                         run.out.failure = Some(e);
                     }
                 }
@@ -802,6 +860,7 @@ fn restart(
             }
         } else {
             run.reject(q, result)?;
+            event.cause = run.out.failure.clone();
         }
         run.check()?;
         if retry == run.o.options.max_retries_per_step {
@@ -811,7 +870,7 @@ fn restart(
         h /= 2.;
         run.out.retries += 1;
     }
-    event.status = if options.is_some() && run.out.failure.is_some() {
+    event.status = if unresolved_trial {
         EventStatus::UnresolvedTrial
     } else {
         EventStatus::InconsistentSide
@@ -850,26 +909,9 @@ fn backtrack(
             return Ok((i, m));
         }
         require(m.distance < -m.error && i > start, "unresolved backtrack")?;
-        let id = Record::Auxiliary(run.out.arc.auxiliary.len());
-        run.out.arc.auxiliary.push(run.out.states.pop().unwrap());
-        run.out.arc.tangents.pop();
-        run.out.arc.distance.pop();
-        run.out.path_values.pop();
+        let id = run.demote_last();
         evidence.metastable.push(id);
-        let replace = |record: &mut Record| {
-            if *record == Record::Accepted(i) {
-                *record = id;
-            }
-        };
-        for log in &mut run.out.arc.log {
-            if let Some(r) = &mut log.result {
-                replace(r);
-            }
-        }
-        evidence.monitor.relabel(Record::Accepted(i), id);
-        for turn in &mut evidence.contacts {
-            turn.bracket.iter_mut().for_each(replace);
-        }
+        evidence.relabel(Record::Accepted(i), id);
         run.out.arc.bracket = Some([Record::Accepted(i - 1), id]);
     }
     Err(refused("missing positive history"))
@@ -999,17 +1041,6 @@ fn handoff(
         }
         event.fixed_fluid = Some(actions);
     }
-    if let Some(m) = &o.monitor {
-        let pin = run.out.result(event.located).clone();
-        let found = evidence
-            .monitor
-            .update(run, m, event.located, &pin, &[], true)?;
-        if found.iter().any(|p| p.distance < -p.error) {
-            event.status = EventStatus::InconsistentSide;
-            evidence.status = Some(event.status);
-            return Ok(Break(Stop::Stalled));
-        }
-    }
     if o.policy == EventPolicy::Stop {
         return Ok(Break(Stop::ReachedTarget));
     }
@@ -1053,7 +1084,10 @@ fn follow(
     let mut minima = if let Some(m) = &o.monitor {
         evidence
             .monitor
-            .update(run, m, Record::Accepted(0), &r, &[], true)?
+            .update(run, m, Record::Accepted(0), &r, &[], true)
+            .inspect_err(|_| {
+                evidence.status = Some(EventStatus::UnresolvedTrial);
+            })?
     } else {
         vec![]
     };
@@ -1151,6 +1185,7 @@ fn follow(
                                 let monitor = o.monitor.as_ref().unwrap();
                                 let (i, back) = backtrack(run, evidence, monitor, m)?;
                                 if i < index {
+                                    evidence.metastable.push(id);
                                     let parent = run.out.states[i].clone();
                                     minima = evidence.monitor.update(
                                         run,
@@ -1200,6 +1235,14 @@ fn follow(
                                 .distance
                                 .push(run.out.arc.distance[index] + progress);
                             promote(run, &mut evidence.monitor, id);
+                            let result = run.events();
+                            if run.out.states.len() == index + 1 {
+                                evidence.relabel(
+                                    Record::Accepted(index + 1),
+                                    Record::Auxiliary(run.out.arc.auxiliary.len() - 1),
+                                );
+                            }
+                            result?;
                             minima = new;
                             evidence.status = None;
                             if hit.is_some() {
@@ -1255,8 +1298,12 @@ fn follow(
                             evidence.status = Some(EventStatus::CriticalCandidate);
                             return run.reject(q, result);
                         }
-                        if r.unstable {
+                        if r.unstable
+                            || r.reduced_hessian_equilibrated.is_some() && !r.reduced_hessian_ok
+                        {
                             run.reject(q, result)?;
+                            run.out.arc.lost_minimum =
+                                Some(Record::Rejected(run.out.rejected.len() - 1));
                             return Ok(Stop::BranchLost);
                         }
                     }
@@ -1277,7 +1324,26 @@ fn follow(
                     evidence.status = Some(EventStatus::CriticalCandidate);
                     return Ok(Stop::Stalled);
                 }
-                match locate(run, e, right, h) {
+                let mut refusal = EventStatus::Unlocated;
+                let located = locate(run, e, right, h).and_then(|event| {
+                    if let Some(m) = &o.monitor {
+                        let pin = run.out.result(event.located).clone();
+                        let found = evidence
+                            .monitor
+                            .update(run, m, event.located, &pin, &[], true)
+                            .inspect_err(|_| refusal = EventStatus::UnresolvedTrial)?;
+                        if found.iter().any(|p| p.distance < -p.error) {
+                            // The predicted zero jumped over an earlier onset. Keep
+                            // the pin as right-hand evidence and subdivide first.
+                            evidence.metastable.push(event.located);
+                            run.out.arc.bracket = Some([Record::Accepted(index), event.located]);
+                            h = h.min(event.distance - run.out.arc.distance[index]);
+                            return Err(refused("earlier fluid event"));
+                        }
+                    }
+                    Ok(event)
+                });
+                match located {
                     Ok(event) => {
                         match handoff(run, o, evidence, event, step, &mut subsets)? {
                             std::ops::ControlFlow::Break(stop) => return Ok(stop),
@@ -1291,7 +1357,7 @@ fn follow(
                     }
                     Err(err) => {
                         run.out.failure = Some(err);
-                        evidence.status = Some(EventStatus::Unlocated);
+                        evidence.status = Some(refusal);
                     }
                 }
             }
@@ -1363,11 +1429,7 @@ pub fn trace_segments_into(
         && event.restart.is_none()
         && !matches!(stop, Ok(Stop::ReachedTarget))
     {
-        event.cause = stop
-            .as_ref()
-            .err()
-            .cloned()
-            .or_else(|| out.path.failure.clone());
+        event.cause = stop.as_ref().err().cloned().or_else(|| event.cause.take());
     }
     out.path.stop = match stop {
         Ok(stop) => stop,
@@ -1460,5 +1522,19 @@ fn feed_direction(side: &EventSide) -> crate::sensitivity::SolvedStateActionDire
     crate::sensitivity::SolvedStateActionDirection {
         feed_amounts_mol: feed,
         ..Default::default()
+    }
+}
+
+#[test]
+fn one_sided_slopes_must_resolve_in_the_travel_direction() {
+    use EventStatus::*;
+    for (a, b, status) in [
+        (-2., 3., Located),
+        (-1., 3., Grazing),
+        (-2., -0.5, Grazing),
+        (2., 3., InconsistentSide),
+        (-2., -3., InconsistentSide),
+    ] {
+        assert_eq!(classify_sides(a, 1., b, 1.), status);
     }
 }

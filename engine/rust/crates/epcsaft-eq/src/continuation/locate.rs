@@ -86,7 +86,36 @@ fn hermite([a, b]: &[Side; 2]) -> f64 {
     a.x + u * (m + u * (v + w * u))
 }
 impl Run<'_> {
-    pub(super) fn events(&mut self) -> Result<()> {
+    /// Withdraw the last section from the admitted prefix while retaining
+    /// every reference to its corrected state in the evidence ledger.
+    pub(crate) fn demote_last(&mut self) -> Record {
+        let id = Record::Auxiliary(self.out.arc.auxiliary.len());
+        self.out.arc.auxiliary.push(self.out.states.pop().unwrap());
+        self.out.arc.tangents.pop();
+        self.out.arc.distance.pop();
+        self.out.path_values.pop();
+        let from = Record::Accepted(self.out.states.len());
+        let replace = |r: &mut Record| {
+            if *r == from {
+                *r = id;
+            }
+        };
+        for entry in &mut self.out.arc.log {
+            if let Some(r) = &mut entry.result {
+                replace(r);
+            }
+        }
+        if let Some(pair) = &mut self.out.arc.bracket {
+            pair.iter_mut().for_each(replace);
+        }
+        for turn in &mut self.out.arc.turns {
+            replace(&mut turn.best);
+            turn.sides.iter_mut().for_each(replace);
+        }
+        id
+    }
+
+    pub(crate) fn events(&mut self) -> Result<()> {
         let k = self.out.states.len() - 1;
         let left = &self.out.arc.tangents[k - 1];
         let right = &self.out.arc.tangents[k];
@@ -111,23 +140,7 @@ impl Run<'_> {
             let outcome = self.locate(k, None, &b);
             // The far side of a suspected branch point is evidence only.
             // Never return a prefix implying an implicit branch choice.
-            let id = Record::Auxiliary(self.out.arc.auxiliary.len());
-            self.out.arc.auxiliary.push(self.out.states.pop().unwrap());
-            self.out.arc.tangents.pop();
-            self.out.arc.distance.pop();
-            self.out.path_values.pop();
-            for entry in &mut self.out.arc.log {
-                if entry.result == Some(Record::Accepted(k)) {
-                    entry.result = Some(id);
-                }
-            }
-            if let Some(pair) = &mut self.out.arc.bracket {
-                for side in pair {
-                    if *side == Record::Accepted(k) {
-                        *side = id;
-                    }
-                }
-            }
+            self.demote_last();
             return outcome;
         }
         for j in axes {
