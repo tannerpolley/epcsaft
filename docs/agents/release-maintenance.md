@@ -40,8 +40,9 @@ It shares the Git archive's filename but has its own digest and contents.
   uses one runner per platform. Each of the five runners builds CPython
   3.12, 3.13 and 3.14 wheels with the pinned Rust toolchain
   and `engine/tools/build_backend.py`. On Intel macOS, both wheel and Conda
-  jobs build 3.12 first, then build 3.13 and 3.14 in parallel with separate
-  copies of the warmed caches. Verify each wheel in a fresh
+  jobs build 3.12 first, then build 3.13 and 3.14 in parallel. Within each
+  job, both builds share `CARGO_HOME`. Only `CARGO_TARGET_DIR` is cloned
+  for Cargo, and Conda also clones the rattler cache. Verify each wheel in a fresh
   environment and retain its evidence separately. Keep the
   fifteen wheel artifacts separate until their target keys match. Supply
   extra corresponding sources under `wheel-sources/` by archive basename.

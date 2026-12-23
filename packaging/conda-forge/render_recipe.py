@@ -26,7 +26,10 @@ def render(
     expected_sha256: str | None = None,
     revision: str | None = None,
     cargo_cache: Path | None = None,
+    cargo_target_dir: Path | None = None,
 ) -> str:
+    if cargo_target_dir is not None and cargo_cache is None:
+        raise ValueError("--cargo-target-dir requires --cargo-cache")
     if (local_archive is None) == (release_sha256 is None):
         raise ValueError("select one archive mode")
     if (
@@ -63,11 +66,12 @@ def render(
         raise ValueError("expected 64 lowercase SHA-256 hex digits")
     if cargo_cache is not None:
         cache = cargo_cache.resolve()
+        target = cargo_target_dir.resolve() if cargo_target_dir is not None else cache / "target"
         text = replace_once(
             text,
             "    env:\n",
             "    env:\n"
-            f"      CARGO_TARGET_DIR: {json.dumps((cache / 'target').as_posix())}\n"
+            f"      CARGO_TARGET_DIR: {json.dumps(target.as_posix())}\n"
             f"      CARGO_HOME: {json.dumps((cache / 'home').as_posix())}\n",
         )
     return replace_once(text, PLACEHOLDER, f'  source_sha256: "{digest}"\n')
@@ -81,6 +85,7 @@ if __name__ == "__main__":
     parser.add_argument("--expected-sha256")
     parser.add_argument("--revision")
     parser.add_argument("--cargo-cache", type=Path)
+    parser.add_argument("--cargo-target-dir", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     options = vars(parser.parse_args())
     output = options.pop("output")

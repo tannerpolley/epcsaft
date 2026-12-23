@@ -308,10 +308,36 @@ fi
 """
 
 
+def test_intel_conda_recipes(tmp_path):
+    steps = workflow("conda-packages")["jobs"]["build"]["steps"]
+    script, = (step["run"] for step in steps if step.get("name") == "Render build recipe")
+    recipes = tmp_path / "packaging/conda-forge"
+    recipes.mkdir(parents=True)
+    root = Path(__file__).resolve().parents[2]
+    (tmp_path / "engine").mkdir()
+    (tmp_path / "engine/VERSION.txt").write_text("1.0")
+    (tmp_path / "SHA256SUMS").write_text("a" * 64 + "  epcsaft-1.0.tar.gz")
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), RUNNER_OS="macOS", PLATFORM="osx-64",
+               MODE="release", PYTHON=sys.executable, ROOT=str(root))
+    stubs = """
+gh() { :; }
+uv() { shift 5; "$PYTHON" "$ROOT/$@"; }
+"""
+    subprocess.run(["bash", "-c", stubs + script], cwd=tmp_path, env=env, check=True)
+    for suffix, target in [("", "epcsaft-cargo/target"), ("-3.14", "epcsaft-cargo-target-3.14")]:
+        recipe = yaml.safe_load((recipes / f"build-recipe{suffix}.yaml").read_text())
+        build_env = recipe["build"]["script"]["env"]
+        assert build_env["CARGO_HOME"] == (tmp_path / "epcsaft-cargo/home").as_posix()
+        assert build_env["CARGO_TARGET_DIR"] == (tmp_path / target).as_posix()
+
+
 @pytest.mark.parametrize("fail", ["", "3.13", "3.14"])
 def test_intel_conda_build(tmp_path, fail):
     steps = workflow("conda-packages")["jobs"]["build"]["steps"]
     script, = (step["run"] for step in steps if step.get("name") == "Build and test macOS packages")
+    assert 'clone "$RUNNER_TEMP/epcsaft-cargo/target" "$cargo_target_clone"' in script
+    assert 'clone "$RUNNER_TEMP/epcsaft-cargo"' not in script
+    assert "epcsaft-cargo/home" not in script
     curl = tmp_path / "curl"
     curl.write_text("#!/bin/bash\ncp stub rattler-build\n")
     curl.chmod(0o755)
@@ -331,7 +357,7 @@ if [[ $version == 3.12 ]]; then
     touch "$RATTLER_CACHE_DIR/warm" "$RUNNER_TEMP/epcsaft-cargo/target/warm"
 else
     test -f "$RATTLER_CACHE_DIR/warm"
-    test -f "$RUNNER_TEMP/epcsaft-cargo-3.14/target/warm"
+    test -f "$RUNNER_TEMP/epcsaft-cargo-target-3.14/warm"
 fi
 """ + PARALLEL_BARRIER + """
 if [[ $version == "$FAIL" ]]; then exit 42; fi
@@ -350,7 +376,7 @@ touch "$out/osx-64/$version.conda"
         f"python=3.14.* *_cp314 {recipe}-3.14.yaml out-3.14 {cache}-3.14",
     ]
     assert {p.stem for p in (tmp_path / "out/osx-64").glob("*.conda")} == {"3.12", "3.13", "3.14"} - {fail}
-    for path in ("rattler-cache-3.14", "epcsaft-cargo-3.14", "epcsaft-cargo/target/wheels"):
+    for path in ("rattler-cache-3.14", "epcsaft-cargo-target-3.14", "epcsaft-cargo/target/wheels"):
         assert not (tmp_path / path).exists()
 
 
