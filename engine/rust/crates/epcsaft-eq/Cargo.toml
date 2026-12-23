@@ -11,6 +11,7 @@ workspace = true
 
 [dependencies]
 epcsaft-core = { path = "../epcsaft-core" }
+epcsaft-eos = { path = "../epcsaft-eos" }
 epcsaft-props = { path = "../epcsaft-props" }
 pounce-rs = "0.20.0"
 pounce-feral = "0.20.0"

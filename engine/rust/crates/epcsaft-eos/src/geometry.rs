@@ -1,6 +1,6 @@
 //! Temperature-dependent segment geometry and density-independent moments.
 use epcsaft_core::{
-    Failure, Jet, Parameters, Scalar,
+    Base, Failure, Jet, Parameters, Scalar,
     implicit::{ChartKind, Lanes},
     numerical_policy::CLOSE_PACKING_FRACTION,
     parameters::TemperatureLaw,
@@ -271,6 +271,9 @@ pub(crate) fn law_value_ref<S: Scalar>(
             .ok_or(Failure::Shape("temperature law slot"))?;
         if !v.is_finite()
             || match target {
+                TemperatureLaw::Lij if S::Real::ENCLOSURE => {
+                    v.center().partial_cmp(&S::Real::ONE) != Some(std::cmp::Ordering::Less)
+                }
                 TemperatureLaw::Lij => v.center() >= S::Real::ONE,
                 TemperatureLaw::AssociationVolume | TemperatureLaw::AssociationEnergyOverK => {
                     v.center() < S::Real::ZERO
@@ -375,8 +378,10 @@ pub fn prepare<S: Lanes>(
     let c = S::from_f64;
     if !t.is_finite()
         || t.center() <= S::Real::ZERO
+        || (S::Real::ENCLOSURE && t.center().partial_cmp(&S::Real::ZERO).is_none())
         || !rho.is_finite()
         || rho.center() < S::Real::ZERO
+        || (S::Real::ENCLOSURE && rho.center().partial_cmp(&S::Real::ZERO).is_none())
         || (mode == Mode::Physical && rho.center() == S::Real::ZERO)
     {
         return Err(Failure::Domain("invalid temperature or density".into()));
@@ -410,7 +415,10 @@ pub fn prepare<S: Lanes>(
         let a = rows.owner(i);
         // Admit every segment, including absent components on insertion paths.
         let sigma = g.sigma[i].center();
-        if !sigma.is_finite() || sigma <= S::Real::ZERO {
+        if !sigma.is_finite()
+            || sigma <= S::Real::ZERO
+            || (S::Real::ENCLOSURE && sigma.partial_cmp(&S::Real::ZERO).is_none())
+        {
             return Err(Failure::Domain("invalid sigma correlation".into()));
         }
         let d = if f.charge_number[a] == 0 || molecular_ion(p, a) {
@@ -420,7 +428,10 @@ pub fn prepare<S: Lanes>(
                 .get(a)
                 .ok_or(Failure::Shape("ionic diameter"))?
         };
-        if !d.center().is_finite() || d.center() <= S::Real::ZERO {
+        if !d.center().is_finite()
+            || d.center() <= S::Real::ZERO
+            || (S::Real::ENCLOSURE && d.center().partial_cmp(&S::Real::ZERO).is_none())
+        {
             return Err(Failure::Domain("invalid segment diameter".into()));
         }
         g.d.push(d);
@@ -456,6 +467,7 @@ pub fn prepare<S: Lanes>(
 pub(crate) fn update_density<S: Scalar>(rho: S, g: &mut Geometry<S>) -> Result<(), Failure> {
     if !rho.is_finite()
         || rho.center() < S::Real::ZERO
+        || (S::Real::ENCLOSURE && rho.center().partial_cmp(&S::Real::ZERO).is_none())
         || (g.mode == Mode::Physical && rho.center() == S::Real::ZERO)
     {
         return Err(Failure::Domain("invalid temperature or density".into()));
@@ -468,7 +480,11 @@ pub(crate) fn update_density<S: Scalar>(rho: S, g: &mut Geometry<S>) -> Result<(
     g.zeta = m.map(|v| factor * g.r * v);
     g.eta = factor * rho * c(NUMBER_DENSITY_PER_ANGSTROM3) * m[3];
     g.zeta[3] = g.eta;
-    if !g.eta.is_finite() || g.eta.center() >= S::Real::from_f64(CLOSE_PACKING_FRACTION.value) {
+    let ceiling = S::Real::from_f64(CLOSE_PACKING_FRACTION.value);
+    if !g.eta.is_finite()
+        || g.eta.center() >= ceiling
+        || (S::Real::ENCLOSURE && g.eta.center().partial_cmp(&ceiling).is_none())
+    {
         return Err(Failure::Domain(
             "packing fraction outside the fluid domain".into(),
         ));

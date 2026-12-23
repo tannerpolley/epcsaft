@@ -5,6 +5,7 @@
 pub mod convergence;
 pub mod identity;
 pub mod implicit;
+pub mod interval;
 pub mod jet;
 pub mod linear_error;
 pub mod math;

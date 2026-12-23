@@ -1,7 +1,8 @@
 //! Ideal mechanical chart and fixed-source thermal correlations in SI molar units.
 use crate::geometry::live;
 use epcsaft_core::{
-    Failure, Scalar, implicit::Lanes, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
+    Base, Failure, Scalar, implicit::Lanes, interval::Interval as I,
+    physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -40,6 +41,26 @@ pub struct Thermal<S> {
     pub s: S,
 }
 
+/// Convex ideal term h(t)=t(ln(t/s)-1), with h(0)=0 and h(s)=-s.
+pub fn mechanical_range(t: I, s: I) -> I {
+    if t.lower() < 0. || s.lower() <= 0. {
+        return I::WHOLE;
+    }
+    let endpoint = |v: f64| {
+        if v == 0. {
+            I::ZERO
+        } else {
+            let x = I::point(v);
+            x * ((x / s).log() - I::ONE)
+        }
+    };
+    let mut range = endpoint(t.lower()).hull(endpoint(t.upper()));
+    if let Some(min) = s.intersect(t) {
+        range = range.hull(-min);
+    }
+    range
+}
+
 pub fn mechanical<S: Lanes>(n: &[S], v: S, rho0: S, clamp: bool) -> Result<S, Failure> {
     if [v, rho0]
         .iter()
@@ -63,7 +84,9 @@ pub fn mechanical<S: Lanes>(n: &[S], v: S, rho0: S, clamp: bool) -> Result<S, Fa
             }
             continue;
         }
-        let arg = if clamp && a.center() < floor.center() {
+        let arg = if S::Real::ENCLOSURE && clamp {
+            S::select_less(a, floor, || floor, || a)
+        } else if clamp && a.center() < floor.center() {
             floor
         } else {
             a
