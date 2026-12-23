@@ -1,6 +1,8 @@
+mod redistribution;
 use super::*;
 use epcsaft_props::density::{DensityRequest, DensitySide, DensityStart};
 use polish::Point;
+pub use redistribution::Redistribution;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum TopologyEvent {
@@ -243,7 +245,7 @@ fn branches(
 fn magnitude(a: &Matrix) -> f64 {
     crate::math::euclidean_norm((0..a.rows()).flat_map(|i| a.row(i)).copied())
 }
-fn reduce(h: &Matrix, a: &Matrix) -> Result<(f64, f64)> {
+fn reduce(h: &Matrix, a: &Matrix, amounts: Option<&mut Redistribution>) -> Result<(f64, f64)> {
     let svd = Svd::factor(a, controls()).map_err(refusal)?;
     let scale = svd.values.first().copied().unwrap_or_default();
     let rank = svd
@@ -264,6 +266,9 @@ fn reduce(h: &Matrix, a: &Matrix) -> Result<(f64, f64)> {
         (0..n).map(|k| z[(k, i + rank)] * hz[(k, j)]).sum()
     });
     let (eigen, _) = symmetric_eigen(&reduced, controls()).map_err(refusal)?;
+    if let Some(info) = amounts {
+        info.project(z, rank, &reduced, &eigen);
+    }
     Ok((
         eigen[0],
         if rank == 0 {
@@ -274,6 +279,7 @@ fn reduce(h: &Matrix, a: &Matrix) -> Result<(f64, f64)> {
     ))
 }
 struct Curvature {
+    redistribution: Option<Redistribution>,
     physical_minimum: f64,
     minimum: f64,
     band: f64,
@@ -289,7 +295,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
     // pressure term is the Lagrange multiplier of the volume row.
     let fixed;
     let state;
-    let (base, p) = if c.layout().feasibility() && !volume {
+    let (base, p) = if c.layout().feasibility() && !volume && c.path.is_none() {
         let mut inputs = c.inputs().clone();
         inputs.specification = Specification {
             temperature: Intensive::Fixed(at.temperature),
@@ -332,7 +338,15 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
         .iter()
         .enumerate()
         .take(base.layout().primal_size())
-        .filter_map(|(i, &col)| (!(volume && col == Coordinate::Pressure)).then_some(i))
+        .filter_map(|(i, &col)| {
+            (!(volume && col == Coordinate::Pressure
+                || c.path.is_some()
+                    && matches!(
+                        col,
+                        Coordinate::Pressure | Coordinate::Temperature | Coordinate::Lever(_)
+                    )))
+            .then_some(i)
+        })
         .collect::<Vec<_>>();
     let n = variables.len();
     let jac = rows::jacobian_at(c, at, false)?;
@@ -345,6 +359,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
             use RowKind::*;
             match row.kind {
                 SolidAffinity if !at.present[row.index] => Some(i),
+                EnvelopeCondition if c.path.is_some() => None,
                 Enthalpy | Entropy => None,
                 InternalEnergy if !uv => None,
                 Volume if !volume => None,
@@ -386,7 +401,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
         )
     } else {
         (
-            if volume {
+            if volume || c.path.is_some() {
                 rows::thermodynamic_hessian_at(base, p)?
             } else {
                 rows::objective_hessian_at(base, p)?
@@ -421,11 +436,17 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
     });
     let a = Matrix::from_fn(indices.len(), n, |i, j| constraints[(i, j)] * d[j]);
     let size = magnitude(&Matrix::from_fn(n, n, |i, j| d[i] * mag[(i, j)] * d[j]));
-    let (minimum, kappa) = reduce(&h, &a)?;
+    let mut redistribution = if c.path.is_some() {
+        Some(Redistribution::new(c, at, &variables, &d)?)
+    } else {
+        None
+    };
+    let (minimum, kappa) = reduce(&h, &a, redistribution.as_mut())?;
     let unscaled = Matrix::from_fn(n, n, |i, j| objective[index(i, j)] + weighted[index(i, j)]);
-    let physical_minimum = reduce(&unscaled, &constraints)?.0;
+    let physical_minimum = reduce(&unscaled, &constraints, None)?.0;
     let band = f64::EPSILON * (n as f64 * size + 2. * kappa * magnitude(&h));
     Ok(Curvature {
+        redistribution,
         physical_minimum,
         minimum,
         band,
@@ -529,7 +550,9 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
     {
         let bulk = c.layout().free_amounts().count() + at.present.iter().filter(|&&x| x).count();
         require(
-            bulk <= c.layout().amount_rank() + c.inputs().specification.targets.len(),
+            bulk <= c.layout().amount_rank()
+                + c.inputs().specification.targets.len()
+                + usize::from(c.path.is_some()),
             "phase count exceeds balance rank on the neutral support",
         )?;
     }
@@ -612,7 +635,30 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
         return Ok(());
     }
     if c.path.is_some() {
-        if c.condition().is_none() && c.phases().iter().all(|f| f.amount == AmountKind::Free) {
+        if c.inputs().prescribed_liquid_composition.is_none()
+            && c.layout().section_row().is_some()
+            && c.condition().is_none()
+            && c.phases().iter().all(|f| f.amount == AmountKind::Free)
+        {
+            let bulk =
+                c.layout().free_amounts().count() + at.present.iter().filter(|&&x| x).count();
+            if bulk > c.layout().amount_rank() && c.inputs().specification.targets.is_empty() {
+                let cur = curvature(c, at, None)?;
+                r.reduced_hessian_minimum = Some(cur.physical_minimum);
+                r.reduced_hessian_equilibrated = Some(cur.minimum);
+                r.reduced_hessian_band = Some(cur.band);
+                r.redistribution = cur.redistribution;
+                r.unstable = cur.minimum < -cur.band;
+                require(!r.unstable, "negative transverse curvature")?;
+                require(
+                    r.redistribution
+                        .as_ref()
+                        .is_some_and(|a| a.admitted(cur.band)),
+                    "unresolved_degeneracy",
+                )?;
+                r.reduced_hessian_ok = true;
+                return Ok(());
+            }
             let fixed = c.frozen_path(at)?;
             let columns = fixed
                 .layout()
@@ -763,7 +809,7 @@ pub(super) fn qualify(
     if !c.solids().is_empty() {
         let mut system =
             solids::admit_solids(c, solids::SolidRequest::PureEquilibrium).map_err(refusal)?;
-        if !c.topology().titrants.is_empty() {
+        if c.path.is_some() || !c.topology().titrants.is_empty() {
             system.feed_total = p.at.feed_total;
         }
         system.update(&p.at)?;
@@ -778,12 +824,16 @@ pub(super) fn qualify(
                 )
                 .map_err(refusal)?;
             require(
-                row.violation <= c.inputs().policy.tolerances.row,
+                row.violation <= c.inputs().policy.tolerances.row
+                    || (c.path.as_ref().is_some_and(|path| path.provisional)
+                        && !p.at.present[i]
+                        && row.amount_mol.abs()
+                            <= p.at.feed_total * c.inputs().policy.tolerances.row),
                 "solid complementarity after selection",
             )?;
         }
     }
-    if let Some(x) = &c.inputs().prescribed_liquid_composition {
+    if let Some(x) = rows::prescribed(c, &p.at.point) {
         let tol = c.inputs().policy.tolerances.composition_sum;
         require(
             p.at.phases[0]
@@ -820,7 +870,8 @@ pub(super) fn qualify(
             }
         }
         require(
-            rows::inventory_audit(c, &p.at) <= tol,
+            c.inputs().prescribed_liquid_composition.is_some()
+                || rows::inventory_audit(c, &p.at) <= tol,
             "raw solved inventory balance",
         )?;
         for (i, t) in c.topology().titrants.iter().enumerate() {

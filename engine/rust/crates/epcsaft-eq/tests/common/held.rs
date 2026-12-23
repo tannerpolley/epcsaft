@@ -4,8 +4,30 @@ use epcsaft_props::{
     HelmholtzModel,
     surface::{ParameterDocument, ParameterEntry, build_parameters},
 };
-#[rustfmt::skip]
 pub fn model() -> HelmholtzModel {
+    chlorides(3)
+}
+/// Keep water, the requested prefix of Na, K, Mg, and chloride.
+pub fn chlorides(cations: usize) -> HelmholtzModel {
+    assert!((1..=3).contains(&cations));
+    let mut d = document();
+    d.component_ids.drain(1 + cations..4);
+    // The only site and sigma-term indices are 0 and 1, and stay unchanged.
+    d.entries.retain_mut(|e| {
+        for i in &mut e.index {
+            if *i == 4 {
+                *i = 1 + cations;
+            } else if *i > cations {
+                return false;
+            }
+        }
+        true
+    });
+    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+}
+
+#[rustfmt::skip]
+fn document() -> ParameterDocument {
     let mut d = ParameterDocument {
         component_ids: ["water", "sodium-cation", "potassium-cation", "magnesium-cation", "chloride-anion"].map(String::from).to_vec(),
         site_ids: ["water/a", "water/b"].map(String::from).to_vec(),
@@ -68,5 +90,5 @@ pub fn model() -> HelmholtzModel {
     add("k_ij", &[4, 0], -0.25, "dimensionless");
     add("association_energy_over_k", &[0, 1], 2425.7, "kelvin");
     add("association_volume", &[0, 1], 0.0451, "dimensionless");
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+    d
 }

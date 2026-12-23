@@ -2,7 +2,9 @@
 //! A caller passing a work ledger must reuse it in every nested solve.
 mod attempt;
 mod endpoint;
+pub use endpoint::Redistribution;
 mod polish;
+pub(crate) use polish::classify_boundary;
 mod recovery;
 
 use crate::declared::{
@@ -298,6 +300,7 @@ pub struct EquilibriumResult {
     pub correction: Vec<f64>,
     pub correction_floor: Vec<f64>,
     pub estimate_failure: Option<DeclaredError>,
+    pub redistribution: Option<Redistribution>,
     pub active_solids: Vec<bool>,
     pub solid_candidate: Option<solids::SolidCandidate>,
     pub clamped_species: Vec<ClampedSpecies>,
@@ -637,6 +640,7 @@ impl EquilibriumResult {
             correction: vec![],
             correction_floor: vec![],
             estimate_failure: None,
+            redistribution: None,
             active_solids: vec![],
             solid_candidate: None,
             clamped_species: vec![],

@@ -50,7 +50,8 @@ impl<'a> QualifiedState<'a> {
         if !system.solids().is_empty()
             && let Some(lambda) = point.get(start..start + system.rank())
             && let Ok(mut solids) = admit_solids(system, SolidRequest::PureEquilibrium)
-            && (!system.inputs().specification.temperature.is_free()
+            && ((!system.inputs().specification.temperature.is_free()
+                && !system.inputs().specification.pressure.is_free())
                 || rows::prepare_point(system, point, PrepareOptions::default())
                     .and_then(|at| solids.update(&at))
                     .is_ok())
@@ -158,7 +159,8 @@ impl<'a> QualifiedState<'a> {
         if central > tol || residual.iter().any(|x| !x.is_finite()) {
             return Err(Status::DefiningEquationsNotSatisfied);
         }
-        if c.augmented() {
+        if c.augmented() || (c.path.is_some() && c.inputs().prescribed_liquid_composition.is_none())
+        {
             if rows::inventory_audit(c, at) > tol {
                 return Err(Status::DefiningEquationsNotSatisfied);
             }
@@ -173,7 +175,7 @@ impl<'a> QualifiedState<'a> {
             if c.layout().phases()[p].amount.is_some()
                 && Some(p) != limit_phase
                 && f.amount
-                    / if c.augmented() {
+                    / if c.augmented() || c.path.is_some() {
                         at.feed_total
                     } else {
                         c.feed_total()

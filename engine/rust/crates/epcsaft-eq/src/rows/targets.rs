@@ -328,11 +328,9 @@ pub(super) fn row<S: Lanes<Real = f64>>(
             .zip(&f.x)
             .fold(S::ZERO, |v, (s, &x)| v + k(s.charge as f64) * x),
         PrescribedComposition => {
-            y[block.composition.start + i]
-                - k(
-                    a.prescribed_liquid_composition.as_ref().unwrap()[c.phases()[p].support[i]]
-                        .ln(),
-                )
+            let x = segments::fraction(c, y, c.phases()[p].support[i]);
+            require(positive(x.center()), "path left prescribed simplex")?;
+            y[block.composition.start + i] - x.log()
         }
         Moiety => {
             let b = c.b().row(i);

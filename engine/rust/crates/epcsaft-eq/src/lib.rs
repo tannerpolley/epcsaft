@@ -41,4 +41,9 @@ pub use comparison::*;
 pub use driver::{EquilibriumStart, EquilibriumStartsResult, solve_equilibrium_starts};
 pub use pathology::*;
 pub use sensitivity::{solved_state_difference, solved_state_observable_id};
-pub use stability::cooling_onset;
+pub use stability::{cooling_onset, minimize_stationary_trial};
+
+pub use boundary_event::{
+    ContactBracket, EventPolicy, EventSide, EventStatus, Minimum, MonitorEvidence, MonitorOptions,
+    PathEvent, SegmentRequest, SegmentResult, Transition, trace_segments, trace_segments_into,
+};

@@ -30,7 +30,10 @@ pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSy
     }
     let a = c.inputs();
     if !matches!(
-        a.specification.pair(),
+        c.path
+            .as_ref()
+            .map_or(&a.specification, |path| &path.physical)
+            .pair(),
         Some(FlashPair::Tp | FlashPair::Ph | FlashPair::Ps)
     ) {
         return Err(SolidError::Invalid("solids require TP, PH or PS"));
@@ -64,6 +67,10 @@ impl SolidSystem<'_> {
     pub(crate) fn update(&mut self, at: &crate::rows::PhasePoint) -> crate::problem::Result<()> {
         if self.compiled.inputs().specification.temperature.is_free() {
             self.slopes = crate::rows::solid_temperature_slopes(self.compiled, at)?;
+        }
+        if self.compiled.inputs().specification.temperature.is_free()
+            || self.compiled.inputs().specification.pressure.is_free()
+        {
             for (i, g) in self.gibbs.iter_mut().enumerate() {
                 *g = crate::rows::solid_gibbs(self.compiled, at, i)?;
             }

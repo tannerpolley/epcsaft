@@ -33,6 +33,11 @@ pub enum Operation {
     Critical,
     Tangent,
     Curvature,
+    Search,
+    Trial,
+    Boundary,
+    Handoff,
+    Indicator,
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Record {
@@ -80,6 +85,10 @@ pub enum ArcLimit {
     Steps,
     Retries,
     Refinements,
+    Searches,
+    Trials,
+    Branches,
+    Subsets,
 }
 #[derive(Default)]
 pub struct ArcEvidence {
@@ -154,6 +163,37 @@ pub fn straight_cell(
             ),
         "invalid arclength endpoints",
     )?;
+    if let (Some(x), Some(y)) = (
+        &a.inputs().prescribed_liquid_composition,
+        &b.inputs().prescribed_liquid_composition,
+    ) {
+        let mut right = b.inputs().clone();
+        right.prescribed_liquid_composition = Some(x.clone());
+        require(
+            compatible(a, b)
+                && &right == a.inputs()
+                && matches!((a.model().helmholtz(), b.model().helmholtz()), (Some(l), Some(r))
+                    if l.parameters() == r.parameters()
+                    && l.solver_options() == r.solver_options()
+                    && l.active_parameters() == r.active_parameters()),
+            "different prescribed declarations",
+        )?;
+        return a.path_cell(
+            vec![AffineLever {
+                direction: y.iter().zip(x).map(|(y, x)| y - x).collect(),
+                bounds: [0., 1.],
+                composition: true,
+            }],
+            &[],
+            vec![],
+            axis(
+                a.layout().unknown_count() + 1,
+                a.layout().primal_size(),
+                0.,
+                1.,
+            ),
+        );
+    }
     let (_, d) = interpolate(a, b, 1., parameters)?;
     let levers = vec![AffineLever {
         direction: d[2..2 + a.n_feed().len()].to_vec(),
@@ -226,13 +266,82 @@ pub fn path_start(c: &CompiledSystem, source: &CompiledSystem, y: &[f64]) -> Res
 }
 
 impl ArclengthRequest {
-    pub(super) fn bounds(&self, c: &CompiledSystem, col: Coordinate) -> Option<[f64; 2]> {
+    pub(crate) fn bounds(&self, c: &CompiledSystem, col: Coordinate) -> Option<[f64; 2]> {
         match col {
             Temperature => Some(self.temperature),
             Pressure => Some(self.pressure),
             Lever(i) => Some(c.path.as_ref()?.levers.get(i)?.bounds),
             _ => None,
         }
+    }
+    /// First control bound or requested section along this predictor.
+    pub(crate) fn step_limit(
+        &self,
+        c: &CompiledSystem,
+        at: &PhasePoint,
+        t: &ArcTangent,
+        step: f64,
+    ) -> (f64, Option<(usize, f64, Operation)>) {
+        let l = c.layout();
+        let mut h = step;
+        let mut hit = None;
+        for (i, &col) in l.columns().iter().enumerate() {
+            if let Some([lo, hi]) = self.bounds(c, col) {
+                let d = t.direction[i];
+                let bound = if d > 0. { hi } else { lo };
+                let delta = (bound - at.point[i]) / d;
+                if delta > 0. && delta <= h {
+                    h = delta;
+                    hit = Some((i, bound, Operation::Bound));
+                }
+                if let Some((axis, value)) = self.target
+                    && axis == col
+                {
+                    let gap = (value - at.point[i]) / d;
+                    if (value - at.point[i]).abs() <= c.inputs().policy.tolerances.row * (hi - lo) {
+                        continue;
+                    }
+                    if gap > 0. && gap <= h {
+                        h = gap;
+                        hit = Some((i, value, Operation::Target));
+                    }
+                }
+            }
+        }
+        (h, hit)
+    }
+    /// First section crossed by the corrected chord, including curved
+    /// overshoots missed by the predictor.
+    pub(crate) fn crossing(
+        &self,
+        c: &CompiledSystem,
+        at: &PhasePoint,
+        pt: &PhasePoint,
+    ) -> Option<(f64, usize, f64, Operation)> {
+        let mut crossing = None;
+        for (i, &col) in c.layout().columns().iter().enumerate() {
+            if let Some([lo, hi]) = self.bounds(c, col) {
+                let mut consider = |value: f64, kind| {
+                    let delta = pt.point[i] - at.point[i];
+                    let f = (value - at.point[i]) / delta;
+                    if (value - at.point[i]).abs() > c.inputs().policy.tolerances.row * (hi - lo)
+                        && f > 0.
+                        && f <= 1.
+                        && crossing.is_none_or(|(prior, _, _, _)| f <= prior)
+                    {
+                        crossing = Some((f, i, value, kind));
+                    }
+                };
+                consider(lo, Operation::Bound);
+                consider(hi, Operation::Bound);
+                if let Some((axis, value)) = self.target
+                    && axis == col
+                {
+                    consider(value, Operation::Target);
+                }
+            }
+        }
+        crossing
     }
     pub fn metric(&self, c: &CompiledSystem, at: &PhasePoint) -> Vec<f64> {
         c.layout()
@@ -246,21 +355,21 @@ impl ArclengthRequest {
             .collect()
     }
 }
-pub(super) fn border(t: &ArcTangent) -> Vec<f64> {
+pub(crate) fn border(t: &ArcTangent) -> Vec<f64> {
     t.direction
         .iter()
         .zip(&t.metric)
         .map(|(x, w)| x * w)
         .collect()
 }
-pub(super) fn project(x: &[f64], origin: &[f64], b: &[f64]) -> f64 {
+pub(crate) fn project(x: &[f64], origin: &[f64], b: &[f64]) -> f64 {
     x.iter()
         .zip(origin)
         .zip(b)
         .map(|((x, y), v)| (x - y) * v)
         .sum()
 }
-pub(super) fn kernel(jac: &[f64], n: usize) -> Result<Vec<Vec<f64>>> {
+pub(crate) fn kernel(jac: &[f64], n: usize) -> Result<Vec<Vec<f64>>> {
     let mut scale = vec![0_f64; n];
     for row in jac.chunks_exact(n) {
         for (s, x) in scale.iter_mut().zip(row) {
@@ -285,7 +394,7 @@ pub(super) fn kernel(jac: &[f64], n: usize) -> Result<Vec<Vec<f64>>> {
         .collect())
 }
 
-pub(super) struct Run<'a> {
+pub(crate) struct Run<'a> {
     pub b: &'a mut dyn NlpBackend,
     pub w: &'a mut DriverLimits,
     pub o: &'a ArclengthRequest,
@@ -400,8 +509,14 @@ impl Run<'_> {
         r: &EquilibriumResult,
         old: Option<&ArcTangent>,
     ) -> Result<ArcTangent> {
-        let c = &r.compiled;
-        let at = r.state.as_ref().unwrap();
+        self.tangent_at(&r.compiled, point(r), old)
+    }
+    pub(crate) fn tangent_at(
+        &mut self,
+        c: &CompiledSystem,
+        at: &PhasePoint,
+        old: Option<&ArcTangent>,
+    ) -> Result<ArcTangent> {
         let n = at.point.len();
         let before = self.w.budget_spent();
         self.charge(false)?;
@@ -543,7 +658,7 @@ impl Run<'_> {
     }
 }
 
-pub(super) fn admitted(r: &EquilibriumResult) -> bool {
+pub(crate) fn admitted(r: &EquilibriumResult) -> bool {
     r.success
         && !r.unstable
         && !r.branch_refused
@@ -551,10 +666,10 @@ pub(super) fn admitted(r: &EquilibriumResult) -> bool {
         && r.clamped_species.is_empty()
         && r.topology_event == TopologyEvent::None
 }
-pub(super) fn point(r: &EquilibriumResult) -> &PhasePoint {
+pub(crate) fn point(r: &EquilibriumResult) -> &PhasePoint {
     r.state.as_ref().unwrap()
 }
-pub(super) fn projected(at: &PhasePoint, t: &ArcTangent, h: f64) -> StartPoint {
+pub(crate) fn projected(at: &PhasePoint, t: &ArcTangent, h: f64) -> StartPoint {
     predict(
         at,
         &t.direction,
@@ -568,7 +683,7 @@ pub(super) fn projected(at: &PhasePoint, t: &ArcTangent, h: f64) -> StartPoint {
 }
 
 impl Run<'_> {
-    fn accept(&mut self, r: EquilibriumResult, s: f64) -> Result<()> {
+    pub(crate) fn accept(&mut self, r: EquilibriumResult, s: f64) -> Result<()> {
         let q = point(&r).point[r.compiled.layout().column(self.o.initial_axis).unwrap()];
         let id = Record::Accepted(self.out.states.len());
         self.out.arc.log.last_mut().unwrap().result = Some(id);
@@ -668,33 +783,7 @@ impl Run<'_> {
             let normal = border(&t);
             let l = c.layout();
             for retry in 0..=options.max_retries_per_step {
-                let mut h = step;
-                let mut hit = None;
-                for (i, &col) in l.columns().iter().enumerate() {
-                    if let Some([lo, hi]) = o.bounds(c, col) {
-                        let d = t.direction[i];
-                        let bound = if d > 0. { hi } else { lo };
-                        let delta = (bound - at.point[i]) / d;
-                        if delta > 0. && delta <= h {
-                            h = delta;
-                            hit = Some((i, bound, Operation::Bound));
-                        }
-                        if let Some((axis, value)) = o.target
-                            && axis == col
-                        {
-                            let gap = (value - at.point[i]) / d;
-                            if (value - at.point[i]).abs()
-                                <= c.inputs().policy.tolerances.row * (hi - lo)
-                            {
-                                continue;
-                            }
-                            if gap > 0. && gap <= h {
-                                h = gap;
-                                hit = Some((i, value, Operation::Target));
-                            }
-                        }
-                    }
-                }
+                let (mut h, mut hit) = o.step_limit(c, at, &t, step);
                 let mut straddle = false;
                 let mut special = None;
                 if o.straddle && !passed && hit.is_none() {
@@ -757,30 +846,7 @@ impl Run<'_> {
                     && admitted(r)
                 {
                     let pt = point(r);
-                    let mut crossing = None;
-                    for (i, &col) in l.columns().iter().enumerate() {
-                        if let Some([lo, hi]) = o.bounds(c, col) {
-                            let mut consider = |value: f64, kind| {
-                                let delta = pt.point[i] - at.point[i];
-                                let f = (value - at.point[i]) / delta;
-                                if (value - at.point[i]).abs()
-                                    > c.inputs().policy.tolerances.row * (hi - lo)
-                                    && f > 0.
-                                    && f <= 1.
-                                    && crossing.is_none_or(|(prior, _, _, _)| f <= prior)
-                                {
-                                    crossing = Some((f, i, value, kind));
-                                }
-                            };
-                            consider(lo, Operation::Bound);
-                            consider(hi, Operation::Bound);
-                            if let Some((axis, value)) = o.target
-                                && axis == col
-                            {
-                                consider(value, Operation::Target);
-                            }
-                        }
-                    }
+                    let crossing = o.crossing(c, at, pt);
                     if let Some((f, i, value, kind)) = crossing {
                         let id = Record::Auxiliary(self.out.arc.auxiliary.len());
                         self.out.arc.auxiliary.push(r.clone());
@@ -916,9 +982,52 @@ pub fn trace_arclength_into(
     w: &mut DriverLimits,
     result: &mut ContinuationResult,
 ) -> Result<()> {
+    validate_request(c, start, o)?;
+    let mut run = Run {
+        b,
+        w,
+        o,
+        out: Default::default(),
+    };
+    run.out.stop = match run.trace(c, start) {
+        Ok(stop) => stop,
+        Err(e @ DeclaredError::DriverDefect(_)) => {
+            run.out.failure = Some(e.clone());
+            *result = run.out;
+            return Err(e);
+        }
+        Err(e) => {
+            let budget = matches!(e, DeclaredError::Budget(_));
+            if !budget && let Some(log) = run.out.arc.log.last_mut() {
+                log.failure = Some(e.clone());
+            }
+            run.out.failure = Some(e);
+            if !budget {
+                Stop::SingularJacobian
+            } else if run.w.exhausted() || run.out.arc.exhausted.is_some() {
+                Stop::BudgetExhausted
+            } else {
+                Stop::Stalled
+            }
+        }
+    };
+    if run.out.stop == Stop::BudgetExhausted && run.out.arc.exhausted.is_none() && run.w.exhausted()
+    {
+        run.out.arc.exhausted = Some(ArcLimit::Driver(run.w.work_limit()));
+    }
+    *result = run.out;
+    Ok(())
+}
+
+pub(crate) fn validate_request(
+    c: &CompiledSystem,
+    start: &StartPoint,
+    o: &ArclengthRequest,
+) -> Result<()> {
     let opt = o.options;
     require(
         c.path.is_some()
+            && c.layout().section_row().is_some()
             && start.coordinates.len() == c.layout().unknown_count()
             && c.layout().column(o.initial_axis).is_some()
             && o.bounds(c, o.initial_axis).is_some()
@@ -957,38 +1066,5 @@ pub fn trace_arclength_into(
             "critical passage requires neutral pinned VLE",
         )?;
     }
-    let mut run = Run {
-        b,
-        w,
-        o,
-        out: Default::default(),
-    };
-    run.out.stop = match run.trace(c, start) {
-        Ok(stop) => stop,
-        Err(e @ DeclaredError::DriverDefect(_)) => {
-            run.out.failure = Some(e.clone());
-            *result = run.out;
-            return Err(e);
-        }
-        Err(e) => {
-            let budget = matches!(e, DeclaredError::Budget(_));
-            if !budget && let Some(log) = run.out.arc.log.last_mut() {
-                log.failure = Some(e.clone());
-            }
-            run.out.failure = Some(e);
-            if !budget {
-                Stop::SingularJacobian
-            } else if run.w.exhausted() || run.out.arc.exhausted.is_some() {
-                Stop::BudgetExhausted
-            } else {
-                Stop::Stalled
-            }
-        }
-    };
-    if run.out.stop == Stop::BudgetExhausted && run.out.arc.exhausted.is_none() && run.w.exhausted()
-    {
-        run.out.arc.exhausted = Some(ArcLimit::Driver(run.w.work_limit()));
-    }
-    *result = run.out;
     Ok(())
 }

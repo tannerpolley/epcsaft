@@ -11,6 +11,7 @@ pub(crate) use discovery::{reservoir_applicable, vanished_phase_stability_from};
 mod measure;
 mod split;
 mod trials;
+pub(crate) use trials::removed_seed;
 
 pub use crate::problem::{StabilityDescent, StabilityTrial};
 pub use discovery::{
@@ -20,7 +21,8 @@ pub use discovery::{
 pub use measure::{prepare_supplied_trials, stability_measure, supplied_trial_measure};
 pub use trials::{
     GridOptions, ObservationTrials, PreparedSuppliedTrials, StabilityMeasure, StabilityOptions,
-    StabilityReport, StabilitySearchMode, same_stability_options, stability_test,
+    StabilityReport, StabilitySearchMode, minimize_stationary_trial, same_stability_options,
+    stability_test,
 };
 
 mod cooling;

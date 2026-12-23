@@ -1148,7 +1148,7 @@ pub fn reaction_rank(
 
 /// An affine inventory direction in mol per unit coordinate, measured from
 /// the declared inventory at zero. Composition directions conserve total mol.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct AffineLever {
     pub direction: Vec<f64>,
     pub bounds: [f64; 2],
@@ -1157,29 +1157,34 @@ pub struct AffineLever {
 
 /// Linear equation in physical defining coordinates, evaluated about a
 /// reference point to avoid subtracting large dimensional dot products.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Section {
     pub normal: Vec<f64>,
     pub origin: Vec<f64>,
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PathCell {
     pub levers: Vec<AffineLever>,
     pub ties: Vec<Section>,
     pub section: Section,
     pub physical: Specification,
     pub targets: Vec<(TargetKind, f64)>,
+    /// Internal provisional extension for bracketing absent-solid affinities.
+    pub provisional: bool,
 }
 
 impl DeclaredTopology {
+    pub(crate) fn pin_zero(&mut self, i: usize) {
+        self.phases[i].amount = AmountKind::Pinned(0.);
+    }
     pub(crate) fn release_amount(&mut self, i: usize) -> Result<()> {
         let phase = self
             .phases
             .get_mut(i)
             .ok_or_else(|| DeclaredError::InvalidInput("unknown phase pin".into()))?;
         require(
-            matches!(phase.amount,AmountKind::Pinned(x) if x>0.),
-            "require a positive phase pin",
+            matches!(phase.amount, AmountKind::Pinned(_)),
+            "require a phase pin",
         )?;
         phase.amount = AmountKind::Free;
         Ok(())

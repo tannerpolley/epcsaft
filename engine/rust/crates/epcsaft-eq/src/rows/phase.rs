@@ -383,7 +383,7 @@ pub fn prepare_point(
             .iter()
             .zip(&c.inputs().solids)
             .map(|(s, spec)| {
-                if geo.t == c.seed_temperature() {
+                if geo.t == c.seed_temperature() && geo.p == c.seed_pressure() {
                     return Ok(s.log_k);
                 }
                 Ok(crate::activities::solid_log_k_and_slope(

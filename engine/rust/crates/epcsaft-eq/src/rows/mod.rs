@@ -9,7 +9,9 @@ pub mod targets;
 
 pub use classification::*;
 pub use phase::{PhaseEvaluation, PhasePoint, PrepareOptions, prepare_point};
+mod segments;
 pub use reaction::{solid_affinity, solid_gibbs};
+pub(crate) use segments::prescribed;
 pub use series::{
     RowSeries, control_width, evaluate_row_series, extended_control_width, target_control,
 };
@@ -248,7 +250,7 @@ fn kernel_at<S: Lanes<Real = f64>>(
                 }
                 RowKind::PhaseVolume => membrane::volume(c, p, geo, control)?,
                 RowKind::SolidAffinity => {
-                    if at.present[i] {
+                    if at.present[i] || c.solids()[i].column.is_none() {
                         -out.affinity[i]
                     } else {
                         y[c.solids()[i]
