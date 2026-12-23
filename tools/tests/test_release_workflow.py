@@ -295,9 +295,9 @@ def test_release_cargo_caches():
         assert cache["with"]["key"] == prefix + "${{ hashFiles(" + inputs + ") }}"
 
 
-# Both Intel jobs must overlap even when one ABI fails.
+# Both Intel wheel builds must overlap even when one ABI fails.
 PARALLEL_BARRIER = """
-if [[ ( $PLATFORM == osx-64 || $PLATFORM == macosx_x86_64 ) && $version != 3.12 ]]; then
+if [[ $PLATFORM == macosx_x86_64 && $version != 3.12 ]]; then
     touch "started-$version"
     for i in {1..100}; do
         if [[ -f started-3.13 && -f started-3.14 ]]; then break; fi
@@ -324,60 +324,86 @@ gh() { :; }
 uv() { shift 5; "$PYTHON" "$ROOT/$@"; }
 """
     subprocess.run(["bash", "-c", stubs + script], cwd=tmp_path, env=env, check=True)
-    for suffix, target in [("", "epcsaft-cargo/target"), ("-3.14", "epcsaft-cargo-target-3.14")]:
-        recipe = yaml.safe_load((recipes / f"build-recipe{suffix}.yaml").read_text())
-        build_env = recipe["build"]["script"]["env"]
-        assert build_env["CARGO_HOME"] == (tmp_path / "epcsaft-cargo/home").as_posix()
-        assert build_env["CARGO_TARGET_DIR"] == (tmp_path / target).as_posix()
+    recipe = yaml.safe_load((recipes / "build-recipe.yaml").read_text())
+    build_env = recipe["build"]["script"]["env"]
+    assert build_env["CARGO_HOME"] == (tmp_path / "epcsaft-cargo/home").as_posix()
+    assert build_env["CARGO_TARGET_DIR"] == (tmp_path / "epcsaft-cargo/target").as_posix()
+    assert not (recipes / "build-recipe-3.14.yaml").exists()
 
 
-@pytest.mark.parametrize("fail", ["", "3.13", "3.14"])
-def test_intel_conda_build(tmp_path, fail):
-    steps = workflow("conda-packages")["jobs"]["build"]["steps"]
-    script, = (step["run"] for step in steps if step.get("name") == "Build and test macOS packages")
-    assert 'clone "$RUNNER_TEMP/epcsaft-cargo/target" "$cargo_target_clone"' in script
-    assert 'clone "$RUNNER_TEMP/epcsaft-cargo"' not in script
-    assert "epcsaft-cargo/home" not in script
-    curl = tmp_path / "curl"
-    curl.write_text("#!/bin/bash\ncp stub rattler-build\n")
-    curl.chmod(0o755)
+@pytest.mark.parametrize("shard,fail", [
+    ("all", ""), ("py312", ""), ("py312", "3.12"),
+    ("py313-314", ""), ("py313-314", "3.13"), ("py313-314", "3.14"),
+])
+def test_macos_conda_build(tmp_path, shard, fail):
+    job = workflow("conda-packages")["jobs"]["build"]
+    assert job["strategy"]["fail-fast"] is False
+    assert job["strategy"]["matrix"]["shard"] == (
+        """${{ fromJSON(inputs.platform == 'osx-64' && '["py312","py313-314"]' || '["all"]') }}"""
+    )
+    step, = (s for s in job["steps"] if s.get("name") == "Build and test macOS packages")
+    assert step["env"]["SHARD"] == "${{ matrix.shard }}"
     (tmp_path / "stub").write_text("""#!/bin/bash -e
 while (( $# )); do
     case "$1" in
         --recipe) recipe=$2 ;;
         --output-dir) out=$2 ;;
         --variant) variant=$2 ;;
+        --target-platform) platform=$2 ;;
     esac
     shift
 done
 version=${variant:7:4}
-echo "$variant $recipe $out $RATTLER_CACHE_DIR"
-if [[ $version == 3.12 ]]; then
-    mkdir -p "$RUNNER_TEMP/epcsaft-cargo/target/wheels" "$RATTLER_CACHE_DIR"
-    touch "$RATTLER_CACHE_DIR/warm" "$RUNNER_TEMP/epcsaft-cargo/target/warm"
-else
-    test -f "$RATTLER_CACHE_DIR/warm"
-    test -f "$RUNNER_TEMP/epcsaft-cargo-target-3.14/warm"
-fi
-""" + PARALLEL_BARRIER + """
-if [[ $version == "$FAIL" ]]; then exit 42; fi
-mkdir -p "$out/osx-64"
-touch "$out/osx-64/$version.conda"
+echo "${variant:-all} $recipe $out $platform"
+mkdir -p "$RUNNER_TEMP/epcsaft-cargo/target/wheels"
+if [[ $version == 3.14 ]]; then test -f "$out/$platform/3.13.conda"; fi
+if [[ -n $FAIL && $version == "$FAIL" ]]; then exit 42; fi
+mkdir -p "$out/$platform"
+touch "$out/$platform/${version:-all}.conda"
 """)
-    cache = tmp_path / "rattler-cache"
-    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), RATTLER_CACHE_DIR=str(cache), PLATFORM="osx-64",
-               FAIL=fail, PATH=f"{tmp_path}:{os.environ['PATH']}")
+    platform = "osx-arm64" if shard == "all" else "osx-64"
+    env = dict(os.environ, RUNNER_TEMP=str(tmp_path), PLATFORM=platform, FAIL=fail, SHARD=shard)
+    script = "curl() { cp stub rattler-build; }\n" + step["run"]
     result = subprocess.run(["bash", "-c", script], cwd=tmp_path, env=env)
     assert result.returncode == (42 if fail else 0)
-    recipe = "packaging/conda-forge/build-recipe"
+    variants = {"all": ["all"], "py312": ["python=3.12.* *_cpython"],
+                "py313-314": ["python=3.13.* *_cp313", "python=3.14.* *_cp314"]}[shard]
+    if fail == "3.13":
+        variants = variants[:1]
     assert (tmp_path / "build.log").read_text().splitlines() == [
-        f"python=3.12.* *_cpython {recipe}.yaml out {cache}",
-        f"python=3.13.* *_cp313 {recipe}.yaml out-3.13 {cache}",
-        f"python=3.14.* *_cp314 {recipe}-3.14.yaml out-3.14 {cache}-3.14",
+        f"{variant} packaging/conda-forge/build-recipe.yaml out {platform}" for variant in variants
     ]
-    assert {p.stem for p in (tmp_path / "out/osx-64").glob("*.conda")} == {"3.12", "3.13", "3.14"} - {fail}
-    for path in ("rattler-cache-3.14", "epcsaft-cargo-target-3.14", "epcsaft-cargo/target/wheels"):
-        assert not (tmp_path / path).exists()
+    assert not (tmp_path / "epcsaft-cargo/target/wheels").exists()
+
+
+def test_intel_conda_assembly(tmp_path):
+    jobs = workflow("conda-packages")["jobs"]
+    steps = jobs["build"]["steps"]
+    shard, = (s for s in steps if s.get("with", {}).get("name") == "conda-shard-osx-64-${{ matrix.shard }}")
+    assert shard["with"]["path"].splitlines() == ["out/osx-64/*.conda", "build.log"]
+    assert "always() && matrix.shard != 'all'" in shard["if"]
+    for step in steps[steps.index(shard) + 1:]:
+        assert "matrix.shard == 'all'" in step["if"]
+    job = jobs["assemble"]
+    assert job["needs"] == "build" and job["runs-on"] == "ubuntu-24.04"
+    assert job["if"] == "inputs.platform == 'osx-64'"
+    paths = {s["with"]["name"]: s["with"]["path"] for s in job["steps"] if "path" in s.get("with", {})}
+    for name, versions in [("py312", ["3.12"]), ("py313-314", ["3.13", "3.14"])]:
+        folder = tmp_path / paths[f"conda-shard-osx-64-{name}"]
+        (folder / "out/osx-64").mkdir(parents=True)
+        (folder / "build.log").write_text(name + "\n")
+        for version in versions:
+            (folder / f"out/osx-64/{version}.conda").touch()
+    script, = (s["run"] for s in job["steps"] if "package_evidence.py" in s.get("run", ""))
+    stubs = 'curl() { touch rattler-build; }\nuv() { echo "$@"; }\n'
+    result = subprocess.run(["bash", "-c", stubs + script], cwd=tmp_path, check=True, capture_output=True, text=True)
+    assert result.stdout.endswith("out/osx-64 packaging/conda-forge/build-recipe.yaml --python 3.12 3.13 3.14\n")
+    assert (tmp_path / "build.log").read_text() == "py312\npy313-314\n"
+    assert {p.stem for p in (tmp_path / "out/osx-64").glob("*.conda")} == {"3.12", "3.13", "3.14"}
+    assert paths["conda-packages-osx-64"].splitlines() == [
+        "out/osx-64/*.conda", "out/osx-64/SHA256SUMS", "out/osx-64/packages.json"]
+    assert paths["conda-evidence-osx-64"].splitlines() == ["build.log", "out/osx-64/SHA256SUMS"]
+    assert job["steps"][-1]["if"] == "inputs.upload_to_anaconda"
 
 
 @pytest.mark.parametrize("platform,fail", [
@@ -463,7 +489,13 @@ def test_standalone_qualification(tmp_path):
     jobs = config["jobs"]
     assert jobs["linux-release"]["if"].startswith("inputs.scope != 'conda' && (")
     job = jobs["qualification"]
-    assert job["if"] == "inputs.scope != 'linux-release'"
+    assert job["if"] == (
+        "inputs.scope != 'linux-release' && !(inputs.prebuilt && inputs.platform == 'osx-arm64' "
+        "&& (!inputs.python || inputs.python == 'all'))"
+    )
+    platforms = job["strategy"]["matrix"]["platform"]
+    assert """inputs.prebuilt && (!inputs.python || inputs.python == 'all') && '["linux-64","win-64","osx-64"]'""" in platforms
+    assert """|| '["linux-64","win-64","osx-arm64","osx-64"]'""" in platforms
     assert job["env"]["PREBUILT"] == "${{ inputs.prebuilt || false }}"
     script, = (s["run"] for s in job["steps"] if s.get("name") == "Prepare qualification recipe")
     script = script.replace("${{ matrix.platform }}", "linux-64").replace("${{ needs.source.outputs.digest }}", "digest")
@@ -471,3 +503,57 @@ def test_standalone_qualification(tmp_path):
                             env=dict(os.environ, PREBUILT="false", GITHUB_ENV=str(tmp_path / "env")),
                             capture_output=True, text=True, check=True)
     assert "qualification/recipe.py" in result.stdout and "--conda-dir" not in result.stdout
+
+
+@pytest.mark.parametrize("fail", ["", "test", "build", "evidence"])
+def test_prebuilt_arm_qualification(tmp_path, fail):
+    job = workflow("qualification")["jobs"]["qualification-osx-arm64"]
+    assert job["needs"] == "source" and job["runs-on"] == "macos-15"
+    assert job["if"] == (
+        "inputs.scope != 'linux-release' && inputs.prebuilt && (!inputs.platform || inputs.platform == 'all' "
+        "|| inputs.platform == 'osx-arm64') && (!inputs.python || inputs.python == 'all')"
+    )
+    artifacts = {s["with"]["name"]: s for s in job["steps"] if "name" in s.get("with", {})}
+    assert artifacts["conda-packages-osx-arm64"]["with"]["path"] == "packages"
+    script, = (s["run"] for s in job["steps"] if "qualification/recipe.py" in s.get("run", ""))
+    stubs = """
+git() { echo revision; }
+curl() { cp stub rattler-build; }
+uv() {
+    case "$*" in
+        *qualification/recipe.py*)
+            [[ ! -e out && "$*" == *"--conda-dir packages --wheel-dir wheels/$py/dist --platform osx-arm64 --python $py" ]] || return 2
+            mkdir -p out/osx-arm64
+            touch "out/osx-arm64/$py.conda"
+            ;;
+        *package_evidence.py*)
+            [[ "$*" == *"out/osx-arm64 packaging/conda-forge/build-recipe.yaml --python $py" ]] || return 2
+            echo "$py" > out/osx-arm64/SHA256SUMS
+            if [[ $FAIL == evidence && $py == 3.13 ]]; then return 1; fi
+            ;;
+    esac
+}
+"""
+    (tmp_path / "stub").write_text("""#!/bin/bash -e
+echo "$*" >> "$EPCSAFT_QUALIFICATION_EVIDENCE/calls"
+if [[ $1 == "$FAIL" && $EPCSAFT_QUALIFICATION_EVIDENCE == */3.13/evidence ]]; then exit 42; fi
+""")
+    result = subprocess.run(["bash", "-c", stubs + script], cwd=tmp_path,
+                            env=dict(os.environ, FAIL=fail, DIGEST="digest"))
+    assert result.returncode == (1 if fail else 0)
+    for py, abi in [("3.12", "cpython"), ("3.13", "cp313"), ("3.14", "cp314")]:
+        assert artifacts[f"dist-wheel-{py}-macosx_arm64"]["with"]["path"] == f"wheels/{py}"
+        upload = artifacts[f"qualification-osx-arm64-py{py}"]
+        assert "always()" in upload["if"]
+        assert upload["with"]["path"].splitlines() == [
+            f"results/{py}/evidence", f"results/{py}/out/osx-arm64/*.conda",
+            f"results/{py}/out/osx-arm64/SHA256SUMS", f"results/{py}/out/osx-arm64/packages.json",
+        ]
+        folder = tmp_path / "results" / py
+        calls = (folder / "evidence/calls").read_text().splitlines()
+        assert calls[0] == f"test --package-file out/osx-arm64/{py}.conda -c conda-forge"
+        if fail == "test" and py == "3.13":
+            assert len(calls) == 1
+        else:
+            assert f"--variant python={py}.* *_{abi} " in calls[1]
+        assert (folder / "out/osx-arm64/SHA256SUMS").read_text().strip() == py
