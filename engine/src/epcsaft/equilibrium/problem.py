@@ -224,8 +224,8 @@ class Discover:
     Notes
     -----
     Problem sets topology_declared false for discovery. Use solve_equilibrium
-    at fixed positive T (K) and P (Pa), without solids; compile_problem requires
-    declared phases. Free intensives and discovery with solids are refused.
+    with a supported closed pair. compile_problem requires declared phases.
+    Raw completion can retain undecided starts. Use flash for checked admission.
     A finite search without a resolved descending split is not a global stability
     certificate; inspect diagnostics and exhausted budgets (ALG-STABILITY).
     """
@@ -1517,31 +1517,47 @@ def solve_equilibrium_starts(model: _Model, problem: Problem, starts: Sequence[_
     return _call(model, _core.solve_equilibrium_starts, problem._native(model), list(starts), limits, report=True)
 
 
+def _checked_flash(model: _Model, problem: Problem, phase_fraction: float | None) -> _core.EquilibriumResult:
+    native = problem._native(model)
+    options = native.discovery
+    assert options is not None
+    options.require_decided = True
+    if phase_fraction is not None:
+        options.phase_fraction = si(phase_fraction, "", "phase_fraction")
+    return solve_equilibrium(model, native)
+
+
 def flash(
     model: _Model, *, feed: Feed, T: float | Free, P: float | Free,
     enthalpy_j: float | None = None, entropy_j_per_k: float | None = None,
     volume_m3: float | None = None, internal_energy_j: float | None = None,
+    phase_fraction: float | None = None,
+    declaration_budget: int | None = None, trial_budget: int | None = None,
+    standard_gibbs_j_per_mol: Sequence[float] = (),
     reactions: Sequence[Reaction] = (), solids: Sequence[Solid] = (),
     neutral_reference: NeutralReference | None = None, mode: str = "full",
 ) -> _core.EquilibriumResult:
-    """Discover fluid phases on the feed basis at T (K) and P (Pa).
+    """Solve a closed flash and require a decided Full check at its endpoint.
 
-    The default "full" follows resolved splits. "fast" checks the Fast
-    candidate once with the Full trial set, even for a single phase.
-    Inspect the native result's success and discovery record. An incomplete
-    endpoint check retains the candidate for diagnosis. A finite trial set
-    cannot certify global stability. Native discovery currently refuses
-    free intensives and solids.
+    Supply fixed T (K) and P (Pa), or Free(guess) for each unknown intensive
+    and the corresponding feed totals in J, J/K or m³. For Px or Tx supply
+    phase_fraction, the vapor mole share including bubble (0) and dew (1).
+    Full supports TP, PH, PS, TV, UV, quality and the neutral local pairs
+    PV, PU, TH, TS, TU and HS. Solids require TP, PH or PS. Fast is limited
+    to nonreacting TP fluids and checks even a single phase with Full.
+    Budgets cover the entire search. On failure inspect discovery.candidate,
+    declarations and rounds. A finite search cannot certify global stability.
     """
     if mode not in ("full", "fast"):
         raise ValueError("flash mode must be full or fast")
     problem = Problem(
-        phases=Discover(mode="fast-tested" if mode == "fast" else "full"),
+        phases=Discover(mode=mode, declaration_budget=declaration_budget, trial_budget=trial_budget),
+        standard_gibbs_j_per_mol=standard_gibbs_j_per_mol,
         feed=feed, T=T, P=P, enthalpy_j=enthalpy_j, entropy_j_per_k=entropy_j_per_k,
         volume_m3=volume_m3, internal_energy_j=internal_energy_j,
         reactions=reactions, solids=solids, neutral_reference=neutral_reference,
     )
-    return solve_equilibrium(model, problem)
+    return _checked_flash(model, problem, phase_fraction)
 
 
 def tp_flash(model: _Model, *, T: float, P: float, feed: Feed) -> _core.EquilibriumResult:

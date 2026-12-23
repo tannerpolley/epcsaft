@@ -317,6 +317,13 @@ fn batch(
 }
 // A rejected equilibrium can retain its last point for diagnostics. It
 // cannot supply a derivative, even when all of those coordinates are finite.
+fn unavailable_status(central: &EquilibriumResult) -> q::SolvedStateActionStatus {
+    if central.0.generic_rank.is_some() && central.0.compiled.inputs().specification.flash_pair() {
+        q::SolvedStateActionStatus::RankDeficient
+    } else {
+        q::SolvedStateActionStatus::CentralSolveUnavailable
+    }
+}
 fn available_center(central: &EquilibriumResult) -> bool {
     central.0.success
         && central
@@ -358,11 +365,7 @@ fn solved_state_actions(
         return batch(
             py,
             central,
-            sens::SolvedStateActionBatch::refused(
-                &reads,
-                ds.len(),
-                q::SolvedStateActionStatus::CentralSolveUnavailable,
-            ),
+            sens::SolvedStateActionBatch::refused(&reads, ds.len(), unavailable_status(central)),
             &os,
             &ds,
         );
@@ -405,11 +408,7 @@ fn solved_state_first_actions(
         if os.is_empty() || directions.is_empty() {
             return Err(ParameterError::new_err("empty solved-state request"));
         }
-        let refused = sens::SolvedStateActionBatch::refused(
-            &os,
-            1,
-            q::SolvedStateActionStatus::CentralSolveUnavailable,
-        );
+        let refused = sens::SolvedStateActionBatch::refused(&os, 1, unavailable_status(central));
         return directions
             .iter()
             .map(|_| batch(py, central, refused.clone(), &observables, &[]))

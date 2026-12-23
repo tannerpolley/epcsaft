@@ -263,11 +263,11 @@ target. Declare temperature and pressure with `Free(guess)`, using K and Pa
 for their initial guesses. The solve returns temperature, pressure and phase
 amounts in K, Pa and mol, respectively.
 
-UV supports neutral, nonreacting systems with one or two declared fluid phases
-whose amounts are free. It requires complete
+UV admits free fluid phases including charged and reacting mixtures.
+Use fixed-source reaction standards for TV and UV. UV requires consistent
 [ideal-gas thermochemistry](states-and-properties.md#supply-ideal-thermal-records)
 for the participating species, with temperatures strictly inside the
-applicable intervals. The phase list is supplied by the caller.
+applicable intervals. Supply phases explicitly or use checked discovery.
 
 For a methane/ethane model with ideal-gas records for both species, supply
 `U_total` and `V_total` for the one-mole inventory below. This declaration
@@ -292,6 +292,7 @@ result = solve_equilibrium(model, problem)
 A `Solid` declares its formula, source equilibrium constant and reference,
 positive molar volume in m³/mol, and amount condition. The native solve
 handles absent/present complementarity together with fluid balances.
+For PH and PS supply crystal calorics and a temperature-dependent law.
 See [halite complementarity](../examples/index.md#halite-complementarity)
 for the one-salt numerical example. See
 [solid equations](../theory/algorithms.md#pure-stoichiometric-solids) and the

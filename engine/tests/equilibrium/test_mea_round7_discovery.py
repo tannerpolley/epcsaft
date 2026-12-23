@@ -63,7 +63,7 @@ def test_round7_discovery_reproduces_continued_liquids_and_vapor(
     ))
     assert result.success and result.requested_tolerance_met, result.message
     discovery = result.discovery
-    assert discovery is not None and result.phase_count == 3
+    assert discovery is not None and discovery.declaration is not None and result.phase_count == 3
     phases = discovery.declaration.phases
     order = sorted(range(3), key=lambda i: (phases[i].kind != _core.PhaseKind.Liquid, result.molar_densities[i]))
     assert [phases[i].kind for i in order] == [_core.PhaseKind.Liquid, _core.PhaseKind.Liquid, _core.PhaseKind.Vapor]

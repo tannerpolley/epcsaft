@@ -541,10 +541,9 @@ pub fn solid(v: SolidSpec) -> PyResult<q::SolidSpec> {
         pressure_max_pa: v.pressure_max_pa,
     })
 }
-pub fn targets(p: &Any<'_>, direction: bool) -> PyResult<Vec<(q::TargetKind, q::TargetValue)>> {
-    use q::{TargetKind::*, TargetValue::*};
-    let mut targets = vec![];
-    for (kind, ext, mol) in [
+pub fn target_fields() -> [(q::TargetKind, &'static str, &'static str); 4] {
+    use q::TargetKind::*;
+    [
         (Enthalpy, "enthalpy_j", "enthalpy_j_per_mol"),
         (Entropy, "entropy_j_per_k", "entropy_j_per_mol_k"),
         (
@@ -553,7 +552,12 @@ pub fn targets(p: &Any<'_>, direction: bool) -> PyResult<Vec<(q::TargetKind, q::
             "internal_energy_j_per_mol",
         ),
         (Volume, "volume_m3", "volume_m3_per_mol"),
-    ] {
+    ]
+}
+pub fn targets(p: &Any<'_>, direction: bool) -> PyResult<Vec<(q::TargetKind, q::TargetValue)>> {
+    use q::TargetValue::*;
+    let mut targets = vec![];
+    for (kind, ext, mol) in target_fields() {
         for (key, molar) in [(ext, false), (mol, true)] {
             if let Some(v) = p.getattr(key)?.extract::<Option<f64>>()?
                 && (!direction || v != f64::default())
@@ -764,10 +768,8 @@ fn condition(p: &Any<'_>) -> PyResult<Option<layout::Condition>> {
     }
     Ok(conditions.pop())
 }
-pub fn compiled(m: &Model, p: &Any<'_>) -> PyResult<compile::CompiledSystem> {
-    let top = topology(m, p)?;
-    let inputs = inputs(m, p)?;
-    let solid_calorics: Vec<Vec<props::ideal::Interval>> = get!(p, solids, Vec<SolidSpec>)
+pub fn solid_calorics(p: &Any<'_>) -> PyResult<Vec<Vec<props::ideal::Interval>>> {
+    Ok(get!(p, solids, Vec<SolidSpec>)
         .iter()
         .map(|s| {
             s.calorics
@@ -775,7 +777,12 @@ pub fn compiled(m: &Model, p: &Any<'_>) -> PyResult<compile::CompiledSystem> {
                 .map(props::ideal::Interval::from)
                 .collect()
         })
-        .collect();
+        .collect())
+}
+pub fn compiled(m: &Model, p: &Any<'_>) -> PyResult<compile::CompiledSystem> {
+    let top = topology(m, p)?;
+    let inputs = inputs(m, p)?;
+    let solid_calorics = solid_calorics(p)?;
     let special = condition(p)?;
     let (titrants, compartments) = extensions(p)?;
     run(p.py(), "compile_problem", || match special {

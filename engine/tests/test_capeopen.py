@@ -1052,30 +1052,22 @@ def test_reacting_quality_flash(monkeypatch: pytest.MonkeyPatch, evidence: Any) 
         model, eq.bubble_point(liquid=liquid, T=318.15, feed=eq.MoleFractions(dict(zip(MEA, x, strict=True))),
                               reactions=reactions)
     )
-    assert native.success, native.message
-    package.CalcEquilibrium(_TEMPERATURE, _QUALITY, "Unspecified")
-    assert material.GetPresentPhases() == (_LV, (Status.Cape_AtEquilibrium,) * 2)
-    pressure, = material.GetOverallProp("pressure", None)
-    assert pressure == pytest.approx(native.pressure, rel=1e-12, abs=1e-12)
-    for i, label in enumerate(_LV):
-        assert material.GetSinglePhaseProp("phaseFraction", label, "Mole") == (1.0 - i,)
-        assert material.GetSinglePhaseProp("fraction", label, "Mole") == pytest.approx(
-            native.phase_mole_fractions(i), rel=1e-12, abs=1e-12
-        )
-        assert material.GetSinglePhaseProp("epcsaft:amounts", label, None) == pytest.approx(
-            (native.amounts[i],), rel=1e-12, abs=1e-12
-        )
-    evidence.observe("capeopen/reacting-bubble", pressure_pa=pressure, native_pressure_pa=native.pressure,
-                     vapor_amount=material.GetSinglePhaseProp("epcsaft:amounts", "Vapor", None)[0])
-
-    direct = StatePoint(model, pressure=pressure, temperature_guess=318.15, phaseFraction=0.0,
-                        fraction=x, reactions=reactions)
-    package.CalcEquilibrium(_PRESSURE, _QUALITY, "Unspecified")
-    assert_flash(material, direct, _LV)
+    assert native.success and native.pressure is not None, native.message
+    # The admitted declaration alone cannot resolve the condensed CO2 trial.
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeSolvingError, match="Full endpoint check incomplete"):
+        package.CalcEquilibrium(_TEMPERATURE, _QUALITY, "Unspecified")
+    assert (material._values, material.GetPresentPhases()) == before
+    evidence.observe("capeopen/reacting-bubble", native_pressure_pa=native.pressure, vapor_amount=native.amounts[1])
+    material.SetOverallProp("pressure", None, (native.pressure,))
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeSolvingError, match="Full endpoint check incomplete"):
+        package.CalcEquilibrium(_PRESSURE, _QUALITY, "Unspecified")
+    assert (material._values, material.GetPresentPhases()) == before
 
     material.SetSinglePhaseProp("phaseFraction", "Vapor", "Mole", (0.5,))
     before = material._values.copy(), material.GetPresentPhases()
-    monkeypatch.setattr(eq, "solve_equilibrium", None)
+    monkeypatch.setattr(eq, "compile_problem", None)
     with pytest.raises(capeopen.ECapeLimitedImpl, match="^CalcEquilibrium: .*interior value requires conserved"):
         package.CalcEquilibrium(_TEMPERATURE, _QUALITY, "Unspecified")
     assert (material._values, material.GetPresentPhases()) == before
@@ -1238,16 +1230,25 @@ def test_reacting_vapor_density_missing_phase_and_pv_reason(
     with pytest.raises(capeopen.ECapeFailedInitialisation, match="^CalcSinglePhaseProp: .*not present"):
         reacting.CalcSinglePhaseProp(["density"], "Liquid")
 
-    # Reacting MEA VL flash at 393.15 K and 1 bar publishes both Liquid and Vapor at equilibrium;
-    # the neutral vapor has calorics even though absent ions lack ideal-gas records.
+    # At 393.15 K and 1 bar a CO2-rich trial leaves the pressure-root window.
     material = flash_material(reacting, _LV, x)
     material.SetOverallProp("temperature", None, (393.15,))
     material.SetOverallProp("pressure", None, (1e5,))
-    direct = StatePoint(model, fraction=x, phase=eq.Discover(trials=(liquid, vapor)),
-                        temperature=393.15, pressure=1e5, **chemistry)
+    before = material._values.copy(), material.GetPresentPhases()
+    with pytest.raises(capeopen.ECapeSolvingError, match="decided no-witness evidence"):
+        reacting.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    assert (material._values, material.GetPresentPhases()) == before
+
+    # A host can still supply the independently declared VL state. Its neutral
+    # vapor has calorics even though absent ions lack ideal-gas records.
+    direct = StatePoint(model, fraction=x, phase=(liquid, vapor), temperature=393.15, pressure=1e5, **chemistry)
     assert direct.success
-    reacting.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
-    assert material.GetPresentPhases() == (_LV, (Status.Cape_AtEquilibrium,) * 2)
+    for name in _LV:
+        view = direct.phase(name)
+        material.SetSinglePhaseProp("temperature", name, None, (view.temperature,))
+        material.SetSinglePhaseProp("pressure", name, None, (view.pressure,))
+        material.SetSinglePhaseProp("fraction", name, "Mole", view.fraction)
+    material.SetPresentPhases(_LV, (Status.Cape_AtEquilibrium,) * 2)
 
     properties = ["density", "enthalpy", "entropy", "heatCapacityCp", "internalEnergy", "heatCapacityCv"]
     derivatives = ["enthalpy.Dtemperature", "enthalpy.Dpressure"]

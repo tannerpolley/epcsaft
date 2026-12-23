@@ -472,6 +472,21 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
         neutral_reference=reference,
         row_tolerance=source.row_tolerance,
     )
+    # A pressure above the CO2-rich branch limit admits every Full liquid trial.
+    liquid = StatePoint(model, feed=feed, temperature=333.15, pressure=5e6, phase="Liquid",
+                        reactions=reactions, neutral_reference=reference)
+    h = liquid.SystemEnthalpy
+    ph = StatePoint(model, feed=feed, pressure=5e6, enthalpy_j=h, temperature_guess=329.15,
+                    reactions=reactions, neutral_reference=reference)
+    original = eq.solve_equilibrium(model, eq.Problem(T=eq.Free(329.15), P=5e6, feed=feed, enthalpy_j=h,
+        phases=[eq.Phase("L", kind="liquid")], reactions=reactions, neutral_reference=reference))
+    assert original.success and original.temperature == pytest.approx(333.15, rel=1e-10)
+    for solved in (ph.result, eq.flash(model, T=eq.Free(329.15), P=5e6, feed=feed, enthalpy_j=h,
+                                      reactions=reactions, neutral_reference=reference)):
+        assert solved is not None and solved.success and solved.discovery is not None
+        assert solved.temperature == pytest.approx(original.temperature, rel=1e-10, abs=1e-12)
+        assert solved.mole_fractions == pytest.approx(original.mole_fractions, rel=1e-10, abs=1e-12)
+        assert solved.discovery.rounds[-1].no_descent_in_trial_set
     source.temperature, source.pressure = _core.FreeValue.fixed(298.15), _core.FreeValue.fixed(1e5)
     native = eq.solve_equilibrium(model, source)
     assert native.success and point.success
@@ -544,8 +559,7 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
     for inputs, reason in (
         (dict(pressure=1e5, entropy=s, phase="Liquid", temperature_guess=302.15), "conserved total moles.*entropy_j_per_k"),
         (dict(pressure=1e5, enthalpy=point.enthalpy, phase="Liquid"), "conserved total moles.*enthalpy_j"),
-        (dict(temperature=298.15, phaseFraction=0.1), "interior value requires conserved total moles"),
-        (dict(temperature=298.15, volume=1e-4, phase=("Liquid", "Vapor")), "neutral nonreacting declaration"),
+        (dict(temperature=298.15, phaseFraction=0.1), "conserved total moles"),
     ):
         with pytest.raises(StatePointError, match=reason):
             point.update(**inputs)
@@ -563,10 +577,13 @@ def test_reacting_mea_bubble_point(evidence: Any) -> None:
         model, eq.bubble_point(liquid=eq.Phase("L", kind="liquid"), T=318.15, feed=feed, reactions=reactions)
     )
     point = StatePoint(model, temperature=318.15, phaseFraction=0.0, feed=feed, reactions=reactions)
-    assert native.success and point.success
-    assert point.pressure == native.pressure
-    assert point.phaseFraction == (1.0, 0.0)
-    same(evidence, "state-point/MEA/bubble-pressure", point.pressure, 7427.553577761159, atol=0.0, rtol=1e-10)
+    assert native.success and not point.success and not point.phaseLabels
+    assert point.result is not None and point.result.discovery is not None
+    record = point.result.discovery
+    assert record.candidate.pressure == native.pressure and record.candidate.phase_fractions == [1., 0.]
+    report = record.rounds[-1]
+    assert report.undecided and report.trials[report.undecided[0]].message == "trial start outside condensed domain"
+    same(evidence, "state-point/MEA/bubble-pressure", record.candidate.pressure, 7427.553577761159, atol=0.0, rtol=1e-10)
 
 
 def test_benzene_pair_closure(benzene: Pure, evidence: Any) -> None:
@@ -869,9 +886,9 @@ def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.M
     chemistry = {"reactions": (eq.Reaction({}),)}
     spec = ("phaseFraction", "temperature")
     assert admit_state_input_pair(spec, model=model, chemistry=chemistry)[:2] == STATE_INPUT_PAIRS[frozenset(spec)]
-    assert admit_state_input_pair(spec[::-1], model=model, chemistry=chemistry) == admit_state_input_pair(
+    assert admit_state_input_pair(spec[::-1], model=model, chemistry=chemistry)[:2] == admit_state_input_pair(
         spec, model=model, chemistry=chemistry
-    )
+    )[:2]
     refused_pairs = (
         ("phaseFraction", "enthalpy"),
         ("phaseFraction", "entropy"),
@@ -904,23 +921,17 @@ def test_refused_inputs_before_native_calls(benzene: Pure, monkeypatch: pytest.M
         dict(temperature=450.0, density=8000.0),
         dict(temperature=450.0, phaseFraction=0.0),
         dict(pressure=1e5, phaseFraction=0.0),
-        dict(pressure=1e5, enthalpy=1e3, phase="Liquid"),
-        dict(pressure=1e5, entropy=1e2, phase="Liquid"),
         dict(internalEnergy=1e3, volume=1e-3, phase="Liquid"),
         dict(temperature=450.0, volume=1e-3, phase=("Liquid", "Vapor")),
     ):
-        with pytest.raises(StatePointError, match="solids require fixed temperature and pressure"):
+        with pytest.raises(StatePointError, match="solids require TP, PH or PS"):
             StatePoint(model, solids=halite_in_water(7.5).solids, **solid_pair)
     for inputs, cause in (
         (dict(temperature=450.0, phaseFraction=float("nan")), "between zero and one"),
         (dict(pressure=1e5, phaseFraction=1.1), "between zero and one"),
         (dict(temperature=450.0, phaseFraction=0.0, phase="Liquid"), "implied"),
-        (dict(pressure=1e5, enthalpy=1e3), "phase="),
-        (dict(pressure=1e5, entropy_j_per_k=1e2, phase=eq.Discover()), "phase="),
         (dict(pressure=1e5, enthalpy=1e3, enthalpy_j=1e3, phase="Liquid"), "exactly two"),
-        (dict(pressure=1e5, volume=1e-3), "phase="),
-        (dict(temperature=450.0, volume=1e-3, phase="Liquid"), "two fluid phases"),
-        (dict(internalEnergy=1e3, volume=1e-3, phase=("Liquid", "Vapor", "Liquid")), "one or two"),
+        (dict(pressure=1e5, volume=1e-3), "temperature_guess"),
         (dict(temperature=450.0, phaseFraction=0.0, temperature_guess=440.0), "temperature is fixed"),
         (dict(temperature=450.0, density=8000.0, pressure_guess=1e5), "calculated directly"),
     ):
@@ -998,7 +1009,7 @@ def test_bulk_mole_mass_reads_and_aliases(evidence: Any) -> None:
     with pytest.raises(StatePointError, match="Mole or Mass"):
         point.read("enthalpy", basis="volume")
 
-    split = StatePoint(model, temperature=150.0, phaseFraction=0.25)
+    split = StatePoint(model, temperature=150.0, phaseFraction=0.25, pressure_guess=9e5)
     assert split.success
     with pytest.raises(StatePointError, match="select a phase"):
         split.read("density", basis="Mass")
@@ -1122,27 +1133,20 @@ def test_explicit_molar_direction_on_extensive_target(benzene: Pure, alias: str,
     assert str(refusal.value) == str(native.value)
 
 
-def test_derivative_on_failed_discovery(aromatics: Mixture, evidence: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_derivative_on_failed_discovery(aromatics: Mixture) -> None:
     point = StatePoint(
         aromatics, fraction=(0.5, 0.5), temperature=450.0, pressure=692155.28, phase=eq.Discover(trial_budget=1)
     )
     assert point.result is not None and not point.success and "budget" in point.result.message
-    assert point.result.declaration is not None
-    label = point.result.declaration.phases[0].name
-    for of, native_of in (("temperature", "Temperature"), (("density", label), ("PhaseMolarDensity", label)),
-                          (("compressibility", label), ("PhaseIsothermalCompressibility", label))):
-        native = eq.derivative(aromatics, point.result, native_of, "temperature_k")
-        assert native.status == eq.SolvedStateActionStatus.CentralSolveUnavailable
-        check_action(evidence, f"trial-budget/{of}", point.derivative(of, wrt="temperature"), native)
-
-    def unexpected(*args: Any, **kwargs: Any) -> Any:
-        pytest.fail("an unsupported derivative entered the native route")
-
-    monkeypatch.setattr(eq, "derivative", unexpected)
-    with pytest.raises(StatePointError, match="select one phase"):
-        point.derivative("compressibility", wrt="temperature")
-    with pytest.raises(StatePointError, match="no native equilibrium direction for the pinned phase fraction"):
-        point.derivative("temperature", wrt="phaseFraction")
+    assert point.result.declaration is None and not point.phaseLabels
+    record = point.result.discovery
+    assert record is not None and record.candidate.success and record.declaration is None
+    with pytest.raises(StatePointError, match="budget"):
+        point.derivative("temperature", wrt="temperature")
+    assert record.candidate.declaration is not None
+    compiled = eq.compile_problem(aromatics, record.candidate.declaration)
+    native = eq.derivative(aromatics, point.result, "Temperature", "temperature_k", compiled=compiled)
+    assert native.status == eq.SolvedStateActionStatus.CentralSolveUnavailable and native.action is None
 
 
 def test_cape_open_derivative_metadata() -> None:
@@ -1406,7 +1410,7 @@ def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
         check_action(evidence, f"propane/bubble/{direction}", point.derivative("pressure", wrt=direction),
                      eq.derivative(model, point.result, "Pressure", saturation_wrt))
 
-    point.update(temperature=300.0, phaseFraction=0.25)
+    point.update(temperature=300.0, phaseFraction=0.25, pressure_guess=9e5)
     beta = point.derivative(("phaseFraction", 1), "temperature")
     assert isinstance(beta, eq.SolvedStateActionResult) and beta.status == eq.SolvedStateActionStatus.Available
     assert beta.value == pytest.approx(0.25, rel=1e-10, abs=0) and beta.action == pytest.approx(0, abs=1e-12)

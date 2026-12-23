@@ -4256,11 +4256,11 @@ $$
 - Section: Equilibrium caloric specifications
 - Status: Exact derivation
 - Source: `total_enthalpy`, extensive phase summation and resolved-feed normalization
-- Description: Fixed pressure and one extensive enthalpy target H_spec [J] determine free temperature and phase amounts on declared supports.
+- Description: The H row sets total enthalpy in J for PH, TH and HS. Include present crystal amounts and their standard enthalpies in PH.
 - Change note: Same-density total calorics use the supplied component anchors and standard pressure; the denominator uses the current feed and temperature. Source-referenced or record-less supports take each species' ideal part from the anchored g of `reference_species_calorics`, h_i = g_i - T g_i,T + RT, as a local Taylor polynomial at the current point.
 
 $$
-r_H=\frac{\sum_p N_p h_p^{tot}-H_{spec}}{N_{feed}RT}.
+r_H=\frac{\sum_p N_p h_p^{tot}+\sum_s n_s h_s-H_{spec}}{N_{feed}RT}.
 $$
 
 ## `extensive_volume_specification`
@@ -4268,8 +4268,8 @@ $$
 - Section: Equilibrium volume specifications
 - Status: Exact derivation
 - Source: Paterson, Stenby and Yan (2023), doi:10.1016/j.fluid.2023.113795, Eq. (2), Tables 1–2; extensive phase summation
-- Description: Fixed temperature and total volume determine common pressure and the split on declared neutral nonreacting supports. Phase molar volume is v_p [m³/mol], phase amount N_p [mol], and the target is an extensive volume [m³].
-- Change note: The volume row uses the shared packing/amount geometry and its exact derivatives, including the moving target denominator. The physical potential is total Helmholtz energy. The volume constraint is retained in the physical stability tangent; pressure and chemical duals are excluded from that tangent's coordinates.
+- Description: The V row applies to TV, UV and PV. For reacting fluids use fixed-source standards so that the pressure derivative of equilibrated G equals the mechanical volume. Phase molar volume is v_p [m³/mol], phase amount N_p [mol], and the target is an extensive volume [m³].
+- Change note: The volume row uses the shared packing/amount geometry and its exact derivatives, including the moving target denominator. For TV the physical potential is total Helmholtz energy. The displayed inventory term uses the independent component basis. For reactions replace it by the independent conserved rows and include the per-phase charge constraints and multiplier curvature. The volume constraint is retained in the physical stability tangent; pressure and chemical duals are excluded from that tangent's coordinates.
 
 $$
 r_V=\frac{\sum_p N_pv_p-V_{spec}}{V_{spec}},\qquad
@@ -4284,8 +4284,8 @@ $$
 - Section: Equilibrium caloric specifications
 - Status: Exact derivation
 - Source: Paterson, Stenby and Yan (2023), doi:10.1016/j.fluid.2023.113795, Eq. (2), Tables 1–2; `total_internal_energy`, Gross and Sadowski (2001) Eq. (A.46) with H=U+PV
-- Description: Total internal energy U_spec [J], volume V_spec [m³] and neutral nonreacting component inventories [mol] determine free common temperature and pressure on one or two declared fluid phases. Complete ideal thermochemistry is required.
-- Change note: The shared caloric geometry supplies exact U derivatives. Internal energy uses EOS pressure, not the independent common-pressure coordinate before pressure closure. The driver solves the conserved rows and qualifies entropy curvature on their physical tangent. T_* and P_* are held fixed when differentiating the physical Lagrangian; mu_i,* uses the declared thermochemical reference. Its reported potential is -S_tot/R.
+- Description: The U row applies to UV, PU and TU. For UV, total energy in J and volume in m³ determine T and P on conserved inventories with individual phase neutrality. Fixed-source reaction standards and consistent thermochemistry give U = H − PV.
+- Change note: The shared caloric geometry supplies exact U derivatives. Internal energy uses EOS pressure, not the independent common-pressure coordinate before pressure closure. For UV the driver solves the conserved rows and qualifies entropy curvature on their physical tangent. T_* and P_* are held fixed when differentiating the physical Lagrangian; mu_i,* uses the declared thermochemical reference. Its reported potential is -S_tot/R.
 
 $$
 u_p=h_p^{ig}-RT-RT^2(a_p^{res})_T,\qquad
@@ -4298,11 +4298,11 @@ $$
 - Section: Equilibrium caloric specifications
 - Status: Exact derivation
 - Source: `total_entropy`, extensive phase summation and resolved-feed normalization
-- Description: Fixed pressure and one extensive entropy target S_spec [J/K] determine free temperature and phase amounts on declared supports.
+- Description: The S row sets total entropy in J/K for PS, TS and HS. Include present crystal amounts and their standard entropies in PS.
 - Change note: Same-density ideal and residual entropy share the supplied component anchors and standard pressure; zero pinned amounts contribute zero. Source-referenced or record-less supports use s_i = R - g_i,T - R ln(x_i rho/rho_0) from the anchored g of `reference_species_calorics`.
 
 $$
-r_S=\frac{\sum_p N_p s_p^{tot}-S_{spec}}{N_{feed}R}.
+r_S=\frac{\sum_p N_p s_p^{tot}+\sum_s n_s s_s-S_{spec}}{N_{feed}R}.
 $$
 
 ## `critical_equations`

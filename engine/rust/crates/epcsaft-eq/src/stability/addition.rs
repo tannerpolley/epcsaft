@@ -392,10 +392,11 @@ pub(super) fn remove(
     let tol = policy::ADDITION_MATERIAL_BALANCE.value * at.feed_total.max(1.);
     // A free-intensive correction can continue past the phase boundary
     // by more than roundoff. Fixed TP still permits only a tiny defect.
-    let handoff = matches!(
-        c.inputs().specification.pair(),
-        Some(FlashPair::Ph | FlashPair::Ps | FlashPair::Tv | FlashPair::Uv)
-    );
+    let handoff = c
+        .inputs()
+        .specification
+        .pair()
+        .is_some_and(|p| p != FlashPair::Tp);
     // Transfer the signed defect without clipping it. Only the reduced,
     // re-solved cell can be admitted, never a negative phase.
     require(

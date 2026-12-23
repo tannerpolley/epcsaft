@@ -219,6 +219,37 @@ impl CompiledSystem {
             )
         })
     }
+    // Inspect Taylor coefficients on the same physical chart as the Jacobian,
+    // including the external controls absent from the solved coordinates.
+    fn _row_series(
+        &self,
+        py: Python<'_>,
+        path: Vec<Vec<f64>>,
+        control: Vec<f64>,
+    ) -> PyResult<Vec<Vec<f64>>> {
+        let point = path
+            .first()
+            .ok_or_else(|| ParameterError::new_err("empty row series"))?;
+        run(py, "row_series", || {
+            let at = rows::prepare_point(&self.0, point, Default::default())?;
+            let series = rows::evaluate_row_series(&self.0, &at, &path, &control)?;
+            if let Some((_, e)) = series.unavailable {
+                return Err(e);
+            }
+            Ok(series.rows)
+        })
+    }
+    fn _constraint_hessian(
+        &self,
+        py: Python<'_>,
+        point: Vec<f64>,
+        multipliers: Vec<f64>,
+    ) -> PyResult<Vec<f64>> {
+        run(py, "constraint_hessian", || {
+            let at = rows::prepare_point(&self.0, &point, Default::default())?;
+            rows::constraint_hessian_at(&self.0, &at, &multipliers)
+        })
+    }
     #[pyo3(signature=(point,constraint_multipliers=Vec::new()))]
     fn hessian(
         &self,
@@ -1512,6 +1543,29 @@ impl EquilibriumResult {
                 .collect()
         }
         v
+    }
+    #[getter]
+    fn attempts(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
+        self.0
+            .attempts
+            .iter()
+            .map(|a| {
+                output!(
+                    py,
+                    DriverAttempt,
+                    kind = format!("{:?}", a.kind),
+                    origin = format!("{:?}", a.origin),
+                    status = a.status.map(|s| format!("{s:?}")),
+                    limit = format!("{:?}", a.limit),
+                    topology_event = format!("{:?}", a.topology_event),
+                    residual_norm = a.residual_norm,
+                    failure = a.failure.as_ref().map(cause),
+                    iterations = a.work.iterations,
+                    evaluations = a.work.evaluations,
+                    hessian_calls = a.work.hessian_calls
+                )
+            })
+            .collect()
     }
     #[getter]
     fn attempt(&self, py: Python<'_>) -> Output {

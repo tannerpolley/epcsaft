@@ -2941,6 +2941,8 @@ class StabilityOptions:
     -----
     A finite search with no resolved descent is not a global stability certificate. See ALG-STABILITY in engine/docs/science/algorithms.md.
     """
+    require_decided: bool
+    phase_fraction: Optional[float]
     mode: DiscoveryMode
     """Discovery only: full default or explicitly limited fast search."""
     prepared_trials: Optional[PreparedSuppliedTrials]
@@ -3050,9 +3052,34 @@ class StabilityTrial:
     search result.
     """
 
+class DriverAttempt:
+    kind: str
+    origin: str
+    status: Optional[str]
+    limit: str
+    topology_event: str
+    residual_norm: float
+    failure: Optional[str]
+    iterations: int
+    evaluations: int
+    hessian_calls: int
+
+class SolidTest:
+    ordinal: int
+    status: str
+    amount_mol: float
+    saturation_index: float
+    margin: float
+    tied_with: list[int]
+
 class StabilityReport:
     """Finite tangent-plane trial evidence for one candidate."""
     def evidence_counts(self, multiplicities: list[int] = ...) -> dict[str, int]: ...
+    parent_coordinates: list[float]
+    projection_failure: Optional[str]
+    plane_uncertainty_over_rt: list[float]
+    prevented_precipitation: list[int]
+    solid_tests: list[SolidTest]
     unresolved_reasons: dict[str, int]
     descent: str
     """One of resolved_descent, no_witness, or undecided."""
@@ -3096,7 +3123,13 @@ class DiscoveryRecord:
     mode: DiscoveryMode
     termination: str
     unsearched: list[str]
-    declaration: EquilibriumProblem
+    completed: bool
+    message: str
+    failures: list[str]
+    outer_points: list[list[float]]
+    final_round: Optional[int]
+    face_changes: list[int]
+    declaration: Optional[EquilibriumProblem]
     """Final phase declaration; its phase order owns the returned candidate arrays."""
     candidate: EquilibriumResult
     """Retained candidate and its numerical evidence."""
@@ -3990,6 +4023,8 @@ class CompiledSystem:
             Length d in full-point order. Gibbs cells differentiate G/(RT), in mol, with respect to each chart coordinate. Feasibility cells use a zero optimizer objective and do not differentiate PointEvaluation.objective.
         """
         ...
+    def _row_series(self, path: Sequence[Sequence[float]], control: Sequence[float]) -> list[list[float]]: ...
+    def _constraint_hessian(self, point: Sequence[float], multipliers: Sequence[float]) -> list[float]: ...
     def hessian(self, point: Sequence[float], constraint_multipliers: Sequence[float] = ...) -> list[float]:
         """Evaluate exact native Lagrangian curvature.
 
@@ -4227,6 +4262,7 @@ class EquilibriumResult:
     def _belongs_to(self, model: HelmholtzModel) -> bool: ...
 
     held_species: list[HeldSpecies]
+    attempts: list[DriverAttempt]
     attempt: Attempt
     domain_violations: list[OutsideDomain] | None
     critical_search: CriticalSearch | None
