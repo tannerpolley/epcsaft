@@ -218,7 +218,8 @@ pub struct StartPoint {
     pub origin: SolveOrigin,
     /// Previous densities (mol/m³) when correcting an anchored branch.
     pub anchors: Vec<f64>,
-    pub log_packing_lower_bound: Option<(usize, f64)>,
+    /// Lower ln(packing) optimizer bound of each listed phase.
+    pub log_packing_lower_bounds: Vec<(usize, f64)>,
     pub trial: bool,
     /// Restart from a certified finite liquid transfer out of a vapor reservoir.
     pub positive_liquid_restart: bool,

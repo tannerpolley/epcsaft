@@ -13,7 +13,7 @@ use crate::{
     rows::{self, PrepareOptions},
 };
 use epcsaft_core::{numerical_policy as policy, physical_constants::GAS_CONSTANT_J_PER_MOL_K as R};
-use epcsaft_props::DerivativeOrder;
+use epcsaft_props::{DerivativeOrder, HelmholtzModel, density::DensityBranch};
 
 pub(super) fn declaration(
     c: &CompiledSystem,
@@ -95,7 +95,6 @@ pub(super) fn k_seed(
     let mut beta = 0.;
     let mut prior = None::<[f64; 2]>;
     let density = |kind, x: &[f64], rho: f64, previous: Option<f64>| -> Result<f64> {
-        use epcsaft_props::density::DensityBranch;
         let branch = if kind == PhaseKind::Liquid {
             DensityBranch::Liquid
         } else {
@@ -194,6 +193,32 @@ pub(super) fn margin(r: &StabilityReport) -> f64 {
             .iter()
             .map(|q| q["amount_mol"] * q["energy_error_over_rt"])
             .sum::<f64>()
+}
+/// Lower ln(packing) bound that keeps a charged liquid on its condensed side:
+/// the liquid-side negative-slope density at composition `x`. Other phases,
+/// other permittivity forms and scans without a density loop have none.
+pub(crate) fn liquid_packing_bound(
+    m: &HelmholtzModel,
+    spec: &PhaseSpec,
+    temperature: f64,
+    pressure: f64,
+    x: &[f64],
+) -> Result<Option<f64>> {
+    let fixed = &m.parameters().fixed;
+    if spec.kind != PhaseKind::Liquid
+        || spec.support.iter().all(|&i| fixed.charge_number[i] == 0)
+        || !epcsaft_core::parameters::condensed_only_permittivity(fixed.permittivity_form)
+    {
+        return Ok(None);
+    }
+    let liquid = root(m, temperature, pressure, x, spec.kind)?;
+    let Some(rho) = liquid.density_loop.outer(DensityBranch::Liquid) else {
+        return Ok(None);
+    };
+    let coefficient = m
+        .packing_fraction_coefficient(temperature, x)
+        .map_err(invalid)?;
+    Ok(Some((rho * coefficient).ln()))
 }
 pub(super) fn add(
     parent: &EquilibriumResult,
@@ -311,30 +336,11 @@ pub(super) fn add(
             / t.quantities["volume_m3_per_mol"];
         append(&mut seed, &p, &w, n, eta);
     }
-    let m = model(c)?;
-    let fixed = &m.parameters().fixed;
-    let mut lower = None;
-    if p.kind == PhaseKind::Liquid
-        && p.support.iter().any(|&i| fixed.charge_number[i] != 0)
-        && epcsaft_core::parameters::condensed_only_permittivity(fixed.permittivity_form)
-    {
-        let liquid = root(m, at.temperature, at.pressure, &t.composition, p.kind)?;
-        if let Some(rho) = liquid
-            .density_loop
-            .outer(epcsaft_props::density::DensityBranch::Liquid)
-        {
-            lower = Some((
-                phases.len(),
-                (rho * m
-                    .packing_fraction_coefficient(at.temperature, &t.composition)
-                    .map_err(invalid)?)
-                .ln(),
-            ));
-        }
-    }
+    let lower = liquid_packing_bound(model(c)?, &p, at.temperature, at.pressure, &t.composition)?;
+    let entry = phases.len();
     phases.push(p);
     let (system, mut start) = declaration(c, phases, seed, &previous)?;
-    start.log_packing_lower_bound = lower;
+    start.log_packing_lower_bounds = lower.map(|v| (entry, v)).into_iter().collect();
     Ok((system, start))
 }
 pub(super) fn omission_admitted(result: &EquilibriumResult, trial: &StabilityTrial) -> bool {
