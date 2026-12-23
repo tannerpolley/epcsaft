@@ -1,0 +1,1546 @@
+//! Provisional section solves, located changes and one-sided restarts.
+use super::monitor::*;
+use crate::{
+    boundary::{densities, refused},
+    characteristic::ContinuationStop as Stop,
+    compile::{CompiledSystem, compile_declared},
+    continuation::{ContinuationResult, arclength::*, swapped},
+    declared::{DeclaredProblem, DeclaredTopology, Section},
+    driver::{DriverLimits, EquilibriumResult, StartPoint, TopologyEvent},
+    layout::{Coordinate, RowKind},
+    nlp::NlpBackend,
+    problem::*,
+    rows::{self, PhasePoint},
+};
+use Coordinate::*;
+use epcsaft_core::numerical_policy as policy;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventPolicy {
+    Stop,
+    Cross,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transition {
+    FluidAppears,
+    FluidDisappears,
+    SolidAppears,
+    SolidExhausts,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EventStatus {
+    Located,
+    Crossed,
+    Grazing,
+    InconsistentSide,
+    Simultaneous,
+    AmbiguousIdentity,
+    UnresolvedTrial,
+    Unlocated,
+    CriticalCandidate,
+}
+pub struct SegmentRequest {
+    pub arc: ArclengthRequest,
+    pub policy: EventPolicy,
+    pub monitor: Option<MonitorOptions>,
+    pub max_branches: usize,
+    pub max_subsets: usize,
+}
+pub struct EventSide {
+    pub declaration: CompiledSystem,
+    pub tangent: ArcTangent,
+    pub center: PhasePoint,
+    /// Only the one-sided first action is qualified at a change of chart.
+    pub higher_order: SolvedStateActionStatus,
+    pub value: f64,
+    pub slope: f64,
+    pub error: f64,
+}
+pub struct PathEvent {
+    pub transition: Transition,
+    pub ordinal: usize,
+    pub lineage: Option<usize>,
+    pub bracket: [Record; 2],
+    pub located: Record,
+    pub distance: f64,
+    pub before: EventSide,
+    pub after: EventSide,
+    pub status: EventStatus,
+    pub restart: Option<Record>,
+    pub cause: Option<DeclaredError>,
+    shadow: Vec<f64>,
+    pub fixed_fluid: Option<crate::sensitivity::BoundaryActions>,
+    pub fixed_solid: Option<crate::sensitivity::SolidBoundaryActions>,
+}
+/// A stationary-distance minimum bracketed by opposite resolved derivatives.
+/// This records a possible contact, never a transverse phase-set change.
+pub struct ContactBracket {
+    pub lineage: usize,
+    pub bracket: [Record; 2],
+    pub slopes: [f64; 2],
+    pub errors: [f64; 2],
+    pub distance: [f64; 2],
+}
+#[derive(Default)]
+pub struct SegmentResult {
+    pub path: ContinuationResult,
+    pub events: Vec<PathEvent>,
+    pub monitor: MonitorEvidence,
+    pub contacts: Vec<ContactBracket>,
+    /// Corrected states outside the admitted branch after a signed crossing.
+    pub metastable: Vec<Record>,
+    pub status: Option<EventStatus>,
+    pub competing: Vec<(Transition, usize)>,
+    /// A common fluid ordinal can belong to several distinct stationary minima.
+    pub competing_lineages: Vec<Option<usize>>,
+}
+impl SegmentResult {
+    fn relabel(&mut self, from: Record, to: Record) {
+        self.monitor.relabel(from, to);
+        for contact in &mut self.contacts {
+            for id in &mut contact.bracket {
+                if *id == from {
+                    *id = to;
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Candidate {
+    kind: Transition,
+    ordinal: usize,
+    step: f64,
+    minimum: Option<Minimum>,
+}
+impl Candidate {
+    fn col(&self) -> Coordinate {
+        match self.kind {
+            Transition::FluidAppears | Transition::FluidDisappears => Amount(self.ordinal),
+            _ => SolidAmount(self.ordinal),
+        }
+    }
+    fn appears(&self) -> bool {
+        matches!(
+            self.kind,
+            Transition::FluidAppears | Transition::SolidAppears
+        )
+    }
+}
+
+/// Coordinate projection by declared phase identity. Species order belongs
+/// to the common model. A missing amount is the exact boundary pin.
+fn source_col(c: &CompiledSystem, src: &CompiledSystem, col: Coordinate) -> Option<usize> {
+    let phase = |i: usize| {
+        src.phases().iter().position(|p| {
+            p.name == c.phases()[i].name
+                && p.kind == c.phases()[i].kind
+                && p.support == c.phases()[i].support
+        })
+    };
+    src.layout().column(match col {
+        LogMoleFraction { phase: i, species } => LogMoleFraction {
+            phase: phase(i)?,
+            species,
+        },
+        Amount(i) => Amount(phase(i)?),
+        LogPacking(i) => LogPacking(phase(i)?),
+        LogDensity(i) => LogDensity(phase(i)?),
+        ChargeDual(i) => ChargeDual(phase(i)?),
+        other => other,
+    })
+}
+fn map_point(
+    c: &CompiledSystem,
+    src: &CompiledSystem,
+    y: &[f64],
+    trial: Option<&Minimum>,
+) -> Result<Vec<f64>> {
+    c.layout()
+        .columns()
+        .iter()
+        .map(|&col| {
+            if let Some(j) = source_col(c, src, col) {
+                return Ok(y[j]);
+            }
+            Ok(match col {
+                Amount(_) | SolidAmount(_) | ChargeDual(_) => 0.,
+                Pressure if trial.is_some() => src.seed_pressure(),
+                Temperature if trial.is_some() => src.seed_temperature(),
+                LogMoleFraction { species, .. } if trial.is_some() => {
+                    trial.unwrap().trial.composition[species].ln()
+                }
+                LogPacking(_) if trial.is_some() => {
+                    trial.unwrap().trial.quantities["packing_fraction"].ln()
+                }
+                LogDensity(_) if trial.is_some() => {
+                    trial.unwrap().trial.quantities["molar_density_mol_m3"].ln()
+                }
+                _ => return Err(refused(("missing event coordinate", col))),
+            })
+        })
+        .collect()
+}
+fn fluid_chart(c: &CompiledSystem, mut phases: Vec<PhaseSpec>) -> Result<CompiledSystem> {
+    require(!phases.is_empty(), "cannot remove last fluid")?;
+    let path = c.path.as_ref().unwrap();
+    let mut a = c.inputs().clone();
+    a.specification = path.physical.clone();
+    // When a phase amount was released from an invariant, the remaining
+    // intensive is the path coordinate of the reduced fluid declaration.
+    if path.levers.is_empty()
+        && path.ties.is_empty()
+        && path.physical.targets.is_empty()
+        && c.phases().iter().all(|p| p.amount == AmountKind::Free)
+        && phases.len() < c.phases().len()
+    {
+        if a.specification.temperature.is_free() {
+            a.specification.temperature = Intensive::Fixed(c.seed_temperature());
+        }
+        if a.specification.pressure.is_free() {
+            a.specification.pressure = Intensive::Fixed(c.seed_pressure());
+        }
+    }
+    let mut release = vec![];
+    if !a.specification.temperature.is_free() && c.layout().column(Temperature).is_some() {
+        release.push(Temperature);
+    }
+    if !a.specification.pressure.is_free() && c.layout().column(Pressure).is_some() {
+        release.push(Pressure);
+    }
+    let extra = phases
+        .iter()
+        .filter(|f| f.amount == AmountKind::Free)
+        .count()
+        > c.layout().amount_rank() + a.specification.targets.len();
+    if extra {
+        require(!release.is_empty(), "invariant requires released intensive")?;
+        let p = phases.len() - 1;
+        phases[p].amount = AmountKind::Pinned(0.);
+        match release.remove(0) {
+            Temperature => {
+                a.specification.temperature = Intensive::Free(Some(c.seed_temperature()))
+            }
+            Pressure => a.specification.pressure = Intensive::Free(Some(c.seed_pressure())),
+            _ => unreachable!(),
+        }
+        release.push(Amount(p));
+    }
+    let top = DeclaredTopology::new(phases.remove(0), phases)?;
+    let physical = compile_declared(
+        c.model(),
+        &DeclaredProblem::new(top, a)?.with_solid_calorics(c.solid_calorics().to_vec())?,
+    )?;
+    require(physical.b() == c.b(), "different conserved basis")?;
+    let mut cols = physical.layout().columns().to_vec();
+    let j = physical.layout().primal_size();
+    cols.splice(
+        j..j,
+        (0..path.levers.len())
+            .map(Lever)
+            .chain(release.iter().copied()),
+    );
+    let mut section = Section {
+        normal: vec![0.; cols.len()],
+        origin: vec![0.; cols.len()],
+    };
+    require(
+        !path.levers.is_empty() || !release.is_empty(),
+        "missing segment control",
+    )?;
+    section.normal[j + path.levers.len() + release.len() - 1] = 1.;
+    let ties = path
+        .ties
+        .iter()
+        .map(|tie| {
+            let mut eq = Section {
+                normal: vec![0.; cols.len()],
+                origin: vec![0.; cols.len()],
+            };
+            for (i, &x) in tie.normal.iter().enumerate().filter(|&(_, x)| *x != 0.) {
+                let col = c.layout().columns()[i];
+                require(
+                    matches!(col, Temperature | Pressure | Lever(_)),
+                    "tie changes phase identity",
+                )?;
+                let k = cols
+                    .iter()
+                    .position(|&v| v == col)
+                    .ok_or_else(|| refused("lost control"))?;
+                eq.normal[k] = x;
+                eq.origin[k] = tie.origin[i];
+            }
+            Ok(eq)
+        })
+        .collect::<Result<_>>()?;
+    let physical_spec = physical.inputs().specification.clone();
+    let mut chart = physical.path_cell(path.levers.clone(), &release, ties, section)?;
+    let next = chart.path.as_mut().unwrap();
+    next.physical = if extra {
+        path.physical.clone()
+    } else {
+        physical_spec
+    };
+    next.targets = path.targets.clone();
+    next.provisional = path.provisional;
+    chart.with_solid_presence(&c.solids().iter().map(|s| s.present).collect::<Vec<_>>())
+}
+
+fn with_trial(c: &CompiledSystem, m: &Minimum, amount: AmountKind) -> Vec<PhaseSpec> {
+    let mut phases = c.phases().to_vec();
+    let mut p = m.trial.phase.clone();
+    p.amount = amount;
+    if phases.iter().any(|f| f.name == p.name) {
+        p.name = format!("{}-{}", p.name, m.lineage);
+    }
+    p.composition_guess.clear();
+    p.packing_guess = None;
+    phases.push(p);
+    phases
+}
+
+fn charts(c: &CompiledSystem, e: &Candidate) -> Result<(CompiledSystem, CompiledSystem)> {
+    let out = match e.kind {
+        Transition::SolidAppears | Transition::SolidExhausts => {
+            let mut face: Vec<_> = c.solids().iter().map(|s| s.present).collect();
+            face[e.ordinal] = e.appears();
+            c.with_solid_presence(&face)?
+        }
+        Transition::FluidDisappears => {
+            let mut phases = c.phases().to_vec();
+            phases.remove(e.ordinal);
+            fluid_chart(c, phases)?
+        }
+        Transition::FluidAppears => fluid_chart(
+            c,
+            with_trial(c, e.minimum.as_ref().unwrap(), AmountKind::Free),
+        )?,
+    };
+    let pin = if e.appears() { &out } else { c }.boundary_pin(e.col())?;
+    Ok((pin, out))
+}
+
+/// At a stationary shadow the composition and volume terms cancel by
+/// Gibbs-Duhem. The pressure residual must be subtracted in this chart.
+fn shadow_gradient(pin: &CompiledSystem, at: &PhasePoint, col: Coordinate) -> Result<Vec<f64>> {
+    let jac = rows::jacobian_at(pin, at, false)?;
+    let mut g = vec![0.; at.point.len()];
+    for (row, v) in pin.layout().rows().iter().zip(jac.chunks_exact(g.len())) {
+        let w = match col {
+            SolidAmount(i) if row.kind == RowKind::SolidAffinity && row.index == i => 1.,
+            Amount(p) if row.phase == p && row.kind == RowKind::Chemical => {
+                at.phases[p].composition[row.index]
+            }
+            Amount(p) if row.phase == p && row.kind == RowKind::Pressure => -1.,
+            _ => continue,
+        };
+        for (a, b) in g.iter_mut().zip(v) {
+            *a += w * b;
+        }
+    }
+    Ok(g)
+}
+fn side(
+    run: &mut Run<'_>,
+    pin: &EquilibriumResult,
+    c: &CompiledSystem,
+    e: &Candidate,
+    old: Option<&ArcTangent>,
+    gradient: &[f64],
+) -> Result<EventSide> {
+    let src = &pin.compiled;
+    let y = map_point(c, src, pin.coordinates(), None)?;
+    let before = run.w.budget_spent();
+    run.charge(false)?;
+    run.log(
+        Operation::Indicator,
+        y[c.layout().column(run.o.initial_axis).unwrap()],
+        y.clone(),
+        before,
+    );
+    let at = rows::prepare_point(c, &y, Default::default())?;
+    let mut tangent = run.tangent_at(c, &at, old)?;
+    let active = old.is_some() != e.appears();
+    let (mut slope, error) = if active {
+        let j = c.layout().column(e.col()).unwrap();
+        (
+            tangent.direction[j] / at.feed_total,
+            tangent.uncertainty[j] / at.feed_total,
+        )
+    } else {
+        let mut value = 0.;
+        let mut error = 0.;
+        for (&col, &a) in src.layout().columns().iter().zip(gradient) {
+            if let Some(j) = source_col(src, c, col) {
+                value += a * tangent.direction[j];
+                error +=
+                    a.abs() * (tangent.uncertainty[j] + f64::EPSILON * tangent.direction[j].abs());
+            }
+        }
+        (value, error)
+    };
+    if old.is_none() && slope < 0. {
+        slope = -slope;
+        for x in tangent.direction.iter_mut().chain(&mut tangent.density) {
+            *x = -*x;
+        }
+    }
+    let value = if active {
+        0.
+    } else {
+        match e.col() {
+            SolidAmount(i) => -rows::solid_affinity(src, point(pin), i)?,
+            Amount(i) => -src
+                .layout()
+                .rows()
+                .iter()
+                .zip(&pin.raw_residuals)
+                .filter(|(r, _)| r.kind == RowKind::Chemical && r.phase == i)
+                .map(|(r, v)| point(pin).phases[i].composition[r.index] * (-v).exp())
+                .sum::<f64>()
+                .ln(),
+            _ => unreachable!(),
+        }
+    };
+    let declaration = c.with_section(Section {
+        normal: border(&tangent),
+        origin: at.point.clone(),
+    })?;
+    Ok(EventSide {
+        declaration,
+        tangent,
+        center: at,
+        higher_order: SolvedStateActionStatus::PhaseBoundaryNotDifferentiable,
+        value,
+        slope,
+        error,
+    })
+}
+
+fn admissible(c: &CompiledSystem, at: &PhasePoint) -> Result<bool> {
+    for (i, s) in c.solids().iter().enumerate() {
+        if s.column.is_some()
+            && !at.present[i]
+            && rows::solid_affinity(c, at, i)? > c.inputs().policy.tolerances.row
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn predicted(c: &CompiledSystem, at: &PhasePoint, t: &ArcTangent, h: f64) -> Vec<Candidate> {
+    let mut candidates = vec![];
+    for (j, &col) in c.layout().columns().iter().enumerate() {
+        let (kind, ordinal) = match col {
+            Amount(i) if c.phases().len() > 1 => (Transition::FluidDisappears, i),
+            SolidAmount(i) if at.present[i] => (Transition::SolidExhausts, i),
+            _ => continue,
+        };
+        if t.direction[j] < -t.uncertainty[j] {
+            let step = -at.point[j] / t.direction[j];
+            if step > 0. && step <= h {
+                candidates.push(Candidate {
+                    kind,
+                    ordinal,
+                    step,
+                    minimum: None,
+                });
+            }
+        }
+    }
+    candidates
+}
+
+fn bracketed(
+    left: &EquilibriumResult,
+    right: &EquilibriumResult,
+    h: f64,
+    old: &[Minimum],
+    new: &[Minimum],
+) -> Result<Vec<Candidate>> {
+    let c = &left.compiled;
+    let mut candidates = vec![];
+    for (i, s) in c.solids().iter().enumerate() {
+        if s.column.is_none() || point(left).present[i] {
+            continue;
+        }
+        let a = -rows::solid_affinity(c, point(left), i)?;
+        let b = -rows::solid_affinity(&right.compiled, point(right), i)?;
+        if a > 0. && b <= 0. {
+            candidates.push(Candidate {
+                kind: Transition::SolidAppears,
+                ordinal: i,
+                step: h * a / (a - b),
+                minimum: None,
+            });
+        }
+    }
+    for m in new {
+        require(m.distance.abs() > m.error, "unresolved_trial")?;
+        if m.distance < 0. {
+            let a = old
+                .iter()
+                .find(|p| p.lineage == m.lineage && p.distance > p.error)
+                .ok_or_else(|| refused("missing positive stationary distance"))?;
+            candidates.push(Candidate {
+                kind: Transition::FluidAppears,
+                ordinal: c.phases().len(),
+                step: h * a.distance / (a.distance - m.distance),
+                minimum: Some(a.clone()),
+            });
+        }
+    }
+    Ok(candidates)
+}
+fn record(run: &mut Run<'_>, r: EquilibriumResult) -> Record {
+    let id = Record::Auxiliary(run.out.arc.auxiliary.len());
+    run.out.arc.auxiliary.push(r);
+    run.out.arc.log.last_mut().unwrap().result = Some(id);
+    id
+}
+
+/// A provisional endpoint has a single identity in the result ledger.
+/// Move it to the admitted prefix only after every monitor has qualified it.
+fn promote(run: &mut Run<'_>, monitor: &mut MonitorEvidence, id: Record) -> Record {
+    let next = Record::Accepted(run.out.states.len());
+    let r = run.out.arc.auxiliary.pop().unwrap();
+    debug_assert_eq!(id, Record::Auxiliary(run.out.arc.auxiliary.len()));
+    let q = r.coordinates()[r.compiled.layout().column(run.o.initial_axis).unwrap()];
+    run.out.accept(q, r);
+    for log in run.out.arc.log.iter_mut().rev() {
+        if log.result == Some(id) {
+            log.result = Some(next);
+        }
+        if matches!(
+            log.operation,
+            Operation::Step | Operation::Bound | Operation::Target | Operation::Handoff
+        ) {
+            break;
+        }
+    }
+    monitor.relabel(id, next);
+    run.out.arc.bracket = None;
+    next
+}
+
+fn shadow_pin(c: &CompiledSystem, at: &PhasePoint, m: &Minimum) -> Result<CompiledSystem> {
+    // The shadow chemical and pressure rows depend on the solved intensives
+    // and multipliers. A feed lever enters through their tangent. Give the pin
+    // a pressure (or temperature) column even on a fixed-TP path, where its
+    // contraction is zero. No free amount or redistribution is needed.
+    let mut phases = with_trial(c, m, AmountKind::Pinned(0.));
+    let top = DeclaredTopology::new(phases.remove(0), phases)?;
+    let mut a = c.inputs().clone();
+    a.specification = c.path.as_ref().unwrap().physical.clone();
+    let spec = &mut a.specification;
+    if !spec.targets.is_empty() {
+        // Flash targets constrain the physical tangent only. Evaluate the
+        // stationary distance at its live T and P, releasing T below if moving.
+        spec.targets.clear();
+        spec.temperature = Intensive::Fixed(at.temperature);
+        spec.pressure = Intensive::Free(Some(at.pressure));
+    } else if spec.pressure.is_free()
+        || (!spec.temperature.is_free() && c.layout().column(Temperature).is_some())
+    {
+        require(!spec.temperature.is_free(), "no intensive for shadow pin")?;
+        spec.temperature = Intensive::Free(Some(at.temperature));
+    } else {
+        spec.pressure = Intensive::Free(Some(at.pressure));
+    }
+    let mut pin = compile_declared(
+        c.model(),
+        &DeclaredProblem::new(top, a)?.with_solid_calorics(c.solid_calorics().to_vec())?,
+    )?;
+    require(pin.b() == c.b(), "different conserved basis")?;
+    for col in [Temperature, Pressure] {
+        if c.layout().column(col).is_some() && pin.layout().column(col).is_none() {
+            pin = release_intensive(&pin, col)?;
+        }
+    }
+    Ok(pin)
+}
+
+/// The stationary distance can be differentiated on an off-zero shadow
+/// without differentiating the minimizer. Relaxation of its internal
+/// variables has zero first variation at a stationary point.
+fn distance_rate(
+    run: &mut Run<'_>,
+    r: &EquilibriumResult,
+    t: &ArcTangent,
+    m: &Minimum,
+) -> Result<(f64, f64)> {
+    let c = &r.compiled;
+    let pin = shadow_pin(c, point(r), m)?;
+    let before = run.w.budget_spent();
+    run.charge(false)?;
+    let y = map_point(&pin, c, r.coordinates(), Some(m))?;
+    run.log(Operation::Indicator, m.distance, y.clone(), before);
+    let at = rows::prepare_point(&pin, &y, Default::default())?;
+    let gradient = shadow_gradient(&pin, &at, Amount(c.phases().len()))?;
+    let mut slope = 0.;
+    let mut error = 0.;
+    for (&col, &a) in pin.layout().columns().iter().zip(&gradient) {
+        if let Some(j) = source_col(&pin, c, col) {
+            slope += a * t.direction[j];
+            error += a.abs() * (t.uncertainty[j] + f64::EPSILON * t.direction[j].abs());
+        }
+    }
+    Ok((slope, error))
+}
+
+/// Positive samples alone cannot exclude a tangential contact. Subdivide
+/// when a descending tangent can reach zero and the far side is ascending.
+fn possible_contact(
+    run: &mut Run<'_>,
+    left: &EquilibriumResult,
+    right: &EquilibriumResult,
+    h: f64,
+    old: &[Minimum],
+    new: &[Minimum],
+) -> Result<Option<ContactBracket>> {
+    if left.compiled.condition().is_some() {
+        return Ok(None);
+    }
+    let t = run.out.arc.tangents.last().unwrap().clone();
+    for a in old {
+        let Some(b) = new
+            .iter()
+            .find(|b| b.lineage == a.lineage && b.distance >= -b.error)
+        else {
+            continue;
+        };
+        let (v, err) = distance_rate(run, left, &t, a)?;
+        if v < -err && a.distance - a.error + h * (v - err) <= 0. {
+            let next = run.tangent(right, Some(&t))?;
+            let (w, error) = distance_rate(run, right, &next, b)?;
+            if w > error && b.distance - b.error <= h * (w + error) {
+                let start = run.out.arc.distance.last().copied().unwrap();
+                return Ok(Some(ContactBracket {
+                    lineage: a.lineage,
+                    bracket: run.out.arc.bracket.unwrap(),
+                    slopes: [v, w],
+                    errors: [err, error],
+                    distance: [start, start + h],
+                }));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn classify_sides(incoming: f64, in_error: f64, outgoing: f64, out_error: f64) -> EventStatus {
+    if incoming.abs() <= in_error || outgoing.abs() <= out_error {
+        EventStatus::Grazing
+    } else if incoming > 0. || outgoing < 0. {
+        EventStatus::InconsistentSide
+    } else {
+        EventStatus::Located
+    }
+}
+
+fn locate(run: &mut Run<'_>, e: &Candidate, right: Option<Record>, h: f64) -> Result<PathEvent> {
+    let index = run.out.states.len() - 1;
+    let left = run.out.states[index].clone();
+    let c = &left.compiled;
+    let t = run.out.arc.tangents[index].clone();
+    let (pin, out) = charts(c, e)?;
+    let mut step = e.step;
+    if let Some(m) = &e.minimum {
+        let (rate, error) = distance_rate(run, &left, &t, m)?;
+        let estimate = -m.distance / rate;
+        if rate < -error && estimate <= h {
+            step = estimate;
+        }
+    }
+    if let SolidAmount(i) = e.col()
+        && e.appears()
+    {
+        let before = run.w.budget_spent();
+        run.charge(false)?;
+        let at = point(&left);
+        run.log(Operation::Indicator, step, at.point.clone(), before);
+        let s = rows::evaluate_row_series(
+            c,
+            at,
+            &[at.point.clone(), t.direction.clone()],
+            &vec![0.; rows::control_width(c)],
+        )?;
+        if let Some((_, err)) = s.unavailable {
+            return Err(err);
+        }
+        let estimate = -s.solid_affinity[0][i] / s.solid_affinity[1][i];
+        if estimate > 0. && estimate <= h {
+            step = estimate;
+        }
+    }
+    let seed = projected(point(&left), &t, step);
+    let mut start =
+        StartPoint::coordinates(map_point(&pin, c, &seed.coordinates, e.minimum.as_ref())?);
+    start.anchors = seed.anchors;
+    if let Some(m) = &e.minimum {
+        start
+            .anchors
+            .push(m.trial.quantities["molar_density_mol_m3"]);
+    }
+    let q = start.coordinates[pin.layout().column(run.o.initial_axis).unwrap()];
+    run.check()?;
+    let result = run.correct(&pin, &start, Operation::Boundary, q);
+    if !result.as_ref().is_ok_and(admitted) {
+        let stop = run.reject(q, result)?;
+        if let Some(id) = right.or(run.out.arc.log.last().unwrap().result) {
+            run.out.arc.bracket = Some([Record::Accepted(index), id]);
+        }
+        return Err(refused(("boundary correction", stop)));
+    }
+    let r = result?;
+    let id = record(run, r.clone());
+    let bracket = [Record::Accepted(index), right.unwrap_or(id)];
+    run.out.arc.bracket = Some(bracket);
+    let y = map_point(c, &pin, r.coordinates(), None)?;
+    let progress = project(&y, left.coordinates(), &border(&t));
+    require(
+        progress > 0.
+            && progress
+                <= if right.is_some() {
+                    h + run.o.resolution
+                } else {
+                    2. * h
+                },
+        "boundary left local projection",
+    )?;
+    let at = point(&r);
+    require(admissible(&pin, at)?, "earlier solid event")?;
+    require(!swapped(point(&left), at), "boundary identity swap")?;
+    require(
+        within_bounds(run.o, &pin, at),
+        "boundary outside control bounds",
+    )?;
+    for (rho, anchor) in densities(at).iter().zip(&start.anchors) {
+        require(
+            (rho / anchor).ln().abs() <= policy::DENSITY_ANCHOR_LOG_WINDOW.value,
+            "boundary density branch",
+        )?;
+    }
+    let before = run.w.budget_spent();
+    run.charge(false)?;
+    run.log(Operation::Indicator, q, r.coordinates().to_vec(), before)
+        .result = Some(id);
+    let gradient = shadow_gradient(&pin, at, e.col())?;
+    let before = side(run, &r, c, e, Some(&t), &gradient)?;
+    let after = side(run, &r, &out, e, None, &gradient)?;
+    let status = classify_sides(before.slope, before.error, after.slope, after.error);
+    let mut shadow = vec![0.; out.layout().unknown_count()];
+    for (&col, &g) in pin.layout().columns().iter().zip(&gradient) {
+        if let Some(j) = source_col(&pin, &out, col) {
+            shadow[j] = g;
+        }
+    }
+    Ok(PathEvent {
+        shadow,
+        transition: e.kind,
+        ordinal: e.ordinal,
+        lineage: e.minimum.as_ref().map(|m| m.lineage),
+        bracket,
+        located: id,
+        distance: run.out.arc.distance[index] + progress,
+        before,
+        after,
+        status,
+        restart: None,
+        cause: None,
+        fixed_solid: None,
+        fixed_fluid: None,
+    })
+}
+
+/// Evaluate the analytical stationary shadow on the *corrected* outgoing
+/// displacement. At the zero, stationarity eliminates the shadow coordinates.
+fn shadow_action(event: &PathEvent, at: &PhasePoint) -> f64 {
+    event
+        .shadow
+        .iter()
+        .zip(&at.point)
+        .zip(&event.after.center.point)
+        .map(|((&g, &x), &base)| g * (x - base))
+        .sum()
+}
+
+fn within_bounds(o: &ArclengthRequest, c: &CompiledSystem, at: &PhasePoint) -> bool {
+    c.layout()
+        .columns()
+        .iter()
+        .zip(&at.point)
+        .all(|(&col, &x)| {
+            o.bounds(c, col).is_none_or(|[lo, hi]| {
+                let error = c.inputs().policy.tolerances.row * (hi - lo);
+                x >= lo - error && x <= hi + error
+            })
+        })
+}
+
+fn restart(
+    run: &mut Run<'_>,
+    event: &mut PathEvent,
+    mut h: f64,
+    options: Option<&MonitorOptions>,
+    monitor: &mut MonitorEvidence,
+) -> Result<Option<Vec<Minimum>>> {
+    let c = &event.after.declaration;
+    let at = &event.after.center;
+    let base = &at.point;
+    let previous = if options.is_some() && event.transition == Transition::FluidDisappears {
+        let seed = monitor.departing(run.out.result(event.located), event.ordinal)?;
+        event.lineage = Some(seed.lineage);
+        vec![seed]
+    } else {
+        vec![]
+    };
+    let t = &event.after.tangent;
+    let (limit, hit) = run.o.step_limit(c, at, t, h);
+    if hit.is_some() {
+        h = limit / 2.;
+    }
+    // path.failure is historical. Only this attempted restart can determine
+    // its side classification and cause.
+    let mut unresolved_trial = false;
+    for retry in 0..=run.o.options.max_retries_per_step {
+        if h < run.o.options.minimum_step {
+            break;
+        }
+        unresolved_trial = false;
+        event.cause = None;
+        let start = projected(at, t, h);
+        let q = start.coordinates[c.layout().column(run.o.initial_axis).unwrap()];
+        let cell = c.with_section(Section {
+            normal: border(t),
+            origin: start.coordinates.clone(),
+        })?;
+        run.check()?;
+        let result = run.correct(&cell, &start, Operation::Handoff, q);
+        if let Ok(r) = &result
+            && admitted(r)
+            && !swapped(at, point(r))
+            && within_bounds(run.o, c, point(r))
+            && admissible(c, point(r))?
+        {
+            let pt = point(r);
+            let side = match event.transition {
+                Transition::SolidAppears => {
+                    pt.point[c.solids()[event.ordinal].column.unwrap()] / pt.feed_total
+                }
+                Transition::FluidAppears => pt.phases[event.ordinal].amount / pt.feed_total,
+                Transition::SolidExhausts => -rows::solid_affinity(c, pt, event.ordinal)?,
+                Transition::FluidDisappears => shadow_action(event, pt),
+            };
+            let id = record(run, r.clone());
+            let mut next_minima = vec![];
+            let mut qualified =
+                side > event.after.error * h && project(&pt.point, base, &border(t)) > 0.;
+            if qualified && let Some(m) = options {
+                match monitor.update(run, m, id, r, &previous, true) {
+                    Ok(values) => {
+                        qualified = values.iter().all(|v| v.distance > v.error);
+                        next_minima = values;
+                    }
+                    Err(e @ (DeclaredError::DriverDefect(_) | DeclaredError::Budget(_))) => {
+                        return Err(e);
+                    }
+                    Err(e) => {
+                        qualified = false;
+                        unresolved_trial = true;
+                        event.cause = Some(e.clone());
+                        run.out.failure = Some(e);
+                    }
+                }
+            }
+            if qualified {
+                let next = run.tangent(r, Some(t))?;
+                run.out.arc.tangents.push(next);
+                run.out.arc.distance.push(event.distance + h);
+                event.restart = Some(promote(run, monitor, id));
+                event.status = EventStatus::Crossed;
+                run.out.arc.bracket = None;
+                return Ok(Some(next_minima));
+            }
+        } else {
+            run.reject(q, result)?;
+            event.cause = run.out.failure.clone();
+        }
+        run.check()?;
+        if retry == run.o.options.max_retries_per_step {
+            run.out.arc.exhausted = Some(ArcLimit::Retries);
+            break;
+        }
+        h /= 2.;
+        run.out.retries += 1;
+    }
+    event.status = if unresolved_trial {
+        EventStatus::UnresolvedTrial
+    } else {
+        EventStatus::InconsistentSide
+    };
+    Ok(None)
+}
+
+/// A newly discovered negative minimum can predate the last accepted
+/// section. Keep those corrected states as evidence, but remove them from
+/// the admitted prefix before restarting at the first positive section.
+fn backtrack(
+    run: &mut Run<'_>,
+    evidence: &mut SegmentResult,
+    options: &MonitorOptions,
+    negative: &Minimum,
+) -> Result<(usize, Minimum)> {
+    let start = match evidence.events.last().and_then(|e| e.restart) {
+        Some(Record::Accepted(i)) => i,
+        _ => 0,
+    };
+    let mut m = negative.clone();
+    for i in (start..run.out.states.len()).rev() {
+        let state = run.out.states[i].clone();
+        let mut tracked = evidence.monitor.update(
+            run,
+            options,
+            Record::Accepted(i),
+            &state,
+            std::slice::from_ref(&m),
+            false,
+        )?;
+        m = tracked
+            .pop()
+            .ok_or_else(|| refused("lost backtracked minimum"))?;
+        if m.distance > m.error {
+            return Ok((i, m));
+        }
+        require(m.distance < -m.error && i > start, "unresolved backtrack")?;
+        let id = run.demote_last();
+        evidence.metastable.push(id);
+        evidence.relabel(Record::Accepted(i), id);
+        run.out.arc.bracket = Some([Record::Accepted(i - 1), id]);
+    }
+    Err(refused("missing positive history"))
+}
+
+fn handoff(
+    run: &mut Run<'_>,
+    o: &SegmentRequest,
+    evidence: &mut SegmentResult,
+    event: PathEvent,
+    step: f64,
+    subsets: &mut usize,
+) -> Result<std::ops::ControlFlow<Stop, Vec<Minimum>>> {
+    use std::ops::ControlFlow::{Break, Continue};
+    evidence.competing.clear();
+    evidence.competing_lineages.clear();
+    evidence.status = Some(event.status);
+    evidence.events.push(event);
+    let count = evidence.events.len();
+    let event = evidence.events.last_mut().unwrap();
+    let c = &event.before.declaration;
+    if event.status != EventStatus::Located {
+        return Ok(Break(Stop::Stalled));
+    }
+    if matches!(
+        event.transition,
+        Transition::SolidAppears | Transition::SolidExhausts
+    ) && !c.inputs().specification.temperature.is_free()
+        && !c.inputs().specification.pressure.is_free()
+    {
+        let pin = run.out.result(event.located).clone();
+        let actions = fixed_solid_action(run, &pin, &event.before, subsets)?;
+        use super::BoundaryStatus;
+        event.status = match actions.event.status {
+            BoundaryStatus::Transverse if actions.before.is_some() && actions.after.is_some() => {
+                EventStatus::Located
+            }
+            BoundaryStatus::BudgetTruncated => {
+                run.out.arc.exhausted = Some(ArcLimit::Subsets);
+                EventStatus::Unlocated
+            }
+            BoundaryStatus::GrazingEvent => EventStatus::Grazing,
+            BoundaryStatus::InconsistentEventSide => EventStatus::InconsistentSide,
+            _ => EventStatus::Simultaneous,
+        };
+        event.fixed_solid = Some(actions);
+        evidence.status = Some(event.status);
+        if run.out.arc.exhausted.is_some() {
+            return Ok(Break(Stop::BudgetExhausted));
+        }
+        if event.status != EventStatus::Located {
+            return Ok(Break(Stop::Stalled));
+        }
+    }
+    if matches!(
+        event.transition,
+        Transition::FluidAppears | Transition::FluidDisappears
+    ) && !c.inputs().specification.temperature.is_free()
+        && !c.inputs().specification.pressure.is_free()
+    {
+        let pin = run.out.result(event.located).clone();
+        let before = run.w.budget_spent();
+        run.charge(false)?;
+        run.log(
+            Operation::Indicator,
+            event.distance,
+            pin.coordinates().to_vec(),
+            before,
+        )
+        .factorizations = 2;
+        let state = crate::sensitivity::QualifiedState::new(&pin.compiled, pin.coordinates());
+        let actions = crate::sensitivity::boundary_actions(
+            &state,
+            event.ordinal,
+            &[],
+            &feed_direction(&event.before),
+        )?;
+        if actions.status != super::BoundaryStatus::Transverse {
+            event.status = EventStatus::InconsistentSide;
+            evidence.status = Some(event.status);
+            return Ok(Break(Stop::Stalled));
+        }
+        let before = run.w.budget_spent();
+        run.charge(false)?;
+        run.log(
+            Operation::Indicator,
+            event.distance,
+            pin.coordinates().to_vec(),
+            before,
+        )
+        .factorizations = 1;
+        let radii =
+            crate::sensitivity::boundary_radii(&state, &[], false, None).map_err(refused)?;
+        let was_present = event.transition == Transition::FluidDisappears;
+        for (side, present) in [
+            (&mut event.before, was_present),
+            (&mut event.after, !was_present),
+        ] {
+            let before = run.w.budget_spent();
+            run.charge(false)?;
+            run.log(
+                Operation::Indicator,
+                event.distance,
+                pin.coordinates().to_vec(),
+                before,
+            )
+            .factorizations = 2;
+            let indicator = crate::sensitivity::boundary_indicator(
+                &state,
+                Some(event.ordinal),
+                present,
+                None,
+                &feed_direction(side),
+                &radii,
+                None,
+            )?;
+            side.error += indicator.error();
+            if indicator.slope.abs() <= side.error || side.slope.abs() <= side.error {
+                event.status = EventStatus::Grazing;
+                evidence.status = Some(event.status);
+                return Ok(Break(Stop::Stalled));
+            }
+            require(
+                (indicator.slope - side.slope).abs() <= side.error,
+                "inconsistent fixed-TP and path indicator",
+            )?;
+        }
+        event.fixed_fluid = Some(actions);
+    }
+    if o.policy == EventPolicy::Stop {
+        return Ok(Break(Stop::ReachedTarget));
+    }
+    if count >= o.max_branches {
+        run.out.arc.exhausted = Some(ArcLimit::Branches);
+        return Ok(Break(Stop::BudgetExhausted));
+    }
+    let Some(next) = restart(run, event, step, o.monitor.as_ref(), &mut evidence.monitor)? else {
+        evidence.status = Some(event.status);
+        return Ok(Break(if run.out.arc.exhausted.is_some() {
+            Stop::BudgetExhausted
+        } else {
+            Stop::Stalled
+        }));
+    };
+    evidence.status = Some(event.status);
+    Ok(Continue(next))
+}
+
+fn follow(
+    run: &mut Run<'_>,
+    c: &CompiledSystem,
+    start: &StartPoint,
+    o: &SegmentRequest,
+    evidence: &mut SegmentResult,
+) -> Result<Stop> {
+    let mut subsets = o.max_subsets;
+
+    let axis = run.o.initial_axis;
+    let q = start.coordinates[c.layout().column(axis).unwrap()];
+    let seed = run.correct(c, start, Operation::Seed, q);
+    if !seed.as_ref().is_ok_and(admitted) {
+        return run.reject(q, seed);
+    }
+    let r = seed?;
+    if !within_bounds(run.o, c, point(&r)) || !admissible(c, point(&r))? {
+        record(run, r);
+        return Err(refused("inadmissible segment seed"));
+    }
+    run.accept(r.clone(), 0.)?;
+    let mut minima = if let Some(m) = &o.monitor {
+        evidence
+            .monitor
+            .update(run, m, Record::Accepted(0), &r, &[], true)
+            .inspect_err(|_| {
+                evidence.status = Some(EventStatus::UnresolvedTrial);
+            })?
+    } else {
+        vec![]
+    };
+    if minima.iter().any(|m| m.distance <= m.error) {
+        evidence.status = Some(
+            if c.condition().is_some() && minima.iter().any(|m| m.distance < -m.error) {
+                EventStatus::CriticalCandidate
+            } else {
+                EventStatus::UnresolvedTrial
+            },
+        );
+        return Err(refused("initial stationary distance not positive"));
+    }
+    let mut step = run.o.options.initial_step.min(run.o.maximum_step);
+    'steps: for _ in 0..run.o.options.max_steps {
+        run.check()?;
+        let index = run.out.states.len() - 1;
+        let left = run.out.states[index].clone();
+        let c = &left.compiled;
+        let l = c.layout();
+        let at = point(&left);
+        let t = run.out.arc.tangents[index].clone();
+        let speed = t.density.iter().map(|v| v.abs()).fold(0., f64::max);
+        step = step.min(0.9 * policy::DENSITY_ANCHOR_LOG_WINDOW.value / speed);
+        for retry in 0..=run.o.options.max_retries_per_step {
+            let (mut h, mut hit) = run.o.step_limit(c, at, &t, step);
+            let mut events = predicted(c, at, &t, h);
+            let mut right = None;
+            if events.is_empty() {
+                let mut start = projected(at, &t, h);
+                let mut section = Section {
+                    normal: border(&t),
+                    origin: start.coordinates.clone(),
+                };
+                let mut op = Operation::Step;
+                if let Some((j, value, kind)) = hit {
+                    section.normal.fill(0.);
+                    section.normal[j] = t.metric[j].sqrt();
+                    section.origin[j] = value;
+                    op = kind;
+                    start.coordinates = projected(at, &t, h / 2.).coordinates;
+                }
+                let mut cell = c.with_section(section)?;
+                cell.path.as_mut().unwrap().provisional = true;
+                let q = start.coordinates[l.column(axis).unwrap()];
+                let mut result = run.correct(&cell, &start, op, q);
+                if hit.is_none()
+                    && let Ok(r) = &result
+                    && admitted(r)
+                    && let Some((f, j, value, kind)) = run.o.crossing(c, at, point(r))
+                {
+                    let id = record(run, r.clone());
+                    run.out.arc.bracket = Some([Record::Accepted(index), id]);
+                    let mut normal = vec![0.; at.point.len()];
+                    normal[j] = t.metric[j].sqrt();
+                    let mut origin = at.point.clone();
+                    origin[j] = value;
+                    cell = cell.with_section(Section { normal, origin })?;
+                    op = kind;
+                    hit = Some((j, value, kind));
+                    start = projected(at, &t, h * f);
+                    run.check()?;
+                    result = run.correct(&cell, &start, op, value);
+                }
+                if let Ok(r) = &result
+                    && admitted(r)
+                    && !swapped(at, point(r))
+                    && within_bounds(run.o, c, point(r))
+                    && project(r.coordinates(), &at.point, &border(&t)) > 0.
+                {
+                    let mut r = result?;
+                    r.compiled.path.as_mut().unwrap().provisional = false;
+                    let id = record(run, r.clone());
+                    right = Some(id);
+                    run.out.arc.bracket = Some([Record::Accepted(index), id]);
+                    let progress = project(r.coordinates(), &at.point, &border(&t));
+                    let scan = if let Some(m) = &o.monitor {
+                        evidence.monitor.update(
+                            run,
+                            m,
+                            id,
+                            &r,
+                            &minima,
+                            hit.is_some()
+                                || (index + 1).is_multiple_of(m.cadence)
+                                || index + 1 == run.o.options.max_steps,
+                        )
+                    } else {
+                        Ok(vec![])
+                    };
+                    let mut contact = false;
+                    match scan.and_then(|new| {
+                        for m in new.iter().filter(|m| m.distance < -m.error) {
+                            if !minima.iter().any(|p| p.lineage == m.lineage) {
+                                let monitor = o.monitor.as_ref().unwrap();
+                                let (i, back) = backtrack(run, evidence, monitor, m)?;
+                                if i < index {
+                                    evidence.metastable.push(id);
+                                    let parent = run.out.states[i].clone();
+                                    minima = evidence.monitor.update(
+                                        run,
+                                        monitor,
+                                        Record::Accepted(i),
+                                        &parent,
+                                        &[back],
+                                        true,
+                                    )?;
+                                    return Ok((vec![], vec![]));
+                                }
+                                minima.push(back);
+                            }
+                        }
+                        if let Some(turn) =
+                            possible_contact(run, &left, &r, progress, &minima, &new)?
+                        {
+                            evidence.contacts.push(turn);
+                            contact = true;
+                        } else {
+                            // Refinement can reach the distance uncertainty band before
+                            // it reaches the positive-slope half of this same bracket.
+                            let pos = run.out.arc.distance[index] + progress;
+                            contact = new.iter().any(|m| {
+                                m.distance.abs() <= m.error
+                                    && evidence.contacts.iter().any(|turn| {
+                                        turn.lineage == m.lineage
+                                            && (turn.distance[0]..=turn.distance[1]).contains(&pos)
+                                    })
+                            });
+                        }
+                        require(!contact, "possible grazing contact")?;
+                        Ok((bracketed(&left, &r, progress, &minima, &new)?, new))
+                    }) {
+                        Ok(_) if run.out.states.len() <= index => continue 'steps,
+                        Err(e) if run.out.states.len() <= index => return Err(e),
+                        Ok((found, new)) if found.is_empty() && admissible(c, point(&r))? => {
+                            let error = densities(point(&r))
+                                .iter()
+                                .zip(&start.anchors)
+                                .map(|(v, a)| (v / a).ln().abs())
+                                .fold(0., f64::max);
+                            let next = run.tangent(&r, Some(&t))?;
+                            run.out.arc.tangents.push(next);
+                            run.out
+                                .arc
+                                .distance
+                                .push(run.out.arc.distance[index] + progress);
+                            promote(run, &mut evidence.monitor, id);
+                            let result = run.events();
+                            if run.out.states.len() == index + 1 {
+                                evidence.relabel(
+                                    Record::Accepted(index + 1),
+                                    Record::Auxiliary(run.out.arc.auxiliary.len() - 1),
+                                );
+                            }
+                            result?;
+                            minima = new;
+                            evidence.status = None;
+                            if hit.is_some() {
+                                return Ok(if op == Operation::Target {
+                                    Stop::ReachedTarget
+                                } else {
+                                    Stop::LeftDomain
+                                });
+                            }
+                            step = run.o.maximum_step.min(
+                                h * 2_f64.min(
+                                    (policy::DENSITY_ANCHOR_LOG_WINDOW.value / (2. * error)).sqrt(),
+                                ),
+                            );
+                            continue 'steps;
+                        }
+                        Ok((found, _)) => {
+                            evidence.metastable.push(id);
+                            events = found;
+                            h = progress;
+                        }
+                        Err(e @ (DeclaredError::Budget(_) | DeclaredError::DriverDefect(_))) => {
+                            return Err(e);
+                        }
+                        Err(e) => {
+                            run.out.failure = Some(e);
+                            evidence.status = Some(if contact {
+                                EventStatus::Grazing
+                            } else {
+                                EventStatus::UnresolvedTrial
+                            });
+                        }
+                    }
+                } else {
+                    if let Ok(r) = &result {
+                        if admitted(r) && swapped(at, point(r)) {
+                            evidence.status = Some(EventStatus::AmbiguousIdentity);
+                        }
+                        if let TopologyEvent::PhaseDisappearance(i) = r.topology_event
+                            && let Some(j) = l.column(Amount(i))
+                            && t.direction[j] < -t.uncertainty[j]
+                        {
+                            events.push(Candidate {
+                                kind: Transition::FluidDisappears,
+                                ordinal: i,
+                                step: (-at.point[j] / t.direction[j]).min(h),
+                                minimum: None,
+                            });
+                        }
+                        if matches!(r.topology_event, TopologyEvent::Coalescence(..))
+                            && c.phases().len() >= 3
+                        {
+                            evidence.status = Some(EventStatus::CriticalCandidate);
+                            return run.reject(q, result);
+                        }
+                        if r.unstable
+                            || r.reduced_hessian_equilibrated.is_some() && !r.reduced_hessian_ok
+                        {
+                            run.reject(q, result)?;
+                            run.out.arc.lost_minimum =
+                                Some(Record::Rejected(run.out.rejected.len() - 1));
+                            return Ok(Stop::BranchLost);
+                        }
+                    }
+                    run.reject(q, result)?;
+                    run.check()?;
+                }
+            }
+            events.sort_by(|a, b| a.step.total_cmp(&b.step));
+            if events.len() > 1 {
+                evidence.competing = events.iter().map(|v| (v.kind, v.ordinal)).collect();
+                evidence.competing_lineages = events
+                    .iter()
+                    .map(|v| v.minimum.as_ref().map(|p| p.lineage))
+                    .collect();
+                evidence.status = Some(EventStatus::Simultaneous);
+            } else if let Some(e) = events.first() {
+                if c.condition().is_some() {
+                    evidence.status = Some(EventStatus::CriticalCandidate);
+                    return Ok(Stop::Stalled);
+                }
+                let mut refusal = EventStatus::Unlocated;
+                let located = locate(run, e, right, h).and_then(|event| {
+                    if let Some(m) = &o.monitor {
+                        let pin = run.out.result(event.located).clone();
+                        let found = evidence
+                            .monitor
+                            .update(run, m, event.located, &pin, &[], true)
+                            .inspect_err(|_| refusal = EventStatus::UnresolvedTrial)?;
+                        if found.iter().any(|p| p.distance < -p.error) {
+                            // The predicted zero jumped over an earlier onset. Keep
+                            // the pin as right-hand evidence and subdivide first.
+                            evidence.metastable.push(event.located);
+                            run.out.arc.bracket = Some([Record::Accepted(index), event.located]);
+                            h = h.min(event.distance - run.out.arc.distance[index]);
+                            return Err(refused("earlier fluid event"));
+                        }
+                    }
+                    Ok(event)
+                });
+                match located {
+                    Ok(event) => {
+                        match handoff(run, o, evidence, event, step, &mut subsets)? {
+                            std::ops::ControlFlow::Break(stop) => return Ok(stop),
+                            std::ops::ControlFlow::Continue(next) => minima = next,
+                        }
+
+                        continue 'steps;
+                    }
+                    Err(e @ (DeclaredError::Budget(_) | DeclaredError::DriverDefect(_))) => {
+                        return Err(e);
+                    }
+                    Err(err) => {
+                        run.out.failure = Some(err);
+                        evidence.status = Some(refusal);
+                    }
+                }
+            }
+            run.check()?;
+            if retry >= run.o.options.max_retries_per_step || retry >= run.o.max_refinements {
+                run.out.arc.exhausted = Some(if retry >= run.o.max_refinements {
+                    ArcLimit::Refinements
+                } else {
+                    ArcLimit::Retries
+                });
+                return Ok(Stop::BudgetExhausted);
+            }
+            step = h / 2.;
+            if step < run.o.options.minimum_step {
+                return Ok(Stop::StepTooSmall);
+            }
+            run.out.retries += 1;
+        }
+    }
+    run.out.arc.exhausted = Some(ArcLimit::Steps);
+    Ok(Stop::BudgetExhausted)
+}
+
+pub fn trace_segments(
+    b: &mut dyn NlpBackend,
+    c: &CompiledSystem,
+    start: &StartPoint,
+    o: &SegmentRequest,
+    w: &mut DriverLimits,
+) -> Result<SegmentResult> {
+    let mut out = SegmentResult::default();
+    trace_segments_into(b, c, start, o, w, &mut out)?;
+    Ok(out)
+}
+pub fn trace_segments_into(
+    b: &mut dyn NlpBackend,
+    c: &CompiledSystem,
+    start: &StartPoint,
+    o: &SegmentRequest,
+    w: &mut DriverLimits,
+    out: &mut SegmentResult,
+) -> Result<()> {
+    validate_request(c, start, &o.arc)?;
+    require(
+        matches!(
+            c.condition(),
+            None | Some(crate::layout::Condition::Critical { .. })
+        ) && (!o.arc.straddle || (o.monitor.is_none() && c.solids().is_empty()))
+            && o.max_branches > 0
+            && o.monitor.as_ref().is_none_or(|m| m.cadence > 0)
+            && (o.monitor.is_none() || c.inputs().prescribed_liquid_composition.is_none()),
+        "invalid segment declaration",
+    )?;
+    *out = SegmentResult::default();
+    if o.arc.straddle {
+        // Reflection and the critical corrector belong to the pinned VLE
+        // continuation. A passage is never evidence of a critical endpoint.
+        return trace_arclength_into(b, c, start, &o.arc, w, &mut out.path);
+    }
+    let mut run = Run {
+        b,
+        w,
+        o: &o.arc,
+        out: ContinuationResult::default(),
+    };
+    let stop = follow(&mut run, c, start, o, out);
+    out.path = run.out;
+    if let Some(event) = out.events.last_mut()
+        && event.restart.is_none()
+        && !matches!(stop, Ok(Stop::ReachedTarget))
+    {
+        event.cause = stop.as_ref().err().cloned().or_else(|| event.cause.take());
+    }
+    out.path.stop = match stop {
+        Ok(stop) => stop,
+        Err(e @ DeclaredError::DriverDefect(_)) => {
+            out.path.failure = Some(e.clone());
+            return Err(e);
+        }
+        Err(e) => {
+            out.path.failure = Some(e.clone());
+            if matches!(e, DeclaredError::Budget(_)) {
+                Stop::BudgetExhausted
+            } else {
+                Stop::Stalled
+            }
+        }
+    };
+    out.path.arc.unlocated = out.path.arc.bracket.is_some() && !out.path.success();
+    if w.exhausted() && out.path.arc.exhausted.is_none() {
+        out.path.arc.exhausted = Some(ArcLimit::Driver(w.work_limit()));
+    }
+    Ok(())
+}
+
+fn fixed_solid_action(
+    run: &mut Run<'_>,
+    pin: &EquilibriumResult,
+    side: &EventSide,
+    remaining: &mut usize,
+) -> Result<crate::sensitivity::SolidBoundaryActions> {
+    use crate::{
+        driver::classify_boundary,
+        sensitivity::{QualifiedState, solid_boundary_actions},
+        solid_lcp::LcpControls,
+    };
+    let src = &pin.compiled;
+    let at = point(pin);
+    let before = run.w.budget_spent();
+    run.charge(false)?;
+    run.log(
+        Operation::Indicator,
+        at.point[src.layout().column(run.o.initial_axis).unwrap()],
+        at.point.clone(),
+        before,
+    );
+    let fixed = src.frozen_path(at)?;
+    let y = map_point(&fixed, src, &at.point, None)?;
+    let active = classify_boundary(&fixed, &y)?;
+    let mut state = QualifiedState::new(&fixed, &y);
+    state.weak_solids = active
+        .candidate()
+        .unwrap()
+        .weak
+        .iter()
+        .map(|w| w.solid)
+        .collect();
+    state.active_solids = active.present().to_vec();
+    let direction = feed_direction(side);
+    let controls = LcpControls {
+        pivot_tolerance: crate::compile::lu_controls(fixed.b()).pivot_tolerance,
+        action_backward_error: policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value,
+        amount_tolerance: 0.,
+        max_subsets: *remaining,
+    };
+    let actions = solid_boundary_actions(&state, &active, &[], &direction, controls)?;
+    let count = actions.event.before.incident.subsets_examined
+        + actions.event.after.incident.subsets_examined;
+    *remaining -= count;
+    let log = run.out.arc.log.last_mut().unwrap();
+    log.subsets = count;
+    log.factorizations += 1;
+    Ok(actions)
+}
+
+fn feed_direction(side: &EventSide) -> crate::sensitivity::SolvedStateActionDirection {
+    let mut feed = vec![0.; side.center.feed.len()];
+    for (i, lever) in side
+        .declaration
+        .path
+        .as_ref()
+        .unwrap()
+        .levers
+        .iter()
+        .enumerate()
+    {
+        let rate = side.tangent.direction[side.declaration.layout().column(Lever(i)).unwrap()];
+        for (v, d) in feed.iter_mut().zip(&lever.direction) {
+            *v += rate * d;
+        }
+    }
+    crate::sensitivity::SolvedStateActionDirection {
+        feed_amounts_mol: feed,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn one_sided_slopes_must_resolve_in_the_travel_direction() {
+    use EventStatus::*;
+    for (a, b, status) in [
+        (-2., 3., Located),
+        (-1., 3., Grazing),
+        (-2., -0.5, Grazing),
+        (2., 3., InconsistentSide),
+        (-2., -3., InconsistentSide),
+    ] {
+        assert_eq!(classify_sides(a, 1., b, 1.), status);
+    }
+}

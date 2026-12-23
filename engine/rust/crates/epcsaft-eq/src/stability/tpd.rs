@@ -62,6 +62,7 @@ pub(super) fn density_start(rho: f64, previous: Option<f64>) -> DensityStart {
 
 #[derive(Debug)]
 pub enum TpdError {
+    Budget,
     InvalidAmounts,
     InvalidPlane,
     ChargedSupport,
@@ -117,6 +118,7 @@ pub struct TpdSearch {
     pub iterations: usize,
     pub evaluations: usize,
     pub hessian_calls: usize,
+    pub factorizations: usize,
     pub accepted_newton: usize,
     pub rejected_descent: usize,
     pub rejected_alpha: usize,
@@ -285,6 +287,7 @@ impl<'a> TangentPlane<'a> {
             };
             diagonal + jac * (root[a] * root[b]) / total
         });
+        out.factorizations += 1;
         let l = match cholesky(
             &a,
             LuControls {
@@ -317,22 +320,45 @@ impl<'a> TangentPlane<'a> {
     }
 
     pub fn minimize(&self, seed: &[f64]) -> TpdSearch {
-        self.search(seed, false, None)
+        self.search(seed, false, None, None)
     }
     // The equilibrium driver has the density-gauge offset (standard minus
     // plane) directly. Avoid subtracting and restoring ln(P/RT) in each trial.
-    pub(super) fn minimize_shifted(&self, seed: &[f64], density: f64) -> TpdSearch {
-        // Only binary trials have qualified the local continuation path.
-        // On multicomponent liquid faces, changing the root iteration can
-        // move a stationary composition beyond the replay allowance.
-        self.search(seed, true, (seed.len() == 2).then_some(density))
+    pub(super) fn minimize_shifted(
+        &self,
+        seed: &[f64],
+        density: f64,
+        limits: Option<&crate::driver::DriverLimits>,
+    ) -> TpdSearch {
+        // Ordinary binary trials already have a closed starting root.
+        // A path carries a density from a different parent state. It can
+        // only be used as an anchor, never as the new pressure root.
+        self.search(
+            seed,
+            true,
+            (limits.is_some() || seed.len() == 2).then_some(density),
+            limits,
+        )
     }
-    fn search(&self, seed: &[f64], shifted: bool, initial: Option<f64>) -> TpdSearch {
+    fn search(
+        &self,
+        seed: &[f64],
+        shifted: bool,
+        initial: Option<f64>,
+        limits: Option<&crate::driver::DriverLimits>,
+    ) -> TpdSearch {
         let mut out = TpdSearch::default();
         let at = |w: &[f64], out: &mut TpdSearch, anchor| {
+            if limits.is_some_and(|l| l.expired() || out.evaluations >= l.remaining.evaluations) {
+                return Err(TpdError::Budget);
+            }
             out.evaluations += 1;
-            let p =
-                self.evaluate_plane(w, shifted, initial.filter(|_| out.evaluations == 1), anchor)?;
+            let first = initial.filter(|_| out.evaluations == 1);
+            let p = if limits.is_some() {
+                self.evaluate_plane(w, shifted, None, first.map_or(anchor, DensityStart::Anchor))?
+            } else {
+                self.evaluate_plane(w, shifted, first, anchor)?
+            };
             if out.first_numerical_failure.is_none() {
                 out.first_numerical_failure = p.first_numerical_failure.clone();
             }
@@ -349,6 +375,15 @@ impl<'a> TangentPlane<'a> {
         while p.residual() > EQUILIBRIUM_ROW_RESIDUAL.value
             && out.iterations < (EQUILIBRIUM_MAX_ITERATIONS.value as usize)
         {
+            if limits.is_some_and(|l| {
+                l.expired()
+                    || out.iterations >= l.remaining.iterations
+                    || out.hessian_calls >= l.remaining.hessian_calls
+                    || out.evaluations >= l.remaining.evaluations
+            }) {
+                out.error = Some(TpdError::Budget);
+                break;
+            }
             out.iterations += 1;
             let anchor = if initial.is_some() {
                 density_start(p.density, last)
@@ -381,6 +416,26 @@ impl<'a> TangentPlane<'a> {
                 Err(e) => {
                     out.error = Some(e);
                     break;
+                }
+            }
+        }
+        // A stationary saddle is not a monitor minimum. Reuse the exact
+        // pressure-eliminated Hessian and its Cholesky test at the final point.
+        if let Some(l) = limits
+            && out.error.is_none()
+            && p.residual() <= EQUILIBRIUM_ROW_RESIDUAL.value
+        {
+            if l.expired()
+                || out.hessian_calls >= l.remaining.hessian_calls
+                || out.evaluations >= l.remaining.evaluations
+            {
+                out.error = Some(TpdError::Budget);
+            } else {
+                out.evaluations += 1;
+                match self.newton(&p, &mut out) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => out.error = Some(TpdError::InvalidPlane),
+                    Err(e) => out.error = Some(e),
                 }
             }
         }

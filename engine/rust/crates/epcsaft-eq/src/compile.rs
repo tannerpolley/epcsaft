@@ -1586,15 +1586,30 @@ impl CompiledSystem {
                 && !self.augmented()
                 && self.model.helmholtz().is_some()
                 && self.inputs.loading.is_none()
-                && self.inputs.prescribed_liquid_composition.is_none()
-                && self.solids.is_empty()
                 && !matches!(
                     self.condition,
                     Some(Condition::Spinodal { .. } | Condition::Envelope { .. })
                 ),
-            "path requires a physical fluid declaration without spinodal, loading or solids",
+            "path requires a physical declaration without spinodal or loading",
         )?;
-        let n = self.n_feed.len();
+        let prescribed = self.inputs.prescribed_liquid_composition.as_deref();
+        let base = prescribed.unwrap_or(&self.n_feed);
+        let n = base.len();
+        if prescribed.is_some() {
+            require(
+                levers.len() == 1 && levers[0].composition && release.is_empty(),
+                "prescribed path requires one composition lever",
+            )?;
+        }
+        if release.contains(&Temperature) {
+            require(
+                self.inputs
+                    .solids
+                    .iter()
+                    .all(|s| matches!(s.dissolution.law, ReactionLaw::Correlation(_))),
+                "temperature path requires solid correlations",
+            )?;
+        }
         require(levers.len() <= 2, "at most two inventory axes")?;
         for l in &levers {
             let [lo, hi] = l.bounds;
@@ -1615,8 +1630,7 @@ impl CompiledSystem {
                 )?;
             }
             for q in [lo, hi] {
-                let feed: Vec<_> = self
-                    .n_feed
+                let feed: Vec<_> = base
                     .iter()
                     .zip(&l.direction)
                     .map(|(x, d)| x + q * d)
@@ -1624,10 +1638,7 @@ impl CompiledSystem {
                 require(
                     feed.iter().copied().all(nonnegative)
                         && positive(feed.iter().sum())
-                        && feed
-                            .iter()
-                            .zip(&self.n_feed)
-                            .all(|(x, y)| (*x > 0.) == (*y > 0.)),
+                        && feed.iter().zip(base).all(|(x, y)| (*x > 0.) == (*y > 0.)),
                     "lever changes inventory face",
                 )?;
             }
@@ -1693,6 +1704,10 @@ impl CompiledSystem {
             .saturating_sub(next.layout.amount_rank() + physical.targets.len());
         require(
             extra == 0
+                && !release.iter().any(|&coord| {
+                    matches!(coord, Amount(i)
+                if self.phases()[i].amount == AmountKind::Pinned(0.))
+                })
                 || extra == 1
                     && release.iter().any(|&col| {
                         matches!(col, Amount(_))
@@ -1728,7 +1743,13 @@ impl CompiledSystem {
             .filter(|col| matches!(col, Temperature | Pressure | Lever(_)))
             .count();
         require(
-            free == pins + solid_pins + physical.targets.len() + condition + ties.len() + 1,
+            free == usize::from(prescribed.is_some())
+                + pins
+                + solid_pins
+                + physical.targets.len()
+                + condition
+                + ties.len()
+                + 1,
             "path degrees of freedom",
         )?;
         let normals = Matrix::from_fn(equations.len(), width, |i, j| equations[i].normal[j]);
@@ -1742,6 +1763,7 @@ impl CompiledSystem {
             section,
             physical,
             targets: vec![],
+            provisional: false,
         });
         Ok(next)
     }
@@ -1795,12 +1817,17 @@ impl CompiledSystem {
         }
         let fixed = compile_declared(
             self.model(),
-            &DeclaredProblem::new(self.topology.clone(), a)?,
+            &DeclaredProblem::new(self.topology.clone(), a)?
+                .with_solid_calorics(self.solid_calorics().to_vec())?,
         )?;
         require(
             fixed.b() == self.b() && fixed.phases() == self.phases(),
             "path changed conserved support",
         )?;
+        let mut fixed = fixed;
+        for (s, &present) in fixed.solids.iter_mut().zip(&at.present) {
+            s.present = present;
+        }
         Ok(fixed)
     }
 }
@@ -1813,5 +1840,49 @@ impl CompiledSystem {
         )?;
         self.topology.switch_vle();
         Ok(())
+    }
+}
+
+impl CompiledSystem {
+    /// Freeze a classified solid face throughout a continuation correction.
+    pub fn with_solid_presence(&self, present: &[bool]) -> Result<Self> {
+        require(
+            self.path.is_some() && present.len() == self.solids.len(),
+            "invalid path solid face",
+        )?;
+        let mut next = self.clone();
+        for (s, &active) in next.solids.iter_mut().zip(present) {
+            require(
+                !active || s.column.is_some(),
+                "pinned solid cannot be active",
+            )?;
+            s.present = active;
+        }
+        Ok(next)
+    }
+    pub fn boundary_pin(&self, col: Coordinate) -> Result<Self> {
+        require(
+            self.condition.is_none() && self.path.is_some(),
+            "boundary requires a regular path",
+        )?;
+        let mut next = self.clone();
+        let j = next.layout.boundary_pin(col)?;
+        match col {
+            Coordinate::Amount(i) => next.topology.pin_zero(i),
+            Coordinate::SolidAmount(i) => {
+                next.inputs.solids[i].amount = AmountKind::Pinned(0.);
+                next.solids[i].present = false;
+            }
+            _ => unreachable!(),
+        }
+        for (i, s) in next.solids.iter_mut().enumerate() {
+            s.column = next.layout.column(Coordinate::SolidAmount(i));
+        }
+        for tie in &mut next.path.as_mut().unwrap().ties {
+            require(tie.normal[j] == 0., "tie involves pinned amount")?;
+            tie.normal.remove(j);
+            tie.origin.remove(j);
+        }
+        Ok(next)
     }
 }

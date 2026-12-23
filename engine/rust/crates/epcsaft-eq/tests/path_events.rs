@@ -1,0 +1,1843 @@
+//! Located changes of the declared equilibrium phase set.
+use AmountKind::{Free, Pinned};
+use PhaseKind::{Liquid, Vapor};
+use epcsaft_eq::{
+    boundary_event::*, characteristic::ContinuationOptions, compile::*, continuation::*,
+    declared::*, driver::*, layout::Coordinate::*, nlp::PounceBackend, rows::*,
+};
+use epcsaft_props::HelmholtzModel;
+#[allow(dead_code)]
+#[path = "common/gibbs.rs"]
+mod gibbs;
+#[path = "common/sulfate.rs"]
+mod sulfate;
+use gibbs::*;
+#[path = "common/thermal.rs"]
+mod thermal;
+use thermal::thermal;
+
+fn sulfate_input(m: &HelmholtzModel, t: f64) -> DeclaredInputs {
+    let mut a = inputs(m, vec![1. / 0.01801528, 6., 3.]);
+    a.specification.temperature = Intensive::Fixed(t);
+    a.specification.pressure = Intensive::Fixed(101325.);
+    a.source_reference = Some(NeutralReference {
+        solvent_index: Some(0),
+        solute_molality_ratios: vec![0., 2., 1.],
+        standard_molality_mol_per_kg: 1.,
+        species_reference: vec![],
+    });
+    // PHREEQC pitzer.dat log10 K coefficients, as in test_mirabilite_thenardite.py.
+    for (name, water, volume, a1, a2, a4, a6) in [
+        ("mirabilite", 10., 216e-6, -301.9326, -0.16232, 141.078, 0.),
+        (
+            "thenardite",
+            0.,
+            52.9e-6,
+            57.185,
+            0.086024,
+            -30.8341,
+            -7.6905e-5,
+        ),
+    ] {
+        let ln10 = std::f64::consts::LN_10;
+        let law = ReactionLaw::Correlation(ReactionLogPolynomial {
+            coefficients: [
+                ln10 * a1 + a4 * 298.15f64.ln(),
+                0.,
+                a4,
+                ln10 * a2,
+                0.,
+                ln10 * a6,
+            ],
+            reference_temperature: 298.15,
+            temperature_min: 293.15,
+            temperature_max: 313.15,
+            standard_state_id: "molality-infinite-dilution".into(),
+        });
+        a.solids.push(SolidSpec {
+            dissolution: ReactionSpec {
+                name: name.into(),
+                stoichiometry: vec![water, 2., 1.],
+                law,
+                reference: Some(ReactionReference {
+                    reference_pressure_pa: Some(101325.),
+                    source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+                }),
+            },
+            amount: Free,
+            molar_volume_m3_per_mol: volume,
+            pressure_min_pa: None,
+            pressure_max_pa: None,
+        });
+    }
+    a
+}
+fn options() -> ArclengthRequest {
+    ArclengthRequest {
+        options: ContinuationOptions {
+            initial_step: 0.05,
+            minimum_step: 1e-6,
+            max_steps: 600,
+            max_retries_per_step: 10,
+            envelope_max_log_step: 0.05,
+            envelope_straddle: 0.01,
+        },
+        maximum_step: 0.05,
+        resolution: 1e-6,
+        max_refinements: 32,
+        initial_axis: Temperature,
+        sign: 1.,
+        temperature: [293.15, 313.15],
+        pressure: [1e4, 1e7],
+        target: Some((Temperature, 308.15)),
+        straddle: false,
+    }
+}
+fn request(arc: ArclengthRequest) -> SegmentRequest {
+    SegmentRequest {
+        arc,
+        policy: EventPolicy::Cross,
+        monitor: None,
+        max_branches: 4,
+        max_subsets: 32,
+    }
+}
+fn check_balances(r: &EquilibriumResult) {
+    let c = &r.compiled;
+    let at = r.state.as_ref().unwrap();
+    let tol = c.inputs().policy.tolerances.row;
+    let mut residual = at.feed.clone();
+    for phase in &at.phases {
+        let charge: f64 = phase
+            .composition
+            .iter()
+            .zip(&c.inputs().species)
+            .map(|(x, s)| x * f64::from(s.charge))
+            .sum();
+        assert!(charge.abs() <= tol);
+        for (v, x) in residual.iter_mut().zip(&phase.composition) {
+            *v -= phase.amount * x;
+        }
+    }
+    for (s, spec) in c.solids().iter().zip(&c.inputs().solids) {
+        let n = s.column.map_or(0., |j| at.point[j]);
+        for (v, x) in residual.iter_mut().zip(&spec.dissolution.stoichiometry) {
+            *v -= n * x;
+        }
+    }
+    for k in 0..c.rank() {
+        let value: f64 = c.b().row(k).iter().zip(&residual).map(|(b, x)| b * x).sum();
+        assert!(
+            value.abs() <= tol * at.feed_total,
+            "conserved row {k}: {value}"
+        );
+    }
+}
+fn run(path: &CompiledSystem, start: &StartPoint, o: &SegmentRequest) -> SegmentResult {
+    let mut w = DriverLimits::default();
+    let result = trace_segments(&mut PounceBackend, path, start, o, &mut w).unwrap();
+    let r = &result.path;
+    eprintln!(
+        "stop {:?} {:?} failure {:?} states {} rejected {} work {:?} scans {} last {:?} {:?}",
+        r.stop,
+        result.status,
+        r.failure,
+        r.states.len(),
+        r.rejected.len(),
+        w.budget_spent(),
+        result.monitor.scans.len(),
+        r.states.last().map(|r| {
+            let a = r.state.as_ref().unwrap();
+            (a.temperature, a.pressure, r.active_solids.clone())
+        }),
+        r.rejected
+            .last()
+            .map(|r| (&r.failure, r.residual_norm, r.topology_event))
+    );
+    let mut logged = Work::default();
+    for a in &r.arc.log {
+        logged.attempts += a.work.attempts;
+        logged.iterations += a.work.iterations;
+        logged.evaluations += a.work.evaluations;
+        logged.hessian_calls += a.work.hessian_calls;
+        if let Some(id) = a.result {
+            r.result(id);
+        }
+    }
+    assert_eq!(logged, w.budget_spent());
+    assert_eq!(
+        result
+            .monitor
+            .scans
+            .iter()
+            .map(|s| s.report.trial_invocations)
+            .sum::<usize>(),
+        r.arc.log.iter().map(|a| a.trials).sum::<usize>()
+    );
+    for state in &r.states {
+        check_balances(state);
+    }
+    for e in &result.events {
+        let pin = r.result(e.located);
+        check_balances(pin);
+        let at = pin.state.as_ref().unwrap();
+        eprintln!(
+            "{:?} {} T={} P={} residual={} slopes {:?} errors {:?}",
+            e.transition,
+            e.ordinal,
+            at.temperature,
+            at.pressure,
+            pin.residual_norm,
+            [e.before.slope, e.after.slope],
+            [e.before.error, e.after.error]
+        );
+        assert!(e.before.slope < -e.before.error && e.after.slope > e.after.error);
+        assert!(pin.residual_norm <= pin.compiled.inputs().policy.tolerances.row);
+        assert!(e.restart.is_some() || o.policy == EventPolicy::Stop);
+        verify_sides(e, pin);
+    }
+    if o.monitor.is_none() {
+        assert!(r.arc.log.iter().all(|a| a.trials == 0 && a.searches == 0));
+    }
+    result
+}
+#[test]
+fn sulfate_invariant() {
+    let m = sulfate::model();
+    let grid = [293.15, 298.15, 303.15, 308.15, 313.15];
+    let faces = grid.map(|t| {
+        let r = solved(&compile(&m, one(3), sulfate_input(&m, t)));
+        eprintln!(
+            "T {t} active {:?} affinities {:?}",
+            r.active_solids,
+            r.solid_candidate
+                .as_ref()
+                .unwrap()
+                .rows
+                .iter()
+                .map(|s| s.affinity)
+                .collect::<Vec<_>>()
+        );
+        r.active_solids
+    });
+    assert!(faces[..4].iter().all(|face| face == &[true, false]));
+    assert_eq!(faces[4], [false, true]);
+    let (low, high) = (grid[3], grid[4]);
+    for (t, target) in [(low, high), (high, low)] {
+        let c = compile(&m, one(3), sulfate_input(&m, t));
+        let r = solve_compiled(&c).unwrap();
+        assert!(r.success, "{:?}", r.failure);
+        eprintln!(
+            "{t} K face {:?} {:?}",
+            r.active_solids,
+            r.solid_candidate.as_ref().unwrap().rows
+        );
+        let path = release_intensive(&c, Temperature)
+            .unwrap()
+            .with_solid_presence(&r.active_solids)
+            .unwrap();
+        let start = path_start(&path, &c, r.coordinates()).unwrap();
+        let mut o = options();
+        o.target = Some((Temperature, target));
+        o.sign = (target - t).signum();
+        let trace = run(&path, &start, &request(o));
+        assert_eq!(trace.events.len(), 2);
+        for e in &trace.events {
+            let pin = trace.path.result(e.located);
+            let at = pin.state.as_ref().unwrap();
+            assert!((low..high).contains(&at.temperature));
+            assert!(pin.compiled.solids()[e.ordinal].column.is_none());
+            for i in 0..2 {
+                let g = solid_affinity(&pin.compiled, at, i).unwrap();
+                eprintln!("affinity {i} {g}");
+                assert!(g.abs() <= c.inputs().policy.tolerances.row);
+            }
+        }
+        let mid = trace.path.result(trace.events[0].restart.unwrap());
+        let info = mid.redistribution.as_ref().unwrap();
+        eprintln!(
+            "rank {} null {:?} residuals {:?} spectrum {:?} band {:?}",
+            info.rank,
+            info.directions,
+            info.projected_residuals,
+            info.spectrum,
+            mid.reduced_hessian_band
+        );
+        assert_eq!(
+            (info.rank, info.columns.len(), info.directions.len()),
+            (2, 3, 1)
+        );
+        let band = mid.reduced_hessian_band.unwrap();
+        assert!(info.spectrum[0].abs() <= band);
+        assert!(info.projected_residuals[0] <= band);
+        assert!(info.spectrum[1..].iter().all(|&v| v > band));
+        let end = trace.path.states.last().unwrap();
+        let cold = solve_compiled(&compile(&m, one(3), sulfate_input(&m, target))).unwrap();
+        assert_eq!(end.active_solids, cold.active_solids);
+        assert!((end.state.as_ref().unwrap().temperature - target).abs() < 1e-10);
+    }
+}
+
+fn binary() -> (CompiledSystem, StartPoint) {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![2., 2.]);
+    a.specification.temperature = Intensive::Fixed(200.);
+    a.specification.pressure = Intensive::Fixed(1e6);
+    let c = compile(&m, vle(2, Free), a);
+    let mut y = vec![
+        0.18f64.ln(),
+        0.82f64.ln(),
+        2.,
+        0.39f64.ln(),
+        0.82f64.ln(),
+        0.18f64.ln(),
+        2.,
+        0.012f64.ln(),
+    ];
+    y.resize(c.layout().unknown_count(), 0.);
+    let path = release_intensive(&c, Pressure).unwrap();
+    let start = path_start(&path, &c, &y).unwrap();
+    (path, start)
+}
+#[test]
+fn bubble_and_dew() {
+    for sign in [-1., 1.] {
+        let (path, start) = binary();
+        let mut o = options();
+        o.initial_axis = Pressure;
+        o.temperature = [100., 350.];
+        o.sign = sign;
+        o.target = None;
+        let mut req = request(o);
+        req.policy = EventPolicy::Stop;
+        let trace = run(&path, &start, &req);
+        assert_eq!(trace.events.len(), 1);
+        let event = &trace.events[0];
+        assert_eq!(event.transition, Transition::FluidDisappears);
+        let pin = trace.path.result(event.located);
+        let at = pin.state.as_ref().unwrap();
+        assert_eq!(at.phases[event.ordinal].amount, 0.);
+        assert_eq!(pin.compiled.phases()[event.ordinal].amount, Pinned(0.));
+        assert_eq!(
+            pin.compiled.phases()[event.ordinal].kind,
+            if sign < 0. { Liquid } else { Vapor }
+        );
+        let mut a = inputs(&model(&[0, 0]), vec![2., 2.]);
+        a.specification.temperature = Intensive::Fixed(200.);
+        a.specification.pressure = Intensive::Free(Some(at.pressure));
+        let cold = compile_declared(
+            path.model(),
+            &DeclaredProblem::new(pin.compiled.topology().clone(), a).unwrap(),
+        )
+        .unwrap();
+        let cold = solve_compiled(&cold).unwrap();
+        assert!(cold.success, "{:?}", cold.failure);
+        assert!((cold.state.as_ref().unwrap().pressure / at.pressure - 1.).abs() < 1e-10);
+    }
+}
+#[test]
+fn search_budget_retains_seed() {
+    let (path, start) = binary();
+    let mut o = options();
+    o.initial_axis = Pressure;
+    o.temperature = [100., 350.];
+    o.target = None;
+    let mut req = request(o);
+    req.monitor = Some(MonitorOptions {
+        cadence: 1,
+        searches: 0,
+        trials: 10,
+        phases: None,
+    });
+    let trace = run(&path, &start, &req);
+    assert_eq!(trace.path.arc.exhausted, Some(ArcLimit::Searches));
+    assert_eq!(trace.path.states.len(), 1);
+    let monitor = req.monitor.as_mut().unwrap();
+    monitor.searches = 10;
+    monitor.trials = 1;
+    let interrupted = run(&path, &start, &req);
+    assert_eq!(interrupted.path.arc.exhausted, Some(ArcLimit::Trials));
+    assert_eq!(interrupted.monitor.scans[0].report.trial_invocations, 1);
+    assert_eq!(interrupted.path.states.len(), 1);
+}
+
+#[path = "common/mea.rs"]
+mod mea;
+#[test]
+fn mea_bubble_loading() {
+    use epcsaft_eq::loading::{SaturationSearch, search_loading};
+    let m = mea::model();
+    let (mut a, l, v) = mea::bubble(&m);
+    let topology = DeclaredTopology::new(l, vec![v]).unwrap();
+    let c = compile(&m, topology.clone(), a.clone());
+    let mut initial = c.n_feed().to_vec();
+    initial[0] = 0.;
+    let mut direction = vec![0.; initial.len()];
+    direction[0] = 1.;
+    let search = SaturationSearch {
+        affine: AffineLoading {
+            initial,
+            direction,
+            lower: 0.105,
+            upper: 0.115,
+            seed: 0.11,
+            pressure_pa: 6483.9064166368,
+        },
+        grid: vec![0.105, 0.115],
+        loading_cap: None,
+    };
+    let reference = search_loading(
+        &mut PounceBackend,
+        &c,
+        &search,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    let candidate = &reference.candidates[reference.accepted.unwrap()];
+    a.feed.values[0] = 0.105;
+    let left = compile(&m, topology.clone(), a.clone());
+    a.feed.values[0] = 0.115;
+    let right = compile(&m, topology, a);
+    let r = solve_compiled(&left).unwrap();
+    assert!(r.success, "{:?}", r.failure);
+    let path = straight_cell(&left, &right, &[]).unwrap();
+    let start = path_start(&path, &left, r.coordinates()).unwrap();
+    let mut o = options();
+    o.initial_axis = Lever(0);
+    o.temperature = [300., 330.];
+    o.pressure = [1e3, 1e5];
+    o.target = Some((Pressure, search.affine.pressure_pa));
+    let trace = trace_arclength(
+        &mut PounceBackend,
+        &path,
+        &start,
+        &o,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(trace.success(), "{:?} {:?}", trace.stop, trace.failure);
+    let at = trace.states.last().unwrap().state.as_ref().unwrap();
+    eprintln!(
+        "MEA loading {} reference {} pressure {}",
+        at.feed[0], candidate.loading, at.pressure
+    );
+    assert!((at.feed[0] - candidate.loading).abs() <= c.inputs().policy.tolerances.row);
+}
+
+#[allow(dead_code)]
+#[path = "common/vlle.rs"]
+mod vlle;
+fn ionic(m: &HelmholtzModel) -> (DeclaredTopology, DeclaredInputs) {
+    let mut a = inputs(
+        m,
+        vec![
+            0.646925133827633,
+            0.07045345803743744,
+            0.22564721508764596,
+            0.028487096523641797,
+            0.028487096523641797,
+        ],
+    );
+    a.specification.temperature = Intensive::Fixed(293.15);
+    a.specification.pressure = Intensive::Fixed(1e5);
+    let mut water = phase(Liquid, Free, &[0, 1, 2, 3, 4]);
+    let mut organic = water.clone();
+    organic.name = "organic".into();
+    water.composition_guess = vec![0.8, 0.05, 0.05, 0.05, 0.05];
+    organic.composition_guess = vec![0.2, 0.1, 0.6998, 0.0001, 0.0001];
+    (DeclaredTopology::new(water, vec![organic]).unwrap(), a)
+}
+fn solved(c: &CompiledSystem) -> EquilibriumResult {
+    let r = solve_compiled(c).unwrap();
+    assert!(r.success, "{:?}", r.failure);
+    r
+}
+#[test]
+fn salt_temperature_and_prescribed_lle() {
+    let m = vlle::khudaida();
+    let (top, a) = ionic(&m);
+    let c = compile(&m, top.clone(), a.clone());
+    let reference = solved(&c);
+    let mut salt = a.clone();
+    salt.feed.values[3] += 0.001;
+    salt.feed.values[4] += 0.001;
+    let mut hot = a.clone();
+    hot.specification.temperature = Intensive::Fixed(294.15);
+    let mut endpoints = vec![];
+    for end in [salt, hot] {
+        let right = compile(&m, top.clone(), end);
+        let cold = solved(&right);
+        let path = straight_cell(&c, &right, &[]).unwrap();
+        let start = path_start(&path, &c, reference.coordinates()).unwrap();
+        let mut o = options();
+        o.temperature = [280., 310.];
+        o.initial_axis = Lever(0);
+        o.target = Some((Lever(0), 1.));
+        let trace = trace_arclength(
+            &mut PounceBackend,
+            &path,
+            &start,
+            &o,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        assert!(trace.success(), "{:?} {:?}", trace.stop, trace.failure);
+        let at = trace.states.last().unwrap().state.as_ref().unwrap();
+        for (p, q) in at.phases.iter().zip(&cold.state.as_ref().unwrap().phases) {
+            assert!((p.composition[3] - p.composition[4]).abs() < 1e-12);
+            assert!((p.amount - q.amount).abs() < 1e-10);
+        }
+        eprintln!(
+            "ionic T {} salt {} amounts {:?}",
+            at.temperature,
+            at.feed[3],
+            at.phases.iter().map(|p| p.amount).collect::<Vec<_>>()
+        );
+        endpoints.push(cold);
+    }
+    let prescribed = |r: &EquilibriumResult| {
+        let mut x = a.clone();
+        x.specification.pressure = Intensive::Free(Some(1e5));
+        x.feed.values.clear();
+        let f = &r.state.as_ref().unwrap().phases;
+        x.prescribed_liquid_composition = Some(f[0].composition.clone());
+        let mut conjugate = top.phases()[1].clone();
+        conjugate.composition_guess = f[1].composition.clone();
+        let top = DeclaredTopology::new(top.phases()[0].clone(), vec![conjugate]).unwrap();
+        compile(&m, top, x)
+    };
+    let start = prescribed(&reference);
+    let end = prescribed(&endpoints[0]);
+    let left = solved(&start);
+    let right = solved(&end);
+    let path = straight_cell(&start, &end, &[]).unwrap();
+    let seed = path_start(&path, &start, left.coordinates()).unwrap();
+    let mut o = options();
+    o.temperature = [280., 310.];
+    o.initial_axis = Lever(0);
+    o.target = Some((Lever(0), 1.));
+    let trace = trace_arclength(
+        &mut PounceBackend,
+        &path,
+        &seed,
+        &o,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(trace.success(), "{:?} {:?}", trace.stop, trace.failure);
+    let pt = trace.states.last().unwrap().state.as_ref().unwrap();
+    eprintln!(
+        "prescribed pressure {} cold {}",
+        pt.pressure,
+        right.state.as_ref().unwrap().pressure
+    );
+    assert!((pt.pressure / right.state.as_ref().unwrap().pressure - 1.).abs() < 1e-10);
+}
+
+#[allow(dead_code)]
+#[path = "common/held.rs"]
+mod held;
+#[test]
+fn evaporation_two_salts() {
+    use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
+    for salts in [1, 2] {
+        let m = held::chlorides(salts);
+        let feed = if salts == 1 {
+            vec![2. / 0.01801528, 8., 8.]
+        } else {
+            vec![2. / 0.01801528, 8., 2.25, 10.25]
+        };
+        let mut a = inputs(&m, feed);
+        a.specification.temperature = Intensive::Fixed(298.15);
+        a.specification.pressure = Intensive::Fixed(101325.);
+        a.source_reference = Some(NeutralReference {
+            solvent_index: Some(0),
+            solute_molality_ratios: if salts == 1 {
+                vec![0., 1., 1.]
+            } else {
+                vec![0., 1., 1., 2.]
+            },
+            standard_molality_mol_per_kg: 1.,
+            species_reference: vec![],
+        });
+        for (name, stoichiometry, law, volume) in [
+            (
+                "halite",
+                if salts == 1 {
+                    vec![0., 1., 1.]
+                } else {
+                    vec![0., 1., 0., 1.]
+                },
+                ReactionLaw::EquilibriumConstant((9038.7 / (R * 298.15)).exp()),
+                2.71e-5,
+            ),
+            (
+                "sylvite",
+                vec![0., 0., 1., 1.],
+                ReactionLaw::Correlation(ReactionLogPolynomial {
+                    coefficients: [
+                        -116.4440307378019,
+                        30244.455196476792,
+                        0.,
+                        0.22752994596420664,
+                        -3166975.536904011,
+                        -0.00017023011592504983,
+                    ],
+                    reference_temperature: 298.15,
+                    temperature_min: 273.15,
+                    temperature_max: 373.15,
+                    standard_state_id: "molality-infinite-dilution".into(),
+                }),
+                3.75e-5,
+            ),
+        ]
+        .into_iter()
+        .take(salts)
+        {
+            a.solids.push(SolidSpec {
+                dissolution: ReactionSpec {
+                    name: name.into(),
+                    stoichiometry,
+                    law,
+                    reference: Some(ReactionReference {
+                        reference_pressure_pa: Some(101325.),
+                        source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+                    }),
+                },
+                amount: Free,
+                molar_volume_m3_per_mol: volume,
+                pressure_min_pa: None,
+                pressure_max_pa: None,
+            });
+        }
+        let dilute = compile(&m, one(salts + 2), a.clone());
+        a.feed.values[0] /= 2.;
+        let concentrated = compile(&m, one(salts + 2), a);
+        for (start, end) in [(&dilute, &concentrated), (&concentrated, &dilute)] {
+            let left = solved(start);
+            let right = solved(end);
+            let path = straight_cell(start, end, &[])
+                .unwrap()
+                .with_solid_presence(&left.active_solids)
+                .unwrap();
+            let seed = path_start(&path, start, left.coordinates()).unwrap();
+            let mut o = options();
+            o.initial_axis = Lever(0);
+            o.target = Some((Lever(0), 1.));
+            let mut req = request(o);
+            let result = run(&path, &seed, &req);
+            assert_eq!(result.events.len(), salts);
+            let mut expected = (0..salts).collect::<Vec<_>>();
+            if left.active_solids[0] {
+                expected.reverse();
+            }
+            assert_eq!(
+                result.events.iter().map(|e| e.ordinal).collect::<Vec<_>>(),
+                expected
+            );
+            for event in &result.events {
+                assert!(event.fixed_solid.is_some());
+                let state = result.path.result(event.located).state.as_ref().unwrap();
+                eprintln!(
+                    "Na/K salts {salts} ordinal {} water kg {}",
+                    event.ordinal,
+                    state.feed[0] * 0.01801528
+                );
+            }
+            if salts == 1 && !left.active_solids[0] {
+                req.max_subsets = 1;
+                let limited = trace_segments(
+                    &mut PounceBackend,
+                    &path,
+                    &seed,
+                    &req,
+                    &mut DriverLimits::default(),
+                )
+                .unwrap();
+                assert_eq!(limited.path.arc.exhausted, Some(ArcLimit::Subsets));
+                assert_eq!(
+                    limited
+                        .path
+                        .arc
+                        .log
+                        .iter()
+                        .map(|a| a.subsets)
+                        .sum::<usize>(),
+                    1
+                );
+                assert!(limited.events[0].restart.is_none());
+            }
+            assert_eq!(
+                result.path.states.last().unwrap().active_solids,
+                right.active_solids
+            );
+        }
+    }
+}
+
+#[test]
+fn monitored_reverse_bubble_and_dew() {
+    for (kind, p, sign, expected) in [
+        (Vapor, 4e5, 1., 439950.1117671224),
+        (Liquid, 2.8e6, -1., 2671240.2930012722),
+    ] {
+        let m = model(&[0, 0]);
+        let mut a = inputs(&m, vec![2., 2.]);
+        a.specification.temperature = Intensive::Fixed(200.);
+        a.specification.pressure = Intensive::Fixed(p);
+        let c = compile(
+            &m,
+            DeclaredTopology::new(phase(kind, Free, &[0, 1]), vec![]).unwrap(),
+            a,
+        );
+        let r = solved(&c);
+        let path = release_intensive(&c, Pressure).unwrap();
+        let start = path_start(&path, &c, r.coordinates()).unwrap();
+        let mut o = options();
+        o.initial_axis = Pressure;
+        o.temperature = [100., 350.];
+        o.sign = sign;
+        o.target = Some((Pressure, 1e6));
+        let mut req = request(o);
+        req.monitor = Some(MonitorOptions {
+            cadence: 5,
+            searches: 1000,
+            trials: 1000,
+            phases: Some(vec![phase(
+                if kind == Liquid { Vapor } else { Liquid },
+                Free,
+                &[0, 1],
+            )]),
+        });
+        let trace = run(&path, &start, &req);
+        if trace.events.is_empty() {
+            for scan in trace.monitor.scans.iter().take(2) {
+                eprintln!("projection {:?}", scan.report.projection_failure);
+                for t in scan.report.trials.iter().take(3) {
+                    eprintln!(
+                        "trial {} {} {:?} {:?} {:?}",
+                        t.evidence,
+                        t.message,
+                        t.disposition,
+                        t.quantities.get("tpd_over_rt"),
+                        t.quantities.get("reconstructed_stationarity_residual")
+                    );
+                }
+            }
+        }
+        assert!(trace.path.success());
+        let event = &trace.events[0];
+        assert_eq!(event.transition, Transition::FluidAppears);
+        let pin = trace.path.result(event.located);
+        assert!((pin.state.as_ref().unwrap().pressure / expected - 1.).abs() < 1e-10);
+        let lineage = event.lineage.unwrap();
+        let readings: Vec<_> = trace
+            .monitor
+            .minima
+            .iter()
+            .filter(|(_, x)| x.lineage == lineage)
+            .collect();
+        assert!(readings.iter().any(|(_, x)| x.distance > x.error));
+        assert!(readings.iter().any(|(_, x)| x.distance < -x.error));
+        if kind == Vapor {
+            req.arc.target = Some((Pressure, pin.state.as_ref().unwrap().pressure));
+            let unresolved = run(&path, &start, &req);
+            assert_eq!(unresolved.status, Some(EventStatus::UnresolvedTrial));
+            assert!(unresolved.path.arc.unlocated && unresolved.events.is_empty());
+            let bracket = unresolved.path.arc.bracket.unwrap();
+            assert!(
+                unresolved
+                    .monitor
+                    .minima
+                    .iter()
+                    .any(|(id, m)| *id == bracket[1] && m.distance.abs() <= m.error)
+            );
+        }
+    }
+}
+
+#[test]
+fn solid_boundary_temperature_pressure_ladders() {
+    use epcsaft_eq::layout::RowKind;
+    let m = sulfate::model();
+    let left = compile(&m, one(3), sulfate_input(&m, 298.15));
+    let mut input = sulfate_input(&m, 303.15);
+    input.specification.pressure = Intensive::Fixed(2e5);
+    let right = compile(&m, one(3), input);
+    let path = straight_cell(&left, &right, &[])
+        .unwrap()
+        .with_solid_presence(&[true, false])
+        .unwrap();
+    let pin = path.boundary_pin(SolidAmount(1)).unwrap();
+    for c in [&path, &pin] {
+        let mut y = c.generic_point().unwrap();
+        y[c.layout().column(Temperature).unwrap()] = 301.;
+        y[c.layout().column(Pressure).unwrap()] = 1.5e5;
+        y[c.layout().column(Lever(0)).unwrap()] = 0.4;
+        let at = prepare_point(c, &y, Default::default()).unwrap();
+        let n = y.len();
+        let jac = jacobian_at(c, &at, false).unwrap();
+        for i in 0..2 {
+            if i == 1 && c.solids()[i].column.is_some() {
+                continue;
+            }
+            let row = c.layout().row_index(RowKind::SolidAffinity, i).unwrap();
+            let mut lambda = vec![0.; n];
+            lambda[row] = 1.;
+            let h = constraint_hessian_at(c, &at, &lambda).unwrap();
+            for col in [Temperature, Pressure] {
+                let j = c.layout().column(col).unwrap();
+                let sample = |delta: f64| {
+                    let mut z = y.clone();
+                    z[j] += delta;
+                    let p = prepare_point(c, &z, Default::default()).unwrap();
+                    let mut vals =
+                        jacobian_at(c, &p, false).unwrap()[row * n..(row + 1) * n].to_vec();
+                    vals.push(evaluate_at(c, &p).unwrap().values[row]);
+                    vals
+                };
+                let derivative = |d: f64| {
+                    sample(d)
+                        .iter()
+                        .zip(sample(-d))
+                        .map(|(x, y)| (x - y) / (2. * d))
+                        .collect::<Vec<_>>()
+                };
+                let d = 0.0003 * y[j];
+                let coarse = derivative(d);
+                let fine = derivative(d / 2.);
+                for k in 0..=n {
+                    let fd = (4. * fine[k] - coarse[k]) / 3.;
+                    let exact = if k == n {
+                        jac[row * n + j]
+                    } else {
+                        h[k * n + j]
+                    };
+                    assert!(
+                        (fd - exact).abs() <= 1e-8 * fd.abs().max(1.),
+                        "{i} {col:?} {k} {fd} {exact}"
+                    );
+                }
+                if col == Pressure {
+                    let v = c.inputs().solids[i].molar_volume_m3_per_mol;
+                    let rt =
+                        epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K * at.temperature;
+                    assert!((jac[row * n + j] * rt / v - 1.).abs() < 1e-12);
+                    assert!(
+                        (h[c.layout().column(Temperature).unwrap() * n + j] * rt * at.temperature
+                            / v
+                            + 1.)
+                            .abs()
+                            < 1e-12
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn c4_phases() -> [PhaseSpec; 3] {
+    let mut a = phase(Liquid, Free, &[0, 1]);
+    let mut b = a.clone();
+    b.name = "organic".into();
+    let mut v = phase(Vapor, Pinned(0.1), &[0, 1]);
+    a.composition_guess = vec![0.99936, 0.00064];
+    b.composition_guess = vec![0.31960, 0.68040];
+    v.composition_guess = vec![0.98, 0.02];
+    [a, b, v]
+}
+
+#[test]
+fn vlle_redistribution_to_both_ends() {
+    let m = vlle::c4();
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(298.15);
+    a.specification.pressure = Intensive::Free(Some(3200.));
+    let [l1, l2, v] = c4_phases();
+    let c = compile(&m, DeclaredTopology::new(l1, vec![l2, v]).unwrap(), a);
+    let s = solved(&c);
+    let n = c.layout().unknown_count() + 1;
+    let mut section = Section {
+        normal: vec![0.; n],
+        origin: vec![0.; n],
+    };
+    section.normal[c.layout().primal_size()] = 1.;
+    section.origin[c.layout().primal_size()] = 0.1;
+    let path = c.path_cell(vec![], &[Amount(2)], vec![], section).unwrap();
+    let seed = path_start(&path, &c, s.coordinates()).unwrap();
+    let mut vanished = vec![];
+    for sign in [-1., 1.] {
+        let mut o = options();
+        o.sign = sign;
+        o.initial_axis = Pressure;
+        o.pressure = [1e3, 1e4];
+        let target = if sign < 0. { 5000. } else { 2000. };
+        o.target = Some((Pressure, target));
+        let req = request(o);
+        let trace = run(&path, &seed, &req);
+        let event = &trace.events[0];
+        assert_eq!(event.status, EventStatus::Crossed);
+        assert_eq!(event.ordinal, if sign < 0. { 2 } else { 0 });
+        assert!(trace.path.success());
+        assert!(
+            (trace
+                .path
+                .states
+                .last()
+                .unwrap()
+                .state
+                .as_ref()
+                .unwrap()
+                .pressure
+                - target)
+                .abs()
+                < 1e-6
+        );
+        vanished.push(event.ordinal);
+        let pin = trace.path.result(event.located);
+        let pt = pin.state.as_ref().unwrap();
+        assert_eq!(pt.phases[event.ordinal].amount, 0.);
+        for r in trace
+            .path
+            .states
+            .iter()
+            .take_while(|r| r.compiled.phases().len() == 3)
+        {
+            let redis = r.redistribution.as_ref().unwrap();
+            assert_eq!((redis.rank, redis.directions.len()), (2, 1));
+            let at = r.state.as_ref().unwrap();
+            assert!((at.pressure / pt.pressure - 1.).abs() < 1e-10);
+            for (p, q) in at.phases.iter().zip(&pt.phases) {
+                assert!((p.composition[0] - q.composition[0]).abs() < 1e-10);
+            }
+        }
+    }
+    assert_ne!(vanished[0], vanished[1]);
+}
+
+#[test]
+fn lle_feed_disappearance() {
+    let m = vlle::c4();
+    let [l1, l2, _] = c4_phases();
+    let top = DeclaredTopology::new(l1, vec![l2]).unwrap();
+    let cell = |x: f64| {
+        let mut a = inputs(&m, vec![x, 1. - x]);
+        a.specification.temperature = Intensive::Fixed(298.15);
+        a.specification.pressure = Intensive::Fixed(1e5);
+        compile(&m, top.clone(), a)
+    };
+    let c = cell(0.5);
+    let left = solved(&c);
+    let path = straight_cell(&c, &cell(0.25), &[]).unwrap();
+    let seed = path_start(&path, &c, left.coordinates()).unwrap();
+    let mut o = options();
+    o.initial_axis = Lever(0);
+    o.target = Some((Lever(0), 1.));
+    let trace = run(&path, &seed, &request(o));
+    let event = &trace.events[0];
+    let pin = trace.path.result(event.located);
+    let pt = pin.state.as_ref().unwrap();
+    assert_eq!(pt.phases[event.ordinal].amount, 0.);
+    assert!(
+        (pt.feed[0] - left.state.as_ref().unwrap().phases[1 - event.ordinal].composition[0]).abs()
+            < 1e-10
+    );
+    assert_eq!(trace.path.states.last().unwrap().compiled.phases().len(), 1);
+    assert_eq!(event.status, EventStatus::Crossed);
+    assert!(event.fixed_fluid.is_some());
+    let survivor = &left.compiled.phases()[1 - event.ordinal];
+    let single = |x: f64| {
+        let mut a = inputs(&m, vec![x, 1. - x]);
+        a.specification.temperature = Intensive::Fixed(298.15);
+        a.specification.pressure = Intensive::Fixed(1e5);
+        compile(
+            &m,
+            DeclaredTopology::new(survivor.clone(), vec![]).unwrap(),
+            a,
+        )
+    };
+    let c = single(0.25);
+    let s = solved(&c);
+    let rev = straight_cell(&c, &single(0.5), &[]).unwrap();
+    let start = path_start(&rev, &c, s.coordinates()).unwrap();
+    let mut options = request(options());
+    options.arc.initial_axis = Lever(0);
+    options.arc.target = Some((Lever(0), 1.));
+    options.monitor = Some(MonitorOptions {
+        cadence: 5,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![left.compiled.phases()[event.ordinal].clone()]),
+    });
+    let back = run(&rev, &start, &options);
+    let onset = &back.events[0];
+    assert_eq!(onset.transition, Transition::FluidAppears);
+    let reverse = back.path.result(onset.located).state.as_ref().unwrap();
+    assert!((reverse.feed[0] - pt.feed[0]).abs() < 1e-10);
+    assert_eq!(back.path.states.last().unwrap().compiled.phases().len(), 2);
+}
+
+/// Re-solve independent one-sided sections. For a removed fluid, minimize
+/// against the displaced parent plane rather than replaying the path tangent.
+fn verify_sides(e: &PathEvent, pin: &EquilibriumResult) {
+    use epcsaft_eq::stability::{StabilityOptions, stability_test};
+    for (side, sign) in [(&e.before, -1.), (&e.after, 1.)] {
+        let c = &side.declaration;
+        let central = evaluate_at(c, &side.center).unwrap();
+        assert!(
+            central
+                .values
+                .iter()
+                .all(|r| r.abs() <= c.inputs().policy.tolerances.row),
+            "{:?}",
+            central.values
+        );
+        let t = &side.tangent;
+        let active = (sign > 0.)
+            == matches!(
+                e.transition,
+                Transition::FluidAppears | Transition::SolidAppears
+            );
+        let estimate = |h: f64| {
+            let origin: Vec<_> = side
+                .center
+                .point
+                .iter()
+                .zip(&t.direction)
+                .map(|(x, v)| x + h * v)
+                .collect();
+            let start = StartPoint::coordinates(origin.clone());
+            let cell = c
+                .with_section(Section {
+                    origin,
+                    normal: t
+                        .metric
+                        .iter()
+                        .zip(&t.direction)
+                        .map(|(x, v)| x * v)
+                        .collect(),
+                })
+                .unwrap();
+            let r = continue_compiled(
+                &cell,
+                &start,
+                &mut PounceBackend,
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(
+                r.success,
+                "{:?} {sign} {h}: {:?} {:?}",
+                e.transition, r.failure, r.residual_norm
+            );
+            let pt = r.state.as_ref().unwrap();
+            let v = match e.transition {
+                Transition::SolidAppears | Transition::SolidExhausts if active => {
+                    pt.point[c.solids()[e.ordinal].column.unwrap()] / pt.feed_total
+                }
+                Transition::SolidAppears | Transition::SolidExhausts => {
+                    -solid_affinity(&cell, pt, e.ordinal).unwrap()
+                }
+                _ if active => pt.phases[e.ordinal].amount / pt.feed_total,
+                _ => {
+                    let phase = pin.compiled.phases()[e.ordinal].clone();
+                    let q = &pin.state.as_ref().unwrap().phases[e.ordinal];
+                    let report = stability_test(
+                        &mut PounceBackend,
+                        &cell,
+                        &r,
+                        &StabilityOptions {
+                            trials: Some(vec![phase]),
+                            ..Default::default()
+                        },
+                        &mut DriverLimits::default(),
+                    )
+                    .unwrap();
+                    let closest = report
+                        .trials
+                        .iter()
+                        .filter(|p| {
+                            p.quantities.get("optimizer_success") == Some(&1.)
+                                && p.quantities.contains_key("tpd_over_rt")
+                        })
+                        .min_by(|a, b| {
+                            let dist = |p: &StabilityTrial| {
+                                p.composition
+                                    .iter()
+                                    .zip(&q.composition)
+                                    .map(|(x, y)| (x - y).abs())
+                                    .sum::<f64>()
+                            };
+                            dist(a).total_cmp(&dist(b))
+                        })
+                        .expect("stationary shadow");
+                    closest.quantities["tpd_over_rt"]
+                }
+            };
+            (v - side.value) / h
+        };
+        let h = sign * 0.0004;
+        let [a, b, d] = [h, h / 2., h / 4.].map(estimate);
+        let extrapolated = 2. * d - b;
+        let truncation = (extrapolated - (2. * b - a)).abs();
+        let row = c.inputs().policy.tolerances.row;
+        assert!(
+            (extrapolated - side.slope).abs() <= truncation + row / (h / 4.).abs() + side.error,
+            "{:?} {sign} slope {} ladder [{a}, {b}, {d}]",
+            e.transition,
+            side.slope
+        );
+    }
+}
+
+#[test]
+fn branch_and_boundary_work_exhaustion() {
+    let (path, start) = binary();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.temperature = [100., 350.];
+    req.arc.target = Some((Pressure, 2.8e6));
+    req.max_branches = 1;
+    let trace = trace_segments(
+        &mut PounceBackend,
+        &path,
+        &start,
+        &req,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(trace.path.arc.exhausted, Some(ArcLimit::Branches));
+    assert_eq!(trace.events.len(), 1);
+    assert!(trace.events[0].restart.is_none());
+    let prefix: usize = trace
+        .path
+        .arc
+        .log
+        .iter()
+        .take_while(|a| a.operation != Operation::Boundary)
+        .map(|a| a.work.evaluations)
+        .sum();
+    let mut work = DriverLimits::default();
+    work.remaining.evaluations = prefix + 1;
+    let interrupted = trace_segments(&mut PounceBackend, &path, &start, &req, &mut work).unwrap();
+    assert_eq!(
+        interrupted.path.arc.exhausted,
+        Some(ArcLimit::Driver(WorkLimit::Evaluations))
+    );
+    assert_eq!(interrupted.path.states.len(), trace.path.states.len());
+    assert_eq!(
+        interrupted.path.arc.log.last().unwrap().operation,
+        Operation::Boundary
+    );
+    assert_eq!(work.budget_spent().evaluations, prefix + 1);
+    assert!(interrupted.events.is_empty());
+    assert_eq!(interrupted.status, Some(EventStatus::Unlocated));
+    assert_eq!(
+        interrupted.path.arc.bracket,
+        Some([
+            Record::Accepted(interrupted.path.states.len() - 1),
+            Record::Rejected(interrupted.path.rejected.len() - 1)
+        ])
+    );
+    assert!(interrupted.path.arc.unlocated);
+    req.max_branches = 2;
+    let crossed = run(&path, &start, &req);
+    assert_eq!(crossed.events[0].status, EventStatus::Crossed);
+    assert!(crossed.path.success());
+    req.monitor = Some(MonitorOptions {
+        cadence: 10,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![phase(Vapor, Free, &[0, 1])]),
+    });
+    let tracked = run(&path, &start, &req);
+    let event = &tracked.events[0];
+    assert!(
+        tracked.monitor.scans[0]
+            .report
+            .trials
+            .iter()
+            .any(|t| t.disposition == epcsaft_eq::problem::TrialDisposition::ReturnedToParent)
+    );
+    assert!(
+        tracked
+            .monitor
+            .minima
+            .iter()
+            .all(|(id, _)| *id != Record::Accepted(0))
+    );
+    let lineage = event.lineage.unwrap();
+    assert!(
+        tracked
+            .monitor
+            .minima
+            .iter()
+            .any(|(id, m)| Some(*id) == event.restart
+                && m.lineage == lineage
+                && m.distance > m.error)
+    );
+}
+
+#[test]
+fn two_liquid_minima_at_simultaneous_vlle_onset() {
+    let m = vlle::c4();
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(298.15);
+    a.specification.pressure = Intensive::Free(Some(3200.));
+    let [l1, l2, v] = c4_phases();
+    let triple = solved(&compile(
+        &m,
+        DeclaredTopology::new(l1, vec![l2, v]).unwrap(),
+        a.clone(),
+    ));
+    let pt = triple.state.as_ref().unwrap();
+    a.feed.values.clone_from(&pt.phases[2].composition);
+    a.specification.pressure = Intensive::Fixed(0.9 * pt.pressure);
+    let parent = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let c = release_intensive(&parent, Pressure).unwrap();
+    let start = path_start(&c, &parent, solved(&parent).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.pressure = [1000., 1e4];
+    req.arc.target = Some((Pressure, 1.05 * pt.pressure));
+    req.monitor = Some(MonitorOptions {
+        cadence: 3,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+    });
+    let result = run(&c, &start, &req);
+    let first: Vec<_> = result
+        .monitor
+        .minima
+        .iter()
+        .filter(|(id, _)| *id == Record::Accepted(0))
+        .map(|(_, m)| m)
+        .collect();
+    eprintln!(
+        "C4 initial minima {:?}",
+        first
+            .iter()
+            .map(|p| (p.lineage, p.trial.composition[0], p.distance))
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(first.len(), 2);
+    assert_ne!(first[0].lineage, first[1].lineage);
+    for (_, m) in &result.monitor.minima {
+        let initial = first.iter().find(|p| p.lineage == m.lineage).unwrap();
+        assert_eq!(
+            initial.trial.composition[0] > 0.5,
+            m.trial.composition[0] > 0.5
+        );
+    }
+    assert!((first[0].trial.composition[0] - first[1].trial.composition[0]).abs() > 0.5);
+    assert!(result.events.is_empty());
+    assert_eq!(result.status, Some(EventStatus::Simultaneous));
+    assert_eq!(result.competing.len(), 2);
+    assert!(result.path.arc.bracket.is_some());
+    assert!(
+        result
+            .path
+            .states
+            .iter()
+            .all(|r| r.state.as_ref().unwrap().pressure < pt.pressure)
+    );
+}
+
+#[test]
+fn retry_keeps_failed_section_and_shared_work() {
+    use epcsaft_eq::nlp::*;
+    #[derive(Default)]
+    struct CancelSecond(usize);
+    impl NlpBackend for CancelSecond {
+        fn solve(
+            &mut self,
+            p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
+            s: &Start,
+            o: &Options,
+        ) -> Result<SolveOutcome, DriverDefect> {
+            self.0 += 1;
+            if self.0 == 2 {
+                return Ok(SolveOutcome {
+                    status: Status::UserRequestedStop,
+                    stop: Some(Stop::Cancelled),
+                    evidence: Default::default(),
+                });
+            }
+            PounceBackend.solve(p, s, o)
+        }
+    }
+    let (path, start) = binary();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.temperature = [100., 350.];
+    req.arc.target = None;
+    let mut work = DriverLimits::default();
+    work.remaining.attempts = 3;
+    let r = trace_segments(&mut CancelSecond::default(), &path, &start, &req, &mut work).unwrap();
+    assert_eq!(
+        r.path.arc.exhausted,
+        Some(ArcLimit::Driver(WorkLimit::Attempts))
+    );
+    assert_eq!(r.path.rejected.len(), 1);
+    assert_eq!(r.path.retries, 1);
+    assert_eq!(
+        r.path
+            .arc
+            .log
+            .iter()
+            .map(|a| a.work.attempts)
+            .sum::<usize>(),
+        3
+    );
+    assert!(
+        r.path
+            .arc
+            .log
+            .iter()
+            .any(|a| a.result == Some(Record::Rejected(0)))
+    );
+}
+
+#[test]
+fn maximum_temperature_is_not_a_transverse_onset() {
+    use epcsaft_eq::boundary::boundary_start;
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Free(Some(175.));
+    a.specification.pressure = Intensive::Fixed(1e5);
+    let physical = compile(
+        &m,
+        DeclaredTopology::new(
+            phase(Liquid, Pinned(0.), &[0, 1]),
+            vec![phase(Vapor, Free, &[0, 1])],
+        )
+        .unwrap(),
+        a.clone(),
+    );
+    let c = release_intensive(&physical, Pressure).unwrap();
+    let start = path_start(
+        &c,
+        &physical,
+        &boundary_start(&physical).unwrap().coordinates,
+    )
+    .unwrap();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.target = Some((Pressure, 1e5));
+    req.arc.temperature = [80., 400.];
+    req.arc.straddle = true;
+    let envelope = run(&c, &start, &req);
+    let peak = envelope
+        .path
+        .arc
+        .turns
+        .iter()
+        .find(|p| p.coordinate == Temperature)
+        .unwrap();
+    let at = envelope.path.result(peak.best).state.as_ref().unwrap();
+    assert!(peak.simple && peak.second_derivative < 0.);
+    a.specification.temperature = Intensive::Fixed(peak.extremum);
+    a.specification.pressure = Intensive::Fixed(0.95 * at.pressure);
+    let parent = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let path = release_intensive(&parent, Pressure).unwrap();
+    let seed = path_start(&path, &parent, solved(&parent).coordinates()).unwrap();
+    req.arc.straddle = false;
+    req.arc.target = Some((Pressure, 1.05 * at.pressure));
+    req.monitor = Some(MonitorOptions {
+        cadence: 3,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+    });
+    let trace = run(&path, &seed, &req);
+    eprintln!(
+        "maximum T {} P {} closest stationary distance {:?}",
+        peak.extremum,
+        at.pressure,
+        trace
+            .monitor
+            .minima
+            .iter()
+            .map(|(_, m)| (m.distance, m.error))
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+    );
+    assert!(trace.events.is_empty());
+    assert!(!trace.path.success());
+    assert!(trace.path.arc.bracket.is_some());
+    let contact = trace
+        .contacts
+        .last()
+        .expect("resolved reversal of the distance slope");
+    assert!(contact.slopes[0] < -contact.errors[0] && contact.slopes[1] > contact.errors[1]);
+    assert_eq!(trace.status, Some(EventStatus::Grazing));
+}
+
+#[test]
+fn exchanged_liquid_labels_are_never_admitted() {
+    use epcsaft_eq::nlp::*;
+    struct Exchange(usize);
+    impl NlpBackend for Exchange {
+        fn solve(
+            &mut self,
+            p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
+            s: &Start,
+            o: &Options,
+        ) -> Result<SolveOutcome, DriverDefect> {
+            self.0 += 1;
+            let mut out = PounceBackend.solve(p, s, o)?;
+            if self.0 == 2 {
+                let x = &mut out.evidence.endpoint.as_mut().unwrap().x;
+                // The first two blocks are log composition, amount and packing.
+                for j in 0..4 {
+                    x.swap(j, j + 4);
+                }
+            }
+            Ok(out)
+        }
+    }
+    // Symmetric unlike repulsion gives equal densities on opposite liquid
+    // branches, so a swap passes both density anchors.
+    let mut params = model(&[0, 0]).parameters().clone();
+    params.segment_count[1] = params.segment_count[0];
+    params.sigma_constant[1] = params.sigma_constant[0];
+    params.dispersion_energy_over_k[1] = params.dispersion_energy_over_k[0];
+    params.k_ij[1] = 0.5;
+    params.k_ij[2] = 0.5;
+    let m = HelmholtzModel::new(params, vec![]).unwrap();
+    let [mut l1, mut l2, _] = c4_phases();
+    l1.composition_guess = vec![0.99, 0.01];
+    l2.composition_guess = vec![0.01, 0.99];
+    let top = DeclaredTopology::new(l1, vec![l2]).unwrap();
+    let mut input = inputs(&m, vec![0.5, 0.5]);
+    input.specification.temperature = Intensive::Fixed(135.);
+    let parent = compile(&m, top, input);
+    let c = release_intensive(&parent, Pressure).unwrap();
+    let start = path_start(&c, &parent, solved(&parent).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.options.max_retries_per_step = 0;
+    req.arc.temperature = [100., 350.];
+    req.arc.target = Some((Pressure, 5.1e6));
+    let result = trace_segments(
+        &mut Exchange(0),
+        &c,
+        &start,
+        &req,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(!result.path.success());
+    assert_eq!(result.path.states.len(), 1);
+    assert_eq!(result.path.rejected.len(), 1);
+    assert_eq!(result.status, Some(EventStatus::AmbiguousIdentity));
+    let rejected = result.path.rejected[0].state.as_ref().unwrap();
+    assert!(rejected.phases[0].composition[0] < rejected.phases[1].composition[0]);
+    assert!(result.events.is_empty());
+}
+
+#[test]
+fn positive_liquid_minimum_returning_to_vapor_is_rescanned() {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![2., 2.]);
+    a.specification.temperature = Intensive::Fixed(200.);
+    a.specification.pressure = Intensive::Fixed(4e5);
+    let c = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let path = release_intensive(&c, Temperature).unwrap();
+    let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.temperature = [180., 350.];
+    req.arc.target = Some((Temperature, 310.));
+    req.monitor = Some(MonitorOptions {
+        cadence: 1000,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+    });
+    let trace = run(&path, &seed, &req);
+    assert!(
+        matches!(&trace.path.failure, Some(DeclaredError::InvalidInput(msg)) if msg == "ambiguous minimum identity")
+    );
+    assert!(trace.path.retries > 0);
+    let initial = trace.monitor.minima.first().unwrap();
+    assert!(initial.1.distance > initial.1.error);
+    let (id, retired) = trace.monitor.retired[0];
+    assert_eq!(retired, initial.1.lineage);
+    let at = &trace.path.result(id).state.as_ref().unwrap();
+    eprintln!("liquid returned to parent at {} K", at.temperature);
+    assert!(
+        trace
+            .monitor
+            .scans
+            .iter()
+            .any(|scan| scan.state == id && scan.lineage.is_none() && scan.report.completed)
+    );
+    assert!(trace.events.is_empty());
+    assert!(trace.path.success());
+}
+
+fn c4_lle(t: f64, p: f64, x: f64) -> CompiledSystem {
+    let m = vlle::c4();
+    let [l1, l2, _] = c4_phases();
+    let mut a = inputs(&m, vec![x, 1. - x]);
+    a.specification.temperature = Intensive::Fixed(t);
+    a.specification.pressure = Intensive::Fixed(p);
+    compile(&m, DeclaredTopology::new(l1, vec![l2]).unwrap(), a)
+}
+
+fn vapor_monitor() -> Option<MonitorOptions> {
+    Some(MonitorOptions {
+        cadence: 5,
+        searches: 5000,
+        trials: 5000,
+        phases: Some(vec![phase(Vapor, Free, &[0, 1])]),
+    })
+}
+
+#[test]
+fn positive_vapor_shadow_on_fixed_tp_lever() {
+    for p in [4000., 6000.] {
+        let c = c4_lle(298.15, p, 0.5);
+        let path = straight_cell(&c, &c4_lle(298.15, p, 0.6), &[]).unwrap();
+        let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+        let mut req = request(options());
+        req.arc.pressure = [1e3, 1e4];
+        req.arc.initial_axis = Lever(0);
+        req.arc.target = Some((Lever(0), 1.));
+        let reference = run(&path, &seed, &req);
+        req.monitor = vapor_monitor();
+        let trace = run(&path, &seed, &req);
+        assert!(trace.path.success() && trace.events.is_empty());
+        assert!(!trace.monitor.minima.is_empty());
+        assert!(
+            trace
+                .monitor
+                .minima
+                .iter()
+                .all(|(_, m)| m.distance > m.error)
+        );
+        assert_eq!(reference.path.states.len(), trace.path.states.len());
+        for (a, b) in trace.path.states.iter().zip(reference.path.states) {
+            assert_eq!(a.coordinates(), b.coordinates());
+        }
+    }
+}
+
+#[test]
+fn vapor_onset_precedes_predicted_liquid_loss() {
+    for x in [0.476318, 0.475859] {
+        let c = c4_lle(366.14052, 1e5, x);
+        let path = release_intensive(&c, Temperature).unwrap();
+        let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+        let mut req = request(options());
+        req.arc.temperature = [310., 420.];
+        req.arc.pressure = [1e4, 1e6];
+        req.arc.target = Some((Temperature, 374.14052));
+        req.monitor = vapor_monitor();
+        let onset = [0.05, 0.002].map(|h| {
+            req.arc.options.initial_step = h;
+            req.arc.maximum_step = h;
+            req.arc.options.max_steps = 3000;
+            let trace = run(&path, &seed, &req);
+            assert!(trace.path.success());
+            let event = &trace.events[0];
+            assert_eq!(event.transition, Transition::FluidAppears);
+            assert_eq!(event.status, EventStatus::Crossed);
+            let t = trace
+                .path
+                .result(event.located)
+                .state
+                .as_ref()
+                .unwrap()
+                .temperature;
+            if h == 0.05 {
+                assert!(trace.metastable.iter().any(|&id| {
+                    let pin = trace.path.result(id);
+                    pin.compiled.phases().iter().any(|p| p.amount == Pinned(0.))
+                        && pin.state.as_ref().unwrap().temperature > t
+                        && trace
+                            .monitor
+                            .minima
+                            .iter()
+                            .any(|(r, m)| *r == id && m.distance < -m.error)
+                }));
+            }
+            t
+        });
+        assert!((onset[0] - 369.14052).abs() < 1e-5);
+        assert!((onset[0] - onset[1]).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn monitored_lle_crosses_vlle_to_lv() {
+    let c = c4_lle(298.15, 5000., 0.5);
+    let path = release_intensive(&c, Pressure).unwrap();
+    let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.sign = -1.;
+    req.arc.pressure = [1000., 1e4];
+    req.arc.target = Some((Pressure, 2000.));
+    req.monitor = vapor_monitor();
+    let trace = run(&path, &seed, &req);
+    assert!(trace.path.success());
+    assert_eq!(trace.events.len(), 2);
+    assert_eq!(trace.events[0].transition, Transition::FluidAppears);
+    assert_eq!(trace.events[1].transition, Transition::FluidDisappears);
+    for (i, e) in trace.events.iter().enumerate() {
+        assert_eq!(e.status, EventStatus::Crossed);
+        let pin = trace.path.result(e.located).state.as_ref().unwrap();
+        assert!((pin.pressure - 3546.156614).abs() < 1e-6);
+        assert_eq!(pin.phases[e.ordinal].amount, 0.);
+        assert_eq!(
+            trace
+                .path
+                .result(e.restart.unwrap())
+                .compiled
+                .phases()
+                .len(),
+            3 - i
+        );
+    }
+    let end = trace.path.states.last().unwrap();
+    assert_eq!(end.compiled.phases()[1].kind, Vapor);
+    assert!((end.state.as_ref().unwrap().pressure - 2000.).abs() < 1e-6);
+}
+
+#[test]
+fn sparse_scan_backtracks_dew_and_relabels_metastable_states() {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![2., 2.]);
+    a.specification.temperature = Intensive::Fixed(310.);
+    a.specification.pressure = Intensive::Fixed(4e5);
+    let c = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let path = release_intensive(&c, Temperature).unwrap();
+    let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.temperature = [180., 350.];
+    req.arc.sign = -1.;
+    req.arc.target = Some((Temperature, 192.));
+    let onset = [1000, 12].map(|cadence| {
+        req.monitor = Some(MonitorOptions {
+            cadence,
+            searches: 1000,
+            trials: 2000,
+            phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+        });
+        let trace = run(&path, &seed, &req);
+        assert!(trace.path.success());
+        let event = &trace.events[0];
+        assert_eq!(event.status, EventStatus::Crossed);
+        let temp = |id| trace.path.result(id).state.as_ref().unwrap().temperature;
+        let dew = temp(event.located);
+        eprintln!(
+            "cadence {cadence} dew {dew} metastable {}",
+            trace.metastable.len()
+        );
+        if cadence == 1000 {
+            assert!(trace.metastable.len() > 1);
+            assert!(
+                trace
+                    .metastable
+                    .iter()
+                    .any(|&id| (temp(id) - 192.).abs() < 1e-10)
+            );
+            for &id in &trace.metastable {
+                assert!(matches!(id, Record::Auxiliary(_)) && temp(id) < dew);
+                assert!(trace.monitor.scans.iter().any(|s| s.state == id));
+                assert!(
+                    trace
+                        .monitor
+                        .minima
+                        .iter()
+                        .any(|(r, m)| *r == id && m.distance < -m.error)
+                );
+                assert!(trace.path.arc.log.iter().any(|a| a.result == Some(id)
+                    && matches!(a.operation, Operation::Step | Operation::Target)));
+            }
+        }
+        for (id, m) in &trace.monitor.minima {
+            if matches!(id, Record::Accepted(_)) {
+                assert!(m.distance > m.error);
+            }
+        }
+        dew
+    });
+    assert!((onset[0] - 197.95102).abs() < 1e-5);
+    assert!((onset[0] - onset[1]).abs() < 1e-6);
+}
+
+#[test]
+fn unstationary_descent_witness_cannot_admit_a_seed() {
+    use epcsaft_eq::nlp::*;
+    struct Stall(usize);
+    impl NlpBackend for Stall {
+        fn solve(
+            &mut self,
+            p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
+            s: &Start,
+            o: &Options,
+        ) -> Result<SolveOutcome, DriverDefect> {
+            let mut out = PounceBackend.solve(p, s, o)?;
+            if out.status == Status::SolveSucceeded
+                && out
+                    .evidence
+                    .endpoint
+                    .as_ref()
+                    .is_some_and(|e| e.x.len() != self.0)
+            {
+                out.status = Status::ErrorInStepComputation;
+                if let Some(e) = out.evidence.endpoint.as_mut() {
+                    for x in e.x.iter_mut().take(3) {
+                        *x += 1e-2;
+                    }
+                }
+            }
+            Ok(out)
+        }
+    }
+    let m = vlle::khudaida();
+    let (top, a) = ionic(&m);
+
+    let mut l = top.phases()[0].clone();
+    l.composition_guess.clear();
+    let c = compile(&m, DeclaredTopology::new(l, vec![]).unwrap(), a);
+    let path = release_intensive(&c, Pressure).unwrap();
+    let start = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.arc.initial_axis = Pressure;
+    req.arc.target = Some((Pressure, 2e5));
+    req.monitor = Some(MonitorOptions {
+        cadence: 5,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(top.phases().to_vec()),
+    });
+    let trace = trace_segments(
+        &mut Stall(path.layout().unknown_count()),
+        &path,
+        &start,
+        &req,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    let report = &trace.monitor.scans[0].report;
+    assert!(
+        report
+            .witnesses()
+            .any(|t| t.quantities.get("optimizer_success") == Some(&0.))
+    );
+    assert_eq!(trace.status, Some(EventStatus::UnresolvedTrial));
+    assert!(!trace.path.success());
+    assert_eq!(trace.path.states.len(), 1);
+}
+
+#[test]
+fn positive_liquid_shadow_on_flash_levers() {
+    use TargetKind::*;
+    use epcsaft_props::{PropertyObservable as Obs, density::DensityBranch};
+    let m = thermal();
+    for pair in [
+        vec![Enthalpy],
+        vec![Entropy],
+        vec![Volume],
+        vec![Volume, InternalEnergy],
+    ] {
+        let make = |q: f64| {
+            let feed = vec![2. + 0.4 * q, 2.];
+            let total = feed.iter().sum::<f64>();
+            let x = feed.iter().map(|v| v / total).collect::<Vec<_>>();
+            let t = 215. + q;
+            let p = 4e5 + 1e4 * q;
+            let state = m
+                .state_at_pressure(
+                    t,
+                    p,
+                    &x,
+                    DensityBranch::Vapor,
+                    None,
+                    true,
+                    false,
+                    Default::default(),
+                )
+                .unwrap();
+            let mut a = inputs(&m, feed);
+            a.specification.temperature = if pair == [Volume] {
+                Intensive::Fixed(t)
+            } else {
+                Intensive::Free(Some(t))
+            };
+            a.specification.pressure = if pair.contains(&Volume) {
+                Intensive::Free(Some(p))
+            } else {
+                Intensive::Fixed(p)
+            };
+            for &k in &pair {
+                let v = match k {
+                    Volume => 1. / state.molar_density,
+                    Enthalpy => state.caloric(Obs::TotalEnthalpy).unwrap(),
+                    Entropy => state.caloric(Obs::TotalEntropy).unwrap(),
+                    InternalEnergy => state.caloric(Obs::TotalInternalEnergy).unwrap(),
+                };
+                a.specification.targets.push((k, TargetValue::Molar(v)));
+            }
+            compile(
+                &m,
+                DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+                a,
+            )
+        };
+        let c = make(0.);
+        let path = straight_cell(&c, &make(1.), &[]).unwrap();
+        let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+        let mut req = request(options());
+        req.arc.temperature = [180., 350.];
+        req.arc.initial_axis = Lever(0);
+        req.arc.target = Some((Lever(0), 1.));
+        let reference = run(&path, &seed, &req);
+        req.monitor = Some(MonitorOptions {
+            cadence: 1000,
+            searches: 1000,
+            trials: 2000,
+            phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+        });
+        let trace = run(&path, &seed, &req);
+        for r in [&reference, &trace] {
+            assert_eq!(
+                r.path.stop,
+                epcsaft_eq::characteristic::ContinuationStop::ReachedTarget,
+                "{pair:?}"
+            );
+        }
+        assert!(trace.events.is_empty());
+        assert!(!trace.monitor.minima.is_empty());
+        assert!(
+            trace
+                .monitor
+                .minima
+                .iter()
+                .all(|(_, m)| m.distance > m.error)
+        );
+        assert_eq!(reference.path.states.len(), trace.path.states.len());
+        for (a, b) in trace.path.states.iter().zip(reference.path.states) {
+            assert_eq!(a.coordinates(), b.coordinates());
+        }
+    }
+}

@@ -842,6 +842,7 @@ fn local(
             && initial.is_some_and(|i| crate::stability::reservoir_applicable(c, i));
         if (!result.success || warm_disappearance || recovered_liquid)
             && !c.augmented()
+            && c.path.is_none()
             && fixed_tp(c)
             && c.phases().len() > 1
             && !limits.recovering

@@ -103,6 +103,11 @@ fn release(
     s.gate(&at, &residual, None, phase.is_none())
         .map_err(invalid)?;
     let mut a = c.inputs().clone();
+    if c.path.is_some() {
+        a.feed.kind = problem::FeedKind::Amounts;
+        a.feed.solvent.clear();
+        a.feed.values = at.feed.clone();
+    }
     a.specification.temperature = Intensive::Fixed(at.temperature);
     a.specification.pressure = Intensive::Fixed(at.pressure);
     let mut phases = c.phases().to_vec();
@@ -120,8 +125,10 @@ fn release(
         }
     }
     let topology = DeclaredTopology::new(phases.remove(0), phases)?;
-    let released =
-        crate::compile::compile_declared(c.model(), &DeclaredProblem::new(topology, a)?)?;
+    let released = crate::compile::compile_declared(
+        c.model(),
+        &DeclaredProblem::new(topology, a)?.with_solid_calorics(c.solid_calorics().to_vec())?,
+    )?;
     let point = released
         .layout()
         .columns()

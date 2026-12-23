@@ -13,7 +13,7 @@ use crate::{
     sensitivity::{EquilibratedFactor, SensitivityPolicy},
 };
 use epcsaft_core::numerical_policy as p;
-mod arclength;
+pub(crate) mod arclength;
 mod locate;
 pub use arclength::*;
 pub use locate::TurningPoint;
@@ -228,8 +228,8 @@ fn interpolate(
     require(
         other == left
             && left.loading.is_none()
-            && left.solids.is_empty()
-            && left.prescribed_liquid_composition.is_none(),
+            && left.prescribed_liquid_composition.is_none()
+            && a.problem().map(|p| &p.solid_calorics) == b.problem().map(|p| &p.solid_calorics),
         "different path declarations",
     )?;
     left.feed.kind = FeedKind::Amounts;
@@ -335,8 +335,8 @@ pub fn continue_equilibrium(
     w: &mut DriverLimits,
 ) -> Result<ContinuationResult> {
     require(
-        !from.augmented() && !to.augmented(),
-        "continuation excludes titrants and compartments",
+        !from.augmented() && !to.augmented() && from.solids().is_empty() && to.solids().is_empty(),
+        "natural continuation excludes titrants, compartments and solids",
     )?;
     if matches!(from.condition(), Some(Condition::Envelope { .. })) {
         require(

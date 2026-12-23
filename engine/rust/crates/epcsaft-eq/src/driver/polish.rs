@@ -391,7 +391,7 @@ pub(super) fn correct(
             .as_ref()
             .is_some_and(|o| o.status == Status::SolveSucceeded))
     .then(|| p.clone());
-    if c.solids().is_empty() {
+    if c.solids().is_empty() || c.path.is_some() {
         polish(
             c,
             p,
@@ -406,8 +406,17 @@ pub(super) fn correct(
     }
     // A barrier point can end just inside an attained extent bound.
     // Publish the exact bound only if the same defining rows still close.
-    if !c.topology().titrants.is_empty() {
+    if !c.topology().titrants.is_empty() || (c.path.is_some() && !c.solids().is_empty()) {
         let mut y = p.at.point.clone();
+        for (i, s) in c.solids().iter().enumerate() {
+            if c.path.is_some()
+                && !p.at.present[i]
+                && let Some(j) = s.column
+                && y[j].abs() <= c.inputs().policy.tolerances.row
+            {
+                y[j] = 0.;
+            }
+        }
         for (i, t) in c.topology().titrants.iter().enumerate() {
             let j = c.layout().column(Coordinate::Titrant(i)).unwrap();
             let tolerance = policy::EQUILIBRIUM_POLISH_CORRECTION.value * (t.upper - t.lower);
@@ -566,15 +575,7 @@ fn classify_solids(
             .map(|e| amounts(&e.dual.z_l))
             .unwrap_or_default()
     };
-    let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
-    let controls = SimplexControls {
-        lu: lu_controls(c.b()),
-        feasibility_tolerance: tol,
-        optimality_tolerance: tol,
-        ray_tolerance: tol,
-        row_scale_cap: tol.recip(),
-        max_iterations: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
-    };
+    let controls = solid_controls(c);
     let errors = system
         .gibbs_over_rt()
         .iter()
@@ -950,4 +951,68 @@ fn returned_bubble_radius(
         radius = radius.max(bound + displacement.checked_f64().map_err(refusal)? + f64::EPSILON);
     }
     Ok(radius)
+}
+
+fn solid_controls(c: &CompiledSystem) -> SimplexControls {
+    let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
+    SimplexControls {
+        lu: lu_controls(c.b()),
+        feasibility_tolerance: tol,
+        optimality_tolerance: tol,
+        ray_tolerance: tol,
+        row_scale_cap: tol.recip(),
+        max_iterations: policy::EQUILIBRIUM_MAX_ITERATIONS.value as usize,
+    }
+}
+
+/// Replay a located, pinned boundary in the physical TP chart. Reclassification
+/// is evidence only; a requested change of support invalidates this center.
+pub(crate) fn classify_boundary<'a>(
+    c: &'a CompiledSystem,
+    y: &[f64],
+) -> Result<solids::SolidActiveSetState<'a>> {
+    let point = Point::new(c, y.to_vec(), Default::default())?;
+    let system = solids::admit_solids(c, SolidRequest::PureEquilibrium).map_err(refusal)?;
+    let amounts: Vec<_> = c
+        .solids()
+        .iter()
+        .map(|s| s.column.map_or(0., |j| y[j]))
+        .collect();
+    let errors: Vec<_> = system
+        .gibbs_over_rt()
+        .iter()
+        .map(|g| f64::EPSILON * g.abs())
+        .collect();
+    let mut active = system
+        .initialize(&amounts, &[], &errors, solid_controls(c))
+        .map_err(refusal)?;
+    let (jac, scale, floor) = point.linearization(c)?;
+    let first = c.layout().primal_size();
+    let decision = active
+        .classify(SolidPoint {
+            classified_residual_norm: norm(&point.classified),
+            amounts_mol: &amounts,
+            lambda: &y[first..first + c.rank()],
+            affinity_errors: &errors,
+            defining: DefiningRows {
+                jacobian: &jac,
+                physical_scale: &scale,
+                residual: &point.rows.values,
+                row_floor: &floor?,
+                policy: sensitivity_policy(&jac),
+            },
+            available_mol: None,
+            fluid_change: None,
+        })
+        .map_err(refusal)?;
+    if decision != SolidDecision::Classified || active.present() != point.at.present {
+        return Err(refusal((
+            "unresolved fixed-TP solid face",
+            decision,
+            active.present(),
+            point.at.present,
+            amounts,
+        )));
+    }
+    Ok(active)
 }

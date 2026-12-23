@@ -475,6 +475,16 @@ fn prescribed_ionic_pressure_chart_and_loading() {
     let view = EquilibriumNlpView::new(&c, &y, false).unwrap();
     assert_eq!(view.chart()[c.layout().prescribed_pressure().unwrap()], 5e6);
     check_derivatives(&c, &y);
+    let mut end = c.inputs().clone();
+    end.prescribed_liquid_composition = Some(vec![0.7, 0.15, 0.15, 0.]);
+    let end = compile(&m, c.topology().clone(), end);
+    let path = epcsaft_eq::continuation::straight_cell(&c, &end, &[]).unwrap();
+    let mut start = epcsaft_eq::continuation::path_start(&path, &c, &y).unwrap();
+    start.coordinates[path
+        .layout()
+        .column(epcsaft_eq::layout::Coordinate::Lever(0))
+        .unwrap()] = 0.4;
+    check_derivatives(&path, &start.coordinates);
     let m = model(&[0, 0]);
     let mut a = inputs(&m, vec![1., 3.]);
     a.specification.pressure = Intensive::Free(Some(5e6));

@@ -3,6 +3,7 @@ use AmountKind::{Free, Pinned};
 use PhaseKind::{Liquid, Vapor};
 use epcsaft_eq::{
     boundary::boundary_start,
+    boundary_event::{EventPolicy, SegmentRequest, trace_segments},
     characteristic::{ContinuationOptions, ContinuationStop},
     compile::*,
     continuation::*,
@@ -17,6 +18,9 @@ use epcsaft_props::HelmholtzModel;
 #[path = "common/gibbs.rs"]
 mod gibbs;
 use gibbs::*;
+#[path = "common/thermal.rs"]
+mod thermal;
+use thermal::thermal;
 
 fn options() -> ArclengthRequest {
     ArclengthRequest {
@@ -62,6 +66,48 @@ fn envelope(dew: bool) -> (CompiledSystem, StartPoint) {
 fn at(r: &EquilibriumResult) -> &PhasePoint {
     r.state.as_ref().unwrap()
 }
+fn segments(c: &CompiledSystem, start: &StartPoint, arc: ArclengthRequest) -> ContinuationResult {
+    let req = SegmentRequest {
+        arc,
+        policy: EventPolicy::Stop,
+        monitor: None,
+        max_branches: 1,
+        max_subsets: 0,
+    };
+    trace_segments(
+        &mut PounceBackend,
+        c,
+        start,
+        &req,
+        &mut DriverLimits::default(),
+    )
+    .unwrap()
+    .path
+}
+
+#[test]
+fn segment_cricondentherm() {
+    let (c, seed) = envelope(true);
+    let path = segments(
+        &c,
+        &seed,
+        ArclengthRequest {
+            straddle: false,
+            target: None,
+            ..options()
+        },
+    );
+    let turn = path
+        .arc
+        .turns
+        .iter()
+        .find(|t| t.coordinate == Temperature)
+        .unwrap();
+    eprintln!("segment fold {} K", turn.extremum);
+    assert!(turn.simple && turn.second_derivative < 0.);
+    assert!((turn.extremum - 270.01312).abs() < 1e-5);
+}
+
 #[test]
 fn folds() {
     let (c, seed) = envelope(true);
@@ -187,40 +233,6 @@ fn bubble_corrector_iteration_cap_retries_before_both_folds() {
     }
 }
 
-fn thermal() -> HelmholtzModel {
-    use epcsaft_props::{
-        ThermochemistryRecord,
-        ideal::{Anchor, Correlation, Form, Interval},
-    };
-    let interval = Interval {
-        lower: 100.,
-        upper: 500.,
-        lower_inclusive: true,
-        upper_inclusive: true,
-        correlation: Correlation {
-            source_pressure: 1e5,
-            form: Form::Polynomial(
-                vec![40., 0.],
-                Anchor {
-                    t: 300.,
-                    h: 1000.,
-                    s: 40.,
-                },
-            ),
-        },
-    };
-    HelmholtzModel::with_options(
-        model(&[0, 0]).parameters().clone(),
-        vec![],
-        Some(ThermochemistryRecord {
-            standard_pressure: 1e5,
-            component_intervals: vec![vec![interval]; 2],
-            formation_references: vec![],
-        }),
-        Default::default(),
-    )
-    .unwrap()
-}
 #[test]
 fn affine_caloric_derivatives() {
     let m = thermal();
@@ -981,6 +993,12 @@ fn free_amount_stops_on_loss_of_local_stability() {
             )
     );
     assert!(at(path.states.last().unwrap()).pressure < at(rejected).pressure);
+    let segmented = segments(&c, &start, o);
+    assert_eq!(segmented.stop, ContinuationStop::BranchLost);
+    let lost = segmented.result(segmented.arc.lost_minimum.unwrap());
+    assert!(lost.unstable && lost.converged);
+    assert!(at(segmented.states.last().unwrap()).pressure < at(lost).pressure);
+    assert!(segmented.states.iter().all(|r| !r.unstable));
 }
 
 #[test]

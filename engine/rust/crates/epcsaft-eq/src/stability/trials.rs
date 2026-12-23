@@ -529,8 +529,13 @@ impl<'a> Parent<'a> {
         let m = model(c)?;
         require(
             r.success
-                && c.problem().is_some()
+                && (c.problem().is_some() || c.condition().is_some())
                 && c.problem() == r.compiled.problem()
+                && c.condition() == r.compiled.condition()
+                && c.topology() == r.compiled.topology()
+                && c.inputs() == r.compiled.inputs()
+                && c.layout().columns() == r.compiled.layout().columns()
+                && c.path == r.compiled.path
                 && std::ptr::eq(m.parameters(), model(&r.compiled)?.parameters()),
             "accepted parent declaration or model mismatch",
         )?;
@@ -562,6 +567,9 @@ impl<'a> Parent<'a> {
             rows::evaluate_at(c, &replay)?.values == r.raw_residuals
                 && at.temperature == replay.temperature
                 && at.pressure == replay.pressure
+                && at.feed == replay.feed
+                && at.feed_total == replay.feed_total
+                && at.standard.derivative[0] == replay.standard.derivative[0]
                 && at.phases.iter().zip(&replay.phases).all(|(f, g)| {
                     f.composition == g.composition && f.amount == g.amount && f.volume == g.volume
                 }),
@@ -606,7 +614,11 @@ impl<'a> Parent<'a> {
             .filter(|(j, _)| at.phases[*j].amount > 0.)
             .flat_map(|(j, p)| p.support.iter().map(move |&i| (j, i)))
             .collect();
-        let mut target = c.balance().to_vec();
+        let mut target = if c.path.is_some() {
+            (0..c.rank()).map(|i| dot(c.b().row(i), &at.feed)).collect()
+        } else {
+            c.balance().to_vec()
+        };
         for solid in c.solids() {
             if let Some(j) = solid.column {
                 for (b, &v) in target.iter_mut().zip(&solid.balance) {
@@ -1008,7 +1020,7 @@ impl Search<'_, '_> {
                     .packing_fraction_coefficient(at.temperature, x)
                     .map_err(invalid)?;
             let search = epcsaft_props::workspace::with_trace_span("tangent_plane_trial", || {
-                Ok(plane.minimize_shifted(x, rho))
+                Ok(plane.minimize_shifted(x, rho, a.c.path.as_ref().map(|_| &*self.work)))
             })
             .map_err(invalid)?;
             t.quantities
@@ -1021,6 +1033,12 @@ impl Search<'_, '_> {
                 "tangent_plane_hessian_calls".into(),
                 search.hessian_calls as f64,
             );
+            if a.c.path.is_some() {
+                t.quantities.insert(
+                    "tangent_plane_factorizations".into(),
+                    search.factorizations as f64,
+                );
+            }
             if let Some(failure) = &search.first_numerical_failure {
                 t.diagnostic_cause = format!("{failure:?}");
             }
@@ -1030,7 +1048,7 @@ impl Search<'_, '_> {
                 hessian_calls: search.hessian_calls,
                 ..Default::default()
             });
-            if self.work.exhausted() {
+            if self.work.exhausted() || matches!(search.error, Some(super::tpd::TpdError::Budget)) {
                 return Err(DeclaredError::Budget(None));
             }
             if search.converged() {
@@ -1045,6 +1063,9 @@ impl Search<'_, '_> {
                 split::append(&mut t.raw_coordinates, &t.phase, &point.x, 1., eta);
                 let dual = -point.w.iter().sum::<f64>().ln();
                 return Ok((point.x, eta, dual, residual));
+            }
+            if a.c.path.is_some() {
+                return Err(invalid(("unresolved minimizing trial", search.error)));
             }
             t.message = format!(
                 "Michelsen start unresolved after {} iterations: {:?}",
@@ -1120,7 +1141,9 @@ impl Search<'_, '_> {
                 a.model.parameters().fixed.permittivity_form,
             );
         let mut sole_start = None;
-        let mut eta = if supplied && let Some(value) = t.phase.packing_guess {
+        let mut eta = if (supplied || t.seed == "path-minimum")
+            && let Some(value) = t.phase.packing_guess
+        {
             value
         } else {
             let density = root(a.model, temp, p, &x, t.phase.kind)?;
@@ -1241,7 +1264,9 @@ impl Search<'_, '_> {
         // onto the other present phase. Reclose on that phase's cold root
         // and still require the original row tolerance on the volume.
         let cold = if x.len() == 2 && dual.is_some() && t.optimizer.is_none() {
-            let kind = if constrained && let Some(j) = present_branch(&x, v) {
+            let kind = if (constrained || a.c.path.is_some())
+                && let Some(j) = present_branch(&x, v)
+            {
                 a.c.phases()[j].kind
             } else {
                 t.phase.kind
@@ -1279,6 +1304,7 @@ impl Search<'_, '_> {
             if !supplied
                 && !grid
                 && self.options.mode != StabilitySearchMode::Refine
+                && a.c.path.is_none()
                 && !charged
                 && a.reservoir.is_none()
                 && (density.molar_density * v).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value
@@ -1435,7 +1461,7 @@ impl Search<'_, '_> {
         // as well as the uncertainty in the projected plane.
         // Contraction onto the plane combines the chemical and pressure
         // rows, so its residual can exceed either individual row.
-        if constrained
+        if (constrained || a.c.path.is_some())
             && let Some(j) = present_branch(&t.composition, v)
             && a.errors.iter().all(|e| e.is_finite())
             && a.feasibility.is_finite()
@@ -1856,4 +1882,78 @@ pub(super) fn reservoir_test(
         .into()
     };
     Ok(r)
+}
+
+/// An exactly zero, stationary phase supplies the removed phase's first
+/// composition and density on the outgoing chart.
+pub(crate) fn removed_seed(r: &EquilibriumResult, p: usize) -> Result<StabilityTrial> {
+    let at = r
+        .state
+        .as_ref()
+        .ok_or_else(|| invalid("missing pin state"))?;
+    let spec = r
+        .compiled
+        .phases()
+        .get(p)
+        .ok_or_else(|| invalid("unknown pin"))?;
+    require(
+        r.success && spec.amount == AmountKind::Pinned(0.) && at.phases[p].amount == 0.,
+        "expected located phase pin",
+    )?;
+    let mut trial = blank(spec.clone(), "removed-phase".into());
+    trial.composition.clone_from(&at.phases[p].composition);
+    trial
+        .quantities
+        .insert("molar_density_mol_m3".into(), at.phases[p].volume.recip());
+    Ok(trial)
+}
+
+/// Minimize once from the previous stationary composition and density.
+/// The signed distance and the finite conserved-split test are independent.
+pub fn minimize_stationary_trial(
+    backend: &mut dyn NlpBackend,
+    result: &EquilibriumResult,
+    previous: &StabilityTrial,
+    work: &mut DriverLimits,
+) -> Result<StabilityReport> {
+    if work.exhausted() {
+        return Err(DeclaredError::Budget(None));
+    }
+    let c = &result.compiled;
+    let mut report = StabilityReport::default();
+    let parent = Parent::new(c, result, &mut report)?;
+    let options = StabilityOptions {
+        trials: Some(vec![previous.phase.clone()]),
+        ..Default::default()
+    };
+    let mut phase = supports(c, &options)?.remove(0);
+    let density = previous
+        .quantities
+        .get("molar_density_mol_m3")
+        .copied()
+        .filter(|v| positive(*v))
+        .ok_or_else(|| invalid("missing stationary density"))?;
+    phase.composition_guess = previous.composition.clone();
+    let x = explicit_seed(&phase, &parent.model.parameters().fixed.charge_number)?;
+    phase.packing_guess = Some(
+        density
+            * parent
+                .model
+                .packing_fraction_coefficient(parent.at.temperature, &x)
+                .map_err(invalid)?,
+    );
+    let mut search = Search {
+        explicit_search: true,
+        parent: &parent,
+        options: &options,
+        backend,
+        work,
+        optimizers: TrialSolves::default(),
+    };
+    let trial = search.visit(&report, phase, "path-minimum".into(), Ok(x), false)?;
+    report.completed = trial.evidence != "budget_exhausted";
+    report.trial_invocations = 1;
+    report.trials.push(trial);
+    report.optimizers = search.optimizers;
+    Ok(report)
 }

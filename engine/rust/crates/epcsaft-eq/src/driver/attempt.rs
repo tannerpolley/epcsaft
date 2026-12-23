@@ -578,7 +578,7 @@ pub(super) fn run(
     // A feasibility chart needs the S6 face before Pounce evaluates its
     // first constraint. Preserve the face of a closed or warm seed.
     let mut seeded;
-    let c = if c.layout().feasibility() && !c.solids().is_empty() {
+    let c = if c.path.is_none() && c.layout().feasibility() && !c.solids().is_empty() {
         seeded = c.clone();
         seeded.seed_solid_face(seed);
         &seeded
