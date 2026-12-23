@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod actions;
+pub mod cage_occupancy;
 pub mod calorics;
 pub mod density;
 pub mod energy;
@@ -17,6 +18,7 @@ mod transport;
 pub mod virial;
 pub mod workspace;
 
+pub use cage_occupancy::*;
 pub use energy::{DerivativeOrder, HelmholtzDerivatives};
 pub use epcsaft_eos::ideal;
 pub use model::{CaloricBasis, FormationReference, HelmholtzModel, ThermochemistryRecord};
