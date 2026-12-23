@@ -37,7 +37,7 @@ impl PhaseSeed {
 
 pub(crate) fn near_termination(line: &SegmentResult) -> bool {
     use crate::characteristic::ContinuationStop::*;
-    matches!(line.path.stop, PhasesCoalesced | StepTooSmall)
+    matches!(line.path.stop, PhasesCoalesced | StepTooSmall | BranchLost)
         || line.path.arc.exhausted == Some(ArcLimit::Retries)
 }
 
@@ -803,8 +803,6 @@ impl Builder<'_> {
                     && near_termination(&path)
                     && let a = DiagramSeed::from_result(r)?
                     && let [u, v] = a.phases.as_slice()
-                    && u.kind == Liquid
-                    && v.kind == Liquid
                     && u.separation(v) <= line.arc.options.envelope_straddle
                 {
                     points.push((a, SpecialPoint::Plait));

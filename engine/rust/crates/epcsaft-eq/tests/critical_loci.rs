@@ -936,8 +936,28 @@ fn censored_low_temperature_sections() {
         let c = out.classification();
         assert!(c.undetermined && c.unique.is_none());
         assert!(c.compatible.contains(&ScottType::II) && c.compatible.contains(&ScottType::VI));
-        if t == 200. {
-            assert!(!c.compatible.contains(&ScottType::I));
-        }
+    }
+}
+
+#[test]
+fn censored_methane_ethane() {
+    let a = (1., 3.7039, 150.03);
+    let b = (1.6069, 3.5206, 191.42);
+    for p in [5e6, 6e6] {
+        let mut o = diagram_options(false);
+        o.line.arc.temperature = [250., 500.];
+        o.line.arc.pressure[1] = p;
+        let out = global(
+            &chains(&[a, b], 0.),
+            [&chains(&[a], 0.), &chains(&[b], 0.)],
+            &[],
+            &o,
+        );
+        let c = out.classification();
+        let d = out.sections[0].searches[0].result.as_ref().unwrap();
+        let r = d.candidate.as_ref().unwrap();
+        assert!(d.completed() && r.success && r.compiled.phases().len() == 2);
+        assert!(r.compiled.phases().iter().all(|p| p.kind == Liquid));
+        assert!(c.undetermined && c.unique.is_none() && c.compatible.contains(&ScottType::I));
     }
 }

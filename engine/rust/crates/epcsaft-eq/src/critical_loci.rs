@@ -275,7 +275,7 @@ impl Connectivity {
     pub fn classify(&self) -> Classification {
         self.classify_observed(false, false)
     }
-    fn classify_observed(&self, unresolved: bool, liquid_split: bool) -> Classification {
+    fn classify_observed(&self, unresolved: bool, three_phase_point: bool) -> Classification {
         use Node::*;
         use ScottType::*;
         let mut connected = false;
@@ -350,7 +350,7 @@ impl Connectivity {
             if connected && matches!(k, III | IV | V)
                 || separated && matches!(k, I | II | VI)
                 || closed_ll && k != VI
-                || (three || liquid_split) && k == I
+                || (three || three_phase_point) && k == I
                 || both && k == III
             {
                 continue;
@@ -399,24 +399,13 @@ pub struct GlobalDiagram {
 }
 impl GlobalDiagram {
     pub fn classification(&self) -> Classification {
-        let liquid_split = self.sections.iter().any(|section| {
-            let split = |r: &EquilibriumResult| {
-                r.success
-                    && r.compiled
-                        .phases()
-                        .iter()
-                        .filter(|p| p.kind == PhaseKind::Liquid)
-                        .count()
-                        >= 2
-            };
-            section.searches.iter().any(|s| {
-                s.result
-                    .as_ref()
-                    .is_ok_and(|d| d.completed() && d.candidate.as_ref().is_some_and(split))
-            }) || section
-                .branches
-                .iter()
-                .any(|b| b.trace.path.states.first().is_some_and(split))
+        // Discovery may label both roots of a vapor–liquid split as liquid.
+        // Only an admitted three-phase section establishes coexistence here.
+        let three_phase_point = self.sections.iter().any(|section| {
+            section.points.iter().any(|p| {
+                p.kind == diagram::SpecialPoint::ThreePhase
+                    && p.result.as_ref().is_ok_and(|r| r.success)
+            })
         });
         // Every global section has a positive lower temperature bound.
         // A connected pure line alone cannot exclude an LL region below it.
@@ -452,7 +441,7 @@ impl GlobalDiagram {
                             && !p.result.as_ref().is_ok_and(|r| r.success)
                     })
             });
-        self.graph.classify_observed(unresolved, liquid_split)
+        self.graph.classify_observed(unresolved, three_phase_point)
     }
 }
 fn exit(line: &SegmentResult, o: &LineOptions) -> Node {

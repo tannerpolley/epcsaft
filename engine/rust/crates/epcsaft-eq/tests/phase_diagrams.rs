@@ -736,3 +736,57 @@ fn azeotrope_duplicates_and_nested_budget() {
         assert_eq!(u.coordinates(), v.coordinates());
     }
 }
+
+#[test]
+fn branch_lost_near_plait() {
+    use epcsaft_eq::characteristic::ContinuationStop;
+    let hc = gibbs::model(&[0; 3]);
+    for (m, t, p) in [(packet(true), 300., 1e5), (hc, 250., 8e6)] {
+        let mut o = diagram_options(false);
+        o.line.arc.initial_axis = Lever(1);
+        if t == 250. {
+            o.seeds.push(DiagramSeed {
+                temperature: t,
+                pressure: p,
+                phases: vec![
+                    PhaseSeed {
+                        kind: Liquid,
+                        composition: vec![0.64697, 0.00001, 0.35302],
+                        density: 14056.,
+                    },
+                    PhaseSeed {
+                        kind: Vapor,
+                        composition: vec![0.89708, 0.00001, 0.10291],
+                        density: 6895.,
+                    },
+                ],
+            });
+        }
+        let mut out = PhaseDiagram::default();
+        ternary_phase_diagram(
+            &mut PounceBackend,
+            &m,
+            t,
+            p,
+            &o,
+            &mut DriverLimits::default(),
+            &mut out,
+        )
+        .unwrap();
+        assert!(
+            out.branches
+                .iter()
+                .any(|b| b.trace.path.stop == ContinuationStop::BranchLost)
+        );
+        let point = out
+            .points
+            .iter()
+            .find(|a| a.kind == SpecialPoint::Plait)
+            .unwrap();
+        let r = point.result.as_ref().unwrap();
+        assert!(r.success && matches!(&r.null_mode,Some(NullMode::Critical(c)) if c.accepted()));
+        let state = r.state.as_ref().unwrap();
+        same(state.temperature, t);
+        same(state.pressure, p);
+    }
+}
