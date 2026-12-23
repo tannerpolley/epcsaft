@@ -6457,7 +6457,9 @@ the optimizer solves it alone (ADR 0009). A refusal means no azeotrope was
 reached from this start, not that none exists. Every critical point and
 same-root state also satisfies x = y: the topology predicate refuses
 coincident phases, and local phase stability refuses the near-pseudo-critical
-states it misses. The same independent equalities apply to ternary
+states it misses. Qualification against FeOs `binary_azeotrope` (A1) covers
+only homogeneous binary VLE azeotropes and establishes neither uniqueness
+nor global stability. The same independent equalities apply to ternary
 homogeneous points. For a heteroazeotrope use EqID: `heteroazeotrope_condition`.
 Require both liquid amounts above correction uncertainty and, for a binary,
 the vapor composition strictly between the liquid compositions beyond their
@@ -6522,7 +6524,8 @@ pure nodes, endpoints, loops, bound exits and unlocated ends. For Scott–van
 Konynenburg I–VI filter compatible types by observed connections and counts
 of upper and lower endpoints. Complete counts are (0,0), (1,0), (1,0),
 (2,1), (1,1), (1,1), respectively. A pure-to-pure critical edge excludes
-III–V. Pure-to-endpoint separation excludes I, II and VI. IV and V need
+III–V. Pure-to-endpoint separation excludes I, II and VI. If both pure
+critical branches reach critical endpoints, III is also excluded. IV and V need
 the two pure branches to meet opposite ends of the same three-phase locus.
 An LL critical connection between distinct endpoints selects VI among
 compatible types. Admitted three-phase evidence excludes I.

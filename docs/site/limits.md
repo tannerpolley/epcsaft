@@ -182,10 +182,9 @@ can remain unresolved.
 
 The binary global diagram compares observed connectivity with Scott–van
 Konynenburg types I–VI. A high-pressure bound exit alone proves no type.
-Censored connections, budget exhaustion or unlocated events leave the
-classification `undetermined`. Retain the partial graph and compatible types.
-Independent comparisons with FeOs, teqp and Clapeyron belong to
-`validation/benchmarks/2026-phase-diagram-loci`. No package match is claimed here.
+Unmonitored critical lines, censored connections, budget exhaustion or
+unlocated events leave the classification `undetermined`. Retain the partial
+graph and compatible types. No package match is claimed here.
 
 The builders exclude pressure–enthalpy and temperature–entropy diagrams,
 melting, sublimation and triple-point loci, polymer cloud and shadow curves,

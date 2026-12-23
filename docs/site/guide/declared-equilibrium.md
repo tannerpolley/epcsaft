@@ -140,9 +140,9 @@ common pressure in Pa, and `electric_potential_difference_v` in volts, second
 liquid minus first. The amounts array is empty and the extensive objective
 is unavailable (NaN). An unresolved separation
 leaves the state unavailable. Accepted results can seed a nearby declaration
-on the same model and ordered support. Solved-state actions, continuation
-and the equilibrium AMPL Solver Library interface are unavailable for this
-specification.
+on the same model and ordered support. Solved-state actions, natural
+continuation and the equilibrium AMPL Solver Library interface are
+unavailable for this specification.
 
 A fixed-temperature, fixed-pressure feed split uses inventory and the lever
 rule to determine phase amounts. This declaration fixes one endpoint and
@@ -246,11 +246,18 @@ The default `parameterization="natural"` advances the path fraction. Use
 `parameterization="arclength"` to follow a regular turning point where that
 fraction can reverse. Set finite temperature and pressure bounds in K and Pa.
 A bound exit can precede the target. Keep EOS parameter paths in natural mode.
-A prescribed liquid composition can move along its own chord with the rest
-of the declaration fixed.
+To move a prescribed liquid composition along its chord, keep the rest of
+the declaration fixed and use `parameterization="arclength"` without a
+`monitor`. Natural continuation or a monitor returns `invalid_path` for
+this specification.
 
-Use `event_policy` to stop at a located phase change or cross after a
-qualified restart. Request a [monitor](stability-and-discovery.md#monitor-a-path)
+With `parameterization="arclength"`, set `event_policy` to `EventPolicy.Stop`
+to stop at a located phase change or `EventPolicy.Cross` to cross after a
+qualified restart. Natural mode returns `invalid_path` for `event_policy`
+or other arclength-only controls (`temperature_bounds`, `pressure_bounds`,
+`initial_axis`, `maximum_step`, `resolution` and `sign`).
+
+For paths that support monitoring, request a [monitor](stability-and-discovery.md#monitor-a-path)
 to detect an absent fluid. Set `work_limits` for the whole trace, including
 retries and event corrections. Read each state's reconstructed declaration
 for its active phases, controls and pins. After a crossing the original
@@ -328,18 +335,29 @@ for reactions, solids, special supports and nondefault phase guesses.
 
 `eq.critical_point(pure, T_guess=375, P_guess=1e6, rho_guess=5000)` uses
 explicit K, Pa and mol/m³ guesses. For a neutral nonreacting mixture supply
-`feed` with positive component amounts in model order and optionally
-`mode_guess` for the critical direction. Inspect the returned critical
-eigenvalues, zero band and residuals: a critical-equation candidate is not a
-global stability certificate. See the runnable
+`feed` as positive mole fractions summing to one, in model order or by
+component name, or as a `Feed` such as `Amounts`, which normalizes component
+amounts. Optionally supply `mode_guess` for the critical direction.
+Inspect the returned critical eigenvalues, zero band and residuals. A
+critical-equation candidate cannot certify global stability. See the runnable
 [critical and continuation recipe](../examples/critical-and-continuation.ipynb).
 
 ## Phase diagrams and critical loci
 
 These functions live in `epcsaft.equilibrium`. Supply neutral, nonreacting
-fluid models. Seeds identify the phases, mole fractions in component order,
-molar densities (mol/m³), temperature (K) and pressure (Pa). Use positive
-interior compositions and set bounds and search budgets through the options.
+fluid models. For each phase, give `PhaseSeed` the phase kind, positive mole
+fractions in component order and molar density (mol/m³). Combine these
+phases with temperature (K) and pressure (Pa) in a `DiagramSeed`. For a
+critical line or endpoint, wrap that state and an optional mode in
+`CriticalSeed`. Use `AdjacentTemperature` for each neighboring three-phase
+temperature and its uncertainty (K).
+
+Use `LineOptions` for individual traces and `DiagramOptions` for diagram
+seeds, line settings and search budgets. To detect three-phase onsets along
+traced branches or obtain a unique global `PhaseDiagramType`, set
+`options=DiagramOptions(line=LineOptions(monitor=MonitorOptions()))`.
+By default, only discovery or supplied seeds can identify three-phase
+states, and the global type remains undetermined.
 
 | Call | Section or result |
 | --- | --- |
@@ -350,6 +368,10 @@ interior compositions and set bounds and search budgets through the options.
 | `azeotrope_line(model, seed, *, options=None)` | Trace a homogeneous binary liquid–vapor azeotrope. |
 | `critical_endpoint(model, seed, pair, *, adjacent=(), floor=None, limits=None)` | Solve a binary critical phase and distinct spectator together. Supply the merging pair and adjacent three-phase temperature evidence to resolve upper or lower character. |
 | `global_phase_diagram(model, *, temperatures=(), options=None)` | Combine binary sections and critical and three-phase connections. Inspect compatible types, censored edges and unresolved events. |
+
+In `GlobalDiagramResult`, `PhaseDiagramResult` and `SegmentResult`, row
+indices in `domain_violations` follow the retained states of that result.
+Each nested `PhaseDiagramResult` or `SegmentResult` starts its own count at zero.
 
 At a heteroazeotrope the vapor matches the amount-weighted composition
 of the two liquids. A coalescing pair alone cannot establish a critical

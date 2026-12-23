@@ -4372,7 +4372,7 @@ $$
 
 - Section: Equilibrium critical and envelope conditions
 - Status: Source equation
-- Source: equal phase compositions at a homogeneous azeotrope (Gibbs–Konovalov); FeOs `PhaseEquilibrium.binary_azeotrope` as the independent implementation
+- Source: equal phase compositions at a homogeneous azeotrope (Gibbs–Konovalov); FeOs `PhaseEquilibrium.binary_azeotrope` as the independent implementation for the binary case
 - Description: The C − 1 rows of a binary or ternary homogeneous azeotrope cell (a free feed phase and an incipient phase pinned at zero amount, exactly one of T and P free) that replace the first C − 1 species balances; the remaining balance is the total amount, and the declared feed composition is only the seed.
 - Change note: The rows are affine in the log-composition chart and add no Hessian. The C-th equality follows from the two normalization rows.
 
