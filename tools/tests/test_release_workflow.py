@@ -422,9 +422,22 @@ def test_wheel_loop(tmp_path, platform, fail):
 if [[ $1 == -V ]]; then exit 0; fi
 test "$PWD" = "$RUNNER_TEMP/source/engine"
 test "$MACOSX_DEPLOYMENT_TARGET" = 10.12
-test "$*" = "build --manifest-path rust/Cargo.toml -p epcsaft-asl -p epcsaft-fit --locked --release"
 mkdir -p "$CARGO_TARGET_DIR"
-mkdir "$CARGO_TARGET_DIR/warm"
+case "$*" in
+  "build --manifest-path rust/Cargo.toml -p epcsaft-asl --locked --release")
+    test -z "${CARGO_ENCODED_RUSTFLAGS-}"
+    mkdir "$CARGO_TARGET_DIR/warm-asl"
+    ;;
+  "build --manifest-path rust/Cargo.toml -p epcsaft-fit --locked --release")
+    test "${CARGO_ENCODED_RUSTFLAGS-}" = $'-C\\x1flink-arg=-undefined\\x1f-C\\x1flink-arg=dynamic_lookup'
+    test -d "$CARGO_TARGET_DIR/warm-asl"
+    mkdir "$CARGO_TARGET_DIR/warm-pyo3"
+    ;;
+  *)
+    echo "unexpected cargo args: $*" >&2
+    exit 98
+    ;;
+esac
 """)
     cargo.chmod(0o755)
     uv = tmp_path / "uv"
@@ -435,9 +448,10 @@ case "$1" in
     echo "building $3 $MACOSX_DEPLOYMENT_TARGET $CARGO_TARGET_DIR"
     mkdir -p "$CARGO_TARGET_DIR/wheels"
     if [[ $PLATFORM != macosx_x86_64 && $3 == 3.12 ]]; then
-        mkdir "$CARGO_TARGET_DIR/warm"
+        mkdir "$CARGO_TARGET_DIR/warm-asl" "$CARGO_TARGET_DIR/warm-pyo3"
     fi
-    test -d "$CARGO_TARGET_DIR/warm"
+    test -d "$CARGO_TARGET_DIR/warm-asl"
+    test -d "$CARGO_TARGET_DIR/warm-pyo3"
 """ + PARALLEL_BARRIER + """
     if [[ $3 == "$FAIL" ]]; then exit 42; fi
     abi=cp${3/./}
