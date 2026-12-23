@@ -156,6 +156,37 @@ fn folds() {
     compare_envelope(&r, &c, &seed);
 }
 
+#[test]
+fn bubble_corrector_iteration_cap_retries_before_both_folds() {
+    let (c, seed) = envelope(false);
+    for step in [0.2, 0.5, 2.0] {
+        let mut o = options();
+        o.options.initial_step = step;
+        o.maximum_step = step;
+        let r = trace_arclength(
+            &mut PounceBackend,
+            &c,
+            &seed,
+            &o,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(r.stop, ContinuationStop::ReachedTarget);
+        assert_eq!(r.arc.exhausted, None);
+        assert!(r.retries > 0);
+        assert!(
+            r.arc
+                .log
+                .iter()
+                .any(|a| matches!(a.failure, Some(DeclaredError::Budget(_))))
+        );
+        assert_eq!(r.arc.turns.len(), 2);
+        for axis in [Pressure, Temperature] {
+            assert!(r.arc.turns.iter().any(|t| t.coordinate == axis && t.simple));
+        }
+    }
+}
+
 fn thermal() -> HelmholtzModel {
     use epcsaft_props::{
         ThermochemistryRecord,

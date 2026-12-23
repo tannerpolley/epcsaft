@@ -179,6 +179,10 @@ impl Run<'_> {
                 if stop == Stop::BudgetExhausted {
                     return Err(DeclaredError::Budget(None));
                 }
+                if let Some(e @ DeclaredError::Budget(_)) = &self.out.failure {
+                    self.out.arc.unlocated = true;
+                    return Err(e.clone());
+                }
                 return Err(refused(("locator rejected", stop)));
             }
             let r = next?;
@@ -304,6 +308,92 @@ impl Run<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{boundary::boundary_start, declared::*, nlp::PounceBackend};
+    use AmountKind::{Free, Pinned};
+    use PhaseKind::{Liquid, Vapor};
+    use epcsaft_props::HelmholtzModel;
+    #[allow(dead_code)]
+    mod fixture {
+        include!("../../tests/common/gibbs.rs");
+    }
+
+    #[test]
+    fn unresolved_crossing_demotes_far_side() {
+        let m = fixture::model(&[0, 0]);
+        let mut inputs = fixture::inputs(&m, vec![0.5, 0.5]);
+        inputs.specification.temperature = Intensive::Free(Some(120.));
+        inputs.specification.pressure = Intensive::Fixed(1e5);
+        let physical = fixture::compile(&m, fixture::vle(2, Pinned(0.)), inputs);
+        let c = release_intensive(&physical, Coordinate::Pressure).unwrap();
+        let seed = boundary_start(&physical).unwrap();
+        let start = path_start(&c, &physical, &seed.coordinates).unwrap();
+        let o = ArclengthRequest {
+            options: ContinuationOptions {
+                initial_step: 0.05,
+                minimum_step: 1e-6,
+                max_steps: 1,
+                max_retries_per_step: 10,
+                envelope_max_log_step: 0.05,
+                envelope_straddle: 0.01,
+            },
+            maximum_step: 0.05,
+            resolution: 1e-6,
+            max_refinements: 1,
+            initial_axis: Coordinate::Pressure,
+            sign: 1.,
+            temperature: [80., 400.],
+            pressure: [1e4, 1e7],
+            target: None,
+            straddle: false,
+        };
+        let mut run = Run {
+            b: &mut PounceBackend,
+            w: &mut DriverLimits::default(),
+            o: &o,
+            out: Default::default(),
+        };
+        run.out = trace_arclength(run.b, &c, &start, &o, run.w).unwrap();
+        assert_eq!(run.out.states.len(), 2);
+        run.out.arc.exhausted = None;
+        // On the solved branch replace F0 by g(s) F0, with g=1 through
+        // the midpoint and g=-1 at the far end. At g=0 the first row
+        // vanishes, as in yz=0. One bisection cannot reach that crossing.
+        let right = &mut run.out.arc.tangents[1];
+        let n = right.direction.len();
+        let mut crossing = right.jac.clone();
+        crossing[..n].fill(0.);
+        assert_eq!(kernel(&crossing, n).unwrap().len(), 2);
+        for x in &mut right.jac[..n] {
+            *x = -*x;
+        }
+        assert!(run.events().is_err());
+        let out = run.out;
+        assert!(out.arc.unlocated);
+        assert!(out.arc.turns.is_empty() && out.arc.branch_point.is_none());
+        assert_eq!(out.states.len(), 1);
+        assert_eq!(out.arc.tangents.len(), 1);
+        assert_eq!(out.arc.distance.len(), 1);
+        assert_eq!(out.path_values.len(), 1);
+        assert_eq!(out.arc.auxiliary.len(), 2);
+        assert_eq!(
+            out.arc.bracket,
+            Some([Record::Auxiliary(0), Record::Auxiliary(1)])
+        );
+        assert!(out.arc.log.iter().any(|a| a.operation == Operation::Locate && a.result == Some(Record::Auxiliary(0))));
+        assert!(
+            out.arc
+                .log
+                .iter()
+                .any(|a| a.operation == Operation::Step && a.result == Some(Record::Auxiliary(1)))
+        );
+        assert!(
+            out.arc
+                .log
+                .iter()
+                .all(|a| a.result != Some(Record::Accepted(1)))
+        );
+    }
+
     #[test]
     fn crossing_has_two_directions_even_after_column_scaling() {
         // F=(x, yz), evaluated at the intersection of the y and z axes.

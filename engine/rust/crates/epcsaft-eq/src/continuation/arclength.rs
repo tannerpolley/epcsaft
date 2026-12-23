@@ -386,7 +386,14 @@ impl Run<'_> {
         if result.is_ok() {
             log.result = Some(Record::Rejected(self.out.rejected.len()));
         }
-        self.out.reject(q, result)
+        let stop = self.out.reject(q, result)?;
+        // A corrector may reach its own iteration cap with driver work left.
+        // Keep its Budget failure in the attempt and allow a smaller step.
+        if stop == Stop::BudgetExhausted && !self.w.exhausted() {
+            self.out.cause = Some(Stop::Stalled);
+            return Ok(Stop::Stalled);
+        }
+        Ok(stop)
     }
     pub fn tangent(
         &mut self,
@@ -881,6 +888,7 @@ impl Run<'_> {
                 if step < options.minimum_step {
                     return Ok(Stop::StepTooSmall);
                 }
+                self.out.arc.bracket = None;
                 self.out.retries += 1;
             }
         }
@@ -968,14 +976,17 @@ pub fn trace_arclength_into(
                 log.failure = Some(e.clone());
             }
             run.out.failure = Some(e);
-            if budget {
+            if !budget {
+                Stop::SingularJacobian
+            } else if run.w.exhausted() || run.out.arc.exhausted.is_some() {
                 Stop::BudgetExhausted
             } else {
-                Stop::SingularJacobian
+                Stop::Stalled
             }
         }
     };
-    if run.out.stop == Stop::BudgetExhausted && run.out.arc.exhausted.is_none() {
+    if run.out.stop == Stop::BudgetExhausted && run.out.arc.exhausted.is_none() && run.w.exhausted()
+    {
         run.out.arc.exhausted = Some(ArcLimit::Driver(run.w.work_limit()));
     }
     *result = run.out;
