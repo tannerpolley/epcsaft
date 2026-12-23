@@ -608,7 +608,7 @@ pub(super) fn run(
         // summation used by the continuation and saturation searches.
         view.contract_phases = start.origin != SolveOrigin::Coordinate;
         let mut bounds = view.physical_bounds();
-        if let Some((phase, lower)) = start.log_packing_lower_bound {
+        for &(phase, lower) in &start.log_packing_lower_bounds {
             let col = view.restrict_packing(phase, lower)?;
             bounds[col].0 = bounds[col].0.max(lower);
         }
