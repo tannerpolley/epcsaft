@@ -1764,13 +1764,14 @@ def test_bulk_permittivity_pressure_actions(law: str, evidence: Any) -> None:
         family, field, step = ParameterFamily.DispersionEnergyOverK, "dispersion_energy_over_k", 4.
     source = Parameters.from_mapping(doc, components=BRINE)
     model = Mixture(source, active_parameters=[ActiveParameter(family, (0,))])
-    assert source._document is not None
-    identity = next(e.identity for e in _core.ParameterDocument(source._document).entries if e.field == field and e.index[0] == 0)
+    original = source._document
+    assert original is not None
+    identity = next(e.identity for e in _core.ParameterDocument(original).entries if e.field == field and e.index[0] == 0)
 
     @cache
     def sample(point: tuple[float, ...]) -> np.ndarray:
         t, p, *weights, theta = point
-        document = changed(_core.ParameterDocument(source._document), {identity: theta})
+        document = changed(_core.ParameterDocument(original), {identity: theta})
         fresh = Mixture(Parameters(_core.build_parameters(document), source.component_ids, source.site_ids))
         x = [w / sum(weights) for w in weights]
         state = fresh.state(t, P=p, x=x, phase="liquid")
@@ -1784,7 +1785,7 @@ def test_bulk_permittivity_pressure_actions(law: str, evidence: Any) -> None:
     q = np.array([298.15, 5e7, 1.84, 0.08, 0.08, *model.active_parameter_values])
     unit = np.eye(len(q))
     axes = {"T": 4 * unit[0], "weight": 0.012 * (unit[3] + unit[4]), "theta": step * unit[-1]}
-    patterns = [("T", "T"), ("T", "theta"), ("T", "weight"), ("weight", "weight"), ("weight", "theta")]
+    patterns: list[tuple[str, ...]] = [("T", "T"), ("T", "theta"), ("T", "weight"), ("weight", "weight"), ("weight", "theta")]
     if not independent:
         axes["P"] = 4e6 * unit[1]
         patterns.extend([("P", "P"), ("T", "P"), ("P", "theta")])
