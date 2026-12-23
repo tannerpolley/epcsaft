@@ -9,6 +9,7 @@ pub mod targets;
 
 pub use classification::*;
 pub use phase::{PhaseEvaluation, PhasePoint, PrepareOptions, prepare_point};
+mod loci;
 mod segments;
 pub use reaction::{solid_affinity, solid_gibbs};
 pub(crate) use segments::prescribed;

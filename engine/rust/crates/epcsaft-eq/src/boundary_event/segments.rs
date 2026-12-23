@@ -83,6 +83,9 @@ pub struct ContactBracket {
 }
 #[derive(Default)]
 pub struct SegmentResult {
+    /// Outgoing derivative of the removed stationary phase distance and
+    /// its propagated uncertainty at a three-phase junction.
+    pub incident_slope: Option<(f64, f64)>,
     pub path: ContinuationResult,
     pub events: Vec<PathEvent>,
     pub monitor: MonitorEvidence,
@@ -1066,12 +1069,44 @@ fn handoff(
     Ok(Continue(next))
 }
 
+/// The removed phase is stationary at the junction. Its own coordinates
+/// cancel from the first variation, leaving T, P and shared multipliers.
+fn outgoing(
+    run: &mut Run<'_>,
+    c: &CompiledSystem,
+    pin: &EquilibriumResult,
+    removed: usize,
+) -> Result<(f64, f64)> {
+    let before = run.w.budget_spent();
+    run.charge(false)?;
+    let g = shadow_gradient(&pin.compiled, point(pin), Amount(removed))?;
+    run.log(Operation::Indicator, 0., pin.coordinates().to_vec(), before);
+    let tangent = &mut run.out.arc.tangents[0];
+    let mut slope = 0.;
+    let mut err = 0.;
+    for (&col, a) in pin.compiled.layout().columns().iter().zip(g) {
+        if matches!(col, Temperature | Pressure | MoietyDual(_))
+            && let Some(j) = c.layout().column(col)
+        {
+            slope += a * tangent.direction[j];
+            err += a.abs() * (tangent.uncertainty[j] + f64::EPSILON * tangent.direction[j].abs());
+        }
+    }
+    if slope < 0. {
+        for x in tangent.direction.iter_mut().chain(&mut tangent.density) {
+            *x = -*x;
+        }
+    }
+    Ok((slope.abs(), err))
+}
+
 fn follow(
     run: &mut Run<'_>,
     c: &CompiledSystem,
     start: &StartPoint,
     o: &SegmentRequest,
     evidence: &mut SegmentResult,
+    incident: Option<(&EquilibriumResult, usize)>,
 ) -> Result<Stop> {
     let mut subsets = o.max_subsets;
 
@@ -1087,6 +1122,11 @@ fn follow(
         return Err(refused("inadmissible segment seed"));
     }
     run.accept(r.clone(), 0.)?;
+    if let Some((pin, i)) = incident {
+        let (slope, err) = outgoing(run, c, pin, i)?;
+        evidence.incident_slope = Some((slope, err));
+        require(slope > err, "unresolved removed-phase slope")?;
+    }
     let mut minima = if let Some(m) = &o.monitor {
         evidence
             .monitor
@@ -1097,7 +1137,26 @@ fn follow(
     } else {
         vec![]
     };
-    if minima.iter().any(|m| m.distance <= m.error) {
+    if minima.iter().any(|m| {
+        if m.distance > m.error {
+            return false;
+        }
+        let Some((pin, i)) = incident else {
+            return true;
+        };
+        let p = &point(pin).phases[i];
+        m.distance < -m.error
+            || m.trial.phase.kind != pin.compiled.phases()[i].kind
+            || !crate::phase_diagram::close(
+                m.trial.quantities["molar_density_mol_m3"],
+                densities(point(pin))[i],
+            )
+            || !p
+                .composition
+                .iter()
+                .zip(&m.trial.composition)
+                .all(|(&x, &y)| crate::phase_diagram::close(x, y))
+    }) {
         evidence.status = Some(
             if c.condition().is_some() && minima.iter().any(|m| m.distance < -m.error) {
                 EventStatus::CriticalCandidate
@@ -1326,7 +1385,11 @@ fn follow(
                     .collect();
                 evidence.status = Some(EventStatus::Simultaneous);
             } else if let Some(e) = events.first() {
-                if c.condition().is_some() {
+                if c.condition().is_some()
+                    || c.path
+                        .as_ref()
+                        .is_some_and(|p| p.composition_floor.is_some())
+                {
                     evidence.status = Some(EventStatus::CriticalCandidate);
                     return Ok(Stop::Stalled);
                 }
@@ -1406,11 +1469,28 @@ pub fn trace_segments_into(
     w: &mut DriverLimits,
     out: &mut SegmentResult,
 ) -> Result<()> {
+    trace_incident(b, c, start, o, w, out, None)
+}
+pub(crate) fn trace_incident(
+    b: &mut dyn NlpBackend,
+    c: &CompiledSystem,
+    start: &StartPoint,
+    o: &SegmentRequest,
+    w: &mut DriverLimits,
+    out: &mut SegmentResult,
+    incident: Option<(&EquilibriumResult, usize)>,
+) -> Result<()> {
+    require(
+        incident.is_none() || !o.arc.straddle,
+        "incident phase straddle",
+    )?;
     validate_request(c, start, &o.arc)?;
     require(
         matches!(
             c.condition(),
-            None | Some(crate::layout::Condition::Critical { .. })
+            None | Some(
+                crate::layout::Condition::Critical { .. } | crate::layout::Condition::Azeotrope
+            )
         ) && (!o.arc.straddle || (o.monitor.is_none() && c.solids().is_empty()))
             && o.max_branches > 0
             && o.monitor.as_ref().is_none_or(|m| m.cadence > 0)
@@ -1429,7 +1509,7 @@ pub fn trace_segments_into(
         o: &o.arc,
         out: ContinuationResult::default(),
     };
-    let stop = follow(&mut run, c, start, o, out);
+    let stop = follow(&mut run, c, start, o, out, incident);
     out.path = run.out;
     if let Some(event) = out.events.last_mut()
         && event.restart.is_none()

@@ -529,7 +529,11 @@ impl<'a> Parent<'a> {
         let m = model(c)?;
         require(
             r.success
-                && (c.problem().is_some() || c.condition().is_some())
+                && (c.problem().is_some()
+                    || c.condition().is_some()
+                    || c.path
+                        .as_ref()
+                        .is_some_and(|p| p.composition_floor.is_some()))
                 && c.problem() == r.compiled.problem()
                 && c.condition() == r.compiled.condition()
                 && c.topology() == r.compiled.topology()

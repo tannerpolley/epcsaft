@@ -3,6 +3,7 @@
 mod attempt;
 mod endpoint;
 pub use endpoint::Redistribution;
+pub(crate) use endpoint::orient_result;
 mod polish;
 pub(crate) use polish::classify_boundary;
 mod recovery;
@@ -84,7 +85,7 @@ pub struct Work {
     pub hessian_calls: usize,
 }
 impl Work {
-    fn since(self, previous: Self) -> Self {
+    pub(crate) fn since(self, previous: Self) -> Self {
         Self {
             attempts: self.attempts - previous.attempts,
             iterations: self.iterations - previous.iterations,
@@ -188,7 +189,7 @@ impl DriverLimits {
         self.remaining.evaluations = self.remaining.evaluations.saturating_sub(count);
         self.publication_replays += count;
     }
-    fn evaluate(&mut self) -> Result<()> {
+    pub(crate) fn evaluate(&mut self) -> Result<()> {
         if self.expired() || self.remaining.evaluations == 0 {
             return Err(DeclaredError::Budget(None));
         }
@@ -316,6 +317,7 @@ pub struct EquilibriumResult {
     pub vanished_phase: Option<(usize, f64, Vec<f64>)>,
     pub vanished_phase_stability: Option<Arc<StabilityReport>>,
     pub recovery_stability: Option<Arc<StabilityReport>>,
+    pub null_mode: Option<NullMode>,
     pub critical_search: Option<CriticalSearch>,
     pub rank_records: Vec<Arc<NumericalRank>>,
     pub linear_solve_diagnostics: Option<LinearSolveDiagnostics>,
@@ -656,6 +658,7 @@ impl EquilibriumResult {
             vanished_phase: None,
             vanished_phase_stability: None,
             recovery_stability: None,
+            null_mode: None,
             critical_search: None,
             rank_records: vec![],
             linear_solve_diagnostics: None,

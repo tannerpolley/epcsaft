@@ -271,6 +271,15 @@ impl ArclengthRequest {
             Temperature => Some(self.temperature),
             Pressure => Some(self.pressure),
             Lever(i) => Some(c.path.as_ref()?.levers.get(i)?.bounds),
+            // Ternary levers independently bound x1 and x2. The remaining
+            // edge is a physical log-x3 section of the inventory phase.
+            LogMoleFraction {
+                phase: 0,
+                species: 2,
+            } if c.rank() == 3 => {
+                let floor = c.path.as_ref()?.composition_floor?;
+                Some([floor.ln(), (1. - 2. * floor).ln()])
+            }
             _ => None,
         }
     }
@@ -452,7 +461,15 @@ impl Run<'_> {
     ) -> Result<EquilibriumResult> {
         self.check()?;
         let before = self.w.budget_spent();
-        let result = correct(self.b, c, start, self.w);
+        let mut result = correct(self.b, c, start, self.w);
+        if let Ok(r) = &mut result
+            && r.success
+            && r.null_mode.is_some()
+            && let Some(last) = self.out.states.last()
+            && let Some(j) = last.compiled.layout().column(Coordinate::Mode(0))
+        {
+            crate::driver::orient_result(r, Some(&last.coordinates()[j..j + c.rank()]))?;
+        }
         self.out.attempts += 1;
         let log = self.log(op, q, start.coordinates.clone(), before);
         log.failure = match &result {

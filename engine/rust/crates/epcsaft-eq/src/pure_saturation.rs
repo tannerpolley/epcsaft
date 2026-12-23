@@ -25,13 +25,32 @@ fn inputs(
         m.parameters().component_count() == 1 && !f.ideal_gas && f.charge_number == [0],
         "saturation requires one neutral component with a residual EOS",
     )?;
+    neutral_inputs(m, temperature, pressure)
+}
+pub(crate) fn neutral_inputs(
+    m: &HelmholtzModel,
+    temperature: Intensive,
+    pressure: Intensive,
+) -> Result<DeclaredInputs> {
+    let n = m.parameters().component_count();
+    require(
+        !m.parameters().fixed.ideal_gas
+            && m.parameters().fixed.charge_number.iter().all(|q| *q == 0),
+        "neutral residual EOS required",
+    )?;
     Ok(DeclaredInputs {
         model: ModelKind::Helmholtz,
-        species: vec![Species {
-            id: "pure".into(),
-            charge: 0,
-            molar_mass_kg_per_mol: None,
-        }],
+        species: (0..n)
+            .map(|i| Species {
+                id: if n == 1 {
+                    "pure".into()
+                } else {
+                    format!("s{i}")
+                },
+                charge: 0,
+                molar_mass_kg_per_mol: None,
+            })
+            .collect(),
         specification: Specification {
             temperature,
             pressure,
@@ -104,12 +123,12 @@ pub(crate) fn critical_system(
         },
     )
 }
-pub(crate) fn critical(
+pub(crate) fn critical_result(
     b: &mut dyn NlpBackend,
     m: &HelmholtzModel,
     seed: Option<[f64; 3]>,
     w: &mut DriverLimits,
-) -> Result<(f64, f64)> {
+) -> Result<EquilibriumResult> {
     let [t, pressure, density_guess] = if let Some(s) = seed {
         s
     } else {
@@ -122,7 +141,15 @@ pub(crate) fn critical(
         ]
     };
     let c = critical_system(m, t, pressure, density_guess)?;
-    let at = solve(b, &c, w)?.state.unwrap();
+    solve(b, &c, w)
+}
+pub(crate) fn critical(
+    b: &mut dyn NlpBackend,
+    m: &HelmholtzModel,
+    seed: Option<[f64; 3]>,
+    w: &mut DriverLimits,
+) -> Result<(f64, f64)> {
+    let at = critical_result(b, m, seed, w)?.state.unwrap();
     require(
         positive(at.pressure) && positive(at.temperature),
         "invalid critical state",

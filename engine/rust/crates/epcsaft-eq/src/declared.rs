@@ -1164,6 +1164,7 @@ pub struct Section {
 }
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PathCell {
+    pub composition_floor: Option<f64>,
     pub levers: Vec<AffineLever>,
     pub ties: Vec<Section>,
     pub section: Section,
