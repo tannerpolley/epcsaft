@@ -1,8 +1,14 @@
 use super::*;
+use crate::transport::binary;
 use epcsaft_core::parameters::PropertyForm::*;
 
 impl Path<'_> {
-    pub(super) fn transport(&self, o: PropertyObservable, i: Option<usize>) -> Value {
+    pub(super) fn transport(
+        &self,
+        o: PropertyObservable,
+        i: Option<usize>,
+        pair: Option<(usize, usize)>,
+    ) -> Value {
         let issue = |cause: crate::transport::Issue| {
             let (status, message) = cause.describe();
             self.transport_issue.set(Some((Some(cause), message)));
@@ -20,31 +26,49 @@ impl Path<'_> {
             self.model.active_parameters(),
             &self.theta,
         );
-        crate::transport::evaluate(&p, self.t, self.rho, &self.x, self.residual(2)?, o, i)
+        let observe = |row: &epcsaft_core::parameters::PropertyRow| {
+            let [t_min, t_max, p_min, p_max] = row.bounds;
+            let t = self.t.center();
+            if t_min.is_some_and(|v| t < v) || t_max.is_some_and(|v| t > v) {
+                self.transport_issue
+                    .set(Some((None, "temperature outside transport domain")));
+            } else if (p_min.is_some() || p_max.is_some())
+                && self
+                    .target
+                    .map_or_else(|| self.eos_pressure(), Ok)
+                    .is_ok_and(|a| {
+                        p_min.is_some_and(|v| a.center() < v)
+                            || p_max.is_some_and(|v| a.center() > v)
+                    })
+            {
+                self.transport_issue
+                    .set(Some((None, "pressure outside transport domain")));
+            }
+        };
+        let entropy = self.residual(2)?;
+        if binary::selected(&p, o, i, &self.amounts) {
+            let input = binary::Binary {
+                model: self.model,
+                p: &p,
+                theta: &self.theta,
+                t: self.t,
+                rho: self.rho,
+                x: &self.x,
+                entropy,
+                k: self.k,
+                prepared: &self.binary,
+            };
+            let (value, records) = input.evaluate(i, pair, observe).map_err(issue)?;
+            self.references.replace(records);
+            return Ok(value);
+        }
+        crate::transport::evaluate(&p, self.t, self.rho, &self.x, entropy, o, i)
             .inspect(|_| {
                 for (j, x) in self.x.iter().enumerate() {
-                    if !x.lanes().iter().any(|&v| v != 0.) {
-                        continue;
-                    }
-                    let Some(row) = crate::transport::row(&p, o, j) else {
-                        continue;
-                    };
-                    let [t_min, t_max, p_min, p_max] = row.bounds;
-                    let t = self.t.center();
-                    if t_min.is_some_and(|v| t < v) || t_max.is_some_and(|v| t > v) {
-                        self.transport_issue
-                            .set(Some((None, "temperature outside transport domain")));
-                    } else if (p_min.is_some() || p_max.is_some())
-                        && self
-                            .target
-                            .map_or_else(|| self.eos_pressure(), Ok)
-                            .is_ok_and(|a| {
-                                p_min.is_some_and(|v| a.center() < v)
-                                    || p_max.is_some_and(|v| a.center() > v)
-                            })
+                    if x.lanes().iter().any(|&v| v != 0.)
+                        && let Some(row) = crate::transport::row(&p, o, j)
                     {
-                        self.transport_issue
-                            .set(Some((None, "pressure outside transport domain")));
+                        observe(row);
                     }
                 }
             })
@@ -52,6 +76,9 @@ impl Path<'_> {
     }
 
     pub(super) fn form(&self, o: PropertyObservable, i: Option<usize>) -> Option<&'static str> {
+        if binary::selected(self.model.parameters(), o, i, &self.amounts) {
+            return Some("binary_entropy");
+        }
         if !matches!(o, Viscosity | ThermalConductivity | SelfDiffusion) {
             return None;
         }

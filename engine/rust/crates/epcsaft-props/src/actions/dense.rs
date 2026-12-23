@@ -44,7 +44,7 @@ pub(super) fn unit(o: PropertyObservable) -> &'static str {
         LogFugacityCoefficient | CompressibilityFactor => "1",
         Viscosity => "Pa*s",
         ThermalConductivity => "W/(m*K)",
-        SelfDiffusion => "m^2/s",
+        SelfDiffusion | MaxwellStefanDiffusion => "m^2/s",
         _ => unreachable!("caloric observables"),
     }
 }

@@ -1,5 +1,9 @@
 //! Entropy scaling for a resolved neutral phase (ALG-TRANSPORT).
+pub(crate) mod binary;
 mod collision;
+mod critical;
+mod minima;
+mod projection;
 mod self_diffusion;
 mod thermal;
 mod viscosity;
@@ -9,6 +13,9 @@ pub enum Issue {
     MissingTransport,
     UnsupportedTransport,
     InvalidTransportReference,
+    CriticalSingular,
+    CriticalUnresolved,
+    MinimumUnresolved,
     MissingMolarMass,
     Nonfinite,
 }
@@ -27,6 +34,18 @@ impl Issue {
             Self::InvalidTransportReference => {
                 (S::CentralPropertyUnavailable, "invalid transport reference")
             }
+            Self::CriticalSingular => (
+                S::PressureSingular,
+                "rank deficient pure critical equations",
+            ),
+            Self::CriticalUnresolved => (
+                S::CentralPropertyUnavailable,
+                "pure critical residual unresolved",
+            ),
+            Self::MinimumUnresolved => (
+                S::CentralPropertyUnavailable,
+                "stationary collision minimum unresolved",
+            ),
             Self::MissingMolarMass => (S::MissingMolarMass, "missing molar mass"),
             Self::Nonfinite => (S::Nonfinite, "nonfinite transport property"),
         }

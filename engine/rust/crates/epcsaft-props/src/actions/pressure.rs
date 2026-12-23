@@ -245,6 +245,7 @@ impl HelmholtzModel {
                             pair,
                             unit: dense::unit(o),
                             form: None,
+                            diffusion_references: vec![],
                             diagnostic: None,
                             transport_refusal: None,
                             value: controlled.then_some(p),

@@ -52,6 +52,7 @@ pub enum PropertyObservable {
     Viscosity,
     ThermalConductivity,
     SelfDiffusion,
+    MaxwellStefanDiffusion,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PropertyActionStatus {
@@ -73,7 +74,7 @@ pub enum PropertyActionStatus {
     UnlikeEnergyRoot,
 }
 /// Transport-specific refusal detail alongside the common equilibrium status.
-pub use crate::transport::Issue as TransportIssue;
+pub use crate::transport::{Issue as TransportIssue, binary::DiffusionReference};
 use PropertyActionStatus::*;
 use PropertyObservable::*;
 #[derive(Clone, Debug)]
@@ -100,6 +101,7 @@ pub struct PropertyActionResult {
     pub observable: PropertyObservable,
     pub component: Option<usize>,
     pub pair: Option<(usize, usize)>,
+    pub diffusion_references: Vec<DiffusionReference>,
     pub unit: &'static str,
     pub form: Option<&'static str>,
     pub diagnostic: Option<&'static str>,
@@ -134,7 +136,8 @@ impl PropertyObservable {
             | CompressibilityFactor
             | Viscosity
             | ThermalConductivity
-            | SelfDiffusion => 0,
+            | SelfDiffusion
+            | MaxwellStefanDiffusion => 0,
             TotalGibbs => 2,
             o if (o as usize) < 15 => o as usize % 5,
             _ => 3,
@@ -143,6 +146,7 @@ impl PropertyObservable {
     fn rows(self, n: usize) -> impl Iterator<Item = Row> {
         let layout = match self {
             LogFugacityCoefficient | SelfDiffusion => RowLayout::Component,
+            MaxwellStefanDiffusion => RowLayout::UnorderedPair,
             _ => RowLayout::Scalar,
         };
         layout.rows(n)
@@ -229,6 +233,8 @@ struct Path<'a> {
     amounts: Vec<f64>,
     site_conditioning: OnceCell<Arc<NumericalRank>>,
     association_residual: Cell<Option<f64>>,
+    binary: crate::transport::binary::Prepared,
+    references: RefCell<Vec<DiffusionReference>>,
     transport_issue: Cell<Option<(Option<TransportIssue>, &'static str)>>,
 }
 impl<'a> Path<'a> {
@@ -282,6 +288,8 @@ impl<'a> Path<'a> {
             amounts: x.to_vec(),
             site_conditioning: Default::default(),
             association_residual: Default::default(),
+            binary: Default::default(),
+            references: Default::default(),
             transport_issue: Default::default(),
         }
     }
@@ -473,9 +481,7 @@ impl<'a> Path<'a> {
         if (o as usize) < 5 {
             return self.ideal(kind, false);
         }
-        if matches!(o, Viscosity | ThermalConductivity | SelfDiffusion) {
-            return self.transport(o, i);
-        }
+
         self.support(i)?;
         let t = self.t;
         let rho = self.rho;
@@ -603,10 +609,23 @@ impl<'a> Path<'a> {
                     continue;
                 }
                 let controlled = self.target.is_some() && o == Pressure;
-                let order = if controlled {
+                let form = self.form(o, i);
+                let order = if form == Some("binary_entropy") {
+                    4 + usize::from(self.k >= 2)
+                } else if controlled {
                     0
                 } else {
                     self.k + 1 + usize::from(o.kind() >= 3)
+                };
+                let read = |path: &Path<'_>| {
+                    if matches!(
+                        o,
+                        Viscosity | ThermalConductivity | SelfDiffusion | MaxwellStefanDiffusion
+                    ) {
+                        path.transport(o, i, pair)
+                    } else {
+                        path.value(o, i)
+                    }
                 };
                 let v = if controlled {
                     Ok(self.target.unwrap())
@@ -621,11 +640,11 @@ impl<'a> Path<'a> {
                 {
                     Err(density_status)
                 } else {
-                    self.value(o, i)
+                    read(self)
                 };
                 let mut status = v.err().unwrap_or(Available);
                 let value = v
-                    .or_else(|_| center.value(o, i))
+                    .or_else(|_| read(&center))
                     .ok()
                     .map(|a| a.center())
                     .filter(|v| v.is_finite());
@@ -646,7 +665,12 @@ impl<'a> Path<'a> {
                     component: i,
                     pair,
                     unit: dense::unit(o),
-                    form: self.form(o, i),
+                    form,
+                    diffusion_references: if v.is_ok() {
+                        self.references.take()
+                    } else {
+                        center.references.take()
+                    },
                     transport_refusal,
                     diagnostic,
                     value,

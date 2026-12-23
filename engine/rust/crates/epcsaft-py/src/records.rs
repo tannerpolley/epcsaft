@@ -361,7 +361,7 @@ fn property_asl_record(
         model: snapshot(document, model)?,
         transport_rows: asl::transport_rows(&model.inner)
             .into_iter()
-            .map(|(name, _)| name.to_owned())
+            .map(|(name, _)| name)
             .collect(),
         require_phase_identity,
         solvent,

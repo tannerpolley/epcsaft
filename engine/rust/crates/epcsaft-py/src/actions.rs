@@ -33,7 +33,8 @@ named!(
     TotalGibbs,
     Viscosity,
     ThermalConductivity,
-    SelfDiffusion
+    SelfDiffusion,
+    MaxwellStefanDiffusion
 );
 macro_rules! action_status {
     ($($v:ident),+) => {
@@ -127,6 +128,17 @@ record!(
         action,
         energy_order
     ]
+    #[getter]
+    fn diffusion_references(&self,py:Python<'_>)->Output{
+        let rows=PyList::empty(py);
+        for r in &self.0.diffusion_references{
+            let item=PyDict::new(py);
+            macro_rules! add { ($($key:ident),*)=>{$(item.set_item(stringify!($key),r.$key)?;)*} }
+            add!(solvent,critical_temperature,critical_pressure,critical_density,critical_residual,critical_pivots,dilute_entropy,start,basin,log_temperature,gradient,curvature,minimum);
+            rows.append(item)?;
+        }
+        Ok(rows.into_any().unbind())
+    }
     #[getter]
     fn status(&self, py: Python<'_>) -> Output {
         use a::TransportIssue::*;
@@ -354,7 +366,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "PropertyObservable",
-        "IdealEnthalpy IdealInternalEnergy IdealEntropy IdealIsobaricHeatCapacity IdealIsochoricHeatCapacity ResidualEnthalpy ResidualInternalEnergy ResidualEntropy ResidualIsobaricHeatCapacity ResidualIsochoricHeatCapacity TotalEnthalpy TotalInternalEnergy TotalEntropy TotalIsobaricHeatCapacity TotalIsochoricHeatCapacity LogFugacityCoefficient MolarVolumeTemperatureDerivative MolarVolumePressureDerivative Pressure CompressibilityFactor IsothermalCompressibility IsobaricExpansivity SpeedOfSound JouleThomsonCoefficient TotalGibbs Viscosity ThermalConductivity SelfDiffusion",
+        "IdealEnthalpy IdealInternalEnergy IdealEntropy IdealIsobaricHeatCapacity IdealIsochoricHeatCapacity ResidualEnthalpy ResidualInternalEnergy ResidualEntropy ResidualIsobaricHeatCapacity ResidualIsochoricHeatCapacity TotalEnthalpy TotalInternalEnergy TotalEntropy TotalIsobaricHeatCapacity TotalIsochoricHeatCapacity LogFugacityCoefficient MolarVolumeTemperatureDerivative MolarVolumePressureDerivative Pressure CompressibilityFactor IsothermalCompressibility IsobaricExpansivity SpeedOfSound JouleThomsonCoefficient TotalGibbs Viscosity ThermalConductivity SelfDiffusion MaxwellStefanDiffusion",
     )?;
     register_property_action_status(m)?;
     classes!(

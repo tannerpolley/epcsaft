@@ -333,6 +333,14 @@ class _Reads:
             raise AttributeError(name)
         return self[name]
 
+    def diffusion(self, component: str, partner: str | None = None) -> float:
+        """Self diffusion for one ID or Maxwell–Stefan diffusion for two IDs, in m²/s."""
+        state = self.state
+        value = None if state is None else state.diffusion(component, partner)
+        if value is None:
+            raise StatePointError("diffusion unavailable for this support or parameter record")
+        return float(value)
+
     def quantity(self, name: str, *, basis: str | None = None) -> Any:
         """Read a property as a Pint quantity in its canonical SI unit."""
         base, _, derivative = name.lower().partition(".d")

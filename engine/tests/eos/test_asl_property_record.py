@@ -550,11 +550,13 @@ def test_held_ion_free_mixed_observables(evidence: Any) -> None:
                      PropertyObservable.IdealIsobaricHeatCapacity, PropertyObservable.IdealIsochoricHeatCapacity)
     for directions in ((salt,), (temperature, salt), (pressure, salt), (salt, salt)):
         rows = actions(0.0, *directions)
-        assert len(rows) == len(observables) + 4  # ln(phi) and self-diffusion each expand to three rows.
+        # Two component families and one unordered pair family each have three rows.
+        assert len(rows) == len(observables) + 6
+        assert [r.pair for r in rows if r.observable == PropertyObservable.MaxwellStefanDiffusion] == [(0, 1), (0, 2), (1, 2)]
         for row in rows:
             expected = status.Available
             if row.observable in (PropertyObservable.Viscosity, PropertyObservable.ThermalConductivity,
-                                  PropertyObservable.SelfDiffusion):
+                                  PropertyObservable.SelfDiffusion, PropertyObservable.MaxwellStefanDiffusion):
                 assert row.value is None and row.action is None and row.status != status.Available
                 continue
             if row.observable == PropertyObservable.Pressure:

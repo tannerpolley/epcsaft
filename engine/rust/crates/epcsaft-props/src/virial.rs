@@ -235,3 +235,40 @@ impl HelmholtzModel {
         Ok(result)
     }
 }
+
+impl HelmholtzModel {
+    /// Coefficient of rho in -s^r/R. Reserve bits 3 and 4 for rho and T.
+    pub(crate) fn dilute_entropy(
+        &self,
+        t: Jet<f64, 16>,
+        x: &[Jet<f64, 16>],
+        theta: &[Jet<f64, 16>],
+    ) -> Result<Jet<f64, 16>, Failure> {
+        let expand = |a: &Jet<f64, 16>| {
+            let mut y = [0.; 32];
+            y[..8].copy_from_slice(&a.lanes()[..8]);
+            Jet::from_lanes(y)
+        };
+        let mut temperature = expand(&t);
+        temperature.set(16, 1.);
+        let mut density = Jet::ZERO;
+        density.set(8, 1.);
+        let f = self.vacuum(
+            temperature,
+            density,
+            &x.iter().map(expand).collect::<Vec<_>>(),
+            &theta.iter().map(expand).collect::<Vec<_>>(),
+        )?;
+        let block = |offset: usize| {
+            let mut y = [0.; 16];
+            y[..8].copy_from_slice(&f.lanes()[offset..offset + 8]);
+            Jet::from_lanes(y)
+        };
+        let coefficient = block(8) + t * block(24);
+        require(
+            positive(coefficient.center()),
+            "nonpositive dilute entropy coefficient",
+        )?;
+        Ok(coefficient)
+    }
+}
