@@ -24,6 +24,18 @@ def jobs(workflow):
     return yaml.safe_load((ROOT / f".github/workflows/{workflow}.yml").read_text())["jobs"]
 
 
+def conda_images(platform, python):
+    abi = python.replace(".", "")
+    if platform == "win-64":
+        core, asl = f"_core.cp{abi}-win_amd64.pyd", "epcsaft_asl.dll"
+    elif platform == "linux-64":
+        core, asl = f"_core.cpython-{abi}-x86_64-linux-gnu.so", "libepcsaft_asl.so"
+    else:
+        core, asl = f"_core.cpython-{abi}-darwin.so", "libepcsaft_asl.dylib"
+    return {f"epcsaft/{name}": hashlib.sha256(f"{platform}/{python}/{name}".encode()).hexdigest()
+            for name in (asl, core)}
+
+
 def conda_inputs(inputs, digest):
     for platform in CONDA:
         folder = inputs / f"conda-packages-{platform}"
@@ -33,7 +45,8 @@ def conda_inputs(inputs, digest):
             package = folder / f"epcsaft-{VERSION}-py{python.replace('.', '')}habc_0.conda"
             package.write_text(platform + python)
             rows.append({"filename": package.name, "sha256": release.sha(package), "revision": COMMIT,
-                             "archive_sha256": digest, "platform": platform, "python": python, "version": VERSION})
+                         "archive_sha256": digest, "platform": platform, "python": python, "version": VERSION,
+                         "images": conda_images(platform, python)})
         (folder / "packages.json").write_text(json.dumps(rows))
         (folder / "SHA256SUMS").write_text("".join(f"{r['sha256']}  {r['filename']}\n" for r in rows))
 
@@ -108,6 +121,8 @@ def test_assembly_and_standalone_replay(tmp_path, candidate, monkeypatch):  # no
     rows = json.loads((assets / "wheels.json").read_text())
     record = json.loads((assets / "release.json").read_text())
     assert len(rows) == len(record["wheels"]) == 15 and len(record["conda"]) == 12
+    for package in record["conda"]:
+        assert package["images"] == conda_images(package["platform"], package["python"])
     legacy = rows[f"{VERSION}/cp313/manylinux_2_28_x86_64"]
     assert record["wheel"] == legacy["wheel"] and record["sha256"] == legacy["sha256"]
     assert record["sdist_sha256"] != record["archive_sha256"] == digest
@@ -125,6 +140,27 @@ def test_assembly_and_standalone_replay(tmp_path, candidate, monkeypatch):  # no
     Path("source-cache").rename("second-cache")
     with pytest.raises(ValueError, match="differs from reviewed release"):
         release.assemble(inputs, VERSION, COMMIT, digest, tag)
+
+
+@pytest.mark.parametrize("fault", ["absent", "digest", "missing-asl", "legacy"])
+def test_reject_invalid_conda_images(tmp_path, fault):
+    digest = "a" * 64
+    conda_inputs(tmp_path, digest)
+    manifest = tmp_path / "conda-packages-linux-64/packages.json"
+    rows = json.loads(manifest.read_text())
+    images = rows[0]["images"]
+    asl = "epcsaft/libepcsaft_asl.so"
+    if fault == "absent":
+        del rows[0]["images"]
+    elif fault == "digest":
+        images[asl] = "A" * 64
+    elif fault == "missing-asl":
+        del images[asl]
+    else:
+        images["epcsaft/libepcsaft.so"] = images.pop(asl)
+    manifest.write_text(json.dumps(rows))
+    with pytest.raises(ValueError, match="image SHA-256|native members"):
+        release.conda_packages(tmp_path, VERSION, COMMIT, digest)
 
 
 def test_conda_staging_and_exact_upload(tmp_path, monkeypatch):
