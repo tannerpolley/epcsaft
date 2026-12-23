@@ -374,11 +374,20 @@ fn incompatible_specifications_are_rejected_before_layout() {
         vec![phase("V", Vapor, Free), phase("L2", Liquid, Free)],
     )
     .unwrap();
-    assert!(DeclaredProblem::new(three, flash(true, true, &[Volume, InternalEnergy])).is_err());
+    let uv = flash(true, true, &[Volume, InternalEnergy]);
+    assert!(DeclaredProblem::new(three, uv.clone()).is_ok());
+    let excess = DeclaredTopology::new(
+        liquid(),
+        (2..=5)
+            .map(|i| phase(&format!("L{i}"), Liquid, Free))
+            .collect(),
+    )
+    .unwrap();
+    assert!(DeclaredProblem::new(excess, uv).is_err());
     let mut a = flash(false, true, &[Volume]);
     a.species[0].charge = 3;
     a.species[1].charge = -1;
-    assert!(DeclaredProblem::new(one(), a).is_err());
+    assert!(DeclaredProblem::new(one(), a).is_ok());
 }
 
 #[test]

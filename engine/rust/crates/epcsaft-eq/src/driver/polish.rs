@@ -548,6 +548,7 @@ fn classify_solids(
     if !c.topology().titrants.is_empty() {
         system.feed_total = p.at.feed_total;
     }
+    system.update(&p.at)?;
     let amounts = |x: &[f64]| {
         c.solids()
             .iter()
@@ -556,12 +557,15 @@ fn classify_solids(
     };
     // Solid columns are already physical in both optimizer charts.
     // Persisted warm multipliers would introduce a second feed scaling.
-    let lower = r
-        .optimizer_outcome
-        .as_ref()
-        .and_then(|o| o.evidence.endpoint.as_ref())
-        .map(|e| amounts(&e.dual.z_l))
-        .unwrap_or_default();
+    let lower = if c.inputs().specification.temperature.is_free() {
+        vec![]
+    } else {
+        r.optimizer_outcome
+            .as_ref()
+            .and_then(|o| o.evidence.endpoint.as_ref())
+            .map(|e| amounts(&e.dual.z_l))
+            .unwrap_or_default()
+    };
     let tol = policy::COMPOSITION_SUM_TOLERANCE.value;
     let controls = SimplexControls {
         lu: lu_controls(c.b()),
@@ -576,10 +580,20 @@ fn classify_solids(
         .iter()
         .map(|g| f64::EPSILON * g.abs())
         .collect::<Vec<_>>();
+    let mut seed = amounts(&p.at.point);
+    let caloric = c.inputs().specification.temperature.is_free();
+    if caloric {
+        for (n, s) in seed.iter_mut().zip(c.solids()) {
+            if !s.present {
+                *n = 0.;
+            }
+        }
+    }
     let mut set = system
-        .initialize(&amounts(&p.at.point), &lower, &errors, controls)
+        .initialize(&seed, &lower, &errors, controls)
         .map_err(refusal)?;
     let mut baseline: Option<(usize, PhasePoint)> = None;
+    let mut baseline_potential = None;
     loop {
         let mut x = p.at.point.clone();
         for (s, &value) in c.solids().iter().zip(set.seed_mol()) {
@@ -601,26 +615,51 @@ fn classify_solids(
         let available = Matrix::from_fn(at.phases.len(), c.inputs().species.len(), |i, k| {
             at.phases[i].amount * at.phases[i].composition[k]
         });
+        let defining = DefiningRows {
+            jacobian: &j,
+            physical_scale: &scale,
+            residual: &p.rows.values,
+            row_floor: &floor,
+            policy: sensitivity_policy(&j),
+        };
+        let potential = caloric
+            .then(|| rows::face_potential(c, at, &defining))
+            .transpose()?;
         let fluid_change = if let Some((_, base)) = baseline.as_ref() {
-            Some(fluid_motion(c, base, at, limits)?)
+            Some(
+                if let (Some((x, dx)), Some((y, dy))) = (baseline_potential, potential) {
+                    let scale = if c.inputs().specification.pair() == Some(FlashPair::Ph) {
+                        1.
+                    } else {
+                        at.temperature
+                    };
+                    solids::GibbsChange {
+                        change: (y - x) / scale,
+                        error: (dx + dy) / scale,
+                    }
+                } else {
+                    fluid_motion(c, base, at, limits)?
+                },
+            )
         } else {
             None
         };
         if !c.topology().titrants.is_empty() {
             set.set_feed_total(at.feed_total);
         }
+        set.update(at)?;
+        let errors = set
+            .system()
+            .gibbs_over_rt()
+            .iter()
+            .map(|g| f64::EPSILON * g.abs())
+            .collect::<Vec<_>>();
         let decision = set.classify(SolidPoint {
             classified_residual_norm: norm(&p.classified),
             amounts_mol: &amounts(&at.point),
             lambda: &at.point[offset..offset + c.rank()],
             affinity_errors: &errors,
-            defining: DefiningRows {
-                jacobian: &j,
-                physical_scale: &scale,
-                residual: &p.rows.values,
-                row_floor: &floor,
-                policy: sensitivity_policy(&j),
-            },
+            defining,
             available_mol: Some(&available),
             fluid_change,
         });
@@ -640,6 +679,7 @@ fn classify_solids(
         match set.baseline_round() {
             Some(round) if baseline.as_ref().is_none_or(|(r, _)| *r != round) => {
                 baseline = Some((round, p.at.clone()));
+                baseline_potential = potential;
             }
             None => baseline = None,
             _ => {}

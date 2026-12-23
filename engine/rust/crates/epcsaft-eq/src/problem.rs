@@ -145,19 +145,68 @@ pub struct Specification {
     pub targets: Vec<(TargetKind, TargetValue)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FlashPair {
+    Tp,
+    Ph,
+    Ps,
+    Tv,
+    Uv,
+    Px,
+    Tx,
+    Pv,
+    Pu,
+    Th,
+    Ts,
+    Tu,
+    Hs,
+}
+impl FlashPair {
+    pub fn isochoric(self) -> bool {
+        matches!(self, Self::Tv | Self::Uv)
+    }
+    pub fn local(self) -> bool {
+        matches!(
+            self,
+            Self::Pv | Self::Pu | Self::Th | Self::Ts | Self::Tu | Self::Hs
+        )
+    }
+}
 impl Specification {
-    /// PV, PU, TH, TS, TU and HS use the explicit-guess flash chart.
-    pub fn flash_pair(&self) -> bool {
+    /// Independent closed-system coordinates. Empty targets with a free
+    /// intensive require a separate pin (or a special condition).
+    pub fn pair(&self) -> Option<FlashPair> {
+        use FlashPair::*;
         use TargetKind::*;
-        let t = self.temperature.is_free();
-        let p = self.pressure.is_free();
-        match self.targets.as_slice() {
-            [(Volume, _)] => t && !p,
-            [(InternalEnergy, _)] => t != p,
-            [(Enthalpy | Entropy, _)] => p && !t,
-            [(Enthalpy, _), (Entropy, _)] | [(Entropy, _), (Enthalpy, _)] => t && p,
-            _ => false,
-        }
+        Some(
+            match (
+                self.temperature.is_free(),
+                self.pressure.is_free(),
+                self.targets.as_slice(),
+            ) {
+                (false, false, []) => Tp,
+                (true, false, []) => Px,
+                (false, true, []) => Tx,
+                (true, false, [(Enthalpy, _)]) => Ph,
+                (true, false, [(Entropy, _)]) => Ps,
+                (false, true, [(Volume, _)]) => Tv,
+                (
+                    true,
+                    true,
+                    [(Volume, _), (InternalEnergy, _)] | [(InternalEnergy, _), (Volume, _)],
+                ) => Uv,
+                (true, false, [(Volume, _)]) => Pv,
+                (true, false, [(InternalEnergy, _)]) => Pu,
+                (false, true, [(Enthalpy, _)]) => Th,
+                (false, true, [(Entropy, _)]) => Ts,
+                (false, true, [(InternalEnergy, _)]) => Tu,
+                (true, true, [(Enthalpy, _), (Entropy, _)] | [(Entropy, _), (Enthalpy, _)]) => Hs,
+                _ => return None,
+            },
+        )
+    }
+    pub fn flash_pair(&self) -> bool {
+        self.pair().is_some_and(FlashPair::local)
     }
 }
 

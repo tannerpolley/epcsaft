@@ -343,11 +343,16 @@ fn caloric_ph_ps_uv() {
             }
         }
         if kind == TargetKind::InternalEnergy {
-            // Create a stationary UV Lagrangian by choosing P from the EOS.
+            // Stationarity needs the EOS pressure and the chemical plane.
+            // The two nonreacting components have an identity balance basis.
             y[3] = 0.015f64.ln();
             let at = prepare_point(&c, &y, Default::default()).unwrap();
             let f = &at.phases[0];
             y[5] = R * at.temperature * (1. / f.volume - f.derivative.gradient[1]);
+            for i in 0..2 {
+                y[c.layout().primal_size() + i] =
+                    (f.composition[i] / f.volume).ln() + f.derivative.gradient[2 + i];
+            }
             let at = prepare_point(&c, &y, Default::default()).unwrap();
             let h = entropy_hessian_at(&c, &at).unwrap();
             let n = y.len();

@@ -1,4 +1,5 @@
 //! Explicit bounded discovery. The candidate survives an incomplete search.
+mod ensemble;
 use super::{addition, trials::*};
 use crate::{
     compile::{CompiledModel, CompiledSystem, compile_declared},
@@ -29,6 +30,10 @@ pub struct DiscoveryResult {
     pub descent_after_split: bool,
     pub declaration_attempt_coordinates: Vec<Vec<f64>>,
     pub rounds: Vec<StabilityReport>,
+    /// All attempted outer points (K, Pa), including rejected and failed points.
+    pub outer_points: Vec<[f64; 2]>,
+    /// Full check on the exact returned original-cell coordinates, if attempted.
+    pub final_round: Option<usize>,
     /// (Failed declaration, surviving-parent search) indices in this record.
     pub vanished_rounds: Vec<(usize, usize)>,
     pub termination: DiscoveryTermination,
@@ -63,8 +68,9 @@ impl DiscoveryResult {
         let first = phases.remove(0);
         DeclaredProblem::new(
             DeclaredTopology::new(first, phases)?,
-            best.compiled.inputs().clone(),
-        )
+            best.compiled.problem().unwrap().inputs().clone(),
+        )?
+        .with_solid_calorics(best.compiled.solid_calorics().to_vec())
     }
     fn fast_split(mut self, best: EquilibriumResult) -> Self {
         self.termination = DiscoveryTermination::AdmittedSplit;
@@ -125,11 +131,29 @@ impl Controller<'_> {
         }
     }
 }
-/// Discover free fluid phases at fixed T/P, retaining the driver’s S6 solid face.
+/// Discover the closed-system assemblage with no separate crystal records.
 pub fn discover_phases(
     backend: &mut dyn NlpBackend,
     m: &HelmholtzModel,
     input: &DeclaredInputs,
+    options: &StabilityOptions,
+    work: &mut DriverLimits,
+) -> Result<DiscoveryResult> {
+    discover_with_solid_calorics(
+        backend,
+        m,
+        input,
+        &vec![vec![]; input.solids.len()],
+        options,
+        work,
+    )
+}
+/// Ordered records correspond to the solid declarations, including zero pins.
+pub fn discover_with_solid_calorics(
+    backend: &mut dyn NlpBackend,
+    m: &HelmholtzModel,
+    input: &DeclaredInputs,
+    records: &[Vec<epcsaft_props::ideal::Interval>],
     options: &StabilityOptions,
     work: &mut DriverLimits,
 ) -> Result<DiscoveryResult> {
@@ -153,10 +177,48 @@ pub fn discover_phases(
         )?;
         liquid.composition_guess = liquid.support.iter().map(|&i| base[i]).collect();
     }
-    let problem = DeclaredProblem::new(DeclaredTopology::new(liquid, vec![])?, input.clone())?;
+    let problem = DeclaredProblem::new(DeclaredTopology::new(liquid, vec![])?, input.clone())?
+        .with_solid_calorics(records.to_vec())?;
     let c = compile_declared(&CompiledModel::Helmholtz(m.clone()), &problem)?;
     discover_from(backend, &c, None, options, work)
 }
+/// Mole fraction of the feed in the vapor, including bubble and dew limits.
+pub fn discover_quality(
+    backend: &mut dyn NlpBackend,
+    m: &HelmholtzModel,
+    input: &DeclaredInputs,
+    beta: f64,
+    options: &StabilityOptions,
+    work: &mut DriverLimits,
+) -> Result<DiscoveryResult> {
+    require(
+        matches!(
+            input.specification.pair(),
+            Some(FlashPair::Px | FlashPair::Tx)
+        ) && (0. ..=1.).contains(&beta),
+        "quality requires fixed T or P and vapor fraction in [0,1]",
+    )?;
+    let mut liquid = phase(PhaseKind::Liquid, (0..input.species.len()).collect(), "L1");
+    let mut vapor = phase(
+        PhaseKind::Vapor,
+        input
+            .species
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| (s.charge == 0).then_some(i))
+            .collect(),
+        "V1",
+    );
+    if beta == 1. {
+        liquid.amount = AmountKind::Pinned(0.)
+    } else {
+        vapor.amount = AmountKind::Pinned(beta)
+    }
+    let problem = DeclaredProblem::new(DeclaredTopology::new(liquid, vec![vapor])?, input.clone())?;
+    let c = compile_declared(&CompiledModel::Helmholtz(m.clone()), &problem)?;
+    discover_from(backend, &c, None, options, work)
+}
+
 fn lower(s: &EquilibriumResult, parent: &EquilibriumResult, margin: f64) -> bool {
     s.success
         && s.residual_norm <= parent.compiled.inputs().policy.tolerances.row
@@ -177,6 +239,19 @@ pub fn discover_from(
         !c.augmented() && initial.is_none_or(|r| !r.compiled.augmented()),
         "discovery excludes titrants and compartments",
     )?;
+    if c.inputs().specification.pair() != Some(FlashPair::Tp) {
+        return ensemble::discover(backend, c, initial, o, work);
+    }
+    fixed_round(backend, c, initial, o, work)
+}
+
+fn fixed_round(
+    backend: &mut dyn NlpBackend,
+    c: &CompiledSystem,
+    initial: Option<&EquilibriumResult>,
+    o: &StabilityOptions,
+    work: &mut DriverLimits,
+) -> Result<DiscoveryResult> {
     let a = c.inputs();
     require(
         !a.specification.temperature.is_free()
@@ -194,12 +269,12 @@ pub fn discover_from(
     );
     require(
         (o.mode == StabilitySearchMode::Full
-            || fast && a.reactions.is_empty() && o.trials.is_none())
+            || fast && a.reactions.is_empty() && a.solids.is_empty() && o.trials.is_none())
             && o.grid.is_none(),
         "invalid discovery trial schedule",
     )?;
     supports(c, o)?;
-    let rank = c.rank();
+    let rank = c.layout().amount_rank();
     let mut ctrl = Controller {
         backend,
         work,
@@ -281,22 +356,22 @@ pub fn discover_from(
         && o.declaration_budget.is_none()
         && let Some(rho) = liquid
     {
-        let before = ctrl.calls;
         match addition::k_seed(&best.compiled, rho, vapor) {
             Ok((next, start)) => {
                 let mut r = StabilityReport::default();
                 Parent::new(&best.compiled, &best, &mut r)?;
-                if let Some(s) = ctrl.solve(&next, &start, "k-seed")?
-                    && lower(&s, &best, addition::margin(&r))
-                {
-                    best = s;
-                    seeded = true;
+                if let Some(s) = ctrl.solve(&next, &start, "k-seed")? {
+                    if lower(&s, &best, addition::margin(&r)) {
+                        best = s;
+                        seeded = true;
+                    } else {
+                        ctrl.record
+                            .failures
+                            .push("k-seed did not establish an admitted lower Gibbs energy".into());
+                    }
                 }
             }
             Err(e) => ctrl.record.failures.push(format!("k-seed: {e:?}")),
-        }
-        if !seeded {
-            ctrl.calls = before;
         }
     }
     if seeded && o.mode == StabilitySearchMode::Fast {
@@ -413,6 +488,9 @@ pub fn discover_from(
                     DiscoveryTermination::NoAdmittedSplit
                 };
             }
+            if !fast || check_only {
+                ctrl.record.final_round = Some(ctrl.record.rounds.len());
+            }
             let message = if indeterminate {
                 "unresolved descending trial".into()
             } else {
@@ -454,7 +532,10 @@ pub fn discover_from(
                     continue;
                 }
                 attempted.push(key);
-                let role = if best.compiled.phases().len() >= rank {
+                let role = if best.compiled.phases().len()
+                    + best.active_solids.iter().filter(|&&p| p).count()
+                    >= rank
+                {
                     "replacement"
                 } else {
                     "addition"

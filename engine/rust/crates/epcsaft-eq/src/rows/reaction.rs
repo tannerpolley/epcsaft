@@ -368,6 +368,7 @@ fn reference_action<S: Lanes<Real = f64>>(
 }
 pub(super) fn solids<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
+    at: &PhasePoint,
     g: &Geometry<S>,
     y: &[S],
     control: &[S],
@@ -380,7 +381,7 @@ pub(super) fn solids<S: Lanes<Real = f64>>(
             .reference
             .and_then(|a| a.reference_pressure_pa)
             .ok_or_else(|| invalid("missing solid reference pressure"))?;
-        let mut log_k = k(s.log_k)
+        let mut log_k = k(at.solid_log_k[i])
             + control
                 .get(series::source_end(c) - c.solids().len() + i)
                 .copied()
@@ -409,14 +410,14 @@ pub(super) fn solids<S: Lanes<Real = f64>>(
     Ok(())
 }
 pub fn solid_gibbs(c: &CompiledSystem, at: &PhasePoint, i: usize) -> Result<f64> {
-    let s = c.solids().get(i).ok_or_else(|| invalid("solid index"))?;
+    c.solids().get(i).ok_or_else(|| invalid("solid index"))?;
     let spec = &c.inputs().solids[i];
     let law = &spec.dissolution;
     let p0 = law
         .reference
         .and_then(|a| a.reference_pressure_pa)
         .ok_or_else(|| invalid("missing solid reference pressure"))?;
-    Ok(s.log_k
+    Ok(at.solid_log_k[i]
         + spec.molar_volume_m3_per_mol * (at.pressure - p0) / (R * at.temperature)
         + dot(&law.stoichiometry, &at.standard.derivative[0]))
 }

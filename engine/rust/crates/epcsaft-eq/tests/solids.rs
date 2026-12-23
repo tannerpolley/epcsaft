@@ -753,3 +753,26 @@ fn malformed_solid_law_is_distinct_from_valid_law_outside_its_range() {
         DeclaredError::InvalidInput("invalid reaction correlation".into())
     );
 }
+
+#[test]
+fn dependent_double_salt_is_reduced_before_factoring() {
+    let mut double = salt("NaCl.KCl", [0., 1., 2., 1.]);
+    double.molar_volume_m3_per_mol *= 2.;
+    let c = system(vec![salt("NaCl", A), salt("KCl", B), double]);
+    let mut set = start(&c, &[0.25, 0.125, 0.5]);
+    assert_eq!(set.seed_mol(), [0.75, 0.625, 0.]);
+    let lambda = [0., c.solids()[0].log_k, 0., c.solids()[1].log_k];
+    let decision = classify(&mut set, &c, &[0.75, 0.625, 0.], lambda, FEED, None).unwrap();
+    assert_eq!(decision, SolidDecision::Classified);
+    let at = set.candidate().unwrap();
+    assert_eq!(
+        at.status,
+        [
+            SolidStatus::Present,
+            SolidStatus::Present,
+            SolidStatus::Tied
+        ]
+    );
+    assert_eq!(at.ties[0].tied_with, [0, 1]);
+    close(at.rows[2].affinity, 0.);
+}

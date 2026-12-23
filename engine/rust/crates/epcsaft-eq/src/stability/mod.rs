@@ -14,8 +14,8 @@ mod trials;
 
 pub use crate::problem::{StabilityDescent, StabilityTrial};
 pub use discovery::{
-    DiscoveryResult, DiscoveryTermination, discover_from, discover_phases, recovery_stability,
-    vanished_phase_stability,
+    DiscoveryResult, DiscoveryTermination, discover_from, discover_phases, discover_quality,
+    discover_with_solid_calorics, recovery_stability, vanished_phase_stability,
 };
 pub use measure::{prepare_supplied_trials, stability_measure, supplied_trial_measure};
 pub use trials::{

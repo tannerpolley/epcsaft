@@ -26,18 +26,20 @@ pub(super) fn declaration(
         phases.next().ok_or_else(|| invalid("empty declaration"))?,
         phases.collect(),
     )?;
-    let problem = DeclaredProblem::new(topology, c.inputs().clone())?;
+    let problem = DeclaredProblem::new(topology, c.inputs().clone())?
+        .with_solid_calorics(c.solid_calorics().to_vec())?;
     let next = compile_declared(c.model(), &problem)?;
     if !seed.is_empty() {
-        for (old, new) in c.solids().iter().zip(next.solids()) {
-            if new.column.is_some() {
-                seed.push(
-                    old.column
-                        .and_then(|j| previous.get(j))
-                        .copied()
-                        .unwrap_or_default(),
-                );
-            }
+        // Preserve crystal inventories and any free intensives when
+        // rebuilding a topology after a vanished branch.
+        for &coordinate in &next.layout().columns()[seed.len()..next.layout().primal_size()] {
+            seed.push(
+                c.layout()
+                    .column(coordinate)
+                    .and_then(|j| previous.get(j))
+                    .copied()
+                    .unwrap_or_default(),
+            );
         }
         require(
             seed.len() == next.layout().primal_size(),
@@ -91,10 +93,36 @@ pub(super) fn k_seed(
     )?;
     let mut k = vec![1.; z.len()];
     let mut beta = 0.;
+    let mut prior = None::<[f64; 2]>;
+    let density = |kind, x: &[f64], rho: f64, previous: Option<f64>| -> Result<f64> {
+        use epcsaft_props::density::DensityBranch;
+        let branch = if kind == PhaseKind::Liquid {
+            DensityBranch::Liquid
+        } else {
+            DensityBranch::Vapor
+        };
+        let r = super::tpd::continuation_root(
+            m,
+            t,
+            p,
+            x,
+            branch,
+            super::tpd::density_start(rho, previous),
+        )
+        .map_err(invalid)?;
+        require(r.regular(), "unresolved SSI density")?;
+        Ok(r.molar_density)
+    };
     for pass in 0..=policy::TANGENT_PLANE_SUBSTITUTIONS.value as usize {
         if pass > 0 {
-            l = root(m, t, p, &x, PhaseKind::Liquid)?.molar_density;
-            v = root(m, t, p, &y, PhaseKind::Vapor)?.molar_density;
+            let old = [l, v];
+            l = density(PhaseKind::Liquid, &x, l, prior.map(|d| d[0]))?;
+            v = density(PhaseKind::Vapor, &y, v, prior.map(|d| d[1]))?;
+            prior = Some(old);
+            require(
+                l > v && (l / v).ln() > policy::PHASE_COINCIDENCE_DISTANCE.value,
+                "collapsed or reversed K branches",
+            )?;
         }
         let dl = m
             .evaluate(t, l.recip(), &x, DerivativeOrder::FixedParameterGradient)
@@ -150,10 +178,22 @@ pub(super) fn k_seed(
     declaration(c, phases, seed, &[])
 }
 pub(super) fn margin(r: &StabilityReport) -> f64 {
-    r.present_phases
-        .iter()
-        .map(|q| q["amount_mol"] * q["energy_error_over_rt"])
-        .sum()
+    let solids = r.solid_candidate.as_ref().map_or(0., |s| {
+        s.rows
+            .iter()
+            .zip(&s.margins)
+            .map(|(row, m)| {
+                row.amount_mol.abs() * row.affinity.abs()
+                    + m * row.affinity.abs()
+                    + f64::EPSILON * row.objective_over_rt_mol.abs()
+            })
+            .sum::<f64>()
+    });
+    solids
+        + r.present_phases
+            .iter()
+            .map(|q| q["amount_mol"] * q["energy_error_over_rt"])
+            .sum::<f64>()
 }
 pub(super) fn add(
     parent: &EquilibriumResult,
@@ -200,15 +240,16 @@ pub(super) fn add(
     } else {
         t.split_coordinates.clone()
     };
-    if phases.len() >= c.rank() {
-        let mut balance = c.balance().to_vec();
-        for solid in c.solids() {
-            if let Some(j) = solid.column {
-                for (v, s) in balance.iter_mut().zip(&solid.balance) {
-                    *v -= at.point[j] * s;
-                }
-            }
-        }
+    let mut previous = at.point.clone();
+    let present = c
+        .solids()
+        .iter()
+        .zip(&at.present)
+        .filter_map(|(s, &active)| active.then_some(s))
+        .collect::<Vec<_>>();
+    if phases.len() + present.len()
+        >= c.layout().amount_rank() + c.inputs().specification.targets.len()
+    {
         let mut w = t.composition.clone();
         let mut cost = t.quantities["tpd_over_rt"];
         if reduced {
@@ -235,14 +276,24 @@ pub(super) fn add(
             cost < -policy::EQUILIBRIUM_ROW_RESIDUAL.value,
             "replacement entry criterion",
         )?;
-        let cols = Matrix::from_fn(c.rank(), phases.len() + 1, |i, j| {
-            dot(
-                c.b().row(i),
-                at.phases.get(j).map_or(&w, |f| &f.composition),
-            )
+        let entry = phases.len() + present.len();
+        let cols = Matrix::from_fn(c.rank(), entry + 1, |i, j| {
+            if let Some(f) = at.phases.get(j) {
+                dot(c.b().row(i), &f.composition)
+            } else if j == entry {
+                dot(c.b().row(i), &w)
+            } else {
+                present[j - phases.len()].balance[i]
+            }
         });
-        let sol = frozen_assemblage(&balance, &cols, &[cost], controls(c)).map_err(invalid)?;
-        let n = sol.amounts_mol[phases.len()];
+        let sol = frozen_assemblage(c.balance(), &cols, &[cost], controls(c)).map_err(invalid)?;
+        for (i, s) in present.iter().enumerate() {
+            previous[s
+                .column
+                .ok_or_else(|| invalid("pinned solid on free face"))?] =
+                sol.amounts_mol[phases.len() + i];
+        }
+        let n = sol.amounts_mol[entry];
         require(-cost * n > margin(r), "replacement gain below uncertainty")?;
         seed.clear();
         phases.clear();
@@ -282,7 +333,7 @@ pub(super) fn add(
         }
     }
     phases.push(p);
-    let (system, mut start) = declaration(c, phases, seed, &at.point)?;
+    let (system, mut start) = declaration(c, phases, seed, &previous)?;
     start.log_packing_lower_bound = lower;
     Ok((system, start))
 }
@@ -338,8 +389,14 @@ pub(super) fn remove(
                     .all(|i| c.phases()[j].support.contains(i))
         })
         .ok_or_else(|| invalid("no inventory recipient"))?;
+    let tol = policy::ADDITION_MATERIAL_BALANCE.value * at.feed_total.max(1.);
+    // A corrected incipient amount can land on either side of zero.
+    // Transfer the signed defect without clipping it. Only the reduced,
+    // re-solved cell can be admitted, never a negative phase.
     require(
-        nonnegative(gone.amount) && positive(at.phases[keep].amount),
+        (nonnegative(gone.amount) || (recipient.is_none() && gone.amount >= -tol))
+            && positive(at.phases[keep].amount)
+            && positive(at.phases[keep].amount + gone.amount),
         "invalid removal amounts",
     )?;
     let mut phases = vec![];
@@ -382,7 +439,6 @@ pub(super) fn remove(
         );
         phases.push(spec.clone());
     }
-    let tol = policy::ADDITION_MATERIAL_BALANCE.value * at.feed_total.max(1.);
     require(
         norm(&defect) <= tol && (0..c.rank()).all(|k| dot(c.b().row(k), &defect).abs() <= tol),
         "removal loses inventory",
@@ -425,4 +481,11 @@ pub(super) fn liquid_anchors(result: &EquilibriumResult) -> Result<Values> {
         );
     }
     Ok(anchors)
+}
+
+#[test]
+fn unity_ratios_cannot_supply_an_interior_seed() {
+    let z = [0.5, 0.5];
+    assert_eq!(fraction(&z, &[1., 1.]), None);
+    assert_eq!(fraction(&z, &[2., 0.5]), Some(0.5));
 }

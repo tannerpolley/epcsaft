@@ -1,5 +1,5 @@
 use super::{Result, SolidError, solid_gibbs};
-use crate::{compile::CompiledSystem, problem::Intensive};
+use crate::{compile::CompiledSystem, problem::FlashPair};
 
 /// Hydrated salts with fixed stoichiometry are pure solids. Guest occupancy
 /// in a cage lattice requires a different set of unknowns and equations.
@@ -19,6 +19,7 @@ pub struct SolidSystem<'a> {
     pub(crate) feed_total: f64,
     pub(super) compiled: &'a CompiledSystem,
     pub(super) gibbs: Vec<f64>,
+    pub(super) slopes: Vec<f64>,
 }
 
 pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSystem<'_>> {
@@ -28,11 +29,13 @@ pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSy
         ));
     }
     let a = c.inputs();
-    let (Intensive::Fixed(t), Intensive::Fixed(p)) =
-        (a.specification.temperature, a.specification.pressure)
-    else {
-        return Err(SolidError::Invalid("solids require fixed T and P"));
-    };
+    if !matches!(
+        a.specification.pair(),
+        Some(FlashPair::Tp | FlashPair::Ph | FlashPair::Ps)
+    ) {
+        return Err(SolidError::Invalid("solids require TP, PH or PS"));
+    }
+    let (t, p) = (c.seed_temperature(), c.seed_pressure());
     let solvent = a
         .source_reference
         .as_ref()
@@ -51,12 +54,22 @@ pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSy
         .collect::<Result<_>>()?;
     Ok(SolidSystem {
         compiled: c,
+        slopes: vec![0.; c.solids().len()],
         gibbs,
         feed_total: c.feed_total(),
     })
 }
 
 impl SolidSystem<'_> {
+    pub(crate) fn update(&mut self, at: &crate::rows::PhasePoint) -> crate::problem::Result<()> {
+        if self.compiled.inputs().specification.temperature.is_free() {
+            self.slopes = crate::rows::solid_temperature_slopes(self.compiled, at)?;
+            for (i, g) in self.gibbs.iter_mut().enumerate() {
+                *g = crate::rows::solid_gibbs(self.compiled, at, i)?;
+            }
+        }
+        Ok(())
+    }
     pub fn gibbs_over_rt(&self) -> &[f64] {
         &self.gibbs
     }

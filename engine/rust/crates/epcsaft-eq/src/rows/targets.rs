@@ -38,12 +38,13 @@ pub(super) fn caloric<S: Lanes<Real = f64>>(
     p: usize,
     a: S,
     control: &[S],
+    present: &[bool],
     out: &mut Kernel<S>,
 ) -> Result<()> {
     let k = S::from_f64;
     let rt = k(R) * g.t;
     let f = &g.phases[p];
-    let (thermal, pressure) = thermal_reference(c, g, control, &[], &[], None)?;
+    let (thermal, pressure) = thermal_reference(c, g, control, present, &[], None)?;
     let mut h = S::ZERO;
     let mut s = S::ZERO;
     for &i in &c.phases()[p].support {
@@ -57,7 +58,7 @@ pub(super) fn caloric<S: Lanes<Real = f64>>(
     out.entropy += f.amount * (s - k(R) * (a + g.t * gradient[0]));
     Ok(())
 }
-fn thermal_reference<S: Lanes<Real = f64>>(
+pub(super) fn thermal_reference<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     g: &Geometry<S>,
     control: &[S],

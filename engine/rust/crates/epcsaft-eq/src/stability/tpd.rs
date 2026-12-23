@@ -13,8 +13,52 @@ use epcsaft_core::{
 };
 use epcsaft_props::{
     DerivativeOrder, HelmholtzModel,
-    density::{DensityBranch, DensityError, DensityRequest},
+    density::{DensityBranch, DensityError, DensityRequest, DensityRoot, DensityStart},
 };
+
+/// Trial starts still enumerate the requested label. A local anchor is
+/// eligible only after the last two densities agree within the owner's
+/// window. A rejected attempt always retries cold in this call.
+pub(super) fn continuation_root(
+    m: &HelmholtzModel,
+    t: f64,
+    p: f64,
+    x: &[f64],
+    branch: DensityBranch,
+    start: DensityStart,
+) -> Result<DensityRoot, DensityError> {
+    let solve = |start| {
+        m.density_root(
+            t,
+            p,
+            x,
+            DensityRequest {
+                branch,
+                start,
+                ..Default::default()
+            },
+        )
+    };
+    if !matches!(start, DensityStart::Automatic)
+        && let Ok(r) = solve(start)
+        && r.regular()
+        && r.branch == branch
+        && !matches!(start,DensityStart::Anchor(rho) if (r.molar_density/rho).ln().abs()>epcsaft_core::numerical_policy::DENSITY_ANCHOR_LOG_WINDOW.value)
+    {
+        return Ok(r);
+    }
+    solve(DensityStart::Automatic)
+}
+
+pub(super) fn density_start(rho: f64, previous: Option<f64>) -> DensityStart {
+    if previous.is_some_and(|old| {
+        (rho / old).ln().abs() <= epcsaft_core::numerical_policy::DENSITY_ANCHOR_LOG_WINDOW.value
+    }) {
+        DensityStart::Anchor(rho)
+    } else {
+        DensityStart::Trial(rho)
+    }
+}
 
 #[derive(Debug)]
 pub enum TpdError {
@@ -118,9 +162,15 @@ impl<'a> TangentPlane<'a> {
     }
 
     pub fn evaluate(&self, w: &[f64]) -> Result<TpdPoint, TpdError> {
-        self.evaluate_plane(w, false)
+        self.evaluate_plane(w, false, None, DensityStart::Automatic)
     }
-    fn evaluate_plane(&self, w: &[f64], shifted: bool) -> Result<TpdPoint, TpdError> {
+    fn evaluate_plane(
+        &self,
+        w: &[f64],
+        shifted: bool,
+        initial: Option<f64>,
+        start: DensityStart,
+    ) -> Result<TpdPoint, TpdError> {
         let total = w.iter().sum::<f64>();
         let params = self.model.parameters();
         if !total.is_finite()
@@ -142,19 +192,20 @@ impl<'a> TangentPlane<'a> {
             PhaseKind::Liquid => DensityBranch::Liquid,
             PhaseKind::Vapor => DensityBranch::Vapor,
         };
-        let root = self
-            .model
-            .density_root(
+        let (density, failure) = if let Some(density) = initial {
+            (density, None)
+        } else {
+            let root = continuation_root(
+                self.model,
                 self.temperature,
                 self.pressure,
                 &x,
-                DensityRequest {
-                    branch,
-                    ..Default::default()
-                },
+                branch,
+                start,
             )
             .map_err(TpdError::Density)?;
-        let density = root.molar_density;
+            (root.molar_density, root.first_numerical_failure)
+        };
         let f = self
             .model
             .evaluate(
@@ -196,7 +247,7 @@ impl<'a> TangentPlane<'a> {
             tpd,
             support,
             gradient,
-            first_numerical_failure: root.first_numerical_failure.or(f.first_numerical_failure),
+            first_numerical_failure: failure.or(f.first_numerical_failure),
         })
     }
 
@@ -266,39 +317,50 @@ impl<'a> TangentPlane<'a> {
     }
 
     pub fn minimize(&self, seed: &[f64]) -> TpdSearch {
-        self.search(seed, false)
+        self.search(seed, false, None)
     }
     // The equilibrium driver has the density-gauge offset (standard minus
     // plane) directly. Avoid subtracting and restoring ln(P/RT) in each trial.
-    pub(super) fn minimize_shifted(&self, seed: &[f64]) -> TpdSearch {
-        self.search(seed, true)
+    pub(super) fn minimize_shifted(&self, seed: &[f64], density: f64) -> TpdSearch {
+        // Only binary trials have qualified the local continuation path.
+        // On multicomponent liquid faces, changing the root iteration can
+        // move a stationary composition beyond the replay allowance.
+        self.search(seed, true, (seed.len() == 2).then_some(density))
     }
-    fn search(&self, seed: &[f64], shifted: bool) -> TpdSearch {
+    fn search(&self, seed: &[f64], shifted: bool, initial: Option<f64>) -> TpdSearch {
         let mut out = TpdSearch::default();
-        let at = |w: &[f64], out: &mut TpdSearch| {
+        let at = |w: &[f64], out: &mut TpdSearch, anchor| {
             out.evaluations += 1;
-            let p = self.evaluate_plane(w, shifted)?;
+            let p =
+                self.evaluate_plane(w, shifted, initial.filter(|_| out.evaluations == 1), anchor)?;
             if out.first_numerical_failure.is_none() {
                 out.first_numerical_failure = p.first_numerical_failure.clone();
             }
             Ok::<_, TpdError>(p)
         };
-        let mut p = match at(seed, &mut out) {
+        let mut p = match at(seed, &mut out, DensityStart::Automatic) {
             Ok(p) => p,
             Err(e) => {
                 out.error = Some(e);
                 return out;
             }
         };
+        let mut last = None::<f64>;
         while p.residual() > EQUILIBRIUM_ROW_RESIDUAL.value
             && out.iterations < (EQUILIBRIUM_MAX_ITERATIONS.value as usize)
         {
             out.iterations += 1;
+            let anchor = if initial.is_some() {
+                density_start(p.density, last)
+            } else {
+                DensityStart::Automatic
+            };
+            last = Some(p.density);
             let next = (|| {
                 if out.iterations > TANGENT_PLANE_SUBSTITUTIONS.value as usize
                     && let Some(w) = self.newton(&p, &mut out)?
                 {
-                    let q = at(&w, &mut out)?;
+                    let q = at(&w, &mut out, anchor)?;
                     if q.tm <= p.tm {
                         out.accepted_newton += 1;
                         return Ok(q);
@@ -312,7 +374,7 @@ impl<'a> TangentPlane<'a> {
                         return Err(TpdError::InvalidAmounts);
                     }
                 }
-                at(&w, &mut out)
+                at(&w, &mut out, anchor)
             })();
             match next {
                 Ok(q) => p = q,

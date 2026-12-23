@@ -915,6 +915,12 @@ fn quadratic_polymorph_crossing_refuses_even_the_first_action() {
         ..Default::default()
     };
     close(action(&s, K::SolidAmount, &[d]), 1., 1e-12);
+    let split = D {
+        solid_log_k: vec![0., 1.],
+        ..Default::default()
+    };
+    let broken = solved_state_actions(&s, &os, &[split]).unwrap();
+    assert_eq!(broken.results[0].status, S::PhaseBoundaryNotDifferentiable);
     let b = solved_state_actions(&s, &os, &[temp(), feed(), feed()]).unwrap();
     assert_eq!(b.results[0].status, S::EnergyOrderUnavailable);
 }
