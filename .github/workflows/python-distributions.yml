@@ -201,20 +201,34 @@ jobs:
           esac
           trap 'rm -rf "$CARGO_TARGET_DIR/wheels"' EXIT
           if [[ "$PLATFORM" == macosx_x86_64 ]]; then
-            run_wheel 3.12
-            clone="$RUNNER_TEMP/epcsaft-cargo-target-3.14"
-            cp -c -R "$CARGO_TARGET_DIR" "$clone" || cp -R "$CARGO_TARGET_DIR" "$clone"
+            # Match maturin's extension features and flags. Only the throwaway
+            # epcsaft-py rlib gets cheaper settings, preserving release dependencies.
+            (cd source/engine && cargo build --manifest-path rust/Cargo.toml -p epcsaft-asl --locked --release)
+            (cd source/engine && PYO3_PYTHON="$(uv python find 3.13)" \
+              CARGO_ENCODED_RUSTFLAGS=$'-C\x1flink-arg=-undefined\x1f-C\x1flink-arg=dynamic_lookup' \
+              cargo rustc --manifest-path rust/Cargo.toml -p epcsaft-py --lib --features extension-module \
+                --crate-type rlib --locked --release \
+                --config 'profile.release.package.epcsaft-py.opt-level=0' \
+                --config 'profile.release.package.epcsaft-py.codegen-units=16')
+            clone12="$RUNNER_TEMP/epcsaft-cargo-target-3.12"
+            clone14="$RUNNER_TEMP/epcsaft-cargo-target-3.14"
+            trap 'rm -rf "$CARGO_TARGET_DIR/wheels" "$clone12" "$clone14"' EXIT
+            for clone in "$clone12" "$clone14"; do
+              cp -c -R "$CARGO_TARGET_DIR" "$clone" || cp -R "$CARGO_TARGET_DIR" "$clone"
+            done
+            CARGO_TARGET_DIR="$clone12" run_wheel 3.12 &
+            pid12=$!
             run_wheel 3.13 &
             pid13=$!
-            CARGO_TARGET_DIR="$clone" run_wheel 3.14 &
+            CARGO_TARGET_DIR="$clone14" run_wheel 3.14 &
             pid14=$!
-            status13=0 status14=0
+            status12=0 status13=0 status14=0
+            wait "$pid12" || status12=$?
             wait "$pid13" || status13=$?
             wait "$pid14" || status14=$?
-            rm -rf "$clone"
-            if (( status13 || status14 )); then
-              echo "Wheel build exit codes: 3.13=$status13 3.14=$status14" >&2
-              exit "$((status13 ? status13 : status14))"
+            if (( status12 || status13 || status14 )); then
+              echo "Wheel build exit codes: 3.12=$status12 3.13=$status13 3.14=$status14" >&2
+              exit "$((status12 ? status12 : status13 ? status13 : status14))"
             fi
           else
             for python in $PYTHONS; do run_wheel "$python"; done

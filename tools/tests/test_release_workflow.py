@@ -295,15 +295,15 @@ def test_release_cargo_caches():
         assert cache["with"]["key"] == prefix + "${{ hashFiles(" + inputs + ") }}"
 
 
-# Both Intel wheel builds must overlap even when one ABI fails.
+# All three Intel wheel builds must overlap even when one ABI fails.
 PARALLEL_BARRIER = """
-if [[ $PLATFORM == macosx_x86_64 && $version != 3.12 ]]; then
+if [[ $PLATFORM == macosx_x86_64 ]]; then
     touch "started-$version"
     for i in {1..100}; do
-        if [[ -f started-3.13 && -f started-3.14 ]]; then break; fi
+        if [[ -f started-3.12 && -f started-3.13 && -f started-3.14 ]]; then break; fi
         sleep 0.05
     done
-    test -f started-3.13 && test -f started-3.14 || exit 99
+    test -f started-3.12 && test -f started-3.13 && test -f started-3.14 || exit 99
 fi
 """
 
@@ -408,27 +408,55 @@ def test_intel_conda_assembly(tmp_path):
 
 @pytest.mark.parametrize("platform,fail", [
     ("macosx_arm64", ""), ("macosx_arm64", "3.13"), ("manylinux_2_28_x86_64", ""),
-    ("macosx_x86_64", ""), ("macosx_x86_64", "3.13"), ("macosx_x86_64", "3.14"),
+    ("macosx_x86_64", ""), ("macosx_x86_64", "3.12"),
+    ("macosx_x86_64", "3.13"), ("macosx_x86_64", "3.14"),
 ])
 def test_wheel_loop(tmp_path, platform, fail):
     runner = "macOS" if platform.startswith("macosx") else "Linux"
     wheels = workflow("python-distributions")["jobs"]["wheels"]
     script, = (step["run"] for step in wheels["steps"] if "uv build" in step.get("run", ""))
     (tmp_path / "source/engine").mkdir(parents=True)
-    for tool in ("rustc", "cargo"):
-        (tmp_path / tool).symlink_to("/bin/true")
+    (tmp_path / "rustc").symlink_to("/bin/true")
+    cargo = tmp_path / "cargo"
+    cargo.write_text("""#!/bin/bash -e
+if [[ $1 == -V ]]; then exit 0; fi
+test "$PWD" = "$RUNNER_TEMP/source/engine"
+test "$MACOSX_DEPLOYMENT_TARGET" = 10.12
+mkdir -p "$CARGO_TARGET_DIR"
+case "$*" in
+  "build --manifest-path rust/Cargo.toml -p epcsaft-asl --locked --release")
+    test -z "${CARGO_ENCODED_RUSTFLAGS-}"
+    mkdir "$CARGO_TARGET_DIR/warm-asl"
+    ;;
+  "rustc --manifest-path rust/Cargo.toml -p epcsaft-py --lib --features extension-module --crate-type rlib --locked --release "\
+"--config profile.release.package.epcsaft-py.opt-level=0 --config profile.release.package.epcsaft-py.codegen-units=16")
+    test "$PYO3_PYTHON" = "$RUNNER_TEMP/python3.13"
+    test "${CARGO_ENCODED_RUSTFLAGS-}" = $'-C\\x1flink-arg=-undefined\\x1f-C\\x1flink-arg=dynamic_lookup'
+    test -d "$CARGO_TARGET_DIR/warm-asl"
+    mkdir "$CARGO_TARGET_DIR/warm-pyo3"
+    ;;
+  *)
+    echo "unexpected cargo args: $*" >&2
+    exit 98
+    ;;
+esac
+""")
+    cargo.chmod(0o755)
     uv = tmp_path / "uv"
     uv.write_text("""#!/bin/bash -e
 case "$1" in
+  python)
+    test "$*" = "python find 3.13"
+    echo "$RUNNER_TEMP/python3.13" ;;
   build)
     version=$3
     echo "building $3 $MACOSX_DEPLOYMENT_TARGET $CARGO_TARGET_DIR"
-    if [[ $3 == 3.12 ]]; then
-        mkdir -p "$CARGO_TARGET_DIR/wheels"
-        touch "$CARGO_TARGET_DIR/warm"
-    else
-        test -f "$CARGO_TARGET_DIR/warm"
+    mkdir -p "$CARGO_TARGET_DIR/wheels"
+    if [[ $PLATFORM != macosx_x86_64 && $3 == 3.12 ]]; then
+        mkdir "$CARGO_TARGET_DIR/warm-asl" "$CARGO_TARGET_DIR/warm-pyo3"
     fi
+    test -d "$CARGO_TARGET_DIR/warm-asl"
+    test -d "$CARGO_TARGET_DIR/warm-pyo3"
 """ + PARALLEL_BARRIER + """
     if [[ $3 == "$FAIL" ]]; then exit 42; fi
     abi=cp${3/./}
@@ -455,7 +483,7 @@ esac
     result = subprocess.run(["bash", "-eo", "pipefail", "-c", script], env=env, cwd=tmp_path)
     assert result.returncode == (42 if fail else 0)
     assert not (target / "wheels").exists()
-    assert not (tmp_path / "epcsaft-cargo-target-3.14").exists()
+    assert not list(tmp_path.glob("epcsaft-cargo-target-*"))
     intel = platform == "macosx_x86_64"
     deployment = {"macosx_arm64": "11.0", "macosx_x86_64": "10.12"}.get(platform, "")
     for version in wheels["env"]["PYTHONS"].split():
@@ -464,7 +492,7 @@ esac
             assert not root.exists()
             continue
         log = (root / "evidence/build.log").read_text()
-        expected = f"{target}-3.14" if intel and version == "3.14" else str(target)
+        expected = f"{target}-{version}" if intel and version != "3.13" else str(target)
         assert log.splitlines()[0] == f"building {version} {deployment} {expected}"
         if version == fail:
             continue
