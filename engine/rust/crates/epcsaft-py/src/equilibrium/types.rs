@@ -871,3 +871,359 @@ pub fn topology(m: &Model, p: &Any<'_>) -> PyResult<DeclaredTopology> {
         other => error(other),
     })
 }
+
+named!(eq::EventPolicy, "EventPolicy", Stop, Cross);
+pub(super) fn work_limits(o: Option<&Any<'_>>) -> PyResult<q::EquilibriumWorkLimits> {
+    let l = o.map(limits).transpose()?.unwrap_or_default();
+    if l.attempt_seconds.is_some() || l.seconds.is_some_and(|v| !v.is_finite() || v < 0.) {
+        return Err(ParameterError::new_err(
+            "paths require a finite nonnegative total seconds limit, without attempt_seconds",
+        ));
+    }
+    Ok(l)
+}
+pub(super) fn monitor(o: &Any<'_>, n: usize) -> PyResult<Option<eq::MonitorOptions>> {
+    get!(o, monitor, Option<Any>)
+        .map(|v| {
+            Ok(eq::MonitorOptions {
+                cadence: get!(v, cadence),
+                searches: get!(v, searches),
+                trials: get!(v, trials),
+                phases: get!(v, phases, Option<Vec<Any>>)
+                    .map(|ps| ps.iter().map(|p| phase(p, n)).collect::<PyResult<_>>())
+                    .transpose()?,
+            })
+        })
+        .transpose()
+}
+pub(super) fn axis(s: &str) -> PyResult<layout::Coordinate> {
+    use layout::Coordinate::*;
+    match s {
+        "temperature" => Ok(Temperature),
+        "pressure" => Ok(Pressure),
+        _ => s
+            .strip_prefix("lever:")
+            .and_then(|i| i.parse().ok())
+            .map(Lever)
+            .ok_or_else(|| {
+                ParameterError::new_err("expected temperature, pressure or lever:<index>")
+            }),
+    }
+}
+pub(super) fn arc_options(
+    o: &Any<'_>,
+    default_axis: layout::Coordinate,
+) -> PyResult<eq::continuation::ArclengthRequest> {
+    let options = options(o)?;
+    Ok(eq::continuation::ArclengthRequest {
+        maximum_step: get!(o, maximum_step, Option<f64>).unwrap_or(options.initial_step),
+        resolution: get!(o, resolution, Option<f64>).unwrap_or(options.minimum_step),
+        max_refinements: get!(o, max_refinements),
+        initial_axis: get!(o, initial_axis, Option<String>)
+            .as_deref()
+            .map(axis)
+            .transpose()?
+            .unwrap_or(default_axis),
+        sign: get!(o, sign),
+        temperature: get!(o, temperature_bounds, Option<[f64; 2]>).unwrap_or([80., 800.]),
+        pressure: get!(o, pressure_bounds, Option<[f64; 2]>).unwrap_or([1e3, 1e8]),
+        straddle: get!(o, straddle),
+        target: None,
+        options,
+    })
+}
+
+fn law_view(v: &Any<'_>, r: &q::ReactionSpec) -> PyResult<()> {
+    use q::ReactionLaw::*;
+    v.setattr("name", &r.name)?;
+    v.setattr("stoichiometry", &r.stoichiometry)?;
+    match &r.law {
+        EquilibriumConstant(k) => v.setattr("equilibrium_constant", *k)?,
+        AffinityJPerMol(g) => v.setattr("affinity_j_per_mol", *g)?,
+        Correlation(law) => {
+            let [a, b, c, d, e, f] = law.coefficients;
+            v.setattr(
+                "correlation",
+                ReactionLogPolynomial {
+                    a,
+                    b,
+                    c,
+                    d,
+                    e,
+                    f,
+                    reference_temperature: law.reference_temperature,
+                    temperature_min: law.temperature_min,
+                    temperature_max: law.temperature_max,
+                    standard_state_id: law.standard_state_id.clone(),
+                },
+            )?;
+        }
+        SpeciesThermochemistry => {}
+    }
+    if let Some(reference) = r.reference {
+        use props::reference::ReferenceSourceBasis as Basis;
+        v.setattr(
+            "reference",
+            ReactionReference {
+                reference_pressure_pa: reference.reference_pressure_pa,
+                basis: match reference.source_basis {
+                    q::ReferenceSourceBasis::CommonMolalityInfiniteDilution => {
+                        Basis::CommonMolalityInfiniteDilution
+                    }
+                    q::ReferenceSourceBasis::RawMoleFractionInfiniteDilution => {
+                        Basis::RawMoleFractionInfiniteDilution
+                    }
+                },
+            },
+        )?;
+    }
+    Ok(())
+}
+pub(super) fn envelope(
+    py: Python<'_>,
+    coordinate: layout::EnvelopeCoordinate,
+    target: f64,
+) -> Output {
+    use layout::EnvelopeCoordinate::*;
+    let (kind, component) = match coordinate {
+        LogTemperature => ("LogTemperature", 0),
+        LogPressure => ("LogPressure", 0),
+        LogK(i) => ("LogK", i),
+    };
+    let v = class(py, "EnvelopeCondition")?.call0()?;
+    v.setattr("kind", member(py, "EnvelopeCoordinate", kind)?)?;
+    v.setattr("component", component)?;
+    v.setattr("target", target)?;
+    Ok(v.unbind())
+}
+
+/// Reconstruct the physical declaration, including topology changes. An affine
+/// path stores its feed and intensive coordinates on the point. Its target
+/// increments are private to the path compiler, so retain their endpoint basis.
+pub(super) fn declaration(
+    py: Python<'_>,
+    c: &compile::CompiledSystem,
+    at: Option<&rows::PhasePoint>,
+    end: Option<&DeclaredInputs>,
+) -> Output {
+    let d = class(py, "EquilibriumProblem")?.call0()?;
+    let a = c.inputs();
+    let original = c.problem().map_or(a, DeclaredProblem::inputs);
+    let spec = &original.specification;
+    let path = c.layout().section_row().is_some();
+    let live = at.filter(|_| path);
+    let lever = live.and_then(|p| {
+        c.layout()
+            .column(layout::Coordinate::Lever(0))
+            .map(|j| p.point[j])
+    });
+    for (key, v, value) in [
+        ("temperature", spec.temperature, live.map(|p| p.temperature)),
+        ("pressure", spec.pressure, live.map(|p| p.pressure)),
+    ] {
+        let x = d.getattr(key)?;
+        x.setattr("free", v.is_free())?;
+        x.setattr("value", value.or(v.seed()))?;
+    }
+    let f = d.getattr("feed")?;
+    if let Some(p) = live {
+        f.setattr("kind", q::FeedKind::Amounts.view(py)?)?;
+        f.setattr("values", &p.feed)?;
+    } else {
+        f.setattr("kind", original.feed.kind.view(py)?)?;
+        f.setattr("values", &original.feed.values)?;
+        f.setattr("solvent", &original.feed.solvent)?;
+        f.setattr("solvent_mass_kg", original.feed.solvent_mass_kg)?;
+    }
+    d.setattr("row_tolerance", a.policy.tolerances.row)?;
+    d.setattr("phases", c.phases().view(py)?)?;
+    d.setattr("standard_gibbs_j_per_mol", &a.standard_gibbs_j_per_mol)?;
+    let mut prescribed = a.prescribed_liquid_composition.clone();
+    if let (Some(q), Some(x), Some(y)) = (
+        lever,
+        &mut prescribed,
+        end.and_then(|e| e.prescribed_liquid_composition.as_ref()),
+    ) {
+        for (x, y) in x.iter_mut().zip(y) {
+            *x += q * (y - *x);
+        }
+    }
+    d.setattr("prescribed_liquid_composition", prescribed)?;
+    for (kind, ext, molar) in target_fields() {
+        if let Some((_, value)) = spec.targets.iter().find(|(k, _)| *k == kind) {
+            use q::TargetValue::*;
+            let (key, mut x) = match *value {
+                Molar(v) => (molar, v),
+                Extensive(v) => (ext, v),
+            };
+            if let (Some(q), Some((_, Molar(y) | Extensive(y)))) = (
+                lever,
+                end.and_then(|e| e.specification.targets.iter().find(|(k, _)| *k == kind)),
+            ) {
+                x += q * (y - x);
+            }
+            d.setattr(key, x)?;
+        }
+    }
+    if let Some(r) = &a.source_reference {
+        use props::reference::SpeciesReference as Ref;
+        d.setattr(
+            "neutral_reference",
+            NeutralReferenceDeclaration {
+                solvent_index: r.solvent_index,
+                solute_molality_ratios: r.solute_molality_ratios.clone(),
+                standard_molality_mol_per_kg: r.standard_molality_mol_per_kg,
+                species: r
+                    .species_reference
+                    .iter()
+                    .map(|s| match s {
+                        q::SpeciesReference::InfiniteDilution => Ref::InfiniteDilution,
+                        q::SpeciesReference::PureLiquid => Ref::PureLiquid,
+                        q::SpeciesReference::PureGas => Ref::PureGas,
+                    })
+                    .collect(),
+            },
+        )?;
+    }
+    let reactions = PyList::empty(py);
+    for r in &a.reactions {
+        let v = class(py, "ReactionSpec")?.call0()?;
+        law_view(&v, r)?;
+        reactions.append(v)?;
+    }
+    d.setattr("reactions", reactions)?;
+    let solids = PyList::empty(py);
+    for (i, s) in a.solids.iter().enumerate() {
+        let v = class(py, "SolidSpec")?.call0()?;
+        law_view(&v, &s.dissolution)?;
+        v.setattr("molar_volume_m3_per_mol", s.molar_volume_m3_per_mol)?;
+        v.setattr("pressure_min_pa", s.pressure_min_pa)?;
+        v.setattr("pressure_max_pa", s.pressure_max_pa)?;
+        let present = at
+            .and_then(|p| p.present.get(i))
+            .copied()
+            .unwrap_or(c.solids()[i].present);
+        v.setattr(
+            "amount",
+            AmountSpec(match s.amount {
+                q::AmountKind::Pinned(x) => props::AmountSpec::pinned(x),
+                q::AmountKind::Free if !present => props::AmountSpec::pinned(0.),
+                q::AmountKind::Free => props::AmountSpec::free(),
+            }),
+        )?;
+        if let Some(intervals) = c.solid_calorics().get(i) {
+            v.setattr(
+                "calorics",
+                intervals
+                    .iter()
+                    .map(parameters::IdealInterval::from)
+                    .collect::<Vec<_>>(),
+            )?;
+        }
+        solids.append(v)?;
+    }
+    d.setattr("solids", solids)?;
+    use layout::Condition::*;
+    match c.condition() {
+        Some(Envelope { coordinate, target }) => {
+            d.setattr("envelope", envelope(py, *coordinate, *target)?)?
+        }
+        Some(Azeotrope) => d.setattr("azeotrope", true)?,
+        Some(
+            condition @ (Critical {
+                density_guess,
+                mode_guess,
+            }
+            | Spinodal {
+                density_guess,
+                mode_guess,
+                ..
+            }),
+        ) => {
+            let (key, name) = if matches!(condition, Critical { .. }) {
+                ("critical", "CriticalDeclaration")
+            } else {
+                ("spinodal", "SpinodalDeclaration")
+            };
+            let v = class(py, name)?.call0()?;
+            v.setattr("density_guess_mol_per_m3", *density_guess)?;
+            v.setattr("mode_guess", mode_guess)?;
+            if let Spinodal { density_nodes, .. } = condition {
+                v.setattr("density_nodes", density_nodes)?;
+            }
+            d.setattr(key, v)?;
+        }
+        None => {}
+    }
+    Ok(d.unbind())
+}
+pub(super) fn wrap_state(
+    py: Python<'_>,
+    r: &driver::EquilibriumResult,
+    end: Option<&DeclaredInputs>,
+) -> Output {
+    solve::wrap(
+        py,
+        r.clone(),
+        Some(declaration(py, &r.compiled, r.state.as_ref(), end)?),
+    )
+}
+
+/// Aggregate advisories once, preserving the phase index and mapping each
+/// pure result back to its parent component in binary order.
+pub(super) struct Domains<'a> {
+    pub model: &'a HelmholtzModel,
+    pub rows: Vec<props::surface::OutsideDomain>,
+    row: usize,
+}
+impl<'a> Domains<'a> {
+    pub fn new(model: &'a HelmholtzModel) -> Self {
+        Self {
+            model,
+            rows: vec![],
+            row: 0,
+        }
+    }
+    pub fn state(&mut self, r: &driver::EquilibriumResult, pure: Option<usize>) -> PyResult<()> {
+        if self.model.bounds.is_some()
+            && let Some(at) = &r.state
+        {
+            self.point(at, pure)?;
+        }
+        Ok(())
+    }
+    pub fn point(&mut self, at: &rows::PhasePoint, pure: Option<usize>) -> PyResult<()> {
+        let mut x = vec![];
+        for f in &at.phases {
+            if let Some(i) = pure {
+                x.extend([f64::from(i == 0), f64::from(i == 1)]);
+            } else {
+                x.extend_from_slice(&f.composition);
+            }
+        }
+        for (i, f) in at.phases.iter().enumerate() {
+            solve::phase_domains(
+                self.model,
+                &mut self.rows,
+                self.row,
+                i,
+                &x,
+                at.temperature,
+                f.pressure,
+            )?;
+        }
+        self.row += 1;
+        Ok(())
+    }
+    pub fn since(&self, py: Python<'_>, from: usize) -> Output {
+        if self.rows.len() == from {
+            Ok(py.None())
+        } else {
+            self.rows[from..].view(py)
+        }
+    }
+    pub fn finish(self, py: Python<'_>, value: Object) -> Output {
+        solve::warn_domains(py, &self.rows)?;
+        Ok(value)
+    }
+}
