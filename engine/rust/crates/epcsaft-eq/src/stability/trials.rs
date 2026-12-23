@@ -472,6 +472,7 @@ pub(super) struct Parent<'a> {
     pub repair_error: f64,
     pub feasibility: f64,
     row_residual: f64,
+    critical_mode: Option<Vec<f64>>,
     pub shift: Vec<f64>,
     pub reservoir: Option<(&'a CompiledSystem, Matrix)>,
 }
@@ -521,6 +522,30 @@ fn projected_errors(c: &CompiledSystem, r: &EquilibriumResult) -> Result<Vec<f64
     Ok(project_numerical_estimate(&e, &g).map_err(invalid)?.radius)
 }
 impl<'a> Parent<'a> {
+    // On the one-mole fixed-volume basis of M, only the admitted null
+    // direction loses both the quadratic and cubic restoring terms. Test
+    // its quartic scale against numerical TPD uncertainty, while retaining
+    // ordinary phase coincidence in all transverse directions.
+    fn critical_copy(&self, x: &[f64], volume: f64, error: f64) -> bool {
+        let Some(u) = &self.critical_mode else {
+            return false;
+        };
+        let f = &self.at.phases[0];
+        let ratio = f.volume / volume;
+        let delta: Vec<_> = f
+            .composition
+            .iter()
+            .zip(x)
+            .map(|(p, q)| (ratio * q - p) / p.sqrt())
+            .collect();
+        let a = crate::critical::dot(&delta, u);
+        a.powi(4) <= error
+            && delta
+                .iter()
+                .zip(u)
+                .all(|(d, w)| (d - a * w).abs() <= policy::PHASE_COINCIDENCE_DISTANCE.value)
+    }
+
     pub(super) fn new(
         c: &'a CompiledSystem,
         r: &EquilibriumResult,
@@ -529,7 +554,11 @@ impl<'a> Parent<'a> {
         let m = model(c)?;
         require(
             r.success
-                && (c.problem().is_some() || c.condition().is_some())
+                && (c.problem().is_some()
+                    || c.condition().is_some()
+                    || c.path
+                        .as_ref()
+                        .is_some_and(|p| p.composition_floor.is_some()))
                 && c.problem() == r.compiled.problem()
                 && c.condition() == r.compiled.condition()
                 && c.topology() == r.compiled.topology()
@@ -748,6 +777,14 @@ impl<'a> Parent<'a> {
             repair_error,
             feasibility,
             row_residual: r.residual_norm,
+            critical_mode: match &r.null_mode {
+                Some(crate::driver::NullMode::Critical(record))
+                    if record.accepted() && c.path.is_some() =>
+                {
+                    Some(record.diagnostics.mode.clone())
+                }
+                _ => None,
+            },
             shift,
             reservoir: None,
         })
@@ -1065,7 +1102,16 @@ impl Search<'_, '_> {
                 return Ok((point.x, eta, dual, residual));
             }
             if a.c.path.is_some() {
-                return Err(invalid(("unresolved minimizing trial", search.error)));
+                if let Some(point) = &search.point {
+                    t.raw_residuals.clone_from(&point.gradient);
+                    t.quantities
+                        .insert("tangent_plane_residual".into(), point.residual());
+                }
+                return Err(invalid((
+                    "unresolved minimizing trial",
+                    search.error,
+                    search.first_factor_error,
+                )));
             }
             t.message = format!(
                 "Michelsen start unresolved after {} iterations: {:?}",
@@ -1262,7 +1308,9 @@ impl Search<'_, '_> {
         };
         // A neutral Michelsen search can migrate from its starting branch
         // onto the other present phase. Reclose on that phase's cold root
-        // and still require the original row tolerance on the volume.
+        // and require the original volume tolerance for distinct minima.
+        let optimized_volume = v;
+        let mut displaced = false;
         let cold = if x.len() == 2 && dual.is_some() && t.optimizer.is_none() {
             let kind = if (constrained || a.c.path.is_some())
                 && let Some(j) = present_branch(&x, v)
@@ -1272,8 +1320,16 @@ impl Search<'_, '_> {
                 t.phase.kind
             };
             let root = root(a.model, temp, p, &x, kind)?;
+            let shift = (root.molar_density * v).ln().abs();
+            displaced = shift > policy.tolerances.row;
+            // Near a pure critical limit the pressure slope tends to zero.
+            // Reclose on the regular cold root, but a displaced trial may
+            // only be retired as a verified critical copy below. It can
+            // never be promoted to a distinct stationary minimum.
             require(
-                (root.molar_density * v).ln().abs() <= policy.tolerances.row,
+                !displaced
+                    || (a.critical_mode.is_some()
+                        && shift <= policy::PHASE_COINCIDENCE_DISTANCE.value),
                 "trial stationary point left the cold density root",
             )?;
             v = root.molar_density.recip();
@@ -1494,6 +1550,26 @@ impl Search<'_, '_> {
             "plane_value_error_estimate_over_rt".into(),
             numerical + dot(&t.composition, &self.options.standard_uncertainty_over_rt),
         );
+        if a.critical_mode.is_some() {
+            let error = q["tpd_error_estimate_over_rt"] + numerical;
+            let copy = !t.resolved_descent
+                && t.phase.support == a.c.phases()[0].support
+                && q.get("optimizer_success") == Some(&1.)
+                && q.get("reconstructed_stationarity_residual")
+                    .is_some_and(|x| x.abs() <= policy.tolerances.row)
+                && error.is_finite()
+                && tpd.abs() <= error
+                && a.critical_copy(&t.composition, optimized_volume, error)
+                && a.critical_copy(&t.composition, v, error);
+            if displaced && !copy {
+                t.disposition = TrialDisposition::Distinct;
+                t.evidence = "unresolved".into();
+                return Err(invalid("trial stationary point left the cold density root"));
+            }
+            if copy {
+                t.disposition = TrialDisposition::ReturnedToParent;
+            }
+        }
         Ok(())
     }
     fn visit(

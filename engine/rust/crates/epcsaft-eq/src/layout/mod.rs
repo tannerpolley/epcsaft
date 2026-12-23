@@ -448,7 +448,11 @@ impl Layout {
                 }
             }
             Some(Condition::Envelope { .. }) => add(R::EnvelopeCondition, 0, 0),
-            Some(Condition::Azeotrope) => add(R::AzeotropeCondition, 0, 0),
+            Some(Condition::Azeotrope) => {
+                for i in 0..rank - 1 {
+                    add(R::AzeotropeCondition, 0, i)
+                }
+            }
             None => {}
         }
         if a.loading.is_some() {
@@ -662,7 +666,7 @@ pub(crate) fn validate_specification(
             a.model == ModelKind::Helmholtz && neutral_fluid && targets == 0 && a.loading.is_none(),
             "incompatible special condition",
         )?;
-        return validate_condition(phases, a, composition, c);
+        return loci::validate_condition(phases, a, composition, c, false);
     }
     if a.model.is_ideal_solution() {
         require(
@@ -767,70 +771,7 @@ fn validate_prescribed(phases: &[PhaseSpec], a: &DeclaredInputs, x: &[f64]) -> R
     check_composition(&a.species, &full, a.policy.tolerances.composition_sum)
 }
 
-fn validate_condition(
-    phases: &[PhaseSpec],
-    a: &DeclaredInputs,
-    composition: &[f64],
-    c: &Condition,
-) -> Result<()> {
-    let n = a.species.len();
-    let t = a.specification.temperature.is_free();
-    let p = a.specification.pressure.is_free();
-    let support = &phases[0].support;
-    let incipient = phases.len() == 2
-        && phases[1].support == *support
-        && phases.iter().any(|s| s.amount == AmountKind::Pinned(0.0))
-        && phases.iter().any(|s| s.amount == AmountKind::Free);
-    match c {
-        Condition::Critical {
-            density_guess,
-            mode_guess,
-        }
-        | Condition::Spinodal {
-            density_guess,
-            mode_guess,
-            ..
-        } => {
-            require(
-                p && t == matches!(c, Condition::Critical { .. })
-                    && phases.len() == 1
-                    && support.len() == n
-                    && composition.iter().copied().all(positive)
-                    && positive(*density_guess)
-                    && (mode_guess.is_empty()
-                        || (mode_guess.len() == n && mode_guess.iter().all(|v| v.is_finite()))),
-                "invalid mode condition",
-            )?;
-            if let Condition::Spinodal { density_nodes, .. } = c {
-                require(
-                    n >= 2
-                        && density_nodes.len() >= 2
-                        && density_nodes.iter().copied().all(positive)
-                        && density_nodes.windows(2).all(|w| w[0] < w[1]),
-                    "invalid spinodal density scan",
-                )?;
-            }
-            Ok(())
-        }
-        Condition::Envelope { coordinate, target } => require(
-            incipient
-                && t
-                && p
-                && target.is_finite()
-                && !matches!(coordinate,EnvelopeCoordinate::LogK(i) if !support.contains(i)),
-            "invalid envelope",
-        ),
-        Condition::Azeotrope => require(
-            incipient
-                && n == 2
-                && support.len() == n
-                && phases[0].kind != phases[1].kind
-                && composition.iter().copied().all(positive),
-            "invalid binary azeotrope",
-        ),
-    }
-}
-
+pub(crate) mod loci;
 impl Layout {
     pub fn mode_rows(&self) -> Range<usize> {
         self.mode.clone()

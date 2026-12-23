@@ -228,6 +228,28 @@ interface.
 | `Mole` | `fraction` and `phaseFraction` (dimensionless), `density` (mol/m³), `enthalpy` and `internalEnergy` (J/mol), `entropy`, `heatCapacityCp` and `heatCapacityCv` (J/(mol K)), `volume` (m³/mol, equilibrium specification) |
 | Basis of the base property | `.Dtemperature` and `.Dpressure` for the supported caloric, volume and log-fugacity-coefficient derivatives. The five caloric properties and `volume` support `.Dmoles` for partial molar values. |
 
+### Transport and interfacial tension
+
+For neutral phases with fitted transport records, `CalcSinglePhaseProp`
+returns dynamic `viscosity` (Pa·s) and `thermalConductivity` (W/(m·K)).
+Use basis `None` for both values and their exact native derivatives.
+`.Dtemperature` and `.Dpressure` hold composition fixed on the selected
+density root. `.Dmoles` gives one derivative per compound at fixed
+temperature, pressure and other amounts, with one mole in total.
+Charged models and missing fits raise `ECapeThrmPropertyNotAvailable`.
+The package omits `.Mass`, `.DmolFraction`, `diffusionCoefficient` and
+electrical conductivity. The latter two have no mapping here for the
+required diffusion or mobility inputs.
+
+For `surfaceTension` (N/m, basis `None`, value only), first run
+`CalcEquilibrium` with this package's `MaterialObject`. Request a neutral,
+nonreacting vapor–liquid or liquid–liquid pair from that solution with
+`CalcTwoPhaseProp`. Planar density gradient theory requires influence
+parameters. Both phases must remain at `Cape_AtEquilibrium` with their
+solved temperatures, pressures and mole fractions. Editing those inputs
+invalidates the solution. The package refuses missing or stale endpoints
+without repeating the flash.
+
 ### Mass-specific reads
 
 The Python request suffix `.Mass` selects kg in place of mol for density,

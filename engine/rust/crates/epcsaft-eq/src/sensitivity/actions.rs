@@ -244,6 +244,14 @@ struct ModeBlock {
 }
 impl ModeBlock {
     fn new(c: &CompiledSystem, at: &PhasePoint) -> Admitted<Option<Self>> {
+        // A locus has live feed levers and may have a section or spectator.
+        // Its row kernel owns the entire mode block in compiled row order.
+        if c.path
+            .as_ref()
+            .is_some_and(|path| path.composition_floor.is_some())
+        {
+            return Ok(None);
+        }
         let kind = match c.condition() {
             Some(Condition::Critical { .. }) => ModeKind::Critical,
             Some(Condition::Spinodal { .. }) => ModeKind::Spinodal,

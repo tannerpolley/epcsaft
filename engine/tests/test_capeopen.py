@@ -1335,7 +1335,7 @@ def test_amount_jacobian(package: capeopen.PropertyPackage, monkeypatch: pytest.
 def test_pair_properties(package: capeopen.PropertyPackage) -> None:
     material = liquid_material(package, 450., 692155.28, (0.4, 0.6))
     pair = ("Vapor", "Liquid")
-    names = package.GetTwoPhasePropList()
+    names = tuple(name for name in package.GetTwoPhasePropList() if name != "surfaceTension")
     for labels in (("Vapor", "vapor"), ("Liquid", "unknown")):
         assert not package.CheckTwoPhasePropSpec("kvalue", labels)
         with pytest.raises(capeopen.ECapeInvalidArgument):
@@ -1374,7 +1374,8 @@ def test_pair_properties(package: capeopen.PropertyPackage) -> None:
             writes.append(args)
 
     package.SetMaterial(Foreign())
-    with pytest.raises(capeopen.ECapeLimitedImpl):
+    with pytest.raises(capeopen.ECapeFailedInitialisation):
+        # Foreign materials cannot supply retained equilibrium evidence.
         package.CalcTwoPhaseProp(["kvalue", "surfaceTension"], pair)
     assert not writes
     package.CalcTwoPhaseProp(["kvalue"], pair)
@@ -1473,3 +1474,179 @@ def test_mass_and_partial_molar_properties(benzene: Pure, package: capeopen.Prop
         pure.CalcSinglePhaseProp([name + ".Dmoles"], "Liquid")
         assert material.GetSinglePhaseProp(name + ".Dmoles", "Liquid", "Mole") == pytest.approx((point[name],))
     assert pure.CalcAndGetLnPhi("Liquid", 450., 3e6, (3.,), 8)[3] == pytest.approx((0.,), abs=1e-13)
+
+
+@pytest.mark.parametrize("x", [(1.,), (.4, .6)])
+@pytest.mark.parametrize("prop,field", [("viscosity", "viscosity"), ("thermalConductivity", "thermal_conductivity")])
+def test_transport(x: tuple[float, ...], prop: str, field: str, evidence: Any) -> None:
+    from tests.eos.test_transport import declared
+
+    params = Parameters.from_mapping(declared(), components=[f"c{i}" for i in range(len(x))])
+    model = Pure(params) if len(x) == 1 else Mixture(params)
+    package = capeopen.PropertyPackage(model, phases=[Phase("Vapor", kind="vapor")])
+    material = capeopen.MaterialObject(package)
+    package.SetMaterial(material)
+    t, p = 320., 1e6
+    for key, basis, values in (("temperature", None, (t,)), ("pressure", None, (p,)), ("fraction", "Mole", x)):
+        material.SetSinglePhaseProp(key, "Vapor", basis, values)
+    names = [prop + suffix for suffix in ("", ".Dtemperature", ".Dpressure", ".Dmoles")]
+    for name in names:
+        assert name in package.GetSinglePhasePropList() and package.CheckSinglePhasePropSpec(name, "Vapor")
+    package.CalcSinglePhaseProp(names, "Vapor")
+    value, dt, dp, dn = [material.GetSinglePhaseProp(name, "Vapor", None) for name in names]
+
+    def native(args: list[float]) -> float:
+        amounts = args[2:]
+        state = model.state(args[0], P=args[1], phase="vapor", x=[a/sum(amounts) for a in amounts])
+        return float(getattr(state, field))
+
+    assert value == (native([t, p, *x]),)
+    for i, (exact, h) in enumerate(zip((*dt, *dp, *dn), (.001, 10., *([1e-5]*len(x))), strict=True)):
+        plus, minus = [t, p, *x], [t, p, *x]
+        plus[i] += h
+        minus[i] -= h
+        centered = (native(plus) - native(minus))/(2*h)
+        evidence.compare(f"{prop}-{len(x)}-{i}", exact, centered, relative=abs(centered/exact-1) if exact else None)
+        assert exact == pytest.approx(centered, rel=1e-6, abs=0.)
+    residual = sum(a*b for a, b in zip(x, dn, strict=True))
+    evidence.observe(f"{prop}-{len(x)}-Euler", residual=residual)
+    assert abs(residual) <= 1e-13 * value[0]
+
+
+def test_transport_refusals(package: capeopen.PropertyPackage, reacting_mea: tuple[Mixture, Phase, tuple[float, ...], dict[str, Any]]) -> None:
+    liquid_material(package, 450., 3e6, (.5, .5))
+    model, liquid, x, chemistry = reacting_mea
+    props = ("viscosity", "thermalConductivity")
+    unsupported = [prop + suffix for prop in props for suffix in (".DmolFraction", ".Mass")]
+    for name in (*unsupported, "diffusionCoefficient", "electricalConductivity"):
+        assert name not in package.GetSinglePhasePropList() and not package.CheckSinglePhasePropSpec(name, "Liquid")
+        with pytest.raises(capeopen.ECapeLimitedImpl):
+            package.CalcSinglePhaseProp([name], "Liquid")
+    for prop in props:
+        for suffix in ("", ".Dmoles"):
+            with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable):
+                package.CalcSinglePhaseProp([prop + suffix], "Liquid")
+    for options in ({}, chemistry):
+        charged = capeopen.PropertyPackage(model, phases=[liquid, Phase("Vapor", kind="vapor")], **options)
+        material = liquid_material(charged, 298.15, 1e5, x)
+        for prop in props:
+            with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable):
+                charged.CalcSinglePhaseProp([prop], "Liquid")
+        material.SetPresentPhases(_LV, [Status.Cape_AtEquilibrium]*2)
+        with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable):
+            charged.CalcTwoPhaseProp(["surfaceTension"], _LV)
+
+
+@pytest.mark.parametrize("case", ["pure", "binary", "lle"])
+def test_surface_tension(case: str, evidence: Any) -> None:
+    from epcsaft.interfacial import planar_interface
+    from tests.eos.test_interfacial import DECANE, PURE, influence
+    from tests.eos.test_transport import document
+
+    phases = [Phase("Liquid", kind="liquid"), Phase("Vapor", kind="vapor")]
+    model: Mixture
+    x: tuple[float, ...]
+    if case == "lle":
+        doc = json.loads(parameters_json("khudaida-2026-figure-2-electrolyte-lle", 7).read_text())
+        model = Mixture(influence(doc, ("water", "isobutanol"), [1e-20]*2, .5))
+        phases = [Phase("A", kind="liquid", composition_guess=(.999, .001)),
+                  Phase("B", kind="liquid", composition_guess=(.3, .7))]
+        t, x = 293.15, (.6, .4)
+    elif case == "pure":
+        _, spec, c, t, _, _ = PURE[0]
+        model = Pure(influence(document([spec]), ("c0",), [c], None))
+        x = (1.,)
+    else:
+        doc = document([(1., 3.7039, 150.03, 16.04), DECANE])
+        doc["pairs"][0]["coefficients"][0]["value"]["magnitude"] = .021
+        model = Mixture(influence(doc, ("c0", "c1"), [.1917554e-19, 9.3629705e-19], 0.))
+        t, x = 310.93, (.1, .9)
+    package = capeopen.PropertyPackage(model, phases=phases)
+    pair = (phases[0].name, phases[1].name)
+    material = flash_material(package, pair, x)
+    material.SetOverallProp("temperature", None, [t])
+    if case == "lle":
+        material.SetOverallProp("pressure", None, [1e5])
+        point = StatePoint(model, temperature=t, pressure=1e5, fraction=x, phase=eq.Discover(trials=tuple(phases)))
+    else:
+        material.SetSinglePhaseProp("phaseFraction", "Vapor", "Mole", [0.])
+        point = StatePoint(model, temperature=t, fraction=x, phaseFraction=0.)
+    package.CalcEquilibrium(_TEMPERATURE, _PRESSURE if case == "lle" else _QUALITY, "Unspecified")
+    assert point.result is not None
+    expected = planar_interface(model, point.result, compiled=point._compiled, phases=(0, 1), profile=False).sigma
+    assert "surfaceTension" in package.GetTwoPhasePropList()
+    assert package.CheckTwoPhasePropSpec("surfaceTension", pair)
+    for labels in (pair, pair[::-1]):
+        package.CalcTwoPhaseProp(["kvalue", "surfaceTension"], labels)
+        assert len(material.GetTwoPhaseProp("kvalue", labels, None)) == len(x)
+        sigma, = material.GetTwoPhaseProp("surfaceTension", labels, None)
+        evidence.compare(f"{case}-{labels[0]}", sigma, expected, difference=sigma-expected)
+        assert sigma == pytest.approx(expected, rel=1e-10, abs=0.)
+    material.SetSinglePhaseProp("temperature", pair[0], None, [t+1.])
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable):
+        material.GetTwoPhaseProp("surfaceTension", pair, None)
+
+
+def test_surface_tension_requires_solved_endpoints(package: capeopen.PropertyPackage, monkeypatch: pytest.MonkeyPatch) -> None:
+    original = flash_material(package)
+    equilibrium = [Status.Cape_AtEquilibrium]*2
+    original.SetPresentPhases(_LV, equilibrium)
+    for suffix in (".Dtemperature", ".Dpressure", ".Dmoles", ".DmolFraction"):
+        name = "surfaceTension" + suffix
+        assert not package.CheckTwoPhasePropSpec(name, _LV)
+        with pytest.raises(capeopen.ECapeLimitedImpl):
+            package.CalcTwoPhaseProp([name], _LV)
+    original.SetOverallProp("temperature", None, [450.])
+    original.SetOverallProp("pressure", None, [692155.28])
+    package.CalcEquilibrium(_TEMPERATURE, _PRESSURE, "Unspecified")
+    with pytest.raises(capeopen.ECapeThrmPropertyNotAvailable, match="missing component influence"):
+        package.CalcTwoPhaseProp(["surfaceTension"], _LV)
+
+    def unresolved(*args: Any, **kwargs: Any) -> None:
+        raise ValueError("planar interface: Unresolved(mesh)")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(capeopen, "_planar_interface", unresolved)
+        with pytest.raises(capeopen.ECapeSolvingError, match="Unresolved"):
+            package.CalcTwoPhaseProp(["surfaceTension"], _LV)
+
+    def stale(material: capeopen.MaterialObject) -> None:
+        package.SetMaterial(material)
+        with pytest.raises(capeopen.ECapeFailedInitialisation):
+            package.CalcTwoPhaseProp(["surfaceTension"], _LV)
+
+    manual = original.CreateMaterial()
+    for label in _LV:
+        t, p, x = original.GetTPFraction(label)
+        manual.SetSinglePhaseProp("temperature", label, None, [t])
+        manual.SetSinglePhaseProp("pressure", label, None, [p])
+        manual.SetSinglePhaseProp("fraction", label, "Mole", x)
+    manual.SetPresentPhases(_LV, equilibrium)
+    stale(manual)
+    for name, basis, values in (("temperature", None, [451.]), ("pressure", None, [7e5]), ("fraction", "Mole", [.2, .8])):
+        copy = original.CreateMaterial()
+        copy.CopyFromMaterial(original)
+        copy.SetSinglePhaseProp(name, "Liquid", basis, values)
+        # Restoring the original numbers and status must not reconstruct evidence.
+        copy.SetSinglePhaseProp(name, "Liquid", basis, original.GetSinglePhaseProp(name, "Liquid", basis))
+        copy.SetPresentPhases(_LV, equilibrium)
+        stale(copy)
+    for labels in (_LV, ("Liquid",)):
+        copy = original.CreateMaterial()
+        copy.CopyFromMaterial(original)
+        copy.SetPresentPhases(labels, [Status.Cape_Estimates]*len(labels))
+        copy.SetPresentPhases(_LV, equilibrium)
+        stale(copy)
+    other = capeopen.PropertyPackage(package._model, phases=list(package._phases.values()))
+    foreign = capeopen.MaterialObject(other)
+    foreign.CopyFromMaterial(original)
+    stale(foreign)
+    other.SetMaterial(foreign)
+    with pytest.raises(capeopen.ECapeFailedInitialisation):
+        other.CalcTwoPhaseProp(["surfaceTension"], _LV)
+    # A material subclass can change what it reports without calling its setters.
+    read = original.GetTPFraction
+    monkeypatch.setattr(original, "GetTPFraction", lambda label: (455., *read(label)[1:]))
+    stale(original)
+    original.ClearAllProps()
+    stale(original)

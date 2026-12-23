@@ -58,6 +58,7 @@ fn minimum(t: &StabilityTrial, tol: f64, lineage: usize) -> Option<Minimum> {
     let error =
         q.get("tpd_error_estimate_over_rt")? + q.get("plane_value_error_estimate_over_rt")?;
     (t.disposition == TrialDisposition::Distinct
+        && t.evidence != "unresolved"
         && q.get("optimizer_success") == Some(&1.)
         && q.get("reconstructed_stationarity_residual")?.abs() <= tol
         && q.get("charge_residual")?.abs() <= tol

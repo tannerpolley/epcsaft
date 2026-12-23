@@ -412,6 +412,9 @@ pub struct CriticalRecord {
 impl CriticalRecord {
     pub fn accepted(&self) -> bool {
         self.diagnostics.resolved()
+            && self.diagnostics.backward_error.is_some_and(|e| {
+                e <= epcsaft_core::numerical_policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value
+            })
             && self.diagnostics.null_residual <= EQUILIBRIUM_ROW_RESIDUAL.value
             && self.cubic.abs() <= EQUILIBRIUM_ROW_RESIDUAL.value
     }

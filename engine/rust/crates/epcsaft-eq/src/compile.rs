@@ -486,8 +486,8 @@ pub fn compile_declared(
         problem.inputs(),
         Some(problem),
         problem.topology().critical.as_ref(),
-        false,
-        false,
+        (false, false),
+        None,
     )
 }
 pub(crate) fn compile_stability_trial(
@@ -500,8 +500,8 @@ pub(crate) fn compile_stability_trial(
         problem.inputs(),
         Some(problem),
         None,
-        false,
-        true,
+        (false, true),
+        None,
     )
 }
 /// Internal split declaration used by the stability driver.
@@ -519,8 +519,8 @@ pub fn compile_reaction_relaxed_split(
         problem.inputs(),
         Some(problem),
         None,
-        true,
-        false,
+        (true, false),
+        None,
     )
 }
 
@@ -530,7 +530,15 @@ pub fn compile_special(
     inputs: &DeclaredInputs,
     condition: &Condition,
 ) -> Result<CompiledSystem> {
-    compile(model, topology, inputs, None, Some(condition), false, false)
+    compile(
+        model,
+        topology,
+        inputs,
+        None,
+        Some(condition),
+        (false, false),
+        None,
+    )
 }
 pub fn refresh_compiled(c: &CompiledSystem, next: &DeclaredProblem) -> Result<CompiledSystem> {
     require(
@@ -543,8 +551,8 @@ pub fn refresh_compiled(c: &CompiledSystem, next: &DeclaredProblem) -> Result<Co
         next.inputs(),
         Some(next),
         next.topology().critical.as_ref(),
-        c.reaction_relaxed_split,
-        c.stability_trial,
+        (c.reaction_relaxed_split, c.stability_trial),
+        None,
     )?;
     require(
         c.layout.columns() == fresh.layout.columns() && c.layout.rows() == fresh.layout.rows(),
@@ -553,14 +561,23 @@ pub fn refresh_compiled(c: &CompiledSystem, next: &DeclaredProblem) -> Result<Co
     Ok(fresh)
 }
 
+pub(crate) fn compile_locus(
+    model: &CompiledModel,
+    top: &DeclaredTopology,
+    a: &DeclaredInputs,
+    condition: Option<&Condition>,
+    locus: crate::layout::loci::Locus,
+) -> Result<CompiledSystem> {
+    compile(model, top, a, None, condition, (false, false), Some(locus))
+}
 fn compile(
     model: &CompiledModel,
     source: &DeclaredTopology,
     inputs: &DeclaredInputs,
     problem: Option<&DeclaredProblem>,
     condition: Option<&Condition>,
-    reaction_relaxed_split: bool,
-    stability_trial: bool,
+    (reaction_relaxed_split, stability_trial): (bool, bool),
+    locus: Option<crate::layout::loci::Locus>,
 ) -> Result<CompiledSystem> {
     let (mut x, mut total) = if let Some(p) = problem {
         (
@@ -569,7 +586,11 @@ fn compile(
         )
     } else {
         let inventory = validate_common(source, inputs)?;
-        crate::layout::validate_specification(source, inputs, &inventory.0, condition)?;
+        if let Some(chart) = locus {
+            chart.validate(source, inputs, &inventory.0, condition)?
+        } else {
+            crate::layout::validate_specification(source, inputs, &inventory.0, condition)?;
+        }
         inventory
     };
     let extended = !source.titrants.is_empty() || !source.compartments.is_empty();
@@ -881,7 +902,9 @@ fn compile(
             *slot - 1
         })
         .collect();
-    let layout = if extended {
+    let mut layout = if locus.is_some() {
+        Layout::build(&topology, &a, shape, condition, None)?
+    } else if extended {
         Layout::build(&topology, &a, shape, None, gauges.as_ref())?
     } else if let Some(condition) = condition {
         require(
@@ -967,8 +990,11 @@ fn compile(
             reference: law.reference,
         });
     }
+    let path = locus
+        .map(|l| l.install(&mut layout, &a, &x, total))
+        .transpose()?;
     let system = CompiledSystem {
-        path: None,
+        path,
         model: model.clone(),
         problem: problem.cloned(),
         inputs: a,
@@ -1758,6 +1784,7 @@ impl CompiledSystem {
             "dependent path equations",
         )?;
         next.path = Some(crate::declared::PathCell {
+            composition_floor: None,
             levers,
             ties,
             section,
