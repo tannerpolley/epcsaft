@@ -192,14 +192,17 @@ def test_local_pressure_state_and_reaction_actions(charge: int) -> None:
 def test_osmotic_state_point() -> None:
     m = electrolyte(kij=0.)
     p = osmotic(m)
-    point = StatePoint(m, temperature=T, pressure=P, feed=p.feed, phase=p.phases)
     r = solve(m, p)
-    for i, label in enumerate(("water", "salt")):
-        view = point.phase(label)
-        pressure = r.phase_pressure_closures[i].target_pressure_pa
-        direct = StatePoint(m, temperature=T, pressure=pressure, fraction=r.phase_mole_fractions(i), phase="Liquid")
-        for name in ("pressure", "density", "logFugacityCoefficient.Dpressure"):
-            close(view[name], direct.phase("L")[name])
+    expected = {label: r.phase_pressure_closures[i].target_pressure_pa for i, label in enumerate(("water", "salt"))}
+    assert not isinstance(p.phases, eq.Discover)
+    for phases in (p.phases, tuple(reversed(p.phases))):
+        point = StatePoint(m, temperature=T, pressure=P, feed=p.feed, phase=phases)
+        close(point.pressure, P)
+        for i, label in enumerate(("water", "salt")):
+            view = point.phase(label)
+            direct = StatePoint(m, temperature=T, pressure=expected[label], fraction=r.phase_mole_fractions(i), phase="Liquid")
+            for name in ("pressure", "density", "logFugacityCoefficient.Dpressure"):
+                close(view[name], direct.phase("L")[name])
 
 
 def test_titrant_state_point() -> None:
@@ -208,3 +211,22 @@ def test_titrant_state_point() -> None:
     point = StatePoint(m, temperature=p.T, pressure=p.P, feed=p.feed, phase=p.phases, titrants=p.titrants)
     assert point.result is not None and point.success
     close(point.result.solved_feed_mol, closed.solved_feed_mol)
+
+    # Multi-phase titrated StatePoint.fraction must report normalized solved_feed_mol, not base feed.
+    base = {W: 1., H: .05, A: .05, B: .5}
+    phases = [eq.Phase("L", kind="liquid", support=[W, H, A, B]), eq.Phase("V", kind="vapor", support=[W, B])]
+    closed_tp = solve(m, eq.Problem(T=300., P=1.6e5, feed=eq.Amounts({W: 1., H: .06, A: .06, B: .5}), phases=phases))
+    assert closed_tp.phase_count == 2
+    cond = eq.LoadingRatio("L", {H: 1.}, {W: 1.}, eq.condition(m, closed_tp, eq.LoadingRatio("L", {H: 1.}, {W: 1.}, 0.05)).actual)
+    two_phase = eq.Problem(
+        T=300., P=1.6e5, feed=eq.Amounts(base), phases=phases,
+        titrants=[eq.Titrant("acid", {H: 1., A: 1.}, -0.02, 0.05, 0.005, cond)],
+    )
+    tp = StatePoint(m, temperature=two_phase.T, pressure=two_phase.P, feed=two_phase.feed,
+                    phase=two_phase.phases, titrants=two_phase.titrants)
+    assert tp.result is not None and tp.success and tp.result.phase_count == 2
+    solved = tp.result.solved_feed_mol
+    assert solved is not None
+    expected_fraction = tuple(v / sum(solved) for v in solved)
+    close(tp.fraction, expected_fraction)
+    assert any(abs(a - b) > 1e-4 for a, b in zip(tp.fraction, tp.result.feed_composition, strict=True))

@@ -864,8 +864,13 @@ class StatePoint(_Reads):
         key = "state" if name == "state" else (system or _identifier(name))
         if key == "phaseFraction":
             return (1.0,) if result is None else tuple(result.phase_fractions)
-        if key in ("temperature", "pressure"):
-            return first[key]
+        if key == "temperature":
+            return first["temperature"]
+        if key == "pressure":
+            # Single-phase offset states report their local phase pressure; multi-phase
+            # compartments report the order-independent declared base pressure at the top
+            # level while each `point.phase(label)` retains its local solved pressure.
+            return result.pressure if result is not None and result.phase_count > 1 else first["pressure"]
         if result is not None:
             solid_present = any(eq.solid_activities(result))
             if mass and system:
@@ -878,7 +883,12 @@ class StatePoint(_Reads):
                 self.property_results[key] = action = result.system_property(self._compiled, kind, molar=molar)
                 return action.value if action.status == eq.SolvedStateActionStatus.Available else None
             if key == "fraction" and result.phase_count > 1:
-                return None if self._chemistry.get("reactions") or solid_present else tuple(result.feed_composition)
+                if self._chemistry.get("reactions") or solid_present:
+                    return None
+                if self._chemistry.get("titrants") and (solved := result.solved_feed_mol) is not None:
+                    total = sum(solved)
+                    return tuple(amount / total for amount in solved)
+                return tuple(result.feed_composition)
             if result.phase_count > 1 or (solid_present and key != "fraction"):
                 raise StatePointError(f"{name}: select a phase from {self.phaseLabels}")
         return first.state if key == "state" else first._read(key, mass)
