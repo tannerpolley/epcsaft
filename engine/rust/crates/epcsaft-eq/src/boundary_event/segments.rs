@@ -535,7 +535,13 @@ fn shadow_pin(c: &CompiledSystem, at: &PhasePoint, m: &Minimum) -> Result<Compil
     let mut a = c.inputs().clone();
     a.specification = c.path.as_ref().unwrap().physical.clone();
     let spec = &mut a.specification;
-    if spec.pressure.is_free()
+    if !spec.targets.is_empty() {
+        // Flash targets constrain the physical tangent only. Evaluate the
+        // stationary distance at its live T and P, releasing T below if moving.
+        spec.targets.clear();
+        spec.temperature = Intensive::Fixed(at.temperature);
+        spec.pressure = Intensive::Free(Some(at.pressure));
+    } else if spec.pressure.is_free()
         || (!spec.temperature.is_free() && c.layout().column(Temperature).is_some())
     {
         require(!spec.temperature.is_free(), "no intensive for shadow pin")?;

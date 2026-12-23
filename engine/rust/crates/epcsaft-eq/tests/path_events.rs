@@ -12,6 +12,9 @@ mod gibbs;
 #[path = "common/sulfate.rs"]
 mod sulfate;
 use gibbs::*;
+#[path = "common/thermal.rs"]
+mod thermal;
+use thermal::thermal;
 
 fn sulfate_input(m: &HelmholtzModel, t: f64) -> DeclaredInputs {
     let mut a = inputs(m, vec![1. / 0.01801528, 6., 3.]);
@@ -1744,4 +1747,97 @@ fn unstationary_descent_witness_cannot_admit_a_seed() {
     assert_eq!(trace.status, Some(EventStatus::UnresolvedTrial));
     assert!(!trace.path.success());
     assert_eq!(trace.path.states.len(), 1);
+}
+
+#[test]
+fn positive_liquid_shadow_on_flash_levers() {
+    use TargetKind::*;
+    use epcsaft_props::{PropertyObservable as Obs, density::DensityBranch};
+    let m = thermal();
+    for pair in [
+        vec![Enthalpy],
+        vec![Entropy],
+        vec![Volume],
+        vec![Volume, InternalEnergy],
+    ] {
+        let make = |q: f64| {
+            let feed = vec![2. + 0.4 * q, 2.];
+            let total = feed.iter().sum::<f64>();
+            let x = feed.iter().map(|v| v / total).collect::<Vec<_>>();
+            let t = 215. + q;
+            let p = 4e5 + 1e4 * q;
+            let state = m
+                .state_at_pressure(
+                    t,
+                    p,
+                    &x,
+                    DensityBranch::Vapor,
+                    None,
+                    true,
+                    false,
+                    Default::default(),
+                )
+                .unwrap();
+            let mut a = inputs(&m, feed);
+            a.specification.temperature = if pair == [Volume] {
+                Intensive::Fixed(t)
+            } else {
+                Intensive::Free(Some(t))
+            };
+            a.specification.pressure = if pair.contains(&Volume) {
+                Intensive::Free(Some(p))
+            } else {
+                Intensive::Fixed(p)
+            };
+            for &k in &pair {
+                let v = match k {
+                    Volume => 1. / state.molar_density,
+                    Enthalpy => state.caloric(Obs::TotalEnthalpy).unwrap(),
+                    Entropy => state.caloric(Obs::TotalEntropy).unwrap(),
+                    InternalEnergy => state.caloric(Obs::TotalInternalEnergy).unwrap(),
+                };
+                a.specification.targets.push((k, TargetValue::Molar(v)));
+            }
+            compile(
+                &m,
+                DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+                a,
+            )
+        };
+        let c = make(0.);
+        let path = straight_cell(&c, &make(1.), &[]).unwrap();
+        let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+        let mut req = request(options());
+        req.arc.temperature = [180., 350.];
+        req.arc.initial_axis = Lever(0);
+        req.arc.target = Some((Lever(0), 1.));
+        let reference = run(&path, &seed, &req);
+        req.monitor = Some(MonitorOptions {
+            cadence: 1000,
+            searches: 1000,
+            trials: 2000,
+            phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+        });
+        let trace = run(&path, &seed, &req);
+        for r in [&reference, &trace] {
+            assert_eq!(
+                r.path.stop,
+                epcsaft_eq::characteristic::ContinuationStop::ReachedTarget,
+                "{pair:?}"
+            );
+        }
+        assert!(trace.events.is_empty());
+        assert!(!trace.monitor.minima.is_empty());
+        assert!(
+            trace
+                .monitor
+                .minima
+                .iter()
+                .all(|(_, m)| m.distance > m.error)
+        );
+        assert_eq!(reference.path.states.len(), trace.path.states.len());
+        for (a, b) in trace.path.states.iter().zip(reference.path.states) {
+            assert_eq!(a.coordinates(), b.coordinates());
+        }
+    }
 }
