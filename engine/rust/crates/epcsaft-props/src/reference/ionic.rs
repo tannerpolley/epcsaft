@@ -212,6 +212,7 @@ impl HelmholtzModel {
                 &[d],
                 &s.root,
                 Some(indices),
+                None,
             )
             .results
         {

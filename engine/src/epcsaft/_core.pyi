@@ -1222,6 +1222,8 @@ class PropertyObservable:
     """Component self-diffusion coefficient, m^2/s."""
     MaxwellStefanDiffusion: PropertyObservable
     """Binary Maxwell–Stefan diffusion coefficient, m^2/s."""
+    IndependentIonConductivity: PropertyObservable
+    """Independent-ion conductivity estimate, S/m. Actions hold diffusivities fixed."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -2298,7 +2300,8 @@ class HelmholtzModel:
         ...
     def density_actions(self, temperature: float, molar_density: float,
                         mole_fractions: Sequence[float], observables: Sequence[PropertyObservable],
-                        directions: Sequence[DensityActionDirection]) -> PropertyActionBatch:
+                        directions: Sequence[DensityActionDirection], *, branch: DensityBranch | None = None,
+                        ion_diffusivities: tuple[str, Sequence[float | None]] | None = None) -> PropertyActionBatch:
         """Contract exact homogeneous-property derivatives on the density chart.
 
         Parameters
@@ -2313,6 +2316,10 @@ class HelmholtzModel:
             Ordered property selections; values and contractions use PropertyObservable units.
         directions : Sequence[DensityActionDirection]
             Ordered physical increments defining one mixed property contraction.
+        branch : DensityBranch, optional
+            Declare the liquid branch for independent-ion conductivity.
+        ion_diffusivities : tuple, optional
+            Source ID and component-ordered self/tracer values in m²/s at this state.
 
         Returns
         -------
@@ -2352,7 +2359,8 @@ class HelmholtzModel:
                          observables: Sequence[PropertyObservable],
                          directions: Sequence[PressureActionDirection],
                          anchor_density: Optional[float] = None, *,
-                         active_parameter_values: Sequence[float] | None = None) -> PropertyActionBatch:
+                         active_parameter_values: Sequence[float] | None = None,
+                         ion_diffusivities: tuple[str, Sequence[float | None]] | None = None) -> PropertyActionBatch:
         """Contract exact property derivatives through pressure closure.
 
         Parameters
@@ -2371,6 +2379,8 @@ class HelmholtzModel:
             Ordered physical increments; mixed actions contract all directions, whereas each first density action is reported separately.
         anchor_density : Optional[float]
             Optional previous density in mol/m^3 for the same branch; None requests an unanchored search.
+        ion_diffusivities : tuple, optional
+            Source ID and component-ordered self/tracer values in m²/s at this state.
 
         Returns
         -------

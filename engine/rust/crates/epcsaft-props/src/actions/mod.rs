@@ -53,6 +53,7 @@ pub enum PropertyObservable {
     ThermalConductivity,
     SelfDiffusion,
     MaxwellStefanDiffusion,
+    IndependentIonConductivity,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PropertyActionStatus {
@@ -137,7 +138,8 @@ impl PropertyObservable {
             | Viscosity
             | ThermalConductivity
             | SelfDiffusion
-            | MaxwellStefanDiffusion => 0,
+            | MaxwellStefanDiffusion
+            | IndependentIonConductivity => 0,
             TotalGibbs => 2,
             o if (o as usize) < 15 => o as usize % 5,
             _ => 3,
@@ -217,7 +219,16 @@ impl Partials {
         }
     }
 }
+/// Point data declared for this model and state, in component order (m²/s).
+#[derive(Clone, Copy, Debug)]
+pub struct IonDiffusivities<'a> {
+    pub source_id: &'a str,
+    pub values: &'a [Option<f64>],
+}
+
 struct Path<'a> {
+    liquid: bool,
+    ions: Option<IonDiffusivities<'a>>,
     model: &'a HelmholtzModel,
     t: J,
     rho: J,
@@ -282,6 +293,8 @@ impl<'a> Path<'a> {
             target: pressure.map(|p| seed(p, &|d| d.pressure)),
             k: d.len(),
             regular,
+            liquid: false,
+            ions: None,
             cache: Default::default(),
             workspace: None,
             center: Default::default(),
@@ -600,6 +613,8 @@ impl<'a> Path<'a> {
             self.target.map(|a| a.center()),
         );
         center.replay = self.replay;
+        center.liquid = self.liquid;
+        center.ions = self.ions;
         center.workspace = self.workspace;
         for &o in obs {
             for Row { component: i, pair } in o.rows(self.x.len()) {
@@ -612,7 +627,7 @@ impl<'a> Path<'a> {
                 let form = self.form(o, i);
                 let order = if form == Some("binary_entropy") {
                     4 + usize::from(self.k >= 2)
-                } else if controlled {
+                } else if controlled || (o == IndependentIonConductivity && self.target.is_none()) {
                     0
                 } else {
                     self.k + 1 + usize::from(o.kind() >= 3)
@@ -620,7 +635,11 @@ impl<'a> Path<'a> {
                 let read = |path: &Path<'_>| {
                     if matches!(
                         o,
-                        Viscosity | ThermalConductivity | SelfDiffusion | MaxwellStefanDiffusion
+                        Viscosity
+                            | ThermalConductivity
+                            | SelfDiffusion
+                            | MaxwellStefanDiffusion
+                            | IndependentIonConductivity
                     ) {
                         path.transport(o, i, pair)
                     } else {
@@ -672,7 +691,11 @@ impl<'a> Path<'a> {
                         center.references.take()
                     },
                     transport_refusal,
-                    diagnostic,
+                    diagnostic: if o == IndependentIonConductivity && action.is_some() {
+                        Some("conditional_fixed_diffusivities")
+                    } else {
+                        diagnostic
+                    },
                     value,
                     action,
                     status,
@@ -778,6 +801,31 @@ impl HelmholtzModel {
         anchor: Option<f64>,
         first_workers: Option<usize>,
     ) -> Result<Vec<PropertyActionBatch>, Failure> {
+        self.pressure_action_batches_with_ions(
+            t,
+            p,
+            x,
+            branch,
+            obs,
+            dirs,
+            anchor,
+            first_workers,
+            None,
+        )
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn pressure_action_batches_with_ions(
+        &self,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        branch: DensityBranch,
+        obs: &[PropertyObservable],
+        dirs: &[PressureActionDirection],
+        anchor: Option<f64>,
+        first_workers: Option<usize>,
+        ions: Option<IonDiffusivities<'_>>,
+    ) -> Result<Vec<PropertyActionBatch>, Failure> {
         if first_workers.is_some() {
             require(!dirs.is_empty(), "empty first directions")?;
         } else {
@@ -786,7 +834,10 @@ impl HelmholtzModel {
         self.validate_actions(t, p, x, obs, dirs, false)?;
         let root = self.pressure_center(t, p, x, branch, anchor);
         let column = |d: &[PressureActionDirection]| {
-            let mut batch = self.resolved(t, p, x, obs, d, &root);
+            let mut batch = match &root {
+                Ok(r) => self.selected_at_root(t, p, x, obs, d, r, None, ions),
+                Err(_) => self.resolved(t, p, x, obs, d, &root),
+            };
             if let Ok(r) = &root
                 && r.convergence.stop != epcsaft_core::convergence::Stop::Converged
             {
@@ -838,6 +889,19 @@ impl HelmholtzModel {
         obs: &[PropertyObservable],
         d: &[DensityActionDirection],
     ) -> Result<PropertyActionBatch, Failure> {
+        self.density_actions_with_ions(t, rho, x, obs, d, DensityBranch::Unspecified, None)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn density_actions_with_ions(
+        &self,
+        t: f64,
+        rho: f64,
+        x: &[f64],
+        obs: &[PropertyObservable],
+        d: &[DensityActionDirection],
+        branch: DensityBranch,
+        ions: Option<IonDiffusivities<'_>>,
+    ) -> Result<PropertyActionBatch, Failure> {
         require(d.len() <= 3, "density action order")?;
         let dirs = d
             .iter()
@@ -857,6 +921,8 @@ impl HelmholtzModel {
             )?;
         }
         let mut path = Path::new(self, t, rho, x, &dirs, None);
+        path.liquid = branch == DensityBranch::Liquid;
+        path.ions = ions;
         if !self.parameters().fixed.ideal_gas
             && obs
                 .iter()

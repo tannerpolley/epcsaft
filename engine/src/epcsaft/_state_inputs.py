@@ -343,6 +343,8 @@ class _StateInputs:
         x: Sequence[float] | None = None,
         observables: Sequence[PropertyObservable],
         directions: Sequence[_core.DensityActionDirection],
+        phase: str | None = None,
+        ion_diffusivities: tuple[str, Sequence[float | None]] | None = None,
     ) -> PropertyActionBatch:
         """Evaluate exact first through third directional property actions.
 
@@ -361,6 +363,12 @@ class _StateInputs:
             composition dimensionless and parameters in native family units.
             Each composition increment must have one entry per component; a
             mixture refuses an empty increment and one component reads it as zero.
+        phase : str, optional
+            Declare "liquid" for the independent-ion estimate at supplied density.
+        ion_diffusivities : tuple, optional
+            Source ID and self/tracer values in m²/s in model order (None for neutrals).
+            Supply only data for this state and model. Independent-ion conductivity
+            is in S/m. Its actions hold these point diffusivities fixed.
 
         Returns
         -------
@@ -389,7 +397,8 @@ class _StateInputs:
         """
         return self._model.density_actions(
             si(T, "K", "T"), si(rho, "mol/m**3", "rho"), self._composition(x), observables,
-            self._directions(directions, "molar_density", _core.DensityActionDirection)
+            self._directions(directions, "molar_density", _core.DensityActionDirection),
+            branch=_branch(phase), ion_diffusivities=ion_diffusivities,
         )
 
     def _directions[D: (_core.DensityActionDirection, _core.PressureActionDirection)](
@@ -404,7 +413,7 @@ class _StateInputs:
     def _pressure_action[R](
         self, function: Callable[..., R],
         T: float, P: float, x: Sequence[float] | None, phase: str, observables: Sequence[PropertyObservable],
-        directions: Sequence[_core.PressureActionDirection], anchor: State | ReferenceState | None, **options: int,
+        directions: Sequence[_core.PressureActionDirection], anchor: State | ReferenceState | None, **options: object,
     ) -> R:
         return function(si(T, "K", "T"), si(P, "Pa", "P"), self._composition(x), _branch(phase), observables,
                         self._directions(directions, "pressure", _core.PressureActionDirection), _anchor_density(anchor), **options)
@@ -420,6 +429,7 @@ class _StateInputs:
         observables: Sequence[PropertyObservable],
         directions: Sequence[_core.PressureActionDirection],
         anchor: State | ReferenceState | None = None,
+        ion_diffusivities: tuple[str, Sequence[float | None]] | None = None,
     ) -> PropertyActionBatch:
         """Evaluate exact first through third directional property actions.
 
@@ -442,6 +452,10 @@ class _StateInputs:
             Branch retained by the pressure-closed derivative calculation.
         anchor : State, optional
             Density anchor in mol/m³ for that branch.
+        ion_diffusivities : tuple, optional
+            Source ID and self/tracer values in m²/s in model order (None for neutrals).
+            Supply only data for this state and model. Independent-ion conductivity
+            is in S/m. Its actions hold these point diffusivities fixed.
 
         Returns
         -------
@@ -466,7 +480,8 @@ class _StateInputs:
         use the supplied directions together, rather than separate first actions
         (ALG-ACTIONS).
         """
-        return self._pressure_action(self._model.pressure_actions, T, P, x, phase, observables, directions, anchor)
+        return self._pressure_action(self._model.pressure_actions, T, P, x, phase, observables, directions, anchor,
+                                     ion_diffusivities=ion_diffusivities)
 
 
     def pressure_first_actions(

@@ -257,6 +257,7 @@ mod domains;
 mod equilibrium;
 mod errors;
 mod interfacial;
+mod ionic_transport;
 mod model;
 mod parameters;
 mod records;

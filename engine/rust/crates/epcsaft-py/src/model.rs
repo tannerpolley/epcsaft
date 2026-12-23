@@ -469,6 +469,7 @@ impl HelmholtzModel {
             .map_err(native)
     }
 
+    #[pyo3(signature=(temperature,molar_density,mole_fractions,observables,directions,*,branch=None,ion_diffusivities=None))]
     fn density_actions(
         &self,
         py: Python<'_>,
@@ -477,6 +478,8 @@ impl HelmholtzModel {
         mole_fractions: Vec<f64>,
         observables: Observables,
         directions: Vec<DD>,
+        branch: Option<Arg<Branch>>,
+        ion_diffusivities: Option<ionic_transport::Point>,
     ) -> Output {
         let x = &mole_fractions;
         let dirs: Vec<_> = directions.into_iter().map(|d| d.0).collect();
@@ -487,8 +490,15 @@ impl HelmholtzModel {
         }
         let result = scope("density_actions", || {
             self.inner.validate_electroneutrality(x)?;
-            self.inner
-                .density_actions(temperature, molar_density, x, &values(observables), &dirs)
+            self.inner.density_actions_with_ions(
+                temperature,
+                molar_density,
+                x,
+                &values(observables),
+                &dirs,
+                branch.map_or(Branch::Unspecified, |b| b.0),
+                ion_diffusivities.as_ref().map(ionic_transport::borrow),
+            )
         })?;
         let available = result.results.iter().any(|v| v.value.is_some());
         let obj = self.batch(result).into_py_any(py)?;
@@ -498,7 +508,7 @@ impl HelmholtzModel {
             Ok(obj)
         }
     }
-    #[pyo3(signature=(temperature,pressure,mole_fractions,branch,observables,directions,anchor_density=None,*,active_parameter_values=None))]
+    #[pyo3(signature=(temperature,pressure,mole_fractions,branch,observables,directions,anchor_density=None,*,active_parameter_values=None,ion_diffusivities=None))]
     fn pressure_actions(
         &self,
         py: Python<'_>,
@@ -510,6 +520,7 @@ impl HelmholtzModel {
         directions: Vec<PD>,
         anchor_density: Option<f64>,
         active_parameter_values: Option<Vec<f64>>,
+        ion_diffusivities: Option<ionic_transport::Point>,
     ) -> Output {
         let x = &mole_fractions;
         let shifted = active_parameter_values
@@ -521,7 +532,7 @@ impl HelmholtzModel {
         let dirs: Vec<_> = directions.into_iter().map(|d| d.0).collect();
         let obs = values(observables);
         let b = scope("pressure_actions", || {
-            m.pressure_action_batches(
+            m.pressure_action_batches_with_ions(
                 temperature,
                 pressure,
                 x,
@@ -530,6 +541,7 @@ impl HelmholtzModel {
                 &dirs,
                 anchor_density,
                 None,
+                ion_diffusivities.as_ref().map(ionic_transport::borrow),
             )
         })?
         .remove(0);
