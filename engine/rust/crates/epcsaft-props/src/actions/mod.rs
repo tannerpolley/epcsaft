@@ -2,6 +2,7 @@
 mod dense;
 mod energy;
 mod pressure;
+mod transport;
 use crate::{
     ActiveParameter, HelmholtzModel,
     density::{DensityBranch, DensityRoot},
@@ -48,6 +49,9 @@ pub enum PropertyObservable {
     SpeedOfSound,
     JouleThomsonCoefficient,
     TotalGibbs,
+    Viscosity,
+    ThermalConductivity,
+    SelfDiffusion,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PropertyActionStatus {
@@ -68,6 +72,8 @@ pub enum PropertyActionStatus {
     EnergyOrderUnavailable,
     UnlikeEnergyRoot,
 }
+/// Transport-specific refusal detail alongside the common equilibrium status.
+pub use crate::transport::Issue as TransportIssue;
 use PropertyActionStatus::*;
 use PropertyObservable::*;
 #[derive(Clone, Debug)]
@@ -93,6 +99,11 @@ pub struct PressureActionDirection {
 pub struct PropertyActionResult {
     pub observable: PropertyObservable,
     pub component: Option<usize>,
+    pub pair: Option<(usize, usize)>,
+    pub unit: &'static str,
+    pub form: Option<&'static str>,
+    pub diagnostic: Option<&'static str>,
+    pub transport_refusal: Option<TransportIssue>,
     pub value: Option<f64>,
     pub action: Option<f64>,
     pub status: PropertyActionStatus,
@@ -118,15 +129,52 @@ pub struct PropertyActionBatch {
 impl PropertyObservable {
     fn kind(self) -> usize {
         match self {
-            LogFugacityCoefficient | Pressure | CompressibilityFactor => 0,
+            LogFugacityCoefficient
+            | Pressure
+            | CompressibilityFactor
+            | Viscosity
+            | ThermalConductivity
+            | SelfDiffusion => 0,
             TotalGibbs => 2,
             o if (o as usize) < 15 => o as usize % 5,
             _ => 3,
         }
     }
-    fn components(self, n: usize) -> impl Iterator<Item = Option<usize>> {
-        let many = self == LogFugacityCoefficient;
-        (0..if many { n } else { 1 }).map(move |i| many.then_some(i))
+    fn rows(self, n: usize) -> impl Iterator<Item = Row> {
+        let layout = match self {
+            LogFugacityCoefficient | SelfDiffusion => RowLayout::Component,
+            _ => RowLayout::Scalar,
+        };
+        layout.rows(n)
+    }
+}
+
+/// Row identity is independent of how a property is evaluated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowLayout {
+    Scalar,
+    Component,
+    UnorderedPair,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Row {
+    pub component: Option<usize>,
+    pub pair: Option<(usize, usize)>,
+}
+impl RowLayout {
+    pub fn rows(self, n: usize) -> impl Iterator<Item = Row> {
+        let count = if self == Self::Scalar { 1 } else { n };
+        (0..count).flat_map(move |i| {
+            let partners = if self == Self::UnorderedPair {
+                i + 1..n
+            } else {
+                0..1
+            };
+            partners.map(move |j| Row {
+                component: (self == Self::Component).then_some(i),
+                pair: (self == Self::UnorderedPair).then_some((i, j)),
+            })
+        })
     }
 }
 type J = Jet<f64, 16>;
@@ -181,6 +229,7 @@ struct Path<'a> {
     amounts: Vec<f64>,
     site_conditioning: OnceCell<Arc<NumericalRank>>,
     association_residual: Cell<Option<f64>>,
+    transport_issue: Cell<Option<(Option<TransportIssue>, &'static str)>>,
 }
 impl<'a> Path<'a> {
     fn new(
@@ -233,6 +282,7 @@ impl<'a> Path<'a> {
             amounts: x.to_vec(),
             site_conditioning: Default::default(),
             association_residual: Default::default(),
+            transport_issue: Default::default(),
         }
     }
     fn f(&self, axes: &[usize]) -> Value {
@@ -423,6 +473,9 @@ impl<'a> Path<'a> {
         if (o as usize) < 5 {
             return self.ideal(kind, false);
         }
+        if matches!(o, Viscosity | ThermalConductivity | SelfDiffusion) {
+            return self.transport(o, i);
+        }
         self.support(i)?;
         let t = self.t;
         let rho = self.rho;
@@ -477,7 +530,12 @@ impl<'a> Path<'a> {
                     Ok(a + self.ideal(kind, false)?)
                 }
             }
-            _ => {
+            MolarVolumeTemperatureDerivative
+            | MolarVolumePressureDerivative
+            | IsothermalCompressibility
+            | IsobaricExpansivity
+            | SpeedOfSound
+            | JouleThomsonCoefficient => {
                 let (vp, pt) = self.response()?;
                 let vt = -pt * vp;
                 match o {
@@ -485,7 +543,7 @@ impl<'a> Path<'a> {
                     MolarVolumePressureDerivative => Ok(vp),
                     IsothermalCompressibility => Ok(-rho * vp),
                     IsobaricExpansivity => Ok(rho * vt),
-                    _ => {
+                    SpeedOfSound | JouleThomsonCoefficient => {
                         let cp = self.value(TotalIsobaricHeatCapacity, None)?;
                         if cp.center() <= 0. {
                             return Err(CentralPropertyUnavailable);
@@ -514,8 +572,10 @@ impl<'a> Path<'a> {
                         }
                         Ok((-cp / (cv * vp * rho * rho * mass)).sqrt())
                     }
+                    _ => unreachable!("response observables"),
                 }
             }
+            _ => unreachable!("caloric observables"),
         }
     }
     fn batch(
@@ -536,7 +596,7 @@ impl<'a> Path<'a> {
         center.replay = self.replay;
         center.workspace = self.workspace;
         for &o in obs {
-            for i in o.components(self.x.len()) {
+            for Row { component: i, pair } in o.rows(self.x.len()) {
                 if let (Some(indices), Some(j)) = (components, i)
                     && !indices.contains(&j)
                 {
@@ -577,9 +637,18 @@ impl<'a> Path<'a> {
                 if status == Available && (value.is_none() || (self.k > 0 && action.is_none())) {
                     status = Nonfinite
                 }
+                let (transport_refusal, diagnostic) = self
+                    .transport_issue
+                    .take()
+                    .map_or((None, None), |(issue, message)| (issue, Some(message)));
                 results.push(PropertyActionResult {
                     observable: o,
                     component: i,
+                    pair,
+                    unit: dense::unit(o),
+                    form: self.form(o, i),
+                    transport_refusal,
+                    diagnostic,
                     value,
                     action,
                     status,
@@ -642,6 +711,7 @@ impl HelmholtzModel {
                 if !self.active_parameters().contains(&item.coordinate) {
                     item.coordinate
                         .validate_coordinate(self.parameters(), false)?;
+                    return Err(crate::parameters::invalid("unbound action parameter"));
                 }
             }
             let balanced = |charge: bool| {

@@ -132,8 +132,9 @@ def test_parameter_action_matches_a_refining_parameter_perturbation(evidence: An
     assert abs(slopes[0] - slopes[1]) <= 1e-5 * max(1.0, abs(slopes[1]))
     model = p4_model()
     fixed = [DensityActionDirection(parameter=[ParameterActionDirection(VOLUME, (0,), 1.0)], composition=(0.0, 0.0))]
-    zero = model.density_actions(temperature, density, x=x, observables=OBSERVABLES[5:6], directions=fixed).results[0]
-    assert zero.status == PropertyActionStatus.Available and abs(cast(float, zero.action)) <= 1e-12  # known fixed slot
+    # A known fixed slot is absent from the active chart. Never silently discard its perturbation.
+    with pytest.raises(ParameterError, match="unbound"):
+        model.density_actions(temperature, density, x=x, observables=OBSERVABLES[5:6], directions=fixed)
     unknown = [DensityActionDirection(parameter=[ParameterActionDirection(VOLUME, (999,), 1.0)], composition=(0.0, 0.0))]
     with pytest.raises(ParameterError):
         model.density_actions(temperature, density, x=x, observables=OBSERVABLES[5:6], directions=unknown)

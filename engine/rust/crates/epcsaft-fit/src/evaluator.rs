@@ -58,6 +58,7 @@ macro_rules! families {
                 let dst:&mut [f64]=match key { $(Family::$name => p.$field.as_mut_slice(),)* };
                 dst.copy_from_slice(slots);
             }
+            epcsaft_props::rebind_property_binding(&mut p);
             Ok(p)
         }
     }
@@ -720,6 +721,7 @@ impl ObservationEvaluator {
             |i, d, _| {
                 let mut p = parameters.clone();
                 p.charging_diameter_angstrom[holds[i].ion] = d;
+                epcsaft_props::rebind_property_binding(&mut p);
                 let model = self
                     .model(p, active.clone())
                     .map_err(|e| format!("{e:?}"))?;
@@ -808,6 +810,9 @@ impl ObservationEvaluator {
         })?;
         for (h, s) in holds.iter().zip(&chart.holds) {
             parameters.charging_diameter_angstrom[h.ion] = s.diameter;
+        }
+        if !holds.is_empty() {
+            epcsaft_props::rebind_property_binding(&mut parameters);
         }
         Ok(EvaluatedChart {
             parameters,

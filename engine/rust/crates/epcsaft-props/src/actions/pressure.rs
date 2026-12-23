@@ -237,11 +237,16 @@ impl HelmholtzModel {
                 });
                 let mut results = vec![];
                 for &o in obs {
-                    for i in o.components(x.len()) {
+                    for Row { component: i, pair } in o.rows(x.len()) {
                         let controlled = o == Pressure;
                         results.push(PropertyActionResult {
                             observable: o,
                             component: i,
+                            pair,
+                            unit: dense::unit(o),
+                            form: None,
+                            diagnostic: None,
+                            transport_refusal: None,
                             value: controlled.then_some(p),
                             action: (controlled && !d.is_empty())
                                 .then(|| if d.len() == 1 { d[0].pressure } else { 0. }),

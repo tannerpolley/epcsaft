@@ -342,9 +342,11 @@ fn caloric_asl_rows(py: Python<'_>) -> Output {
 #[pyfunction]
 fn property_asl_rows(py: Python<'_>, model: &HelmholtzModel, solid_count: usize) -> Output {
     let rows = asl::property_asl_rows(model.inner.parameters().component_count(), solid_count);
-    Ok(PyDict::from_sequence(&rows.into_bound_py_any(py)?)?
-        .into_any()
-        .unbind())
+    let result = PyDict::from_sequence(&rows.into_bound_py_any(py)?)?;
+    for (i, (key, _)) in asl::transport_rows(&model.inner).into_iter().enumerate() {
+        result.set_item(key, rows[11].1 + 1 + i)?;
+    }
+    Ok(result.into_any().unbind())
 }
 #[pyfunction(signature=(document,model,require_phase_identity,solids,neutral_reference,solvent=None))]
 fn property_asl_record(
@@ -357,6 +359,10 @@ fn property_asl_record(
 ) -> PyResult<String> {
     let record = asl::PropertyAslRecord {
         model: snapshot(document, model)?,
+        transport_rows: asl::transport_rows(&model.inner)
+            .into_iter()
+            .map(|(name, _)| name.to_owned())
+            .collect(),
         require_phase_identity,
         solvent,
         neutral_reference: neutral_reference.map(|v| v.snapshot()),

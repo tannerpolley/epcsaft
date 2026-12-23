@@ -4457,3 +4457,67 @@ $$
 $$
 I=\frac12\sum_{z_i\ne0}m_i z_i^2.
 $$
+
+## `neutral_transport_reference`
+
+- Section: Homogeneous transport
+- Status: Source equation
+- Source: [Lötgering-Lin et al. (2018), Eqs. 3–10](https://doi.org/10.1021/acs.iecr.7b04871), [FeOs collision integrals](https://github.com/feos-org/feos/blob/a508463cb4a41a15411cb90e9b4146c44b47d688/crates/feos/src/pcsaft/eos/mod.rs#L200-L214)
+- Description: Residual molar entropy per segment, collision integrals and reference mixing for neutral molecular PC-SAFT. Use $a^r=A^r/(n_\mathrm{mol}RT)$, $E_i=\epsilon_i/k_B$ in K, $t_i=T/E_i$, $M_i$ in kg/mol and $\sigma_i(T)$ in m before the hard-sphere correction.
+- Change note: Both Wilke sums include only supported species. The common entropy includes the complete residual energy.
+
+$$
+\begin{aligned}
+\bar m&=\sum_i x_i m_i,\quad y_i=x_im_i/\bar m,\quad s=-[a^r+T(\partial_T a^r)_{\rho,x}]/\bar m,\\
+\Omega_{11}(t)&=1.06036t^{-0.15610}+0.19300e^{-0.47635t}+1.03587e^{-1.52996t}+1.76474e^{-3.89411t},\\
+\Omega_{22}(t)&=1.16145t^{-0.14874}+0.52487e^{-0.77320t}+2.16178e^{-2.43787t}
+-0.0006435t^{0.14874}\sin(18.0323t^{-0.76830}-7.27371),\\
+\Phi_{ij}(r)&=\frac{[1+\sqrt{r_i/r_j}(M_j/M_i)^{1/4}]^2}{\sqrt{8(1+M_i/M_j)}},\qquad
+\mathcal W(r)=\sum_i\frac{x_i r_i}{\sum_j x_j\Phi_{ij}(r)}.
+\end{aligned}
+$$
+
+## `entropy_scaled_viscosity`
+
+- Section: Homogeneous transport
+- Status: Source equation
+- Source: [Lötgering-Lin et al. (2018)](https://doi.org/10.1021/acs.iecr.7b04871) and [2015 pure reference](https://doi.org/10.1021/acs.iecr.5b01698)
+- Description: Dynamic viscosity in Pa s with the molecular cubic. The pure segment cubic divides the kinetic reference by $\sqrt{m_i}$.
+- Change note: The two fits have distinct coefficient declarations.
+
+$$
+r_i^\eta=\frac{5\sqrt{M_i k_BT/(\pi N_A)}}{16\sigma_i^2\Omega_{22}(t_i)},\qquad
+\ln(\eta/\mathcal W(r^\eta))=x\cdot A+y\cdot(Bs+Cs^2+Ds^3).
+$$
+
+## `entropy_scaled_conductivity`
+
+- Section: Homogeneous transport
+- Status: Source equation
+- Source: [Hopp and Gross (2019), Eqs. 3–5](https://doi.org/10.1021/acs.iecr.9b04289) and [Hopp thesis, Eq. 6.7, Tables 6.2, 6.4, 6.12](https://doi.org/10.18419/opus-13278)
+- Description: Thermal conductivity in W/(m K) with $d_i=\sigma_i/(10^{-10}\mathrm{m})$, $M_{g,i}=1000M_i$ and $u_i=t_i/m_i$.
+- Change note: R6.B2 122 uses common mixture entropy in the internal switch and polynomial.
+
+$$
+\begin{aligned}
+r_i^\lambda&=\frac{0.083235\sqrt{Tm_i/M_{g,i}}}{d_i^2\Omega_{22}(t_i)}
++10^{-5}m_i^2d_i^3E_i(-0.0167141u_i+0.0470581u_i^2)e^{2s},\\
+\ln(\lambda/\mathcal W(r^\lambda))&=x\cdot(A+Ds^2)+y\cdot[Bs+C(1-e^s)].
+\end{aligned}
+$$
+
+## `entropy_scaled_self_diffusion`
+
+- Section: Homogeneous transport
+- Status: Source equation
+- Source: [Hopp et al. (2018), Table 1 and Eqs. 2–4](https://doi.org/10.1021/acs.iecr.8b02406) and [FeOs five-term correlation](https://github.com/feos-org/feos/blob/a508463cb4a41a15411cb90e9b4146c44b47d688/crates/feos/src/pcsaft/eos/mod.rs#L279-L319)
+- Description: Pure self-diffusion in m²/s with molar density $\rho$ in mol/m³.
+- Change note: Three and five coefficients select distinct references and exponents.
+
+$$
+\begin{aligned}
+r_D&=\frac{3\sqrt{RT/(\pi M)}}{8N_A\rho\sigma^2\Omega_{11}(T/E)},\\
+\ln(D/r_D)&=a-b(1-e^s)s^2+cs^3\quad\text{(three coefficients)},\\
+\ln(D\sqrt m/r_D)&=A+Bs-C(1-e^s)s^2-D_4s^4-E_8s^8\quad\text{(five coefficients)}.
+\end{aligned}
+$$

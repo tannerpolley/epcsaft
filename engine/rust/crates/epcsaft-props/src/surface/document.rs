@@ -2223,7 +2223,10 @@ fn read(
     let mut decl = Declarations::default();
     let mut visits = vec![];
     for (number, e) in d.entries.iter().enumerate() {
-        if e.field.starts_with("group_") || e.field.starts_with("charge_graph_") {
+        if super::properties::is_property(e)
+            || e.field.starts_with("group_")
+            || e.field.starts_with("charge_graph_")
+        {
             continue;
         }
         let field = lookup.get(&e.field).ok_or_else(|| {
@@ -2382,31 +2385,71 @@ fn read(
         f.permittivity_solvent_normalized = false;
     }
     admit_structure(&mut p)?;
+    super::properties::bind(d, &mut p, &mut transfer)?;
     Ok(p)
 }
 pub fn build_parameters(d: &ParameterDocument) -> Result<Parameters> {
     read(d, |_, _, _, _, _| {})
 }
+// A refit updates the portable hash while retaining the first fit's provenance.
+fn property_sources_match(a: &Parameters, b: &Parameters) -> bool {
+    fn source(
+        row: &epcsaft_core::parameters::PropertyRow,
+    ) -> epcsaft_core::parameters::PropertyRow {
+        let mut row = row.clone();
+        if row.origin_eos_fingerprint.is_empty() {
+            row.origin_eos_fingerprint.clone_from(&row.fingerprint);
+        }
+        row.fingerprint.clear();
+        row
+    }
+    a.fixed
+        .properties
+        .rows
+        .iter()
+        .map(source)
+        .eq(b.fixed.properties.rows.iter().map(source))
+}
+
 pub fn fitted_document(
     start: &ParameterDocument,
     fitted: &Parameters,
 ) -> Result<ParameterDocument> {
     let mut output = start.clone();
-    read(start, |number, family, slot, scale, decoded| {
+    let original = read(start, |number, family, slot, scale, decoded| {
         if let Some(&value) = family.values(fitted).get(slot)
             && value.to_bits() != decoded.to_bits()
         {
             output.entries[number].magnitude = value / scale;
         }
     })?;
+    require(
+        property_sources_match(&original, fitted),
+        "fitted property source differs from document",
+    )?;
+    crate::parameters::properties::validate(fitted)?;
+    super::properties::refresh(&mut output);
     let decoded = build_parameters(&output)?;
     for field in schema(&output, &decoded.fixed) {
         if let Family(family) = field.target {
             verify_slots(field.name, family.values(&decoded), family.values(fitted))?;
         }
     }
+    for family in F::ALL.into_iter().skip(F::Viscosity as usize) {
+        verify_slots("property", family.values(&decoded), family.values(fitted))?;
+    }
+    let mut fixed = (*decoded.fixed).clone();
+    fixed.properties.native_binding = fitted.fixed.properties.native_binding;
     require(
-        decoded.fixed == fitted.fixed,
+        property_sources_match(&decoded, fitted),
+        "fitted property source differs from document",
+    )?;
+    fixed
+        .properties
+        .rows
+        .clone_from(&fitted.fixed.properties.rows);
+    require(
+        fixed == *fitted.fixed,
         "fitted fixed declarations differ from document",
     )?;
     Ok(output)

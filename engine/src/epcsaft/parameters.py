@@ -34,7 +34,7 @@ def _warn_domains(violations: list[OutsideDomain]) -> None:
 
 
 # Top-level keys: those read below, record metadata, and records the caller reads (reaction sets come from the caller).
-_KEYS = {*"schema schema_version components correlations pairs groups charge_graph model_families model_coefficients topology".split(),
+_KEYS = {*"schema schema_version components transport influence correlations pairs groups charge_graph model_families model_coefficients topology".split(),
          *"document_id document_version purpose sources domains materialization".split(),
          *"reaction_correlations empirical_density_correction cation_mixing ion_mixing pathway_weight".split()}
 
@@ -134,6 +134,56 @@ class _Entries(list[_core.ParameterEntry]):
         self.add(identity, field, index, {"magnitude": magnitude, "unit": "dimensionless"}, identity, declared)
 
 _ASSOCIATION_CORRECTIONS = ("volume_correction", "energy_correction")
+
+
+def _property_entries(document: Mapping[str, Any], positions: Mapping[str, int],
+                      entries: _Entries, fingerprint: str, source: str) -> None:
+    metadata = ("source_id", "locator", "domain", "eos_basis")
+    for kind in ("transport", "influence"):
+        seen: set[tuple[str, tuple[str, ...], bool]] = set()
+        for row in _records(document.get(kind, ()), kind):
+            if set(row) - {*metadata, "components", "form", "coefficients", "mixture_rule", "eos_fingerprint", "origin_eos_fingerprint"}:
+                raise ParameterError(f"unknown {kind} declaration field")
+            ids = _array(row.get("components"), kind)
+            if not 1 <= len(ids) <= 2 or not all(isinstance(v, str) for v in ids):
+                raise ParameterError(f"invalid {kind} component IDs")
+            if _text(row, "eos_fingerprint", kind) != source:
+                raise ParameterError(f"{kind} stale EOS fingerprint")
+            if any(v not in positions for v in ids):
+                if any(v not in {c["component_id"] for c in document["components"]} for v in ids):
+                    raise ParameterError(f"undeclared {kind} partner")
+                continue
+            form = _text(row, "form", kind)
+            fields = [_text(row, key, kind) for key in metadata]
+            fields.append(_text(row, "mixture_rule", kind) if "mixture_rule" in row else "")
+            if any("|" in field for field in fields):
+                raise ParameterError(f"invalid {kind} source field")
+            domain: Mapping[str, Any] = next((d for d in document.get("domains", ()) if d["domain_id"] == fields[2]), {})
+            limits = []
+            for quantity in ("temperature", "pressure"):
+                for side in ("min", "max"):
+                    bound = domain.get(f"{quantity}_{side}")
+                    if bound is None:
+                        limits.append("")
+                        continue
+                    magnitude, unit = ((bound["magnitude"], bound["unit"]) if isinstance(bound, Mapping)
+                                       else (bound, domain.get(f"{quantity}_unit", "")))
+                    limits.append(f"{magnitude}:{unit}")
+            origin = _text(row, "origin_eos_fingerprint", kind) if "origin_eos_fingerprint" in row else source
+            identity = "|".join([*fields, ",".join(limits), origin, fingerprint])
+            coefficients = _mapping(row.get("coefficients"), kind)
+            if not coefficients:
+                raise ParameterError(f"missing {kind} coefficients")
+            correction = "xi" in coefficients or "beta" in coefficients
+            key = form, tuple(ids), correction
+            if key in seen or (correction and len(coefficients) != 1):
+                raise ParameterError(f"duplicate or mixed {kind} row")
+            seen.add(key)
+            for slot, value in coefficients.items():
+                if (not isinstance(slot, str) or set(_mapping(value, slot)) != {"magnitude", "unit"}
+                        or not isinstance(value["magnitude"], (int, float)) or isinstance(value["magnitude"], bool)):
+                    raise ParameterError(f"invalid {kind} coefficient {slot}")
+                entries.add(identity, f"{kind}.{form}.{slot}", [positions[v] for v in ids], value, slot, row)
 
 
 def _scalar(item: Mapping[str, object], field: str, index: Sequence[int], laws: dict[str, tuple[int, Mapping[str, object]]],
@@ -819,6 +869,8 @@ def parameter_document(root: str | Path, packets: Sequence[tuple[str, Sequence[s
         document = json.loads(path.read_text(encoding="utf-8"))
         if document.get("schema") != "epcsaft.parameters" or document.get("schema_version") != 1 or set(document) - _KEYS:
             raise _core.ParameterError(f"{packet} is not a schema 1 parameter document the Engine reads")
+        if "transport" in document or "influence" in document:
+            raise ParameterError("EOS-bound property rows require their complete document via Parameters.from_mapping")
         if "groups" in document:
             raise ParameterError("grouped packets require the complete document via Parameters.from_mapping")
         chosen = set(names)
@@ -1013,6 +1065,11 @@ class Parameters:
     def packet_selection(self) -> tuple[Path, tuple[tuple[str, tuple[str, ...]], ...]] | None:
         """Return the packet root and ordered version/component selection, if recorded."""
         return self._packet_selection
+
+    @property
+    def eos_fingerprint(self) -> str:
+        """Ordered EOS identity for binding optional transport and influence rows."""
+        return _record_document(self).eos_fingerprint()
 
     @property
     def molar_masses(self) -> tuple[float, ...]:  # kg/mol, component_ids order, read from the native record
@@ -1300,6 +1357,17 @@ class Parameters:
             site_multiplicity=[multiplicity for _, multiplicity in sites.values()],
             entries=[*entries, *admission_roles] if admission_roles else entries, **choices,
         )
+        if "transport" in document or "influence" in document:
+            native_document.entries = entries
+            fingerprint = native_document.eos_fingerprint()
+            source = (fingerprint if tuple(component_records) == selected_ids
+                      else cls.from_mapping(document).eos_fingerprint)
+            _property_entries(document, positions, entries, fingerprint, source)
+            if admission_roles:
+                check = _core.ParameterDocument(native_document)
+                check.entries = [*native_document.entries, *admission_roles]
+                _core.build_parameters(check)
+            native_document.entries = entries
         result = cls(_core.build_parameters(native_document), selected_ids, tuple(sites))
         if admission_roles:
             # Check declared roles in native admission while preserving legacy parameter records.
@@ -1308,6 +1376,8 @@ class Parameters:
         own_domains = cast(list[Any], document.get("domains", []))
         own_ids = {d["domain_id"] for d in own_domains}
         own_document_wide = own_ids - {source["domain_id"] for source in _sources(document)} if own_ids else set()
+        for kind in ("transport", "influence"):
+            own_document_wide.difference_update(r["domain"] for r in _records(document.get(kind, ()), kind))
         own_cited = {domain_id for _, domain_id in entries.cited}
         intensive_bounds = set()  # one packet may be selected more than once
         own_source = {"packet": document.get("document_id", ""), "domains": own_domains,
@@ -1379,15 +1449,24 @@ def document_mapping(parameters: Parameters) -> Mapping[str, object]:
     if parameters._document is None or parameters._source is None:
         raise ValueError(parameters._document_refusal or "parameters have no retained source document")
     document, values, scalars = deepcopy(parameters._source)
+    eos_changed = False
     for entry, declarations in zip(parameters._document.entries, values, strict=True):
         if float(declarations[0]["magnitude"]).hex() == entry.magnitude.hex():
             continue
+        eos_changed |= not entry.field.startswith(("transport.", "influence."))
         for value in declarations:
             value["magnitude"] = entry.magnitude
             if value["unit"] != entry.unit:
                 value["unit"] = entry.unit
     for index, record, key in scalars:
         record[key] = values[index][0]["magnitude"]
+    if eos_changed and ("transport" in document or "influence" in document):
+        base = {k: v for k, v in document.items() if k not in ("transport", "influence")}
+        fingerprint = Parameters.from_mapping(base).eos_fingerprint
+        for kind in ("transport", "influence"):
+            for row in cast(list[dict[str, Any]], document.get(kind, ())):
+                row.setdefault("origin_eos_fingerprint", row["eos_fingerprint"])
+                row["eos_fingerprint"] = fingerprint
     return document
 
 

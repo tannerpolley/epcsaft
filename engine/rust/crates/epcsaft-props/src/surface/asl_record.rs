@@ -7,7 +7,8 @@ const ATOM_LIMIT: usize = 4096;
 const BYTE_LIMIT: usize = 4 * 1024 * 1024;
 const VECTOR_LIMIT: usize = 64;
 const PARAMETER_LIMIT: usize = 4096;
-const FAMILY_COUNT: usize = 28;
+const FAMILY_COUNT: usize = crate::ParameterFamily::ALL.len();
+const EXTENDED: &str = "epcsaft.asl.property.v6";
 const PROPERTY: &str = "epcsaft.asl.property.v5";
 const IONIC: &str = "epcsaft.asl.ionic_reference.v1";
 const INVALID_NUMBER: &str = "invalid record number";
@@ -665,6 +666,7 @@ pub struct PropertyAslRecord {
     pub solvent: Option<String>,
     pub neutral_reference: Option<NeutralReference>,
     pub solids: Vec<SolidRow>,
+    pub transport_rows: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -798,9 +800,19 @@ impl Archive<'_> {
     }
 
     fn property(&mut self, r: &mut PropertyAslRecord) -> Result<()> {
-        self.tag(PROPERTY)?;
+        let extended = self.present(EXTENDED, r.extended())?;
+        if !extended {
+            self.tag(PROPERTY)?;
+        }
         self.flag(&mut r.require_phase_identity)?;
         self.model(&mut r.model)?;
+        if extended {
+            self.tag("transport")?;
+            self.list(&mut r.transport_rows, Self::text)?;
+        }
+        if extended != r.extended() {
+            return Err("property schema version disagrees with declarations");
+        }
         if self.present("solvent", r.solvent.is_some())? {
             self.text(r.solvent.get_or_insert_default())?;
         }
@@ -867,6 +879,10 @@ fn encode<T>(
 }
 
 impl PropertyAslRecord {
+    fn extended(&self) -> bool {
+        !self.transport_rows.is_empty()
+            || self.model.active_parameters.iter().any(|a| a.family >= 28)
+    }
     pub fn decode(input: &str) -> Result<Self> {
         decode(input, Archive::property)
     }
@@ -1001,4 +1017,29 @@ pub fn property_asl_rows(components: usize, solid_count: usize) -> [(&'static st
         ("isobaric_expansivity", b + 6),
         ("joule_thomson_coefficient", b + 7),
     ]
+}
+
+/// One scalar selector per expressible transport observable, in order of
+/// first declaration. A mixture has no unambiguous self-diffusion scalar.
+pub fn transport_rows(
+    model: &crate::HelmholtzModel,
+) -> Vec<(&'static str, crate::PropertyObservable)> {
+    use crate::PropertyObservable::*;
+    let p = model.parameters();
+    let mut rows = Vec::new();
+    for record in &p.fixed.properties.rows {
+        let Some(o) = crate::transport::observable(record.form) else {
+            continue;
+        };
+        let key = match o {
+            Viscosity => "viscosity",
+            ThermalConductivity => "thermal_conductivity",
+            SelfDiffusion if p.component_count() == 1 => "self_diffusion",
+            _ => continue,
+        };
+        if !rows.contains(&(key, o)) {
+            rows.push((key, o))
+        }
+    }
+    rows
 }

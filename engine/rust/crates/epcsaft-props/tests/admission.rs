@@ -251,10 +251,70 @@ fn all_family_coordinates_extract_rebind_and_reencode_in_native_order() {
         &bimsa(),
         &[(MsaDiameter, &[1, 2], 3.), (ContactDistance, &[1, 2], 2.8)],
     );
+    let transport = transport_document();
+    exercise(
+        &transport,
+        &[
+            (Viscosity, &[2], 3.),
+            (ThermalConductivity, &[3], 4.),
+            (SelfDiffusion, &[1], 2.),
+            (BinaryDiffusion, &[1], 2.),
+            (BinaryCorrection, &[0], 1.),
+            (Influence, &[0], 1.),
+            (InfluenceCorrection, &[0], 1.),
+        ],
+    );
     assert_eq!(seen.into_iter().collect::<Vec<_>>(), ParameterFamily::ALL);
     assert_eq!(BornCDielectric as usize, 11);
     assert_eq!(KijMuQ as usize, 27);
 }
+fn transport_document() -> ParameterDocument {
+    let mut transport = base(&[0, 0]);
+    let fingerprint = transport.eos_fingerprint();
+    for (form, indices, slots) in [
+        ("transport.molecular_cubic", &[0][..], "A B C D"),
+        ("transport.internal_switch", &[0], "A B C D"),
+        ("transport.self_cubic", &[0], "a b c"),
+        ("transport.binary_entropy", &[1, 0], "alpha2 alpha3"),
+        ("transport.binary_entropy", &[0, 1], "xi"),
+        ("influence.explicit_pairs", &[1], "c"),
+        ("influence.explicit_pairs", &[0, 1], "beta"),
+    ] {
+        let rule = if form == "transport.internal_switch" {
+            "R6.B2_122_common"
+        } else {
+            ""
+        };
+        for (i, slot) in slots.split_whitespace().enumerate() {
+            let unit = if form.starts_with("influence.") && slot == "c" {
+                "J*m**5/mol**2"
+            } else {
+                ONE
+            };
+            add(
+                &mut transport,
+                &format!("{form}.{slot}"),
+                indices,
+                (i + 1) as f64,
+                unit,
+            );
+            transport.entries.last_mut().unwrap().identity =
+                format!("fixture|slot|unknown|pc-saft|{rule}|,,,|{fingerprint}|{fingerprint}");
+        }
+    }
+    transport
+}
+
+#[test]
+fn direct_eos_mutation_invalidates_transport_binding() {
+    let mut p = build_parameters(&transport_document()).unwrap();
+    p.dispersion_energy_over_k[0] += 10.0;
+    assert!(matches!(
+        HelmholtzModel::with_options(p, vec![], None, Default::default()),
+        Err(Failure::Declaration(msg, _)) if msg == "stale native EOS binding"
+    ));
+}
+
 #[test]
 fn unit_roles_choices_and_unconsumed_entries_are_refused() {
     for (unit, v) in [

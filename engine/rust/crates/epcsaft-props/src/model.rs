@@ -93,6 +93,13 @@ pub(crate) struct ModelInner {
     pub(crate) references: References,
     pub(crate) reaction_references: ReactionReferences,
 }
+impl std::fmt::Debug for HelmholtzModel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HelmholtzModel")
+            .field("components", &self.parameters().component_count())
+            .finish_non_exhaustive()
+    }
+}
 impl HelmholtzModel {
     pub fn new(parameters: Parameters, active: Vec<ActiveParameter>) -> Result<Self, Failure> {
         Self::with_options(parameters, active, None, SolverOptions::default())
@@ -115,6 +122,7 @@ impl HelmholtzModel {
         let options = options.resolved(&SolverOptions::default())?;
         admit_structure(&mut parameters)?;
         validate(&parameters)?;
+        crate::parameters::properties::validate(&parameters)?;
         if let Some(record) = &thermal {
             record.validate(parameters.component_count())?
         }
@@ -179,7 +187,8 @@ impl HelmholtzModel {
             values.len() == self.0.active.len() && values.iter().all(|v| v.is_finite()),
             "active parameter values",
         )?;
-        let p = lift(self.parameters(), self.active_parameters(), values);
+        let mut p = lift(self.parameters(), self.active_parameters(), values);
+        crate::parameters::properties::rebind(&mut p);
         Self::with_records(
             p,
             self.0.active.clone(),

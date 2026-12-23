@@ -30,16 +30,18 @@ named!(
     IsobaricExpansivity,
     SpeedOfSound,
     JouleThomsonCoefficient,
-    TotalGibbs
+    TotalGibbs,
+    Viscosity,
+    ThermalConductivity,
+    SelfDiffusion
 );
 macro_rules! action_status {
     ($($v:ident),+) => {
-        output_enum!(register_property_action_status, a::PropertyActionStatus, "PropertyActionStatus", $($v),+);
-        impl View for props::PropertyActionStatus {
-            fn view(&self, py: Python<'_>) -> Output {
-                member(py, "PropertyActionStatus", match self { $(Self::$v => stringify!($v),)+ })
-            }
+        fn register_property_action_status(m: &Bound<'_, PyModule>) -> PyResult<()> {
+            enumeration(m, "PropertyActionStatus", concat!($(stringify!($v), " ",)+
+                "MissingTransport UnsupportedTransport InvalidTransportReference"))
         }
+        named!(a::PropertyActionStatus, "PropertyActionStatus", $($v),+);
     };
 }
 action_status!(
@@ -114,7 +116,27 @@ direction!(PressureActionDirection, pressure);
 record!(
     PropertyActionResult,
     a::PropertyActionResult,
-    [observable, component, value, action, status, energy_order]
+    [
+        observable,
+        component,
+        pair,
+        unit,
+        form,
+        diagnostic,
+        value,
+        action,
+        energy_order
+    ]
+    #[getter]
+    fn status(&self, py: Python<'_>) -> Output {
+        use a::TransportIssue::*;
+        match self.0.transport_refusal {
+            Some(MissingTransport) => member(py, "PropertyActionStatus", "MissingTransport"),
+            Some(UnsupportedTransport) => member(py, "PropertyActionStatus", "UnsupportedTransport"),
+            Some(InvalidTransportReference) => member(py, "PropertyActionStatus", "InvalidTransportReference"),
+            _ => self.0.status.view(py),
+        }
+    }
 );
 domain_record!(
     DenseDensityActions,
@@ -332,7 +354,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "PropertyObservable",
-        "IdealEnthalpy IdealInternalEnergy IdealEntropy IdealIsobaricHeatCapacity IdealIsochoricHeatCapacity ResidualEnthalpy ResidualInternalEnergy ResidualEntropy ResidualIsobaricHeatCapacity ResidualIsochoricHeatCapacity TotalEnthalpy TotalInternalEnergy TotalEntropy TotalIsobaricHeatCapacity TotalIsochoricHeatCapacity LogFugacityCoefficient MolarVolumeTemperatureDerivative MolarVolumePressureDerivative Pressure CompressibilityFactor IsothermalCompressibility IsobaricExpansivity SpeedOfSound JouleThomsonCoefficient TotalGibbs",
+        "IdealEnthalpy IdealInternalEnergy IdealEntropy IdealIsobaricHeatCapacity IdealIsochoricHeatCapacity ResidualEnthalpy ResidualInternalEnergy ResidualEntropy ResidualIsobaricHeatCapacity ResidualIsochoricHeatCapacity TotalEnthalpy TotalInternalEnergy TotalEntropy TotalIsobaricHeatCapacity TotalIsochoricHeatCapacity LogFugacityCoefficient MolarVolumeTemperatureDerivative MolarVolumePressureDerivative Pressure CompressibilityFactor IsothermalCompressibility IsobaricExpansivity SpeedOfSound JouleThomsonCoefficient TotalGibbs Viscosity ThermalConductivity SelfDiffusion",
     )?;
     register_property_action_status(m)?;
     classes!(

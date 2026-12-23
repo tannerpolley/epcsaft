@@ -40,6 +40,10 @@ pub struct ParameterDocument {
 }
 #[pymethods]
 impl ParameterDocument {
+    fn eos_fingerprint(&self) -> String {
+        s::ParameterDocument::from(self.clone()).eos_fingerprint()
+    }
+
     #[new]
     #[pyo3(signature=(source=None))]
     fn new(source: Option<Self>) -> Self {
@@ -86,6 +90,9 @@ convert!(
 pub struct Parameters(pub epcsaft_core::Parameters);
 #[pymethods]
 impl Parameters {
+    fn property_coordinates(&self, family: Arg<Family>) -> Vec<(Vec<String>, String)> {
+        s::property_coordinates(&self.0, family.0)
+    }
     #[getter]
     fn component_count(&self) -> usize {
         self.0.component_count()

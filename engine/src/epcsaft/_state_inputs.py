@@ -367,6 +367,8 @@ class _StateInputs:
         batch : PropertyActionBatch
             Values and directional contractions in each observable's unit:
             molar energy in J/mol and entropy/heat capacity in J/(mol K).
+            Transport rows carry Pa s, W/(m K) or m²/s and identify their
+            form. Self-diffusion expands in model order.
             LogFugacityCoefficient uses EOS pressure. Unavailable entries
             retain their native causes.
 

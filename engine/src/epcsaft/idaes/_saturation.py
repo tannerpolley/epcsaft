@@ -42,6 +42,12 @@ def project_model(model: Mixture, subset: tuple[str, ...]) -> tuple[Mixture, tup
     }
     projected = {}
     for k, parameter in enumerate(active):
+        if keys := source._native.property_coordinates(parameter.family):
+            key = keys[parameter.indices[0]]
+            retained = selected._native.property_coordinates(parameter.family)
+            if key in retained:
+                projected[k] = _core.ActiveParameter(parameter.family, [retained.index(key)])
+            continue
         family, slot = families[parameter.family], parameter.indices[0]
         target: object
         if family in regression._PAIRS:

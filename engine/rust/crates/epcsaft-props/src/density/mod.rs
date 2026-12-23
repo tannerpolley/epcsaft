@@ -350,36 +350,5 @@ fn validate(p: &Parameters, t: f64, x: &[f64]) -> Result<(), Failure> {
 // Fixed isotherm parameters carry no derivative directions. Keep the lift
 // exhaustive so a new active family cannot silently disappear.
 fn constants<S: Scalar>(p: &Parameters) -> Parameters<S> {
-    let lift = |v: &[f64]| v.iter().copied().map(S::from_f64).collect();
-    Parameters {
-        fixed: p.fixed.clone(),
-        ionic_region_relative_permittivity: S::from_f64(p.ionic_region_relative_permittivity),
-        charging_c_dielectric: S::from_f64(p.charging_c_dielectric),
-        packing_diameter_angstrom: lift(&p.packing_diameter_angstrom),
-        screening_diameter_angstrom: lift(&p.screening_diameter_angstrom),
-        msa_diameter_angstrom: lift(&p.msa_diameter_angstrom),
-        charging_diameter_angstrom: lift(&p.charging_diameter_angstrom),
-        ion_suppression_coefficient: lift(&p.ion_suppression_coefficient),
-        segment_count: lift(&p.segment_count),
-        sigma_constant: lift(&p.sigma_constant),
-        sigma_term_amplitude: lift(&p.sigma_term_amplitude),
-        permittivity_term_coefficient: lift(&p.permittivity_term_coefficient),
-        dipole_moment_dipole_unit: lift(&p.dipole_moment_dipole_unit),
-        quadrupole_moment_dipole_unit_angstrom: lift(&p.quadrupole_moment_dipole_unit_angstrom),
-        dispersion_energy_over_k: lift(&p.dispersion_energy_over_k),
-        k_ij: lift(&p.k_ij),
-        k_ij_qq: lift(&p.k_ij_qq),
-        k_ij_mu_q: lift(&p.k_ij_mu_q),
-        k_ij_reciprocal_temperature_slope: lift(&p.k_ij_reciprocal_temperature_slope),
-        l_ij: lift(&p.l_ij),
-        association_energy_over_k: lift(&p.association_energy_over_k),
-        association_volume: lift(&p.association_volume),
-        contact_distance_angstrom: lift(&p.contact_distance_angstrom),
-        dielectric_volume_m3_per_mol: lift(&p.dielectric_volume_m3_per_mol),
-        dielectric_temperature_k: lift(&p.dielectric_temperature_k),
-        temperature_law_coefficient: lift(&p.temperature_law_coefficient),
-        cation_pair_mixing: lift(&p.cation_pair_mixing),
-        cation_triple_mixing: lift(&p.cation_triple_mixing),
-        pathway_weight: lift(&p.pathway_weight),
-    }
+    crate::parameters::lift(p, &[], &[])
 }

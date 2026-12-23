@@ -91,6 +91,9 @@ class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
                 ("_enthalpy_property", "epcsaft_pressure_property", u.J / u.mol),
                 ("_caloric_property", "epcsaft_pressure_caloric", u.J / (u.mol * u.K)),
                 ("_gibbs_property", "epcsaft_pressure_caloric", u.J / u.mol),
+                *((f"_{key}_property", "epcsaft_pressure_property", unit)
+                  for key, unit in (("viscosity", u.Pa * u.s), ("thermal_conductivity", u.W / (u.m * u.K)),
+                                    ("self_diffusion", u.m**2 / u.s)) if key in options["rows"]),
             ):
                 b.add_component(
                     f"{name}_{phase.local_name}",
@@ -127,6 +130,30 @@ class PressureProperties(CaloricProperties, EoSBase):  # type: ignore[misc]
     @staticmethod
     def _bulk_row(b: Any, p: str, row: int, function: Any = None) -> Any:
         return PressureProperties._at(b, p, row, b.temperature, b.pressure, _phase_composition(b, p), False, function)
+
+    @staticmethod
+    def _transport(b: Any, p: str, key: str) -> Any:
+        rows = _phase_options(b, p)["rows"]
+        if key not in rows:
+            raise ValueError(f"{p} has no declared {key} row")
+        return PressureProperties._bulk_row(b, p, rows[key], b.component(f"_{key}_property_{p}"))
+
+    @staticmethod
+    def visc_d_phase(b: Any, p: str) -> Any:
+        return PressureProperties._transport(b, p, "viscosity")
+
+    @staticmethod
+    def therm_cond_phase(b: Any, p: str) -> Any:
+        return PressureProperties._transport(b, p, "thermal_conductivity")
+
+    class diffus_phase_comp:
+        @staticmethod
+        def return_expression(b: Any, p: str, j: str, T: Any) -> Any:
+            options = _phase_options(b, p)
+            if tuple(options["model"].component_ids) != (j,):
+                raise ValueError("self-diffusion requires a pure phase")
+            return PressureProperties._at(b, p, options["rows"]["self_diffusion"], T, b.pressure,
+                                          _phase_composition(b, p), False, b.component(f"_self_diffusion_property_{p}"))
 
     @staticmethod
     def dens_mol_phase(b: Any, p: str) -> Any:

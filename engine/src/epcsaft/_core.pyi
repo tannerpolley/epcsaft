@@ -386,6 +386,7 @@ class ParameterDocument:
     -----
     build_parameters owns admission; an omitted required coefficient is not inferred from an application name.
     """
+    def eos_fingerprint(self) -> str: ...
     component_ids: list[str]
     """Component identities in the order used by all component arrays, length n."""
     site_ids: list[str]
@@ -434,6 +435,9 @@ class Parameters:
     Lengths used throughout this module are n = component_count, s = site_count, and a = the number of active parameter directions. Construction uses build_parameters, not direct mutation.
     """
     ideal_gas: bool
+    def property_coordinates(self, family: ParameterFamily) -> list[tuple[list[str], str]]:
+        """Ordered support IDs and coefficient names for a transport or influence family."""
+        ...
     @property
     def component_count(self) -> int:
         """Read the number of declared components.
@@ -1030,6 +1034,20 @@ class ParameterFamily:
     """Dimensionless reciprocal second-order QQ pair modifier."""
     KijMuQ: ParameterFamily
     """Dimensionless reciprocal second-order DQ pair modifier."""
+    Viscosity: ParameterFamily
+    """Viscosity entropy-scaling coefficients."""
+    ThermalConductivity: ParameterFamily
+    """Conductivity entropy-scaling coefficients."""
+    SelfDiffusion: ParameterFamily
+    """Pure self-diffusion entropy-scaling coefficients."""
+    BinaryDiffusion: ParameterFamily
+    """Pure and directed tracer diffusion coefficients."""
+    BinaryCorrection: ParameterFamily
+    """Reciprocal binary diffusion correction, dimensionless."""
+    Influence: ParameterFamily
+    """Pure influence coefficient, J m^5/mol^2."""
+    InfluenceCorrection: ParameterFamily
+    """Reciprocal influence correction beta, dimensionless."""
     Kij: ParameterFamily
     """Unlike dispersion interaction coefficient, dimensionless, flattened component-pair slots."""
     Lij: ParameterFamily
@@ -1196,6 +1214,12 @@ class PropertyObservable:
     """Isenthalpic temperature slope, K/Pa."""
     TotalGibbs: PropertyObservable
     """Total molar Gibbs energy, J/mol."""
+    Viscosity: PropertyObservable
+    """Dynamic viscosity, Pa s."""
+    ThermalConductivity: PropertyObservable
+    """Thermal conductivity, W/(m K)."""
+    SelfDiffusion: PropertyObservable
+    """Pure self-diffusion coefficient, m^2/s."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -1236,6 +1260,12 @@ class PropertyActionStatus:
     """The required energy coefficient is unsupported."""
     UnlikeEnergyRoot: PropertyActionStatus
     """A live unlike dispersion energy has a singular square root at zero."""
+    MissingTransport: PropertyActionStatus
+    """A required transport coefficient row is absent."""
+    UnsupportedTransport: PropertyActionStatus
+    """Transport form or phase support is unsupported."""
+    InvalidTransportReference: PropertyActionStatus
+    """The transport reference is outside its physical domain."""
 
 class ParameterActionDirection:
     """Physical increment of one native parameter direction."""
@@ -1353,7 +1383,11 @@ class PropertyActionResult:
     observable: PropertyObservable
     """Observable identifying the value and action units; see PropertyObservable."""
     component: Optional[int]
-    """Component index for log fugacity, or None for a mixture caloric property."""
+    """Model index for a component row."""
+    pair: Optional[tuple[int, int]]
+    unit: str
+    form: Optional[str]
+    diagnostic: Optional[str]
     value: Optional[float]
     """Central molar property, or None when unavailable; units follow observable."""
     action: Optional[float]
@@ -1599,6 +1633,12 @@ class VirialCoefficientActions:
     """dC along the direction."""
 
 class State:
+    viscosity: Optional[float]
+    """Dynamic viscosity in Pa s on supported neutral states."""
+    thermal_conductivity: Optional[float]
+    """Thermal conductivity in W/(m K)."""
+    self_diffusion: Optional[float]
+    """Pure self-diffusion in m²/s."""
     def caloric_on_basis(self, quantity: CaloricQuantity, basis: CaloricBasis, mass: bool = False) -> float:
         """Project this homogeneous state to the requested molar or mass caloric convention."""
     domain_violations: list[OutsideDomain] | None
@@ -2034,6 +2074,9 @@ class StateStatus:
     PressurePrecisionLimited: StateStatus
 
 class StateBatch:
+    viscosity: list[Optional[float]]
+    thermal_conductivity: list[Optional[float]]
+    self_diffusion: list[Optional[float]]
     def to_dict(self) -> dict[str, Any]: ...
     def to_json(self) -> str: ...
     def to_numpy(self) -> dict[str, Any]: ...

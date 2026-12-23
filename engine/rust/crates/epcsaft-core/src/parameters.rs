@@ -310,8 +310,48 @@ pub struct ChargeGraph {
     pub energy: ChargeEnergy,
     pub chains: Vec<ChargeChain>,
 }
+/// Each row owns a contiguous run of independent slots in its family.
+/// A two-component tracer is directed. Reciprocal pairs are sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyForm {
+    MolecularCubic,
+    SegmentCubic,
+    InternalSwitch,
+    SelfCubic,
+    SelfFiveTerm,
+    BinaryPure,
+    BinaryTracer,
+    BinaryPair,
+    Geometric,
+    ExplicitPairs,
+    InfluencePair,
+}
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyRow {
+    pub form: PropertyForm,
+    pub components: Vec<usize>,
+    pub offset: usize,
+    pub source: String,
+    pub locator: String,
+    pub domain: String,
+    pub eos_basis: String,
+    pub fingerprint: String,
+    pub origin_eos_fingerprint: String,
+    /// Temperature and pressure minima and maxima in SI.
+    pub bounds: [Option<f64>; 4],
+    pub mixture_rule: String,
+}
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PropertyRecords {
+    /// Local guard for native reconstruction from mutated parameter arrays.
+    /// The portable document fingerprint is carried separately on each row.
+    pub native_binding: u64,
+    pub component_ids: Vec<String>,
+    pub rows: Vec<PropertyRow>,
+}
 #[derive(Debug, Clone, PartialEq)]
 pub struct FixedParameters {
+    pub properties: PropertyRecords,
     pub charge_graph: Option<Arc<ChargeGraph>>,
     pub groups: Option<Arc<SegmentGroups>>,
     pub ideal_gas: bool,
@@ -390,6 +430,7 @@ pub struct FixedParameters {
 impl Default for FixedParameters {
     fn default() -> Self {
         Self {
+            properties: Default::default(),
             charge_graph: Default::default(),
             groups: Default::default(),
             ideal_gas: Default::default(),
@@ -461,6 +502,13 @@ impl Default for FixedParameters {
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct Parameters<S = f64> {
+    pub viscosity: Vec<S>,
+    pub thermal_conductivity: Vec<S>,
+    pub self_diffusion: Vec<S>,
+    pub binary_diffusion: Vec<S>,
+    pub binary_correction: Vec<S>,
+    pub influence: Vec<S>,
+    pub influence_correction: Vec<S>,
     pub fixed: Arc<FixedParameters>,
     pub ionic_region_relative_permittivity: S,
     pub charging_c_dielectric: S,
@@ -496,6 +544,13 @@ pub struct Parameters<S = f64> {
 impl<S: Scalar> Default for Parameters<S> {
     fn default() -> Self {
         Self {
+            viscosity: Vec::new(),
+            thermal_conductivity: Vec::new(),
+            self_diffusion: Vec::new(),
+            binary_diffusion: Vec::new(),
+            binary_correction: Vec::new(),
+            influence: Vec::new(),
+            influence_correction: Vec::new(),
             fixed: Default::default(),
             ionic_region_relative_permittivity: S::ZERO,
             charging_c_dielectric: S::ZERO,
@@ -692,6 +747,29 @@ impl FixedParameters {
             out.extend(&self.k_ij_qq_declared);
             out.push(-7);
             out.extend(&self.k_ij_mu_q_declared)
+        }
+        if !self.properties.rows.is_empty() {
+            out.push(-10);
+            for id in &self.properties.component_ids {
+                out.push(word(id.len()));
+                out.extend(id.bytes().map(i32::from));
+            }
+            for row in &self.properties.rows {
+                out.extend([-11, row.form as i32, word(row.offset)]);
+                out.extend(row.components.iter().copied().map(word));
+                out.push(-12);
+                for s in [
+                    &row.source,
+                    &row.locator,
+                    &row.domain,
+                    &row.eos_basis,
+                    &row.fingerprint,
+                    &row.mixture_rule,
+                ] {
+                    out.push(word(s.len()));
+                    out.extend(s.bytes().map(i32::from));
+                }
+            }
         }
         out
     }
