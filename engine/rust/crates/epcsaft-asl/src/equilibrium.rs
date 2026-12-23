@@ -2,16 +2,15 @@
 use crate::{Centers, Request, Row, packed, registry::Family};
 use epcsaft_core::{Scalar, Taylor, identity::bitwise_equal};
 use epcsaft_eq::{
-    AslFeedMap, EquilibriumAslRecord as Record,
+    asl_record::EquilibriumAslDeclaration as Record,
     characteristic::ContinuationStop as Stop,
     compile::{CompiledModel, CompiledSystem, compile_declared},
     continuation::continue_equilibrium,
+    declared::PressureOffset,
     driver::{EquilibriumResult as Solution, TopologyEvent, solve_compiled, try_solve_compiled},
     nlp::PounceBackend,
-    problem::{
-        Intensive, ReactionLaw, SolvedStateActionStatus as Status,
-        solved_state_status_name as status,
-    },
+    open::{OpenCondition, RedoxTarget},
+    problem::{ReactionLaw, SolvedStateActionStatus as Status, solved_state_status_name as status},
     sensitivity::{
         QualifiedState, SolvedStateActionBatch, SolvedStateActionDirection as Direction,
         SolvedStateObservable as Observable, SolvedStateObservableKind as Kind,
@@ -41,6 +40,12 @@ pub(crate) fn observable(r: &Request<'_>, family: Family) -> Observable {
         Family::Solid => Kind::SolidAmount,
         Family::PhaseH => Kind::PhaseEnthalpy,
         Family::SolidH => Kind::SolidEnthalpy,
+        Family::TitrantAmount => Kind::TitrantAmount,
+        Family::ConditionValue => Kind::ConditionValue,
+        Family::PhasePressure => Kind::PhasePressure,
+        Family::PhaseVolume => Kind::PhaseVolume,
+        Family::ConfinedCharge => Kind::ConfinedCharge,
+        Family::PotentialDifference => Kind::PotentialDifference,
         Family::Index => Kind::SolidSaturationIndex,
         _ => unreachable!(),
     };
@@ -64,28 +69,92 @@ fn failure(o: Observable, cause: Status, detail: &str) -> String {
     message
 }
 
+/// The affine feed, active model parameters and appended physical controls
+/// have different domains. Each block is compact in declaration order.
+struct Controls<'a> {
+    feed: &'a [f64],
+    theta: &'a [f64],
+    targets: &'a [f64],
+    offsets: &'a [f64],
+    volumes: &'a [f64],
+}
+impl<'a> Controls<'a> {
+    fn split(r: &Record, q: &'a [f64]) -> Result<Self, String> {
+        let fixed = r
+            .compartments
+            .iter()
+            .filter(|c| matches!(c.offset, PressureOffset::Fixed(_)))
+            .count();
+        let n = r.map.anchor.len();
+        let m = r.model.active_parameters.len();
+        if q.len() != 2 + n + m + r.titrants.len() + r.compartments.len() {
+            return Err("control/observable dimension mismatch".into());
+        }
+        let (feed, rest) = q[2..].split_at(n);
+        let (theta, rest) = rest.split_at(m);
+        let (targets, rest) = rest.split_at(r.titrants.len());
+        let (offsets, volumes) = rest.split_at(fixed);
+        Ok(Self {
+            feed,
+            theta,
+            targets,
+            offsets,
+            volumes,
+        })
+    }
+    fn at_anchor(&self, r: &Record) -> bool {
+        let mut offsets = self.offsets.iter();
+        let mut volumes = self.volumes.iter();
+        self.targets
+            .iter()
+            .zip(&r.titrants)
+            .all(|(v, k)| v.to_bits() == k.condition.target().to_bits())
+            && r.compartments.iter().all(|c| {
+                let (next, value) = match c.offset {
+                    PressureOffset::Fixed(v) => (offsets.next(), v),
+                    PressureOffset::Free { volume_m3, .. } => (volumes.next(), volume_m3),
+                };
+                next.is_some_and(|v| v.to_bits() == value.to_bits())
+            })
+    }
+    fn apply(&self, r: &mut Record) -> Result<(), String> {
+        use OpenCondition::*;
+        r.feed_amounts = r.map.amounts(self.feed, false)?;
+        r.map.anchor.copy_from_slice(self.feed);
+        for (k, &v) in r.titrants.iter_mut().zip(self.targets) {
+            let target = match &mut k.condition {
+                Fugacity { target_pa, .. } | PartialPressure { target_pa, .. } => target_pa,
+                PH { target, .. }
+                | WaterActivity { target, .. }
+                | LoadingRatio { target, .. }
+                | Redox {
+                    target: RedoxTarget::Pe(target) | RedoxTarget::EhV(target),
+                    ..
+                } => target,
+            };
+            *target = v;
+        }
+        let mut offsets = self.offsets.iter();
+        let mut volumes = self.volumes.iter();
+        for c in &mut r.compartments {
+            match &mut c.offset {
+                PressureOffset::Fixed(v) => *v = *offsets.next().unwrap(),
+                PressureOffset::Free { volume_m3, .. } => *volume_m3 = *volumes.next().unwrap(),
+            }
+        }
+        Ok(())
+    }
+}
 fn compile(
     record: &Record,
     model: &HelmholtzModel,
-    target: Option<(&[f64], Observable)>,
+    o: Observable,
 ) -> Result<CompiledSystem, String> {
-    let mut declaration = record.declaration(model).map_err(|e| format!("{e:?}"))?;
-    if let Some((q, o)) = target {
-        let mut inputs = declaration.inputs().clone();
-        inputs.specification.temperature = Intensive::Fixed(q[0]);
-        inputs.specification.pressure = Intensive::Fixed(q[1]);
-        inputs.feed.values = record
-            .map
-            .amounts(&q[2..2 + record.map.anchor.len()], false)?;
-        if inputs.feed.values.iter().any(|x| !x.is_finite() || *x < 0.) {
-            return Err(failure(o, Status::OutsideInterval, ""));
-        }
-        declaration =
-            epcsaft_eq::declared::DeclaredProblem::new(declaration.topology().clone(), inputs)
-                .map_err(|e| failure(o, Status::OutsideInterval, &format!("{e:?}")))?;
-    }
+    let declaration = record
+        .declaration(model)
+        .map_err(|e| failure(o, Status::OutsideInterval, &format!("{e:?}")))?;
     compile_declared(&CompiledModel::Helmholtz(model.clone()), &declaration)
-        .map_err(|e| format!("{e:?}"))
+        .map_err(|e| failure(o, Status::CentralSolveUnavailable, &format!("{e:?}")))
 }
 fn admit(r: &Record, s: Solution, o: Observable) -> Result<Solution, String> {
     match s.topology_event {
@@ -104,8 +173,14 @@ fn admit(r: &Record, s: Solution, o: Observable) -> Result<Solution, String> {
     let Some(at) = s.state.as_ref().filter(|_| s.success) else {
         return Err(failure(
             o,
-            Status::CentralSolveUnavailable,
-            &format!("{:?}, residual={}", s.failure, s.residual_norm),
+            s.response_failure
+                .unwrap_or(Status::CentralSolveUnavailable),
+            &format!(
+                "{:?}, residual={}, response rank={:?}",
+                s.failure,
+                s.residual_norm,
+                s.response.as_ref().map(|r| r.rank)
+            ),
         ));
     };
     let i = r.map.identity_component;
@@ -141,7 +216,7 @@ impl Equilibrium {
     pub fn prepare(raw: &str, o: Observable) -> Result<Self, String> {
         let record = Record::decode(raw)?;
         let model = record.model.build_model().map_err(|e| e.to_string())?;
-        let anchor = cold(&record, &compile(&record, &model, None)?, o)?;
+        let anchor = cold(&record, &compile(&record, &model, o)?, o)?;
         // Reuse the model codec's validated ideal correlations for each solid.
         let mut thermal = vec![];
         for s in &record.solids {
@@ -186,22 +261,19 @@ impl Equilibrium {
     ) -> Result<Row, String> {
         let record = &self.record;
         let map = &record.map;
-        let end = 2 + map.anchor.len();
-        if r.q.len() != end + self.model.active_parameters().len()
-            || o.component >= map.offset.len()
-            || o.phase
-                >= match o.kind {
-                    Kind::SystemEnthalpy => 1,
-                    Kind::PhaseComponentAmount | Kind::PhaseEnthalpy => record.phases.len(),
-                    _ => record.solids.len(),
-                }
+        let controls = Controls::split(record, r.q)?;
+        // No two-sided derivative is required for a value at an active extent bound.
+        let value_only = value_only || (r.order == 0 && !record.titrants.is_empty());
+        if o.component >= map.offset.len()
+            || o.phase >= outlet_count(o.kind, record)
+            || (o.kind == Kind::PotentialDifference && o.phase == o.component)
         {
             return Err("control/observable dimension mismatch".into());
         }
         if !r.q.iter().all(|v| v.is_finite()) {
             return Err(failure(o, Status::Nonfinite, ""));
         }
-        if r.q[..2].iter().any(|&v| v <= 0.) || r.q[2..end].iter().any(|&v| v < 0.) {
+        if r.q[..2].iter().any(|&v| v <= 0.) || controls.feed.iter().any(|&v| v < 0.) {
             return Err(failure(o, Status::OutsideInterval, ""));
         }
         let state = self.states.select(false, r.q, |previous| {
@@ -308,6 +380,18 @@ impl Outlet {
         }
     }
 }
+fn outlet_count(kind: Kind, r: &Record) -> usize {
+    match kind {
+        Kind::SystemEnthalpy => 1,
+        Kind::TitrantAmount | Kind::ConditionValue => r.titrants.len(),
+        Kind::PhaseComponentAmount
+        | Kind::PhaseEnthalpy
+        | Kind::PhasePressure
+        | Kind::PhaseVolume => r.phases.len(),
+        Kind::ConfinedCharge | Kind::PotentialDifference => r.compartments.len(),
+        _ => r.solids.len(),
+    }
+}
 fn family_rows(o: Observable, r: &Record) -> Vec<Outlet> {
     let mut rows = vec![];
     let mut add = |kind, phase, component| {
@@ -328,14 +412,10 @@ fn family_rows(o: Observable, r: &Record) -> Vec<Outlet> {
                 add(Kind::SolidAmount, i, 0);
             }
         }
-        Kind::SystemEnthalpy => add(o.kind, 0, 0),
-        Kind::PhaseEnthalpy => {
-            for p in 0..r.phases.len() {
-                add(o.kind, p, 0);
-            }
-        }
+        // Two-phase voltage has the established second-minus-first orientation.
+        Kind::PotentialDifference => add(o.kind, o.phase, o.component),
         _ => {
-            for i in 0..r.solids.len() {
+            for i in 0..outlet_count(o.kind, r) {
                 add(o.kind, i, 0);
             }
         }
@@ -383,7 +463,6 @@ fn read_actions(
     rows: &mut [Outlet],
     index: usize,
 ) -> Result<Row, String> {
-    let map = &record.map;
     let n = r.q.len();
     let group = rows[index].group;
     let requested = rows[index].observable;
@@ -466,7 +545,7 @@ fn read_actions(
     if !missing.is_empty() {
         let dirs = missing
             .iter()
-            .map(|&i| direction(map, n, i))
+            .map(|&i| direction(record, n, i))
             .collect::<Result<Vec<_>, _>>()?;
         let batches = solved_state_first_actions(s, siblings, &dirs, &mut Default::default())
             .map_err(|e| format!("{e:?}"))?;
@@ -475,23 +554,26 @@ fn read_actions(
         }
     }
     for (i, j) in pairs {
-        let dirs = [direction(map, n, i)?, direction(map, n, j)?];
+        let dirs = [direction(record, n, i)?, direction(record, n, j)?];
         let batch = solved_state_actions(s, siblings, &dirs).map_err(|e| format!("{e:?}"))?;
         store(batch, i, Some(j))?;
     }
     rows[index].row.read(r.order)
 }
-fn direction(map: &AslFeedMap, n: usize, i: usize) -> Result<Direction, String> {
+fn direction(record: &Record, n: usize, i: usize) -> Result<Direction, String> {
     let mut e = vec![0.; n];
     if i < n {
         e[i] = 1.;
     }
-    let end = 2 + map.anchor.len();
+    let d = Controls::split(record, &e)?;
     Ok(Direction {
         temperature_k: e[0],
         pressure_pa: e[1],
-        feed_amounts_mol: map.amounts(&e[2..end], true)?,
-        active_parameters: e[end..].to_vec(),
+        feed_amounts_mol: record.map.amounts(d.feed, true)?,
+        active_parameters: d.theta.to_vec(),
+        condition_targets: d.targets.to_vec(),
+        pressure_offsets_pa: d.offsets.to_vec(),
+        phase_volumes_m3: d.volumes.to_vec(),
         ..Default::default()
     })
 }
@@ -503,15 +585,19 @@ fn solve(
     q: &[f64],
     o: Observable,
 ) -> Result<Solution, String> {
-    let end = 2 + r.map.anchor.len();
-    let theta = &q[end..];
+    let controls = Controls::split(r, q)?;
+    let theta = controls.theta;
+    let theta_start = 2 + controls.feed.len();
+    let theta_range = theta_start..theta_start + theta.len();
     let shifted = !bitwise_equal(theta, &base.active_parameter_values());
-    let moved =
-        q[0] != r.temperature || q[1] != r.pressure || !bitwise_equal(&q[2..end], &r.map.anchor);
+    let moved = q[0] != r.temperature
+        || q[1] != r.pressure
+        || !bitwise_equal(controls.feed, &r.map.anchor)
+        || !controls.at_anchor(r);
     if !shifted && !moved && !r.map.candidate_solids {
         // Wire validation admits roundoff, but a cached central solution
         // must belong to the exact feed compiled from the callback controls.
-        if r.map.amounts(&q[2..end], false)? != r.feed_amounts {
+        if r.map.amounts(controls.feed, false)? != r.feed_amounts {
             return Err("central result does not match the compiled system".into());
         }
         return Ok(anchor.clone());
@@ -520,7 +606,7 @@ fn solve(
         if let Some(model) = previous
             .0
             .iter()
-            .find(|(_, x, _)| bitwise_equal(&x[end..], theta))
+            .find(|(_, x, _)| bitwise_equal(&x[theta_range.clone()], theta))
             .and_then(|(_, _, s)| s.solution.compiled.model().helmholtz())
         {
             model.clone()
@@ -550,7 +636,11 @@ fn solve(
             ));
         }
     }
-    let target = compile(r, &model, Some((q, o)))?;
+    let mut current = r.clone();
+    current.temperature = q[0];
+    current.pressure = q[1];
+    controls.apply(&mut current)?;
+    let target = compile(&current, &model, o)?;
     if r.map.warm_start {
         let distance = |s: &Solution| {
             s.compiled
@@ -568,7 +658,7 @@ fn solve(
                     && s.solution.requested_tolerance_met
                     && s.solution.optimizer_outcome.is_some()
                     && bitwise_equal(&x[..2], &q[..2])
-                    && bitwise_equal(&x[end..], theta)
+                    && bitwise_equal(&x[theta_range.clone()], theta)
             })
             .map(|(_, _, s)| &s.solution)
             .min_by(|a, b| distance(a).total_cmp(&distance(b)))
@@ -591,7 +681,12 @@ fn solve(
     };
     // The default ASL record has no continuation budget. Return the
     // direct refusal unchanged when no continuation leg can be taken.
-    if !r.solids.is_empty() || (!shifted && !moved) || r.options.max_steps == 0 {
+    if !r.titrants.is_empty()
+        || !r.compartments.is_empty()
+        || !r.solids.is_empty()
+        || (!shifted && !moved)
+        || r.options.max_steps == 0
+    {
         return Err(direct);
     }
     let leg = |from: &CompiledSystem, to: &CompiledSystem, parameters: &[f64], name: &str| {

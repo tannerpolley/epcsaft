@@ -1,8 +1,11 @@
-//! The v9/v10 equilibrium record. The properties crate owns the model document,
+//! The v9/v10/v11 equilibrium record. The properties crate owns the model document,
 //! active slots, solver options, caloric forms and binary64 spelling.
 use crate::{
     characteristic::ContinuationOptions,
-    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
+    declared::{
+        CompartmentSpec, DeclaredInputs, DeclaredProblem, DeclaredTopology, PressureOffset,
+    },
+    open::{HalfReaction, OpenCondition, RedoxStandard, RedoxTarget, Titrant},
     problem::*,
 };
 use epcsaft_core::numerical_policy as policy;
@@ -20,6 +23,7 @@ const ATOM: usize = 4096;
 const BYTES: usize = 4 * 1024 * 1024;
 const V9: &str = "epcsaft.asl.equilibrium.v9";
 const V10: &str = "epcsaft.asl.equilibrium.v10";
+const V11: &str = "epcsaft.asl.equilibrium.v11";
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct AslFeedMap {
@@ -57,6 +61,25 @@ pub struct EquilibriumAslRecord {
     pub options: ContinuationOptions,
     pub map: AslFeedMap,
 }
+/// The common v9/v10 fields remain constructible by existing record producers.
+/// The extension lists are mutually exclusive and use declaration order.
+#[derive(Clone, Default, Debug)]
+pub struct EquilibriumAslDeclaration {
+    pub record: EquilibriumAslRecord,
+    pub titrants: Vec<Titrant>,
+    pub compartments: Vec<CompartmentSpec>,
+}
+impl std::ops::Deref for EquilibriumAslDeclaration {
+    type Target = EquilibriumAslRecord;
+    fn deref(&self) -> &Self::Target {
+        &self.record
+    }
+}
+impl std::ops::DerefMut for EquilibriumAslDeclaration {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.record
+    }
+}
 impl AslFeedMap {
     pub fn amounts(&self, q: &[f64], direction: bool) -> Wire<Vec<f64>> {
         if self.matrix.len() != self.offset.len()
@@ -78,6 +101,9 @@ impl AslFeedMap {
             .collect())
     }
     pub fn validate(&self, r: &EquilibriumAslRecord, charges: &[i32]) -> Wire<()> {
+        self.validate_cell(r, charges, false)
+    }
+    fn validate_cell(&self, r: &EquilibriumAslRecord, charges: &[i32], open: bool) -> Wire<()> {
         let n = r.model.document.component_ids.len();
         let check = |ok: bool, condition: &str| {
             if ok {
@@ -105,11 +131,11 @@ impl AslFeedMap {
                 self.identity_component < n && positive(self.minimum_gap)
             } else {
                 r.phases.len() == 1
-                    && !r.solids.is_empty()
+                    && (open || !r.solids.is_empty())
                     && self.identity_component == 0
                     && self.minimum_gap == 0.
             },
-            "two phases with an identity component and a positive gap, or one phase beside solids with neither",
+            "two phases with an identity component and a positive gap, or one liquid with titrants or solids and neither",
         )?;
         if self.candidate_solids {
             check(
@@ -197,9 +223,17 @@ impl AslFeedMap {
 
 impl EquilibriumAslRecord {
     pub fn declaration(&self, m: &HelmholtzModel) -> Result<DeclaredProblem> {
+        self.cell(m, &[], &[])
+    }
+    fn cell(
+        &self,
+        m: &HelmholtzModel,
+        titrants: &[Titrant],
+        compartments: &[CompartmentSpec],
+    ) -> Result<DeclaredProblem> {
         let f = &m.parameters().fixed;
         self.map
-            .validate(self, &f.charge_number)
+            .validate_cell(self, &f.charge_number, !titrants.is_empty())
             .map_err(DeclaredError::InvalidInput)?;
         let mut phases = self.phases.iter().map(|p| p.phase.clone());
         let topology = DeclaredTopology::new(phases.next().unwrap(), phases.collect())?;
@@ -219,45 +253,52 @@ impl EquilibriumAslRecord {
                     .filter(|v| positive(*v)),
             })
             .collect();
-        DeclaredProblem::new(
-            topology,
-            DeclaredInputs {
-                model: if f.ideal_gas {
-                    ModelKind::IdealGas
-                } else {
-                    ModelKind::Helmholtz
-                },
-                species,
-                specification: Specification {
-                    temperature: Intensive::Fixed(self.temperature),
-                    pressure: Intensive::Fixed(self.pressure),
-                    targets: vec![],
-                },
-                feed: Feed {
-                    kind: FeedKind::Amounts,
-                    values: self.feed_amounts.clone(),
-                    solvent: vec![],
-                    solvent_mass_kg: 1.,
-                },
-                prescribed_liquid_composition: None,
-                reactions: self.reactions.clone(),
-                standard_gibbs_j_per_mol: self.standard_gibbs_j_per_mol.clone(),
-                source_reference: self.source_reference.clone(),
-                solids: self.solids.iter().map(|s| s.solid.clone()).collect(),
-                loading: None,
-                limits: Default::default(),
-                policy: EquilibriumPolicy {
-                    tolerances: Tolerances {
-                        composition_sum: policy::COMPOSITION_SUM_TOLERANCE.value,
-                        reaction_charge: f64::EPSILON.sqrt(),
-                        row: m.solver_options().value(policy::SolverOption::Row),
-                    },
-                    packing_floor: policy::PACKING_FRACTION_FLOOR.value,
-                    packing_ceiling: policy::PACKING_FRACTION_CEILING.value,
-                    phase_disappearance_amount: policy::PHASE_DISAPPEARANCE_AMOUNT.value,
-                },
+        let inputs = DeclaredInputs {
+            model: if f.ideal_gas {
+                ModelKind::IdealGas
+            } else {
+                ModelKind::Helmholtz
             },
-        )
+            species,
+            specification: Specification {
+                temperature: Intensive::Fixed(self.temperature),
+                pressure: Intensive::Fixed(self.pressure),
+                targets: vec![],
+            },
+            feed: Feed {
+                kind: FeedKind::Amounts,
+                values: self.feed_amounts.clone(),
+                solvent: vec![],
+                solvent_mass_kg: 1.,
+            },
+            prescribed_liquid_composition: None,
+            reactions: self.reactions.clone(),
+            standard_gibbs_j_per_mol: self.standard_gibbs_j_per_mol.clone(),
+            source_reference: self.source_reference.clone(),
+            solids: self.solids.iter().map(|s| s.solid.clone()).collect(),
+            loading: None,
+            limits: Default::default(),
+            policy: EquilibriumPolicy {
+                tolerances: Tolerances {
+                    composition_sum: policy::COMPOSITION_SUM_TOLERANCE.value,
+                    reaction_charge: f64::EPSILON.sqrt(),
+                    row: m.solver_options().value(policy::SolverOption::Row),
+                },
+                packing_floor: policy::PACKING_FRACTION_FLOOR.value,
+                packing_ceiling: policy::PACKING_FRACTION_CEILING.value,
+                phase_disappearance_amount: policy::PHASE_DISAPPEARANCE_AMOUNT.value,
+            },
+        };
+        match (titrants.is_empty(), compartments.is_empty()) {
+            (true, true) => DeclaredProblem::new(topology, inputs),
+            (false, true) => DeclaredProblem::with_titrants(topology, inputs, titrants.to_vec()),
+            (true, false) => {
+                DeclaredProblem::with_compartments(topology, inputs, compartments.to_vec())
+            }
+            _ => Err(DeclaredError::InvalidInput(
+                "mixed open and membrane declarations".into(),
+            )),
+        }
     }
 }
 
@@ -516,7 +557,12 @@ impl Archive<'_> {
         });
         r.name = self.atom(&r.name)?;
         r.stoichiometry = self.numbers(r.stoichiometry)?;
-        let (tag, v) = match &r.law {
+        r.law = self.law(r.law)?;
+        r.reference = self.reaction_reference(r.reference)?;
+        Ok(r)
+    }
+    fn law(&mut self, law: ReactionLaw) -> Wire<ReactionLaw> {
+        let (tag, v) = match &law {
             ReactionLaw::Correlation(_) => ("correlation", 0.),
             ReactionLaw::EquilibriumConstant(x) => ("K", *x),
             ReactionLaw::AffinityJPerMol(x) => ("affinity", *x),
@@ -526,9 +572,9 @@ impl Archive<'_> {
                 );
             }
         };
-        r.law = match self.atom(tag)?.as_str() {
+        let law = match self.atom(tag)?.as_str() {
             "correlation" => {
-                let mut c = match r.law {
+                let mut c = match law {
                     ReactionLaw::Correlation(v) => v,
                     _ => ReactionLogPolynomial {
                         coefficients: [0.; 6],
@@ -554,19 +600,190 @@ impl Archive<'_> {
             "affinity" => ReactionLaw::AffinityJPerMol(self.number(v)?),
             _ => return Err("unsupported reaction target".into()),
         };
-        if self.flag(r.reference.is_some())? {
+        Ok(law)
+    }
+    fn reaction_reference(
+        &mut self,
+        mut reference: Option<ReactionReference>,
+    ) -> Wire<Option<ReactionReference>> {
+        if self.flag(reference.is_some())? {
             let reference_pressure_pa =
-                self.optional(r.reference.and_then(|v| v.reference_pressure_pa))?;
+                self.optional(reference.and_then(|v| v.reference_pressure_pa))?;
             let source_basis = [
                 ReferenceSourceBasis::CommonMolalityInfiniteDilution,
                 ReferenceSourceBasis::RawMoleFractionInfiniteDilution,
-            ][self.whole(r.reference.map_or(0, |r| r.source_basis as usize), 1)?];
-            r.reference = Some(ReactionReference {
+            ][self.whole(reference.map_or(0, |r| r.source_basis as usize), 1)?];
+            reference = Some(ReactionReference {
                 reference_pressure_pa,
                 source_basis,
             })
         }
-        Ok(r)
+        Ok(reference)
+    }
+    fn titrant(&mut self, t: Option<Titrant>) -> Wire<Titrant> {
+        use OpenCondition::*;
+        let t = t.unwrap_or(Titrant {
+            name: String::new(),
+            direction: vec![],
+            lower: 0.,
+            upper: 0.,
+            seed: 0.,
+            phase: 0,
+            condition: Fugacity {
+                species: 0,
+                target_pa: 0.,
+            },
+        });
+        let name = self.atom(&t.name)?;
+        let direction = self.numbers(t.direction)?;
+        let lower = self.number(t.lower)?;
+        let upper = self.number(t.upper)?;
+        let seed = self.number(t.seed)?;
+        let phase = self.whole(t.phase, VECTOR)?;
+        let target = self.number(t.condition.target())?;
+        let (tag, index) = match &t.condition {
+            Fugacity { species, .. } => ("fugacity", *species),
+            PartialPressure { species, .. } => ("partial_pressure", *species),
+            WaterActivity { solvent, .. } => ("water_activity", *solvent),
+            PH { solvent, .. } => ("pH", *solvent),
+            Redox {
+                standard, target, ..
+            } => (
+                match target {
+                    RedoxTarget::Pe(_) => "pe",
+                    RedoxTarget::EhV(_) => "Eh_V",
+                },
+                standard.solvent,
+            ),
+            LoadingRatio { .. } => ("loading_ratio", 0),
+        };
+        let tag = self.atom(tag)?;
+        let condition = match tag.as_str() {
+            "fugacity" => Fugacity {
+                species: self.whole(index, VECTOR)?,
+                target_pa: target,
+            },
+            "partial_pressure" => PartialPressure {
+                species: self.whole(index, VECTOR)?,
+                target_pa: target,
+            },
+            "water_activity" => WaterActivity {
+                solvent: self.whole(index, VECTOR)?,
+                target,
+            },
+            "pH" => PH {
+                solvent: self.whole(index, VECTOR)?,
+                hydrogen: self.whole(
+                    if let PH { hydrogen, .. } = t.condition {
+                        hydrogen
+                    } else {
+                        0
+                    },
+                    VECTOR,
+                )?,
+                target,
+            },
+            "loading_ratio" => {
+                let (n, d) = match t.condition {
+                    LoadingRatio {
+                        numerator,
+                        denominator,
+                        ..
+                    } => (numerator, denominator),
+                    _ => Default::default(),
+                };
+                LoadingRatio {
+                    numerator: self.numbers(n)?,
+                    denominator: self.numbers(d)?,
+                    target,
+                }
+            }
+            "pe" | "Eh_V" => {
+                // Only a shared standard can represent a valid half-reaction/readout pair.
+                let (id, electrode, reference, nu, nu_e, law) = match t.condition {
+                    Redox {
+                        reaction, standard, ..
+                    } => {
+                        if standard != reaction.standard {
+                            return Err("mismatched redox standard".into());
+                        }
+                        (
+                            standard.standard_state_id,
+                            standard.electrode_reference,
+                            Some(standard.reference),
+                            reaction.stoichiometry,
+                            reaction.nu_e,
+                            reaction.law,
+                        )
+                    }
+                    _ => (
+                        String::new(),
+                        String::new(),
+                        None,
+                        vec![],
+                        0.,
+                        ReactionLaw::EquilibriumConstant(0.),
+                    ),
+                };
+                let standard = RedoxStandard {
+                    solvent: self.whole(index, VECTOR)?,
+                    standard_state_id: self.atom(&id)?,
+                    electrode_reference: self.atom(&electrode)?,
+                    reference: self
+                        .reaction_reference(reference)?
+                        .ok_or("missing redox reference")?,
+                };
+                let reaction = Box::new(HalfReaction {
+                    stoichiometry: self.numbers(nu)?,
+                    nu_e: self.number(nu_e)?,
+                    law: self.law(law)?,
+                    standard: standard.clone(),
+                });
+                Redox {
+                    reaction,
+                    standard,
+                    target: if tag == "pe" {
+                        RedoxTarget::Pe(target)
+                    } else {
+                        RedoxTarget::EhV(target)
+                    },
+                }
+            }
+            _ => return Err("unsupported open condition".into()),
+        };
+        Ok(Titrant {
+            name,
+            direction,
+            lower,
+            upper,
+            seed,
+            phase,
+            condition,
+        })
+    }
+    fn compartment(&mut self, c: Option<CompartmentSpec>) -> Wire<CompartmentSpec> {
+        let c = c.unwrap_or_default();
+        let confined_carriers = self.list(c.confined_carriers, |a, i| {
+            a.whole(i.unwrap_or_default(), VECTOR)
+        })?;
+        let (mode, volume) = match c.offset {
+            PressureOffset::Fixed(_) => ("fixed", 0.),
+            PressureOffset::Free { volume_m3, .. } => ("free", volume_m3),
+        };
+        let mode = self.atom(mode)?;
+        let seed = self.number(c.offset.seed_pa())?;
+        let offset = match mode.as_str() {
+            "fixed" => PressureOffset::Fixed(seed),
+            "free" => PressureOffset::Free {
+                guess_pa: seed,
+                volume_m3: self.number(volume)?,
+            },
+            _ => return Err("invalid pressure offset mode".into()),
+        };
+        Ok(CompartmentSpec {
+            offset,
+            confined_carriers,
+        })
     }
     fn solid(&mut self, s: Option<AslSolid>) -> Wire<AslSolid> {
         let (solid, calorics) = s.map_or((None, vec![]), |s| (Some(s.solid), s.calorics));
@@ -641,11 +858,20 @@ impl Archive<'_> {
             Ok(vec![])
         }
     }
-    fn visit(&mut self, mut r: EquilibriumAslRecord) -> Wire<EquilibriumAslRecord> {
+    fn visit(&mut self, mut cell: EquilibriumAslDeclaration) -> Wire<EquilibriumAslDeclaration> {
+        let v11 = self.present(
+            V11,
+            !cell.titrants.is_empty() || !cell.compartments.is_empty(),
+        )?;
+        let r = &mut cell.record;
         let map = &mut r.map;
-        map.candidate_solids = self.present(V10, map.candidate_solids)?;
-        if !map.candidate_solids {
-            self.tag(V9)?
+        if v11 {
+            map.candidate_solids = self.flag(map.candidate_solids)?;
+        } else {
+            map.candidate_solids = self.present(V10, map.candidate_solids)?;
+            if !map.candidate_solids {
+                self.tag(V9)?
+            }
         }
         let body;
         let (document, tail) = match self {
@@ -677,16 +903,17 @@ impl Archive<'_> {
             return Err("equilibrium callback requires absolute amounts".into());
         }
         self.tag("feed_amounts")?;
-        r.feed_amounts = self.numbers(r.feed_amounts)?;
+        r.feed_amounts = self.numbers(std::mem::take(&mut r.feed_amounts))?;
         self.tag("phases")?;
-        r.phases = self.list(r.phases, Self::phase)?;
+        r.phases = self.list(std::mem::take(&mut r.phases), Self::phase)?;
         self.tag("reactions")?;
-        r.reactions = self.list(r.reactions, Self::reaction)?;
+        r.reactions = self.list(std::mem::take(&mut r.reactions), Self::reaction)?;
         self.tag("standard_gibbs_j_per_mol")?;
-        r.standard_gibbs_j_per_mol = self.numbers(r.standard_gibbs_j_per_mol)?;
-        r.source_reference = self.reference(r.source_reference)?;
+        r.standard_gibbs_j_per_mol =
+            self.numbers(std::mem::take(&mut r.standard_gibbs_j_per_mol))?;
+        r.source_reference = self.reference(std::mem::take(&mut r.source_reference))?;
         if self.present("solids", !r.solids.is_empty())? {
-            r.solids = self.list(r.solids, Self::solid)?
+            r.solids = self.list(std::mem::take(&mut r.solids), Self::solid)?
         }
         self.tag("topology_declared")?;
         r.topology_declared = self.flag(r.topology_declared)?;
@@ -719,10 +946,47 @@ impl Archive<'_> {
         self.tag("phase_identity")?;
         map.identity_component = self.whole(map.identity_component, VECTOR)?;
         map.minimum_gap = self.number(map.minimum_gap)?;
-        Ok(r)
+        if v11 {
+            self.tag("titrants")?;
+            cell.titrants = self.list(cell.titrants, Self::titrant)?;
+            self.tag("compartments")?;
+            cell.compartments = self.list(cell.compartments, Self::compartment)?;
+            if cell.titrants.is_empty() == cell.compartments.is_empty() {
+                return Err("expected one v11 declaration family".into());
+            }
+        }
+        Ok(cell)
     }
 }
 impl EquilibriumAslRecord {
+    pub fn with_titrants(self, titrants: Vec<Titrant>) -> EquilibriumAslDeclaration {
+        EquilibriumAslDeclaration {
+            record: self,
+            titrants,
+            compartments: vec![],
+        }
+    }
+    pub fn with_compartments(
+        self,
+        compartments: Vec<CompartmentSpec>,
+    ) -> EquilibriumAslDeclaration {
+        EquilibriumAslDeclaration {
+            record: self,
+            titrants: vec![],
+            compartments,
+        }
+    }
+    pub fn encode(self) -> Wire<String> {
+        self.with_titrants(vec![]).encode()
+    }
+    pub fn decode(input: &str) -> Wire<EquilibriumAslDeclaration> {
+        EquilibriumAslDeclaration::decode(input)
+    }
+}
+impl EquilibriumAslDeclaration {
+    pub fn declaration(&self, m: &HelmholtzModel) -> Result<DeclaredProblem> {
+        self.record.cell(m, &self.titrants, &self.compartments)
+    }
     pub fn encode(self) -> Wire<String> {
         let mut writer = Archive::Write(String::new());
         writer.visit(self)?;
