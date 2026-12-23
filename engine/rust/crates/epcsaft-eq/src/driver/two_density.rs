@@ -53,13 +53,13 @@ impl EquilibriumResult {
             return Ok(vec![]);
         };
         let t = at.temperature;
-        let target = at.pressure;
         let tol = m.solver_options().value(policy::SolverOption::Density);
         let mut ws = Default::default();
         at.phases
             .iter()
             .enumerate()
             .map(|(i, f)| {
+                let target = f.pressure;
                 let rho = f.composition.iter().sum::<f64>() / f.volume;
                 let point = wider_pressure(m.parameters(), t, rho, &f.composition, &mut ws)?;
                 let mut closure = pressure_closure(&point, R * t, target, tol);

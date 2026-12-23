@@ -327,6 +327,10 @@ pub fn continue_equilibrium(
     options: ContinuationOptions,
     w: &mut DriverLimits,
 ) -> Result<ContinuationResult> {
+    require(
+        !from.augmented() && !to.augmented(),
+        "continuation excludes titrants and compartments",
+    )?;
     if matches!(from.condition(), Some(Condition::Envelope { .. })) {
         require(
             parameters.is_empty(),

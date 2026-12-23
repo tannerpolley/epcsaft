@@ -118,7 +118,7 @@ impl<'a> SolidSystem<'a> {
         let mut seed = amounts.to_vec();
         for (s, n) in seed.iter_mut().enumerate() {
             if self.compiled.solids()[s].column.is_none()
-                || *n / self.compiled.feed_total() <= lower.get(s).copied().unwrap_or_default()
+                || *n / self.feed_total <= lower.get(s).copied().unwrap_or_default()
             {
                 *n = 0.0;
             }
@@ -141,6 +141,9 @@ impl<'a> SolidSystem<'a> {
 }
 
 impl SolidActiveSetState<'_> {
+    pub(crate) fn set_feed_total(&mut self, total: f64) {
+        self.system.feed_total = total;
+    }
     pub fn system(&self) -> &SolidSystem<'_> {
         &self.system
     }
@@ -263,7 +266,7 @@ impl SolidActiveSetState<'_> {
         let project = rows.iter().enumerate().any(|(s, r)| {
             c.solids()[s].column.is_some()
                 && if self.present[s] {
-                    r.amount_mol <= tol * c.feed_total()
+                    r.amount_mol <= tol * self.system.feed_total
                 } else {
                     r.affinity >= -near
                 }
@@ -468,10 +471,10 @@ impl SolidSystem<'_> {
         let mut a = Matrix::from_fn(rhs.len(), cost.len(), |_, _| 0.0);
         for p in 0..phases {
             a[(total + p, p)] = 1.0;
-            rhs[total + p] = available.row(p).iter().sum::<f64>() / c.feed_total();
+            rhs[total + p] = available.row(p).iter().sum::<f64>() / self.feed_total;
         }
         for (j, &(p, i)) in cells.iter().enumerate() {
-            rhs[capacity + j] = available[(p, i)] / c.feed_total();
+            rhs[capacity + j] = available[(p, i)] / self.feed_total;
             a[(capacity + j, withdraw + j)] = 1.0;
             a[(capacity + j, keep + j)] = 1.0;
             a[(total + p, withdraw + j)] = 1.0;
@@ -482,7 +485,7 @@ impl SolidSystem<'_> {
         }
         for (j, &s) in present.iter().enumerate() {
             let row = capacity + cells.len() + j;
-            rhs[row] = at.rows[s].amount_mol / c.feed_total();
+            rhs[row] = at.rows[s].amount_mol / self.feed_total;
             a[(row, phases + j)] = 1.0;
             a[(row, leaving + j)] = 1.0;
             for k in 0..c.rank() {
@@ -498,7 +501,7 @@ impl SolidSystem<'_> {
         let vertex = frozen_assemblage(&rhs, &a, &cost, controls)?;
         let mut seed = vec![0.0; c.solids().len()];
         for (j, &s) in present.iter().chain(entrants).enumerate() {
-            seed[s] = vertex.amounts_mol[phases + j] * c.feed_total();
+            seed[s] = vertex.amounts_mol[phases + j] * self.feed_total;
         }
         Ok(seed)
     }

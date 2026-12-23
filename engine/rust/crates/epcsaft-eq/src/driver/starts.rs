@@ -131,6 +131,11 @@ fn compatible(c: &CompiledSystem, old: &CompiledSystem) -> Result<()> {
         previous(u == v, "molar target condition kind differs")?;
     }
     previous(
+        old.topology().titrants() == c.topology().titrants()
+            && old.topology().compartments() == c.topology().compartments(),
+        "open or compartment declaration differs",
+    )?;
+    previous(
         old.phases().len() == c.phases().len(),
         "phase count differs",
     )?;
@@ -324,13 +329,17 @@ fn ordered_seed(
         let mut y = if complete {
             seeded.generic_point()?
         } else if let Some(result) = nested.as_mut().filter(|r| r.success && r.state.is_some()) {
-            attempt::seed_from(
-                seeded,
-                result.state.as_ref(),
-                &mut result.first_numerical_failure,
-            )?
+            if !seeded.topology().titrants.is_empty() {
+                result.lift_closed(seeded, &seeded.extent_seed)?
+            } else {
+                attempt::seed_from(
+                    seeded,
+                    result.state.as_ref(),
+                    &mut result.first_numerical_failure,
+                )?
+            }
         } else {
-            boundary::boundary_start(seeded)?.coordinates
+            boundary::boundary_start_with_failure(seeded, &mut None)?.coordinates
         };
         for (i, shape) in c.layout().phases().iter().enumerate() {
             if s.compositions.get(i).is_some_and(|x| !x.is_empty()) {
@@ -377,6 +386,15 @@ fn ordered_seed(
                 return Err(seed_error(
                     "packing coordinate is outside the admitted range",
                 ));
+            }
+            Coordinate::Titrant(i) => {
+                let t = &c.topology().titrants[*i];
+                if !(t.lower..=t.upper).contains(&v) {
+                    return Err(seed_error("titrant outside bounds"));
+                }
+            }
+            Coordinate::PressureOffset(_) if !positive(c.seed_pressure() + v) => {
+                return Err(seed_error("nonpositive compartment pressure"));
             }
             Coordinate::Temperature | Coordinate::Pressure if v <= 0. => {
                 return Err(seed_error("free temperature or pressure is not positive"));

@@ -18,10 +18,20 @@ pub fn check_topology(c: &CompiledSystem, y: &[f64]) -> Result<TopologyEvent> {
     if c.inputs().model.is_ideal_solution() {
         return Ok(TopologyEvent::None);
     }
+    let total = if c.topology().titrants.is_empty() {
+        c.feed_total()
+    } else {
+        let xi = (0..c.topology().titrants.len())
+            .map(|i| y[c.layout().column(Coordinate::Titrant(i)).unwrap()])
+            .collect::<Vec<_>>();
+        crate::open::affine_feed(&c.base_feed, &c.topology().titrants, &xi)?
+            .iter()
+            .sum()
+    };
     let mut phases = vec![];
     for (p, b) in c.layout().phases().iter().enumerate() {
         if b.amount
-            .is_some_and(|j| y[j] / c.feed_total() <= c.inputs().policy.phase_disappearance_amount)
+            .is_some_and(|j| y[j] / total <= c.inputs().policy.phase_disappearance_amount)
         {
             return Ok(TopologyEvent::PhaseDisappearance(p));
         }
@@ -43,7 +53,9 @@ pub fn check_topology(c: &CompiledSystem, y: &[f64]) -> Result<TopologyEvent> {
                 .zip(other)
                 .map(|(a, b)| (a - b).abs())
                 .fold((v - u).abs(), f64::max);
-            if distance <= policy::PHASE_COINCIDENCE_DISTANCE.value {
+            if distance <= policy::PHASE_COINCIDENCE_DISTANCE.value
+                && !c.distinct_compartments(i, j, y)
+            {
                 return Ok(TopologyEvent::Coalescence(i, j));
             }
         }
@@ -59,6 +71,7 @@ pub(super) fn retain(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) {
     }
     r.state = Some(p.at.clone());
     r.objective = p.rows.objective;
+    r.conditions.clone_from(&p.rows.conditions);
     r.raw_residuals = p.rows.values.clone();
     r.numerical_residuals = p.numerical.clone();
     r.classified_residuals = p.classified.clone();
@@ -142,7 +155,7 @@ fn branches(
         let root = m
             .density_root(
                 at.temperature,
-                at.pressure,
+                f.pressure,
                 &x,
                 DensityRequest {
                     branch: attempt::branch(kind),
@@ -367,6 +380,89 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
         weights,
     })
 }
+/// Recompile the original declaration at n(xi). No target or dose appears
+/// on this tangent. Keep the classified solid face and the chemical clamps.
+pub(super) fn closed_system(c: &CompiledSystem, feed: &[f64]) -> Result<CompiledSystem> {
+    let original = c
+        .problem()
+        .ok_or_else(|| refusal("missing open declaration"))?;
+    let mut top = original.topology().clone();
+    top.titrants.clear();
+    let mut inputs = original.inputs().clone();
+    inputs.feed.values = feed.to_vec();
+    let fixed = crate::compile::compile_declared(
+        c.model(),
+        &DeclaredProblem::new(top, inputs)?.with_solid_calorics(c.solid_calorics().to_vec())?,
+    )?;
+    require(
+        fixed.b() == c.b() && fixed.phases() == c.phases(),
+        "lost support at solved titrant inventory",
+    )?;
+    Ok(fixed)
+}
+fn frozen(c: &CompiledSystem, at: &PhasePoint) -> Result<(CompiledSystem, Point)> {
+    let fixed = closed_system(c, &at.feed)?;
+    let y = fixed
+        .layout()
+        .columns()
+        .iter()
+        .map(|&col| {
+            c.layout()
+                .column(col)
+                .map(|i| at.point[i])
+                .ok_or_else(|| refusal("changed frozen coordinate"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let options = PrepareOptions {
+        solid_present: Some(at.present.clone()),
+        clamped_rows: at
+            .clamped
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| v.map(|_| i))
+            .collect(),
+        ..Default::default()
+    };
+    let p = Point::new(&fixed, y, options)?;
+    require(
+        norm(&p.classified) <= c.inputs().policy.tolerances.row,
+        "frozen inventory residual",
+    )?;
+    Ok((fixed, p))
+}
+
+impl EquilibriumResult {
+    pub fn closed_inventory(&self) -> Result<Self> {
+        let at = self
+            .state
+            .as_ref()
+            .filter(|_| self.success && !self.compiled.topology().titrants.is_empty())
+            .ok_or_else(|| refusal("expected solved titrant inventory"))?;
+        let (fixed, p) = frozen(&self.compiled, at)?;
+        let mut r = Self::empty(&fixed);
+        retain(&fixed, &p, &mut r);
+        r.success = true;
+        r.converged = true;
+        r.solid_candidate = self.solid_candidate.clone();
+        r.mechanical_slope_ok = self.mechanical_slope_ok;
+        r.reduced_hessian_ok = self.reduced_hessian_ok;
+        r.reduced_hessian_minimum = self.reduced_hessian_minimum;
+        r.reduced_hessian_equilibrated = self.reduced_hessian_equilibrated;
+        r.reduced_hessian_band = self.reduced_hessian_band;
+        Ok(r)
+    }
+}
+
+// Reuse the endpoint certificate, including the correction-dependent
+// uncertainty band. A missing minimum cannot resolve a coincident pair.
+pub(super) fn resolved_curvature(c: &CompiledSystem, y: &[f64]) -> bool {
+    let Ok(p) = Point::new(c, y.to_vec(), Default::default()) else {
+        return false;
+    };
+    let mut r = EquilibriumResult::empty(c);
+    certify(c, &p, &mut r).is_ok() && r.reduced_hessian_equilibrated.is_some()
+}
+
 fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<()> {
     let at = &p.at;
     let scale = p.scale(c);
@@ -374,7 +470,24 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
     let j = Matrix::new(width, width, rows::jacobian_at(c, at, false)?).map_err(refusal)?;
     let n = j.rows();
     let policy = sensitivity_policy(&j);
-    let required_rank = r.active_solids.iter().any(|x| *x)
+    if !c.topology().titrants.is_empty() {
+        let response = closed_response(c, at, &j).map_err(|status| {
+            r.response_failure = Some(status);
+            refusal(("closed titrant response", status))
+        })?;
+        let rank = response.rank;
+        r.response = Some(Arc::new(response));
+        if rank < c.topology().titrants.len() {
+            r.response_failure = Some(SolvedStateActionStatus::RankDeficient);
+            return Err(refusal((
+                "rank-deficient titrant response",
+                rank,
+                c.topology().titrants.len(),
+            )));
+        }
+    }
+    let required_rank = c.topology().rigid_count() > 0
+        || r.active_solids.iter().any(|x| *x)
         || c.inputs().model.is_ideal_solution()
         || c.inputs().prescribed_liquid_composition.is_some()
         || !c.inputs().specification.targets.is_empty()
@@ -397,13 +510,10 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
             .probe_clamps(&clamps, c.layout().primal_size(), &scale)
             .map_err(refusal)?;
     }
-    let numerical = rows::numerical_rows(
+    let (nj, chart) = p.numerical_jacobian(
         c,
-        at,
         &(0..n).flat_map(|i| j.row(i)).copied().collect::<Vec<_>>(),
-        n,
-    );
-    let nj = Matrix::new(n, n, numerical).map_err(refusal)?;
+    )?;
     if !c.log_charge_rows().is_empty() {
         require(
             FullPivLU::factor(&nj, lu_controls(&nj))
@@ -416,6 +526,22 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
     let rhs = p.numerical.iter().map(|v| -v).collect::<Vec<_>>();
     if let Ok(d) = FullPivLU::factor(&nj, lu_controls(&nj)).and_then(|lu| lu.solve(&rhs)) {
         r.correction = d;
+        for (v, s) in r.correction.iter_mut().zip(chart) {
+            *v *= s;
+        }
+    }
+    if c.topology().rigid_count() > 0 {
+        let cur = rows::membrane::rigid_curvature(c, at)?;
+        r.reduced_hessian_equilibrated = cur.minimum;
+        r.reduced_hessian_band = Some(cur.band);
+        if let Some(v) = cur.minimum
+            && (!v.is_finite() || v <= cur.band)
+        {
+            r.unstable = v < -cur.band;
+            return Err(refusal(("rigid projected minimum and band", v, cur.band)));
+        }
+        r.reduced_hessian_ok = true;
+        return Ok(());
     }
     let isochoric = has(c, TargetKind::Volume) && c.inputs().specification.pressure.is_free();
     let gibbs = !c.inputs().specification.targets.is_empty() && !isochoric;
@@ -493,6 +619,11 @@ pub(super) fn qualify(
     if r.topology_event != TopologyEvent::None {
         return Err(refusal(r.topology_event));
     }
+    if !correct && r.requested_tolerance_met && !c.topology().titrants.is_empty() {
+        // Even an optimizer stop at a zero residual must explain a
+        // nonunique dose. Do not turn a stop into an accepted endpoint.
+        certify(c, &p, r)?;
+    }
     if !(r.converged
         || r.converged_to_floor
             && r.optimizer_outcome
@@ -516,8 +647,11 @@ pub(super) fn qualify(
         });
     }
     if !c.solids().is_empty() {
-        let system =
+        let mut system =
             solids::admit_solids(c, solids::SolidRequest::PureEquilibrium).map_err(refusal)?;
+        if !c.topology().titrants.is_empty() {
+            system.feed_total = p.at.feed_total;
+        }
         let base = c.layout().primal_size();
         for (i, s) in c.solids().iter().enumerate() {
             let row = system
@@ -557,8 +691,43 @@ pub(super) fn qualify(
             )?
         }
     }
+    if c.augmented() {
+        let tol = c.inputs().policy.tolerances.row;
+        for (i, f) in p.at.phases.iter().enumerate() {
+            let charge: f64 = f
+                .composition
+                .iter()
+                .zip(&c.inputs().species)
+                .map(|(x, s)| x * f64::from(s.charge))
+                .sum();
+            if charge.abs() > tol {
+                return Err(refusal(("phase charge", i, charge)));
+            }
+        }
+        require(
+            rows::inventory_audit(c, &p.at) <= tol,
+            "raw solved inventory balance",
+        )?;
+        for (i, t) in c.topology().titrants.iter().enumerate() {
+            let xi = p.at.point[c.layout().column(Coordinate::Titrant(i)).unwrap()];
+            if !(t.lower..=t.upper).contains(&xi) {
+                return Err(refusal(("extent outside box", &t.name, xi)));
+            }
+        }
+    }
     certify(c, &p, r)?;
-    if let Err(e) = branches(c, &p.at, start, r, limits) {
+    let closed;
+    let (physical, point) = if c.topology().titrants.is_empty() {
+        (c, &p)
+    } else {
+        closed = frozen(c, &p.at)?;
+        let open_correction = std::mem::take(&mut r.correction);
+        let result = certify(&closed.0, &closed.1, r);
+        r.correction = open_correction;
+        result?;
+        (&closed.0, &closed.1)
+    };
+    if let Err(e) = branches(physical, &point.at, start, r, limits) {
         r.branch_refused = !matches!(e, DeclaredError::Budget(_) | DeclaredError::DriverDefect(_));
         return Err(e);
     }

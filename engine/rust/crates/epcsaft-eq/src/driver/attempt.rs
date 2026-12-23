@@ -214,7 +214,11 @@ pub(super) fn seed_with_limits(
             AmountKind::Pinned(x) => x,
         })
         .sum::<f64>();
-    let ratios = reactive_split_seed(c, first)?;
+    let ratios = if c.topology().compartments.is_empty() {
+        reactive_split_seed(c, first)?
+    } else {
+        None
+    };
     let declared_pair = present.is_none()
         && !c.inputs().reactions.is_empty()
         && (!c.layout().feasibility() || !c.inputs().specification.targets.is_empty())
@@ -340,7 +344,13 @@ pub(super) fn seed_with_limits(
             }
         }
     }
-    for ((spec, b), x) in c.phases().iter().zip(c.layout().phases()).zip(compositions) {
+    for (p, ((spec, b), x)) in c
+        .phases()
+        .iter()
+        .zip(c.layout().phases())
+        .zip(compositions)
+        .enumerate()
+    {
         if let Some(j) = b.volume
             && let Some(m) = c.model().helmholtz()
             && !m.parameters().fixed.ideal_gas
@@ -351,7 +361,11 @@ pub(super) fn seed_with_limits(
                 let root = m
                     .density_root(
                         c.seed_temperature(),
-                        pressure,
+                        if c.augmented() {
+                            c.phase_seed_pressure(p)
+                        } else {
+                            pressure
+                        },
                         &x,
                         DensityRequest {
                             branch: branch(spec.kind),
@@ -370,7 +384,7 @@ pub(super) fn seed_with_limits(
             y[j] = eta.ln();
         }
     }
-    if present.is_none() {
+    if present.is_none() && c.topology().compartments.is_empty() {
         crate::boundary::reacting_split(c, &mut y, first)?;
     }
     Ok(y)
@@ -560,6 +574,16 @@ pub(super) fn run(
     limits: &mut DriverLimits,
 ) -> Result<EquilibriumResult> {
     let before = limits.consumed;
+    // A feasibility chart needs the S6 face before Pounce evaluates its
+    // first constraint. Preserve the face of a closed or warm seed.
+    let mut seeded;
+    let c = if !c.topology().titrants.is_empty() && !c.solids().is_empty() {
+        seeded = c.clone();
+        seeded.seed_solid_face(seed);
+        &seeded
+    } else {
+        c
+    };
     let remaining = limits.remaining.iterations;
     let deadline = limits.deadline;
     if let Some(local) = c
@@ -662,7 +686,14 @@ pub(super) fn run(
                 && out.status == Status::UserRequestedStop
                 && v.work.iterations
                     == result.solver_settings.as_ref().unwrap().options.max_iter as usize;
-            can_correct = (correct(out.status) && out.stop.is_none()) || iteration_cap;
+            // An initial S10 feasibility chart can hold solids absent. A
+            // positive affinity can require another S6 face even if the
+            // absent-face targets cannot be reached within the dose box.
+            let provisional_face = !c.topology().titrants.is_empty()
+                && !c.solids().is_empty()
+                && out.status == Status::InfeasibleProblemDetected;
+            can_correct =
+                ((correct(out.status) || provisional_face) && out.stop.is_none()) || iteration_cap;
             if let (Some(at), Some(rows)) = (v.last_prepared(), v.last_rows()) {
                 result.raw_residuals = rows.values.clone();
                 result.numerical_residuals = rows::numerical_rows(c, at, &rows.values, 1);
@@ -712,6 +743,15 @@ pub(super) fn run(
         }
         let event = check_topology(c, &full)?;
         result.topology_event = event;
+        if c.augmented()
+            && let TopologyEvent::PhaseDisappearance(i) = event
+        {
+            let at = rows::prepare_point(c, &full, Default::default())?;
+            let f = &at.phases[i];
+            result.vanished_phase = Some((i, f.amount, f.composition.clone()));
+            result.state = Some(at);
+            return Err(refusal(event));
+        }
         if newton && event != TopologyEvent::None {
             return Err(refusal(event));
         }

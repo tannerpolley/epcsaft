@@ -1038,6 +1038,14 @@ fn compile(
 }
 
 impl CompiledSystem {
+    pub(crate) fn seed_solid_face(&mut self, seed: &[f64]) {
+        for solid in &mut self.solids {
+            solid.present = solid
+                .column
+                .and_then(|j| seed.get(j))
+                .is_some_and(|&v| v > 0.);
+        }
+    }
     pub(crate) fn augmented(&self) -> bool {
         !self.extent_seed.is_empty() || !self.compartment_slots.is_empty()
     }
@@ -1308,7 +1316,7 @@ impl CompiledSystem {
                     .helmholtz()
                     .filter(|m| !m.parameters().contact_distance_angstrom.is_empty())
                 {
-                    (w, eta) = self.pair_probe(m, phase, w, eta)?;
+                    (w, eta) = self.pair_probe(m, phase, w, eta, self.phase_seed_pressure(j))?;
                 }
             }
             weights.push(w);
@@ -1319,7 +1327,7 @@ impl CompiledSystem {
             LogMoleFraction { phase, species } => weights[phase][species],
             Amount(_) => 1.,
             LogPacking(j) => packing[j],
-            LogDensity(_) => p / (R * t),
+            LogDensity(j) => self.phase_seed_pressure(j) / (R * t),
             SolidAmount(_) | MoietyDual(_) | ChargeDual(_) => 0.,
             Mode(i) => (1. + 0.29 * i as f64) / (n + 1) as f64,
             Titrant(i) => self.extent_seed[i],
@@ -1336,10 +1344,11 @@ impl CompiledSystem {
         phase: &PhaseSpec,
         generic: Vec<f64>,
         eta: f64,
+        pressure: f64,
     ) -> Result<(Vec<f64>, f64)> {
         let probe = |x: &[f64]| {
             let domain = m
-                .density_bounds(self.seed_temperature(), self.seed_pressure(), x)
+                .density_bounds(self.seed_temperature(), pressure, x)
                 .ok()?;
             let k = domain.packing_coefficient;
             let range = domain.intervals.first()?;
@@ -1427,7 +1436,7 @@ impl CompiledSystem {
             // b is inversely proportional to epsilon. Use the same limiting
             // edge and contact distances as the density-domain calculation.
             let domain = m
-                .density_bounds(self.seed_temperature(), self.seed_pressure(), &pure)
+                .density_bounds(self.seed_temperature(), pressure, &pure)
                 .map_err(invalid)?;
             let limit = eps[best] * domain.minimum_b / policy::PAIRING_SERIES_MAX_B.value;
             // In solvent volume shares N and each ion-vertex D are affine.
