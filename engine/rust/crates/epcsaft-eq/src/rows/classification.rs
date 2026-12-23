@@ -676,6 +676,7 @@ pub fn classified_residuals(c: &CompiledSystem, at: &PhasePoint, values: &[f64])
 pub(crate) fn pure_residual(c: &CompiledSystem, at: &PhasePoint) -> Result<Option<Vec<f64>>> {
     use WiderFloat as W;
     if c.augmented()
+        || c.path.is_some()
         || !crate::driver::two_density::eligible(c)
         || at.clamped.iter().any(Option::is_some)
         || c.inputs().prescribed_liquid_composition.is_some()
@@ -953,7 +954,12 @@ pub(crate) fn bubble_projection(
             for v in [
                 -f.v.log(),
                 f.eta.log(),
-                f.amount / Jet::from_f64(c.feed_total()),
+                f.amount
+                    / if c.path.is_some() {
+                        g.total
+                    } else {
+                        Jet::from_f64(c.feed_total())
+                    },
             ]
             .into_iter()
             .chain(f.x.iter().map(|&x| x / total))

@@ -117,6 +117,7 @@ pub struct CompiledSystem {
     problem: Option<DeclaredProblem>,
     inputs: DeclaredInputs,
     topology: DeclaredTopology,
+    pub(crate) path: Option<crate::declared::PathCell>,
     condition: Option<Condition>,
     reaction_relaxed_split: bool,
     pub(crate) stability_trial: bool,
@@ -967,6 +968,7 @@ fn compile(
         });
     }
     let system = CompiledSystem {
+        path: None,
         model: model.clone(),
         problem: problem.cloned(),
         inputs: a,
@@ -1063,6 +1065,12 @@ impl CompiledSystem {
     }
     pub(crate) fn chart_scale(&self, col: Coordinate) -> f64 {
         match col {
+            Coordinate::Lever(i) => {
+                let [l, h] = self.path.as_ref().unwrap().levers[i].bounds;
+                h - l
+            }
+            Coordinate::Temperature if self.path.is_some() => self.seed_temperature(),
+            Coordinate::Pressure if self.path.is_some() => self.seed_pressure(),
             Coordinate::Titrant(i) => {
                 let t = &self.topology.titrants[i];
                 t.upper - t.lower
@@ -1242,6 +1250,7 @@ impl CompiledSystem {
                 Mode(i) => format!("u[component {i}]"),
                 Titrant(i) => format!("extent[{}] / mol", self.topology.titrants[i].name),
                 PressureOffset(p) => format!("pressure offset[{}] / Pa", name(p)),
+                Lever(i) => format!("lever[{i}]"),
                 Loading => "loading".into(),
                 Temperature => "T / K".into(),
                 Pressure => "P / Pa".into(),
@@ -1344,6 +1353,7 @@ impl CompiledSystem {
             Mode(i) => (1. + 0.29 * i as f64) / (n + 1) as f64,
             Titrant(i) => self.extent_seed[i],
             PressureOffset(p) => self.topology.compartments[p].offset.seed_pa(),
+            Lever(_) => 0.,
             Loading => a.loading.as_ref().unwrap().seed,
             Temperature => t,
             Pressure => p,
@@ -1557,5 +1567,251 @@ impl CompiledSystem {
         }
         self.topology = topology;
         self.inputs.specification = specification;
+    }
+}
+
+impl CompiledSystem {
+    /// Lift a square physical declaration onto a one-dimensional path.
+    /// Each tie is expressed in the extended coordinate order.
+    pub fn path_cell(
+        &self,
+        levers: Vec<crate::declared::AffineLever>,
+        release: &[Coordinate],
+        ties: Vec<crate::declared::Section>,
+        section: crate::declared::Section,
+    ) -> Result<Self> {
+        use Coordinate::*;
+        require(
+            self.path.is_none()
+                && !self.augmented()
+                && self.model.helmholtz().is_some()
+                && self.inputs.loading.is_none()
+                && self.inputs.prescribed_liquid_composition.is_none()
+                && self.solids.is_empty()
+                && !matches!(
+                    self.condition,
+                    Some(Condition::Spinodal { .. } | Condition::Envelope { .. })
+                ),
+            "path requires a physical fluid declaration without spinodal, loading or solids",
+        )?;
+        let n = self.n_feed.len();
+        require(levers.len() <= 2, "at most two inventory axes")?;
+        for l in &levers {
+            let [lo, hi] = l.bounds;
+            require(
+                lo <= 0.
+                    && hi >= 0.
+                    && positive(hi - lo)
+                    && l.direction.len() == n
+                    && l.direction.iter().all(|v| v.is_finite())
+                    && crate::feed::neutral(&self.inputs.species, &l.direction),
+                "invalid lever bounds or charge",
+            )?;
+            if l.composition {
+                require(
+                    l.direction.iter().sum::<f64>().abs()
+                        <= self.inputs.policy.tolerances.composition_sum * self.feed_total,
+                    "composition direction changes feed total",
+                )?;
+            }
+            for q in [lo, hi] {
+                let feed: Vec<_> = self
+                    .n_feed
+                    .iter()
+                    .zip(&l.direction)
+                    .map(|(x, d)| x + q * d)
+                    .collect();
+                require(
+                    feed.iter().copied().all(nonnegative)
+                        && positive(feed.iter().sum())
+                        && feed
+                            .iter()
+                            .zip(&self.n_feed)
+                            .all(|(x, y)| (*x > 0.) == (*y > 0.)),
+                    "lever changes inventory face",
+                )?;
+            }
+        }
+        let axes: Vec<_> = levers.iter().filter(|l| l.composition).collect();
+        if !axes.is_empty() {
+            let projected = Matrix::from_fn(self.rank(), axes.len(), |i, j| {
+                self.b
+                    .row(i)
+                    .iter()
+                    .zip(&axes[j].direction)
+                    .map(|(a, b)| a * b)
+                    .sum()
+            });
+            require(
+                rank(&projected)? == axes.len(),
+                "dependent conserved composition axes",
+            )?;
+        }
+        let mut next = self.clone();
+        let physical = self
+            .problem()
+            .map_or(self.inputs(), DeclaredProblem::inputs)
+            .specification
+            .clone();
+        for &coord in release {
+            let field = match coord {
+                Temperature => &mut next.inputs.specification.temperature,
+                Pressure => &mut next.inputs.specification.pressure,
+                Amount(i) => {
+                    require(
+                        self.condition.is_none() && self.conserves_total_moles,
+                        "incompatible pin release",
+                    )?;
+                    next.topology.release_amount(i)?;
+                    continue;
+                }
+                _ => return Err(invalid("release T, P or a pinned amount")),
+            };
+            require(!field.is_free(), "already free intensive")?;
+            *field = Intensive::Free(field.seed());
+            next.fixed_standard = None;
+        }
+        let added: Vec<_> = (0..levers.len())
+            .map(Lever)
+            .chain(release.iter().copied())
+            .collect();
+        next.layout.extend_path(&added, ties.len())?;
+        let width = next.layout.unknown_count();
+        let equations: Vec<_> = ties.iter().chain([&section]).collect();
+        for eq in &equations {
+            require(
+                eq.normal.len() == width
+                    && eq.origin.len() == width
+                    && eq.normal.iter().chain(&eq.origin).all(|v| v.is_finite()),
+                "invalid path equation",
+            )?;
+        }
+        let extra = next
+            .layout
+            .free_amounts()
+            .count()
+            .saturating_sub(next.layout.amount_rank() + physical.targets.len());
+        require(
+            extra == 0
+                || extra == 1
+                    && release.iter().any(|&col| {
+                        matches!(col, Amount(_))
+                            && section.normal[next.layout.column(col).unwrap()] != 0.
+                    }),
+            "excess phase requires an independent amount section",
+        )?;
+        // Pins are counted by their defining equations. A zero-pinned solid
+        // without a SolidAffinity row removes no intensive freedom.
+        let pins = next
+            .phases()
+            .iter()
+            .filter(|f| f.amount != AmountKind::Free)
+            .count();
+        let solid_pins = next
+            .layout
+            .rows()
+            .iter()
+            .filter(|r| {
+                r.kind == RowKind::SolidAffinity
+                    && next.layout.column(SolidAmount(r.index)).is_none()
+            })
+            .count();
+        let condition = match next.condition {
+            Some(Condition::Critical { .. }) => 2,
+            Some(Condition::Spinodal { .. }) => 1,
+            _ => 0,
+        };
+        let free = next
+            .layout
+            .columns()
+            .iter()
+            .filter(|col| matches!(col, Temperature | Pressure | Lever(_)))
+            .count();
+        require(
+            free == pins + solid_pins + physical.targets.len() + condition + ties.len() + 1,
+            "path degrees of freedom",
+        )?;
+        let normals = Matrix::from_fn(equations.len(), width, |i, j| equations[i].normal[j]);
+        require(
+            rank(&normals)? == equations.len(),
+            "dependent path equations",
+        )?;
+        next.path = Some(crate::declared::PathCell {
+            levers,
+            ties,
+            section,
+            physical,
+            targets: vec![],
+        });
+        Ok(next)
+    }
+
+    pub fn with_section(&self, section: crate::declared::Section) -> Result<Self> {
+        let mut next = self.clone();
+        let n = self.layout.unknown_count();
+        require(
+            section.normal.len() == n
+                && section.origin.len() == n
+                && section.normal.iter().any(|a| *a != 0.)
+                && section
+                    .normal
+                    .iter()
+                    .chain(&section.origin)
+                    .all(|a| a.is_finite()),
+            "invalid section",
+        )?;
+        next.path
+            .as_mut()
+            .ok_or_else(|| invalid("missing path"))?
+            .section = section;
+        Ok(next)
+    }
+
+    pub(crate) fn frozen_path(&self, at: &crate::rows::PhasePoint) -> Result<Self> {
+        let path = self.path.as_ref().unwrap();
+        let mut a = self.inputs.clone();
+        a.feed.kind = FeedKind::Amounts;
+        a.feed.solvent.clear();
+        a.feed.values = at.feed.clone();
+        a.specification = path.physical.clone();
+        let s = &mut a.specification;
+        for (v, x) in [
+            (&mut s.temperature, at.temperature),
+            (&mut s.pressure, at.pressure),
+        ] {
+            *v = if v.is_free() && !path.physical.targets.is_empty() {
+                Intensive::Free(Some(x))
+            } else {
+                Intensive::Fixed(x)
+            };
+        }
+        for (kind, target) in &mut s.targets {
+            if let Some((_, d)) = path.targets.iter().find(|(k, _)| k == kind) {
+                let q = at.point[self.layout.column(Coordinate::Lever(0)).unwrap()];
+                match target {
+                    TargetValue::Molar(x) | TargetValue::Extensive(x) => *x += q * d,
+                }
+            }
+        }
+        let fixed = compile_declared(
+            self.model(),
+            &DeclaredProblem::new(self.topology.clone(), a)?,
+        )?;
+        require(
+            fixed.b() == self.b() && fixed.phases() == self.phases(),
+            "path changed conserved support",
+        )?;
+        Ok(fixed)
+    }
+}
+
+impl CompiledSystem {
+    pub(crate) fn switch_vle(&mut self) -> Result<()> {
+        require(
+            self.path.is_some() && self.phases().len() == 2,
+            "invalid VLE passage",
+        )?;
+        self.topology.switch_vle();
+        Ok(())
     }
 }

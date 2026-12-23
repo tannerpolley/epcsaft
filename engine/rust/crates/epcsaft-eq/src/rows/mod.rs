@@ -141,7 +141,11 @@ fn kernel_at<S: Lanes<Real = f64>>(
     out.entropy = S::ZERO;
     out.internal = S::ZERO;
     out.volume = S::ZERO;
-    let pair = c.inputs().specification.pair();
+    let pair = c
+        .path
+        .as_ref()
+        .map_or(&c.inputs().specification, |p| &p.physical)
+        .pair();
     let isochoric = pair.is_some_and(FlashPair::isochoric);
     let thermal = out.calorics || phase::has_calorics(c);
     for (p, f) in geo.phases.iter().enumerate() {

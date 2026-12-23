@@ -49,6 +49,7 @@ pub enum Coordinate {
     LogDensity(usize),
     SolidAmount(usize),
     Mode(usize),
+    Lever(usize),
     Loading,
     Temperature,
     Pressure,
@@ -128,6 +129,9 @@ pub struct Layout {
     columns: Vec<Coordinate>,
     rows: Vec<Row>,
     phases: Vec<PhaseBlock>,
+    mode: Range<usize>,
+    ties: Range<usize>,
+    section: Option<usize>,
     amount_rank: usize,
     primal_size: usize,
     feasibility: bool,
@@ -500,7 +504,27 @@ impl Layout {
                 columns.push(C::ChargeDual(phase));
             }
         }
+        let first = rows
+            .iter()
+            .position(|r| matches!(r.kind, R::CriticalMode | R::SpinodalMode))
+            .unwrap_or(0);
+        let count = rows
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.kind,
+                    R::CriticalMode
+                        | R::SpinodalMode
+                        | R::CriticalNormalization
+                        | R::SpinodalNormalization
+                        | R::CriticalCubic
+                )
+            })
+            .count();
         Ok(Self {
+            mode: first..first + count,
+            ties: 0..0,
+            section: None,
             columns,
             rows,
             phases: blocks,
@@ -804,5 +828,61 @@ fn validate_condition(
                 && composition.iter().copied().all(positive),
             "invalid binary azeotrope",
         ),
+    }
+}
+
+impl Layout {
+    pub fn mode_rows(&self) -> Range<usize> {
+        self.mode.clone()
+    }
+    pub fn section_row(&self) -> Option<usize> {
+        self.section
+    }
+    pub fn tie_rows(&self) -> Range<usize> {
+        self.ties.clone()
+    }
+    pub fn row_index(&self, kind: RowKind, index: usize) -> Option<usize> {
+        self.rows
+            .iter()
+            .position(|r| r.kind == kind && r.index == index)
+    }
+    /// Extend an already admitted physical declaration. Its pin, balance
+    /// and mode equations remain in their original order.
+    pub(crate) fn extend_path(&mut self, released: &[Coordinate], ties: usize) -> Result<()> {
+        require(
+            released.len() == ties + 1,
+            "path requires one independent section",
+        )?;
+        for &col in released {
+            require(self.column(col).is_none(), "duplicate path coordinate")?;
+            if let Coordinate::Amount(i) = col {
+                self.phases[i].amount = Some(self.primal_size);
+            }
+            self.columns.insert(self.primal_size, col);
+            self.primal_size += 1;
+        }
+        for p in &mut self.phases {
+            if let Some(j) = &mut p.charge_dual {
+                *j += released.len();
+            }
+        }
+        // Keep the public RowKind name for local continuation equations.
+        // The dedicated indices distinguish ties from the free section.
+        self.ties = self.rows.len()..self.rows.len() + ties;
+        self.section = Some(self.ties.end);
+        for index in 0..ties {
+            self.rows.push(Row {
+                kind: RowKind::EnvelopeCondition,
+                phase: 0,
+                index,
+            });
+        }
+        self.rows.push(Row {
+            kind: RowKind::EnvelopeCondition,
+            phase: 0,
+            index: ties,
+        });
+        self.feasibility = true;
+        require(self.unknown_count() == self.rows.len(), "non-square path")
     }
 }

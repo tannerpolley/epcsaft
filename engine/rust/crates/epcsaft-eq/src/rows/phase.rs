@@ -161,6 +161,20 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
             };
             feed.push(v + delta(2 + i));
         }
+        if let Some(path) = &c.path {
+            for (j, lever) in path.levers.iter().enumerate() {
+                let q = col(Coordinate::Lever(j)).unwrap();
+                for (v, &d) in feed.iter_mut().zip(&lever.direction) {
+                    *v += q * k(d);
+                }
+            }
+            require(
+                feed.iter()
+                    .zip(c.n_feed())
+                    .all(|(v, base)| v.center() >= 0. && (*base == 0. || v.center() > 0.)),
+                "path left feed simplex",
+            )?;
+        }
         for (i, t) in c.topology().titrants.iter().enumerate() {
             let extent = col(Coordinate::Titrant(i)).unwrap();
             crate::loading::add_direction(&mut feed, extent, &t.direction)?;

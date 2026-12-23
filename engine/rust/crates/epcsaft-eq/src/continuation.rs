@@ -13,6 +13,10 @@ use crate::{
     sensitivity::{EquilibratedFactor, SensitivityPolicy},
 };
 use epcsaft_core::numerical_policy as p;
+mod arclength;
+mod locate;
+pub use arclength::*;
+pub use locate::TurningPoint;
 #[derive(Default)]
 pub struct ContinuationResult {
     pub stop: Stop,
@@ -27,6 +31,7 @@ pub struct ContinuationResult {
     pub retries: usize,
     pub critical_points: Vec<EquilibriumResult>,
     pub critical_seeds: Vec<[f64; 3]>,
+    pub arc: ArcEvidence,
 }
 impl ContinuationResult {
     pub fn success(&self) -> bool {
@@ -72,7 +77,7 @@ impl ContinuationResult {
                 self.failure = r.failure.clone();
                 // The path retains the admission failure. Its last_result
                 // reports the independent corrector outcome and no warm dual.
-                if r.branch_refused && r.converged {
+                if r.compiled.path.is_none() && r.branch_refused && r.converged {
                     r.success = true;
                     r.failure = None;
                 }
@@ -125,7 +130,12 @@ pub(crate) fn tangent(
     solve_linear(jac, &rhs)
 }
 pub(crate) fn solve_linear(jac: Vec<f64>, rhs: &[f64]) -> Result<Vec<f64>> {
-    let n = rhs.len();
+    Ok(factor_linear(jac, rhs.len())?
+        .solve(rhs)
+        .map_err(refused)?
+        .value)
+}
+fn factor_linear(jac: Vec<f64>, n: usize) -> Result<EquilibratedFactor> {
     let j = Matrix::new(n, n, jac).map_err(refused)?;
     let policy = SensitivityPolicy {
         lu: crate::math::LuControls {
@@ -136,10 +146,7 @@ pub(crate) fn solve_linear(jac: Vec<f64>, rhs: &[f64]) -> Result<Vec<f64>> {
         condition_limit: None,
         polish_correction_limit: p::EQUILIBRIUM_POLISH_CORRECTION.value,
     };
-    Ok(EquilibratedFactor::new(&j, policy)
-        .and_then(|f| f.solve(rhs))
-        .map_err(refused)?
-        .value)
+    EquilibratedFactor::new(&j, policy).map_err(refused)
 }
 pub(crate) fn swapped(a: &PhasePoint, b: &PhasePoint) -> bool {
     swapped_pair(a, b).is_some()
