@@ -1011,6 +1011,31 @@ fn uv_crosses_the_saturation_ridge() {
 }
 
 #[test]
+fn compressed_liquid_uv_removes_disappearing_vapor() {
+    for (m, t, p, guess_t, guess_p) in [
+        (thermal(&vlle::c4()), 298.15, 3000., 295.1685, 3030.),
+        (thermal(&model(&[0, 0])), 230., 3e6, 246.1, 2.7e6),
+    ] {
+        let mut a = inputs(&m, vec![0.2, 0.8]);
+        a.specification.temperature = Intensive::Fixed(t);
+        a.specification.pressure = Intensive::Fixed(p);
+        let tp = search(&m, &a, &Default::default());
+        let d = replay_free_temperature(
+            &m,
+            assert_checked(&tp),
+            guess_t,
+            Some(guess_p),
+            &[TargetKind::Volume, TargetKind::InternalEnergy],
+        );
+        let s = assert_checked(&d);
+        assert!(d.outer_points.len() <= 2);
+        assert_eq!(s.compiled.phases().len(), 1);
+        assert_eq!(s.compiled.phases()[0].kind, Liquid);
+        assert!(d.declaration_roles.contains(&"handoff removal"));
+    }
+}
+
+#[test]
 fn water_pentanol_uv_recovers_across_phase_appearance() {
     let m = thermal(&vlle::c4());
     let mut a = inputs(&m, vec![0.5, 0.5]);

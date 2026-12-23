@@ -390,11 +390,18 @@ pub(super) fn remove(
         })
         .ok_or_else(|| invalid("no inventory recipient"))?;
     let tol = policy::ADDITION_MATERIAL_BALANCE.value * at.feed_total.max(1.);
-    // A corrected incipient amount can land on either side of zero.
+    // A free-intensive correction can continue past the phase boundary
+    // by more than roundoff. Fixed TP still permits only a tiny defect.
+    let handoff = matches!(
+        c.inputs().specification.pair(),
+        Some(FlashPair::Ph | FlashPair::Ps | FlashPair::Tv | FlashPair::Uv)
+    );
     // Transfer the signed defect without clipping it. Only the reduced,
     // re-solved cell can be admitted, never a negative phase.
     require(
-        (nonnegative(gone.amount) || (recipient.is_none() && gone.amount >= -tol))
+        (nonnegative(gone.amount)
+            || (recipient.is_none()
+                && (gone.amount >= -tol || handoff && gone.amount.is_finite())))
             && positive(at.phases[keep].amount)
             && positive(at.phases[keep].amount + gone.amount),
         "invalid removal amounts",
