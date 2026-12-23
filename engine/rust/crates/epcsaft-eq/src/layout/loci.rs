@@ -171,6 +171,10 @@ impl Locus {
                 .ok_or_else(|| DeclaredError::InvalidInput("absent section axis".into()))?;
             let value = match axis {
                 Coordinate::Lever(_) => 0.,
+                Coordinate::LogMoleFraction {
+                    phase: 0,
+                    species: 2,
+                } if n == 3 => z[2].ln(),
                 Coordinate::Temperature => a.specification.temperature.seed().unwrap_or(300.),
                 Coordinate::Pressure => a.specification.pressure.seed().unwrap_or(1e5),
                 _ => return Err(DeclaredError::InvalidInput("invalid locus section".into())),

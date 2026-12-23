@@ -38,19 +38,9 @@ fn a1() {
     let m = gross(&[0, 1]);
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
-    for (t, p, x, fixed) in [
-        (
-            343.15,
-            73377.95467480272,
-            0.7912786135777201,
-            FixedSection::Temperature(343.15),
-        ),
-        (
-            351.2092202913194,
-            101325.,
-            0.802916090415992,
-            FixedSection::Pressure(101325.),
-        ),
+    for (t, p, fixed) in [
+        (343.15, 73000., FixedSection::Temperature(343.15)),
+        (351., 101325., FixedSection::Pressure(101325.)),
     ] {
         let s = DiagramSeed {
             temperature: t,
@@ -60,15 +50,33 @@ fn a1() {
         let r = azeotrope_point(b, &m, &s, fixed, w).unwrap();
         assert!(r.success, "{:?} {:?}", r.failure, r.raw_residuals);
         let a = DiagramSeed::from_result(&r).unwrap();
-        for (u, v) in [
-            (a.temperature, t),
-            (a.pressure, p),
-            (a.phases[0].composition[0], x),
-        ] {
-            assert!((u / v - 1.).abs() < 1e-8);
-        }
+        // Independent ordinary bubble solve on the emitted composition.
+        let mut inputs = gibbs::inputs(&m, a.phases[0].composition.clone());
+        inputs.specification.temperature = Intensive::Fixed(a.temperature);
+        inputs.specification.pressure = Intensive::Free(Some(p));
+        let mut vapor = gibbs::phase(Vapor, Pinned(0.), &[0, 1]);
+        vapor.composition_guess = vec![0.8, 0.2];
+        let c = gibbs::compile(
+            &m,
+            DeclaredTopology::new(gibbs::phase(Liquid, Free, &[0, 1]), vec![vapor]).unwrap(),
+            inputs,
+        );
+        let bubble = solve_compiled(&c).unwrap();
+        assert!(bubble.success);
+        let q = DiagramSeed::from_result(&bubble).unwrap();
+        same(q.pressure, a.pressure);
+        same(q.phases[1].composition[0], a.phases[0].composition[0]);
+        same(a.phases[0].composition[0], a.phases[1].composition[0]);
         let mut out = SegmentResult::default();
-        azeotrope_line(b, &m, &a, &opts(Temperature, t + 1.), w, &mut out).unwrap();
+        azeotrope_line(
+            b,
+            &m,
+            &a,
+            &opts(Temperature, a.temperature + 1.),
+            w,
+            &mut out,
+        )
+        .unwrap();
         for r in &out.path.states {
             let at = DiagramSeed::from_result(r).unwrap();
             let check =
@@ -508,4 +516,223 @@ fn triangle_launches_positive_removed_phase_distance() {
         && t.quantities.get("tpd_over_rt").is_some_and(|v| *v
             > t.quantities["tpd_error_estimate_over_rt"]
                 + t.quantities["plane_value_error_estimate_over_rt"])));
+}
+
+fn weighted_split(r: &EquilibriumResult) {
+    let [a, b, v] = r.state.as_ref().unwrap().phases.as_slice() else {
+        panic!()
+    };
+    assert!(a.amount > 0. && b.amount > 0. && v.amount == 0.);
+    for i in 0..2 {
+        same(
+            v.composition[i],
+            (a.amount * a.composition[i] + b.amount * b.composition[i]) / (a.amount + b.amount),
+        );
+    }
+}
+
+#[test]
+fn monitored_binary_invariant() {
+    use epcsaft_eq::characteristic::ContinuationStop;
+    let mut o = diagram_options(true);
+    o.seeds.push(packet_triple());
+    o.line.arc.pressure = [50_000., 110_000.];
+    let mut out = PhaseDiagram::default();
+    binary_phase_diagram(
+        &mut PounceBackend,
+        &packet(false),
+        [&packet_pure(0), &packet_pure(2)],
+        FixedSection::Temperature(364.2),
+        &o,
+        &mut DriverLimits::default(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out.exhausted, None);
+    assert!(out.pure.len() == 2 && out.pure.iter().all(|(_, r, _)| r.is_ok()));
+    let point = |kind| {
+        out.points
+            .iter()
+            .find(|p| p.kind == kind)
+            .unwrap()
+            .result
+            .as_ref()
+            .unwrap()
+    };
+    let invariant = point(SpecialPoint::ThreePhase);
+    let h = point(SpecialPoint::Heteroazeotrope);
+    assert!(invariant.success && h.success);
+    weighted_split(h);
+    same(
+        invariant.state.as_ref().unwrap().pressure,
+        h.state.as_ref().unwrap().pressure,
+    );
+    for i in 0..3 {
+        let b = out
+            .branches
+            .iter()
+            .find(|b| b.incident == Some((0, i)))
+            .unwrap();
+        assert!(b.trace.incident_slope.is_some_and(|(s, e)| s > e));
+        assert_eq!(
+            b.trace.path.stop,
+            ContinuationStop::LeftDomain,
+            "{i} {:?}",
+            b.trace.path.failure
+        );
+        assert!(b.trace.path.states.len() > 1 && b.trace.status.is_none());
+        assert!(b.trace.monitor.minima.iter().any(|(record, m)| matches!(
+            record,
+            epcsaft_eq::continuation::Record::Accepted(1)
+        ) && m.distance > m.error));
+    }
+}
+
+#[test]
+fn vanishing_heterogeneous_split() {
+    // Packet-7 section just below the crossing y_water = x_alpha.
+    // Locate both liquid compositions independently of the split cell.
+    let t = 391.17779487371445;
+    let seed = DiagramSeed {
+        temperature: t,
+        pressure: 249722.,
+        phases: vec![
+            phase(Liquid, 0.73861, 24907.),
+            phase(Liquid, 0.95521, 44383.),
+            phase(Vapor, 0.73861, 79.32),
+        ],
+    };
+    let m = packet(false);
+    let b = &mut PounceBackend;
+    let w = &mut DriverLimits::default();
+    let fixed = FixedSection::Temperature(t);
+    let r = three_phase_point(b, &m, &seed, fixed, 1e-5, w).unwrap();
+    assert!(r.success);
+    let s = DiagramSeed::from_result(&r).unwrap();
+    assert!((s.phases[2].composition[0] - s.phases[0].composition[0]).abs() < 1e-10);
+    let h = azeotrope_point(b, &m, &s, fixed, w).unwrap();
+    assert!(
+        !h.success && format!("{:?}", h.failure).contains("unresolved heteroazeotrope split"),
+        "{:?}",
+        h.failure
+    );
+}
+
+#[test]
+fn lifted_edges_and_plait() {
+    let m = packet(true);
+    for t in [364., 364.2, 365.] {
+        let mut o = diagram_options(false);
+        o.line.arc.initial_axis = Lever(1);
+        if t == 364. {
+            o.feeds.push(vec![0.80, 0.02, 0.18]);
+        }
+        let mut out = PhaseDiagram::default();
+        ternary_phase_diagram(
+            &mut PounceBackend,
+            &m,
+            t,
+            1e5,
+            &o,
+            &mut DriverLimits::default(),
+            &mut out,
+        )
+        .unwrap();
+        assert!(out.failures.is_empty(), "{:?}", out.failures);
+        let edge = out
+            .branches
+            .iter()
+            .find(|b| b.seed.phases[0].composition[0] == o.line.floor && b.sign > 0.)
+            .unwrap();
+        assert!(
+            edge.trace.path.states.len() > 1,
+            "{t} {:?}",
+            edge.trace.path.failure
+        );
+        let x =
+            |i: usize| edge.trace.path.states[i].state.as_ref().unwrap().phases[0].composition[0];
+        same(x(0), o.line.floor);
+        assert!(x(1) > x(0));
+        if t == 364. {
+            let p = out
+                .points
+                .iter()
+                .find(|p| p.kind == SpecialPoint::Plait)
+                .unwrap()
+                .result
+                .as_ref()
+                .unwrap();
+            assert!(
+                p.success && matches!(&p.null_mode,Some(NullMode::Critical(c)) if c.accepted())
+            );
+            let a = p.state.as_ref().unwrap();
+            same(a.temperature, t);
+            same(a.pressure, 1e5);
+        }
+    }
+}
+
+#[test]
+fn azeotrope_duplicates_and_nested_budget() {
+    use epcsaft_eq::continuation::ArcLimit;
+    let m = gross(&[0, 1]);
+    let pure = [&gross(&[0]), &gross(&[1])];
+    let fixed = FixedSection::Temperature(343.15);
+    let s = DiagramSeed {
+        temperature: 343.15,
+        pressure: 73378.,
+        phases: vec![phase(Liquid, 0.8, 18800.), phase(Vapor, 0.8, 30.)],
+    };
+    let mut o = diagram_options(false);
+    o.seeds = vec![s.clone(), s.clone()];
+    o.line.arc.target = Some((Lever(0), -0.025));
+    let build = |w: &mut DriverLimits| {
+        let mut out = PhaseDiagram::default();
+        binary_phase_diagram(&mut PounceBackend, &m, pure, fixed, &o, w, &mut out).unwrap();
+        out
+    };
+    let out = build(&mut DriverLimits::default());
+    assert_eq!(out.branches[2].duplicate_of, Some(0));
+    assert_eq!(out.branches[3].duplicate_of, Some(1));
+    let a = out
+        .points
+        .iter()
+        .find(|p| p.kind == SpecialPoint::Azeotrope)
+        .unwrap()
+        .result
+        .as_ref()
+        .unwrap();
+    let direct = azeotrope_point(
+        &mut PounceBackend,
+        &m,
+        &s,
+        fixed,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(a.success && direct.success);
+    let a = DiagramSeed::from_result(a).unwrap();
+    let q = DiagramSeed::from_result(&direct).unwrap();
+    same(a.pressure, q.pressure);
+    same(a.phases[0].composition[0], q.phases[1].composition[0]);
+
+    let mut w = DriverLimits::default();
+    let prefix = out
+        .pure
+        .iter()
+        .map(|(_, _, work)| work.attempts)
+        .sum::<usize>()
+        + out.searches[0].work.attempts;
+    w.remaining.attempts = prefix + out.branches[0].work.attempts - 1;
+    let cut = build(&mut w);
+    let cause = Some(ArcLimit::Driver(WorkLimit::Attempts));
+    assert_eq!(cut.exhausted, cause);
+    assert_eq!(cut.branches.len(), 1);
+    let short = &cut.branches[0].trace.path;
+    let full = &out.branches[0].trace.path;
+    assert_eq!(short.arc.exhausted, cause);
+    assert!(!short.states.is_empty() && short.states.len() < full.states.len());
+    for (u, v) in short.states.iter().zip(&full.states) {
+        assert_eq!(u.coordinates(), v.coordinates());
+    }
 }

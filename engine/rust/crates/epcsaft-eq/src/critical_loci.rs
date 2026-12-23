@@ -1,9 +1,11 @@
 //! Critical candidates and coupled critical endpoints on a fixed T,V
 //! Helmholtz amount basis. Nullity concerns phase zero only.
 use crate::{
-    SegmentResult,
+    EventStatus, SegmentResult,
     boundary::{correct, refused},
+    characteristic::ContinuationStop as Stop,
     compile::{CompiledModel, CompiledSystem, compile_locus, compile_special},
+    continuation::ArcLimit,
     driver::{DriverLimits, EquilibriumResult},
     layout::{Condition, Coordinate, loci::Locus},
     nlp::NlpBackend,
@@ -204,10 +206,21 @@ pub fn critical_endpoint(
             _ => EndpointSide::Unresolved,
         };
     }
+    let spectator = result.compiled.phases()[1].kind;
+    // A binary VLLE endpoint with a vapor spectator has two
+    // coalescing liquids even when reached from a pure LV line.
+    let pair = if result.success {
+        match spectator {
+            PhaseKind::Vapor => [PhaseKind::Liquid; 2],
+            PhaseKind::Liquid => [PhaseKind::Liquid, PhaseKind::Vapor],
+        }
+    } else {
+        pair
+    };
     Ok(CriticalEndpoint {
         result,
         pair,
-        spectator: s.state.phases[1].kind,
+        spectator,
         adjacent: adjacent.to_vec(),
         side,
     })
@@ -260,9 +273,9 @@ impl Connectivity {
     /// Match completed connections only. A censored edge carries no
     /// assertion about what lies beyond that section.
     pub fn classify(&self) -> Classification {
-        self.classify_observed(false)
+        self.classify_observed(false, false)
     }
-    fn classify_observed(&self, unresolved: bool) -> Classification {
+    fn classify_observed(&self, unresolved: bool, liquid_split: bool) -> Classification {
         use Node::*;
         use ScottType::*;
         let mut connected = false;
@@ -337,7 +350,7 @@ impl Connectivity {
             if connected && matches!(k, III | IV | V)
                 || separated && matches!(k, I | II | VI)
                 || closed_ll && k != VI
-                || three && k == I
+                || (three || liquid_split) && k == I
                 || both && k == III
             {
                 continue;
@@ -386,10 +399,50 @@ pub struct GlobalDiagram {
 }
 impl GlobalDiagram {
     pub fn classification(&self) -> Classification {
-        let unresolved = !self.failures.is_empty()
+        let liquid_split = self.sections.iter().any(|section| {
+            let split = |r: &EquilibriumResult| {
+                r.success
+                    && r.compiled
+                        .phases()
+                        .iter()
+                        .filter(|p| p.kind == PhaseKind::Liquid)
+                        .count()
+                        >= 2
+            };
+            section.searches.iter().any(|s| {
+                s.result
+                    .as_ref()
+                    .is_ok_and(|d| d.completed() && d.candidate.as_ref().is_some_and(split))
+            }) || section
+                .branches
+                .iter()
+                .any(|b| b.trace.path.states.first().is_some_and(split))
+        });
+        // Every global section has a positive lower temperature bound.
+        // A connected pure line alone cannot exclude an LL region below it.
+        let censored = self
+            .graph
+            .edges
+            .iter()
+            .any(|e| matches!((e.from, e.to), (Node::Pure(_), Node::Pure(_))))
+            && !self.graph.sides.contains(&EndpointSide::Lower);
+        let unresolved = censored
+            || !self.failures.is_empty()
+            || self.graph.edges.iter().any(|e| {
+                matches!(e.connection, Connection::Critical(_))
+                    && self
+                        .lines
+                        .get(e.trace)
+                        .is_none_or(|l| l.monitor.scans.is_empty())
+            })
             || self.pure_connections.iter().any(Option::is_none)
             || self.sections.iter().any(|section| {
-                !section.failures.is_empty()
+                section.exhausted.is_some()
+                    || !section.failures.is_empty()
+                    || section.branches.iter().any(|b| {
+                        !matches!(b.trace.path.stop, Stop::ReachedTarget | Stop::LeftDomain)
+                            || b.trace.path.states.is_empty()
+                    })
                     || section
                         .searches
                         .iter()
@@ -399,13 +452,16 @@ impl GlobalDiagram {
                             && !p.result.as_ref().is_ok_and(|r| r.success)
                     })
             });
-        self.graph.classify_observed(unresolved)
+        self.graph.classify_observed(unresolved, liquid_split)
     }
 }
 fn exit(line: &SegmentResult, o: &LineOptions) -> Node {
     let Some(r) = line.path.states.last() else {
         return Node::Unlocated;
     };
+    if !matches!(line.path.stop, Stop::LeftDomain | Stop::ReachedTarget) {
+        return Node::Unlocated;
+    }
     let at = r.state.as_ref().unwrap();
     for (axis, x, bounds) in [
         (Coordinate::Temperature, at.temperature, o.arc.temperature),
@@ -473,7 +529,6 @@ struct GlobalRun<'a> {
 }
 impl GlobalRun<'_> {
     fn available(&mut self) -> bool {
-        use crate::continuation::ArcLimit;
         if self.out.graph.exhausted.is_some() {
             return false;
         }
@@ -490,7 +545,24 @@ impl GlobalRun<'_> {
     }
     fn record(&mut self, from: Node, to: Node, connection: Connection, line: SegmentResult) {
         let id = self.out.lines.len();
-        self.out.graph.exhausted = line.path.arc.exhausted.clone();
+        self.out.graph.exhausted = line
+            .path
+            .arc
+            .exhausted
+            .clone()
+            .filter(|v| *v != ArcLimit::Retries);
+        if to == Node::Unlocated
+            && (line.path.stop == Stop::Stalled
+                || line.status == Some(EventStatus::UnresolvedTrial)
+                || diagram::near_termination(&line))
+        {
+            self.out.failures.push(
+                line.path
+                    .failure
+                    .clone()
+                    .unwrap_or_else(|| refused((line.path.stop, line.status))),
+            );
+        }
         self.out.graph.edges.push(Edge {
             from,
             to: if matches!(to, Node::Loop(_)) {
@@ -532,10 +604,15 @@ impl GlobalRun<'_> {
             let x = DiagramSeed::from_result(&ep.result)?;
             let earlier = self.out.endpoint_nodes.iter().position(|&index| {
                 let p = &self.out.endpoints[index];
-                (p.pair == pair || p.pair == [pair[1], pair[0]])
-                    && p.spectator == ep.spectator
-                    && DiagramSeed::from_result(&p.result)
-                        .is_ok_and(|y| diagram::same_point(&x, &y))
+                p.spectator == ep.spectator
+                    && DiagramSeed::from_result(&p.result).is_ok_and(|y| {
+                        diagram::close(x.temperature, y.temperature)
+                            && diagram::close(x.pressure, y.pressure)
+                            && x.phases
+                                .iter()
+                                .zip(&y.phases)
+                                .all(|(a, b)| diagram::same_fluid(a, b))
+                    })
             });
             let k = if let Some(j) = earlier {
                 let first = &mut self.out.endpoints[self.out.endpoint_nodes[j]];
@@ -653,7 +730,7 @@ impl GlobalRun<'_> {
         );
         let mut to = exit(&line, &o);
         if to == Node::Unlocated
-            && line.path.arc.exhausted.is_none()
+            && (line.path.arc.exhausted.is_none() || diagram::near_termination(&line))
             && let Some(r) = line.path.states.last()
             && !self.w.exhausted()
         {
@@ -661,13 +738,11 @@ impl GlobalRun<'_> {
             for pair in [[0, 1], [0, 2], [1, 2]] {
                 let [i, j] = pair;
                 let (a, b) = (&near.phases[i], &near.phases[j]);
-                let distance = a
-                    .composition
-                    .iter()
-                    .zip(&b.composition)
-                    .map(|(u, v)| (u / v).ln().abs())
-                    .fold((a.density / b.density).ln().abs(), f64::max);
-                if distance <= o.arc.options.envelope_straddle {
+                let coalesced = line.path.stop == Stop::PhasesCoalesced
+                    && line.path.rejected.last().is_some_and(|r| {
+                        r.topology_event == crate::driver::TopologyEvent::Coalescence(i, j)
+                    });
+                if coalesced || a.separation(b) <= o.arc.options.envelope_straddle {
                     let seed = CriticalSeed::from_pair(&near, pair)?;
                     to = self.endpoint(
                         &seed,
@@ -824,7 +899,13 @@ impl GlobalRun<'_> {
                     && let Ok(r) = &point.result
                     && r.success
                 {
-                    triples.push(DiagramSeed::from_result(r)?);
+                    let seed = DiagramSeed::from_result(r)?;
+                    if !triples
+                        .iter()
+                        .any(|other| diagram::same_point(&seed, other))
+                    {
+                        triples.push(seed);
+                    }
                 }
             }
             self.out.sections.push(section);

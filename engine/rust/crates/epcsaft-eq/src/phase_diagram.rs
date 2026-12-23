@@ -23,6 +23,24 @@ pub struct PhaseSeed {
     pub composition: Vec<f64>,
     pub density: f64,
 }
+impl PhaseSeed {
+    /// The approach to coalescence is a seed criterion, never an
+    /// admission test. Trace species carry absolute mole-fraction weight.
+    pub(crate) fn separation(&self, other: &Self) -> f64 {
+        self.composition
+            .iter()
+            .zip(&other.composition)
+            .map(|(a, b)| (a - b).abs())
+            .fold((self.density / other.density).ln().abs(), f64::max)
+    }
+}
+
+pub(crate) fn near_termination(line: &SegmentResult) -> bool {
+    use crate::characteristic::ContinuationStop::*;
+    matches!(line.path.stop, PhasesCoalesced | StepTooSmall)
+        || line.path.arc.exhausted == Some(ArcLimit::Retries)
+}
+
 #[derive(Clone, Debug)]
 pub struct DiagramSeed {
     pub temperature: f64,
@@ -213,7 +231,16 @@ pub fn azeotrope_point(
 ) -> Result<EquilibriumResult> {
     let c = azeotrope_cell(m, s, fixed)?;
     let mut r = correct(b, &c, &start(&c, w)?, w)?;
-    if r.success && s.phases.len() == 3 {
+    // A disappearing liquid can be detected by the topology gate before
+    // the split test. Preserve that event alongside the split refusal.
+    if s.phases.len() == 3
+        && (r.success
+            || r.converged
+                && matches!(
+                    r.topology_event,
+                    crate::driver::TopologyEvent::PhaseDisappearance(_)
+                ))
+    {
         let at = r.state.as_ref().unwrap();
         let err = |i: usize| {
             r.correction
@@ -372,8 +399,10 @@ pub(crate) fn close(a: f64, b: f64) -> bool {
             .max(EQUILIBRIUM_ROW_RESIDUAL.value * a.abs().max(b.abs()))
 }
 fn same_phase(p: &PhaseSeed, q: &PhaseSeed) -> bool {
-    p.kind == q.kind
-        && close(p.density, q.density)
+    p.kind == q.kind && same_fluid(p, q)
+}
+pub(crate) fn same_fluid(p: &PhaseSeed, q: &PhaseSeed) -> bool {
+    close(p.density, q.density)
         && p.composition.len() == q.composition.len()
         && p.composition
             .iter()
@@ -622,12 +651,27 @@ impl Builder<'_> {
                     .filter(|r| r.success && r.compiled.phases().len() >= 2)
             {
                 let mut s = DiagramSeed::from_result(r)?;
-                if let Some(k) = feed.iter().position(|&x| x == 0.) {
+                if n == 3
+                    && let Some(k) = feed.iter().position(|&x| x == 0.)
+                {
                     for f in &mut s.phases {
-                        for x in &mut f.composition {
-                            *x *= 1. - floor
-                        }
-                        f.composition[k] = floor;
+                        // Keep the introduced coordinate exact. Close the simplex
+                        // on an existing species before feed normalization.
+                        let x = &mut f.composition;
+                        let (i, j) = if k == 0 {
+                            (1, 2)
+                        } else if k == 1 {
+                            (0, 2)
+                        } else {
+                            (0, 1)
+                        };
+                        x[i] *= (1. - floor) / (x[i] + x[j]);
+                        x[k] = floor;
+                        x[j] = if j == 2 {
+                            1. - (floor + x[i])
+                        } else {
+                            (1. - floor) - x[i]
+                        };
                     }
                 }
                 queue.push((s, vec![-1., 1.]));
@@ -669,6 +713,23 @@ impl Builder<'_> {
         }
         let mut line = self.o.line.clone();
         line.arc.sign = sign;
+        // At a lifted binary edge hold the introduced fraction fixed for
+        // the first corrector. Pinning a different fraction can force the
+        // trace species below its floor before the first accepted state.
+        if let Some(f) = s.phases.first()
+            && f.composition.len() == 3
+            && incident.is_none()
+            && let Some(k) = f.composition.iter().position(|&x| x == line.floor)
+        {
+            line.arc.initial_axis = if k < 2 {
+                Coordinate::Lever(k)
+            } else {
+                Coordinate::LogMoleFraction {
+                    phase: 0,
+                    species: 2,
+                }
+            };
+        }
         for prior in &self.out.branches {
             debit_monitor(&mut line.monitor, &prior.trace);
         }
@@ -699,7 +760,12 @@ impl Builder<'_> {
                 && same_section(&path, 0, &other.trace, 0)
                 && same_section(&path, 1, &other.trace, 1)
         });
-        self.out.exhausted = path.path.arc.exhausted.clone();
+        self.out.exhausted = path
+            .path
+            .arc
+            .exhausted
+            .clone()
+            .filter(|v| *v != ArcLimit::Retries);
         let mut points = vec![];
         if duplicate_of.is_none() && !self.stopped() {
             if self.m.parameters().component_count() == 2
@@ -734,9 +800,14 @@ impl Builder<'_> {
                     });
                     points.push((a, SpecialPoint::ThreePhase));
                 } else if self.m.parameters().component_count() == 3
-                    && path.path.stop == crate::characteristic::ContinuationStop::PhasesCoalesced
+                    && near_termination(&path)
+                    && let a = DiagramSeed::from_result(r)?
+                    && let [u, v] = a.phases.as_slice()
+                    && u.kind == Liquid
+                    && v.kind == Liquid
+                    && u.separation(v) <= line.arc.options.envelope_straddle
                 {
-                    points.push((DiagramSeed::from_result(r)?, SpecialPoint::Plait));
+                    points.push((a, SpecialPoint::Plait));
                 }
             }
         }

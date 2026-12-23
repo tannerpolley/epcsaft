@@ -1145,17 +1145,21 @@ fn follow(
             return true;
         };
         let p = &point(pin).phases[i];
+        // Compare in the same dimensionless coordinates as a returned
+        // trial. Cap the propagated uncertainty at phase coincidence.
+        let error = m.error.min(policy::PHASE_COINCIDENCE_DISTANCE.value);
+        let matched = |x: f64, y: f64| crate::phase_diagram::close(x, y) || (x - y).abs() <= error;
         m.distance < -m.error
             || m.trial.phase.kind != pin.compiled.phases()[i].kind
-            || !crate::phase_diagram::close(
-                m.trial.quantities["molar_density_mol_m3"],
-                densities(point(pin))[i],
+            || !matched(
+                m.trial.quantities["molar_density_mol_m3"] / densities(point(pin))[i],
+                1.,
             )
             || !p
                 .composition
                 .iter()
                 .zip(&m.trial.composition)
-                .all(|(&x, &y)| crate::phase_diagram::close(x, y))
+                .all(|(&x, &y)| matched(x, y))
     }) {
         evidence.status = Some(
             if c.condition().is_some() && minima.iter().any(|m| m.distance < -m.error) {
@@ -1175,10 +1179,23 @@ fn follow(
         let l = c.layout();
         let at = point(&left);
         let t = run.out.arc.tangents[index].clone();
-        let speed = t.density.iter().map(|v| v.abs()).fold(0., f64::max);
+        let mut speed = t.density.iter().map(|v| v.abs()).fold(0., f64::max);
+        // A removed vapor can move much faster than either liquid.
+        // Its dilute limit has d ln rho = d ln P - d ln T. Keep that
+        // predictor inside the same anchor window as the present phases.
+        if minima
+            .iter()
+            .any(|m| m.trial.phase.kind == PhaseKind::Vapor)
+        {
+            let rate = |axis| l.column(axis).map_or(0., |j| t.direction[j] / at.point[j]);
+            speed = speed.max((rate(Pressure) - rate(Temperature)).abs());
+        }
         step = step.min(0.9 * policy::DENSITY_ANCHOR_LOG_WINDOW.value / speed);
         for retry in 0..=run.o.options.max_retries_per_step {
             let (mut h, mut hit) = run.o.step_limit(c, at, &t, step);
+            if h == 0. {
+                return Ok(Stop::LeftDomain);
+            }
             let mut events = predicted(c, at, &t, h);
             let mut right = None;
             if events.is_empty() {

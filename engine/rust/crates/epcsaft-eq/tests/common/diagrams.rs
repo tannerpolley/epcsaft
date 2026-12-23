@@ -208,3 +208,62 @@ pub fn lower_order(reverse: bool) -> HelmholtzModel {
     p.k_ij_reciprocal_temperature_slope = vec![0., -200., -200., 0.];
     HelmholtzModel::new(p, vec![]).unwrap()
 }
+pub fn packet_pure(i: usize) -> HelmholtzModel {
+    let mut d = vlle::khudaida_document();
+    let name = d.component_ids[i].clone();
+    d.component_ids = vec![name.clone()];
+    d.electrolyte_choice = "none".into();
+    d.permittivity_choice = "none".into();
+    d.ionic_dispersion_choice.clear();
+    d.entries.retain_mut(|e| {
+        if e.identity.starts_with(&format!("component/{name}/"))
+            && !e.field.contains("permittivity")
+            && e.field != "solvation_factor"
+        {
+            *e.index.last_mut().unwrap() = 0;
+            true
+        } else if e.identity.starts_with(&format!("association/{name}/")) {
+            e.index = vec![0, 1];
+            true
+        } else {
+            false
+        }
+    });
+    d.site_ids.retain(|s| s.starts_with(&name));
+    d.site_component = vec![0, 0];
+    d.site_multiplicity.truncate(2);
+    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+}
+
+pub fn diagram_options(monitored: bool) -> DiagramOptions {
+    let mut line = opts(Coordinate::Lever(0), 0.);
+    line.arc.target = None;
+    line.arc.maximum_step = 0.2;
+    line.arc.options.max_steps = 1000;
+    line.monitor = monitored.then_some(MonitorOptions {
+        cadence: 1,
+        searches: 10000,
+        trials: 100000,
+        phases: None,
+    });
+    DiagramOptions {
+        line,
+        feeds: vec![],
+        seeds: vec![],
+        discovery: Default::default(),
+        max_searches: 10,
+        max_branches: 30,
+    }
+}
+pub fn packet_triple() -> DiagramSeed {
+    use PhaseKind::*;
+    DiagramSeed {
+        temperature: 364.2,
+        pressure: 98214.,
+        phases: vec![
+            phase(Liquid, 0.65, 23000.),
+            phase(Liquid, 0.975, 49000.),
+            phase(Vapor, 0.73, 33.),
+        ],
+    }
+}

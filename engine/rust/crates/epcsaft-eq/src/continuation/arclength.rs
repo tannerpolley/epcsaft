@@ -299,6 +299,13 @@ impl ArclengthRequest {
                 let d = t.direction[i];
                 let bound = if d > 0. { hi } else { lo };
                 let delta = (bound - at.point[i]) / d;
+                // A corrected seed can already lie on the outgoing section.
+                // Do not request a zero-progress corrector there.
+                if d.abs() > t.uncertainty[i]
+                    && (bound - at.point[i]).abs() <= c.inputs().policy.tolerances.row * (hi - lo)
+                {
+                    return (0., Some((i, bound, Operation::Bound)));
+                }
                 if delta > 0. && delta <= h {
                     h = delta;
                     hit = Some((i, bound, Operation::Bound));
@@ -801,6 +808,9 @@ impl Run<'_> {
             let l = c.layout();
             for retry in 0..=options.max_retries_per_step {
                 let (mut h, mut hit) = o.step_limit(c, at, &t, step);
+                if h == 0. {
+                    return Ok(Stop::LeftDomain);
+                }
                 let mut straddle = false;
                 let mut special = None;
                 if o.straddle && !passed && hit.is_none() {
