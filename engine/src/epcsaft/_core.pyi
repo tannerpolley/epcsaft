@@ -8199,3 +8199,41 @@ class StabilityTransition:
     previous_classification: str
     classification: str
     kind: str
+
+class InterfaceDiagnostics:
+    rank: int
+    eigenvalues: list[float]
+    bulk_pressure_error: list[float]
+    bulk_mu_error: float
+    bulk_energy_error: list[float]
+    residual: float
+    min_pivot_ratio: float
+    backward_error: float
+    multiplier: float
+    end_slopes: list[float]
+    first_integral: float
+    tensions: list[float]
+    refinement: list[float]
+    tail_error: list[float]
+    mesh_error: float
+    action_error: list[float]
+    tangent_mismatch: list[float]
+    branch_difference: float
+    pin_error: float
+    off_grid_error: float
+    history: list[str]
+    rejected_profiles: list[list[list[float]]]
+
+class InterfaceResult:
+    sigma: float
+    z: list[float]
+    densities: list[list[float]]
+    support: list[int]
+    endpoints: list[list[float]]
+    actions: list[float]
+    diagnostics: InterfaceDiagnostics
+
+def planar_interface(
+    compiled: CompiledSystem, result: EquilibriumResult, phases: list[int],
+    tangents: list[tuple[list[float], list[float]]], intervals: int, refinements: int, tail_lengths: float,
+) -> InterfaceResult: ...

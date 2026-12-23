@@ -4521,3 +4521,68 @@ r_D&=\frac{3\sqrt{RT/(\pi M)}}{8N_A\rho\sigma^2\Omega_{11}(T/E)},\\
 \ln(D\sqrt m/r_D)&=A+Bs-C(1-e^s)s^2-D_4s^4-E_8s^8\quad\text{(five coefficients)}.
 \end{aligned}
 $$
+
+## `planar_bulk_potential`
+
+- Section: Planar interfaces
+- Status: Exact derivation
+- Source: [Cahn and Hilliard (1958)](https://doi.org/10.1063/1.1744102) and the extensive residual energy in this registry
+- Description: At fixed volume, $r_i=n_i/V$ in mol/m³, $r^\circ=1$ mol/m³ and $E=A^r/(RT)$. Both reservoirs use the same ideal mixing gauge. Species-linear reference energies cancel.
+- Change note: Evaluate interior points at their local partial densities. Pressure equality applies at the two bulk endpoints only.
+
+$$
+\begin{aligned}
+f&=RT\left[E/V+\sum_i r_i(\ln(r_i/r^\circ)-1)\right],&
+\mu_i&=RT(E_{n_i}+\ln(r_i/r^\circ)),\\
+H_{ij}&=RT(VE_{n_i n_j}+\delta_{ij}/r_i),&
+P^b&=(r^b)^T\mu^b-f(r^b),\\
+W&=f-r^T\mu^b+P^b,&g&=\mu-\mu^b.
+\end{aligned}
+$$
+
+## `planar_gradient_energy`
+
+- Section: Planar interfaces
+- Status: Source equation
+- Source: [Mairhofer and Gross (2018)](https://doi.org/10.1016/j.fluid.2017.11.032) and [Rehner and Gross (2018)](https://doi.org/10.1103/PhysRevE.98.063312)
+- Description: Constant influence matrix in J m⁵/mol² with positive diagonal, symmetric dimensionless pair corrections and zero diagonal corrections. Tension is in N/m.
+- Change note: The first integral assumes zero gradients at both bulk limits and a smooth stationary profile.
+
+$$
+\begin{aligned}
+ C_{ij}&=(1-\beta_{ij})\sqrt{c_i c_j},&
+ Cr''&=g, &\tfrac12 r'^TCr'&=W,\\
+ \sigma&=\int_{-\infty}^{\infty}(W+\tfrac12 r'^TCr')\,dz
+ =\int_{-\infty}^{\infty}2W\,dz
+ =\int_{-\infty}^{\infty}r'^TCr'\,dz.
+\end{aligned}
+$$
+
+## `planar_geometric_coordinate`
+
+- Section: Planar interfaces
+- Status: Exact derivation
+- Source: [Liang and Michelsen (2017), Appendix A](https://doi.org/10.1016/j.fluid.2017.07.021)
+- Description: For geometric mixing, $b_i=\sqrt{c_i}$ and $q=b^Tr$ increases from the low to the high endpoint. The scalar $K$ is the endpoint curvature along the constrained minimum.
+- Change note: The coordinate integral is finite only at interior points. A pure fluid has $dq=\sqrt{c}\,d\rho$.
+
+$$
+g=\ell b,\qquad
+\sigma=\int_{q^-}^{q^+}\sqrt{2W}\,dq,\qquad
+z=\int_{(q^-+q^+)/2}^{q}\frac{ds}{\sqrt{2W(s)}},\qquad
+W\sim\tfrac12 K(\Delta q)^2,\quad K=(b^TH^{-1}b)^{-1}.
+$$
+
+## `planar_tension_action`
+
+- Section: Planar interfaces
+- Status: Exact derivation
+- Source: Stationary first variation of `planar_gradient_energy` at fixed rank
+- Description: The derivative of the local free energy holds partial densities fixed. Both moving reservoirs supply the common tangent variation.
+- Change note: Boundary terms vanish in the infinite tails. A direction that changes influence rank has no action on this chart.
+
+$$
+\delta r^b=x^b\delta\rho^b+\rho^b\delta x^b,\qquad
+\delta\sigma=\int_{-\infty}^{\infty}
+\left[(\delta f)_r-r^T\delta\mu^b+\delta P^b+\tfrac12 r'^T(\delta C)r'\right]dz .
+$$

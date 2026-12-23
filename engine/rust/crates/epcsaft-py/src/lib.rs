@@ -256,6 +256,7 @@ mod diagnostics;
 mod domains;
 mod equilibrium;
 mod errors;
+mod interfacial;
 mod model;
 mod parameters;
 mod records;
@@ -275,5 +276,6 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     records::register(module)?;
     reference::register(module)?;
     equilibrium::register(module)?;
+    interfacial::register(module)?;
     regression::register(module)
 }

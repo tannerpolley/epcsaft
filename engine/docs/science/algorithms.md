@@ -6411,3 +6411,52 @@ pure conductivity (`internal_switch`) and pure self-diffusion
 mixture conductivity (`R6.B2_122_common`), Engine verification covers
 equations, identities and derivatives only. Noncommercial CC BY-NC 4.0
 supplement and figure replays belong in epcsaft-validation.
+
+## ALG-INTERFACIAL
+
+Select two distinct neutral, nonreacting fluid phases from a solved declaration.
+A zero amount is admissible for a pinned, defined saturation phase. Remove
+common zeros and refuse unequal occupied supports. Evaluate
+`planar_bulk_potential` at unit volume and check both pressures, the common
+tangent and positive bulk curvature. The pressure discrepancy is in Pa,
+the chemical discrepancy in units of $RT$ and the energy discrepancy in
+units of $RT\rho_*$, where $\rho_*$ is the larger bulk molar density.
+Use $c_*=\max c_i$ and length $\sqrt{c_*\rho_*/(RT)}$. Close no interior
+density against the bulk pressure. Near a bulk tangent integrate the Hessian
+remainder to reduce subtraction error.
+
+Test the full diagonally scaled matrix in `planar_gradient_energy`. For
+exact geometric mixing follow `planar_geometric_coordinate` from both ends.
+Predict using the bordered constrained Hessian with right side $(0,1)$,
+correct at fixed $q$ with a damped step, and check curvature normal to $b$.
+Compare opposing paths. A disagreement stops the tension calculation and
+retains the two density paths in the second argument of the value error.
+For a failed direct coupled start, keep the rejected iterate and its reason
+before continuing in the pair corrections. These rejected profiles use
+densities divided by $\rho_*$ in occupied component order.
+Integrate on a cosine mesh with nested Simpson
+quadrature and a midpoint comparison. Use the quadratic endpoint form to
+estimate the omitted tension, $\sqrt K(\Delta q)^2/2$, and the logarithmic
+distance increment, $\ln(|\Delta q_2/\Delta q_1|)/\sqrt K$.
+
+For positive definite mixing set the domain using bulk decay modes
+$H v=k^2 C v$. Fix both outer densities and pin the central density on
+the plane normal to $r^+-r^-$ through their midpoint. On a uniform mesh
+of spacing $h$, stationarity of the piecewise linear gradient and
+trapezoidal potential energy gives
+$C(2r_j-r_{j-1}-r_{j+1})+h^2g_j=0$ away from the pin. Eliminate the
+block chain from both ends, retaining the center and its multiplier.
+Damp for positive, evaluable densities and residual decrease. Check the
+constrained second variation, unpinned residual, multiplier, end slopes,
+midcell first integral and all three integrals. Halve the spacing at fixed
+length and extend each end separately at fixed spacing. Report the final
+mesh value, successive changes and tail differences in N/m. These are
+observed numerical estimates without a global minimality certificate.
+
+Evaluate `planar_tension_action` using the solved-state first actions for
+the same equilibrium declaration. Form the tangent at each moving endpoint
+with the amount Hessian and the temperature and active parameter columns.
+Check the two results and integrate at fixed local density. Report actions
+in N/m per supplied direction. Return coordinates oriented from the first
+requested phase to the second, reversing the internal geometric order if
+necessary.
