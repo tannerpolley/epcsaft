@@ -213,6 +213,8 @@ class StabilityOptions:
     standard_uncertainty_over_rt: list = _field(default_factory=list)
     plane_value_errors: bool = False
     retry_condensed_refusals: bool = False
+    require_decided: bool = False
+    phase_fraction: float | None = None
 
 
 @_declaration
@@ -469,7 +471,9 @@ class IpoptIterations:
         return False
 NeutralReferenceReactionDiagnostic = _record("NeutralReferenceReactionDiagnostic", "solver_options reaction_index terminal_contraction terminal_contraction_pressure_derivative terminal_contraction_pressure_second_derivative reference_pressure_pa status message diagnostics density_convergence")
 StabilityOptimizer = _record("StabilityOptimizer", "success convergence iterations evaluations hessian_calls message")
-DiscoveryRecord = _record("DiscoveryRecord", "mode termination unsearched declaration candidate rounds declarations declaration_roles declaration_attempt_coordinates work")
+DiscoveryRecord = _record("DiscoveryRecord", "mode termination unsearched declaration candidate rounds declarations declaration_roles declaration_attempt_coordinates work failures outer_points final_round face_changes completed message")
+DriverAttempt = _record("DriverAttempt", "kind origin status limit topology_event residual_norm failure iterations evaluations hessian_calls")
+SolidTest = _record("SolidTest", "ordinal status amount_mol saturation_index margin tied_with")
 StabilityGridCoverage = _record("StabilityGridCoverage", "phase omitted_species nodes planned visited admitted rounding_bound h mapping_allowance worst_gap nearest_admitted cause uninformative")
 StabilityGridResult = _record("StabilityGridResult", "raw_attempts ceiling coverage raw refined elapsed_seconds")
 HelmholtzModeRecord = _record("HelmholtzModeRecord", "eigenvalues mode zero_band condition_estimate backward_error rank")

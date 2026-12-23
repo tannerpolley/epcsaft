@@ -103,8 +103,8 @@ basis and refuse `"Mole"`.
 | Reacting P–S | Overall `pressure` and `epcsaft:entropy_j_per_k` | Use a total in J/K per mole of Overall feed, with `None` basis. |
 | T–Q | Overall `temperature` and vapor `phaseFraction` | One liquid and one vapor. Solve for pressure. |
 | P–Q | Overall `pressure` and vapor `phaseFraction` | One liquid and one vapor. Solve for temperature. |
-| U–V | Overall `internalEnergy` and `volume` | Declare one or two neutral, nonreacting fluid phases. Solve for temperature and pressure. |
-| T–V | Overall `temperature` and `volume` | Declare two neutral, nonreacting fluid phases. Solve for pressure. |
+| U–V | Overall `internalEnergy` and `volume` | Declare the fluid phases without a chemistry configuration. Solve for temperature and pressure. |
+| T–V | Overall `temperature` and `volume` | Declare the fluid phases without a chemistry configuration. Solve for pressure. |
 
 P–H and P–S require thermochemistry for the modeled species. A native refusal
 outside the declared coexistence interval raises `ECapeSolvingError`. T and

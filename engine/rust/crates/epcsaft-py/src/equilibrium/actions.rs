@@ -208,9 +208,15 @@ pub fn system(
         ));
     }
     let o = Observable::new(kind);
-    let mut v = run(py, "system_property", || {
-        sens::solved_state_observable_value(&r.0.action_state(), o)
-    })?;
+    let mut v = if available_center(r) {
+        run(py, "system_property", || {
+            sens::solved_state_observable_value(&r.0.action_state(), o)
+        })?
+    } else {
+        sens::SolvedStateActionBatch::refused(&[o], 0, unavailable_status(r))
+            .results
+            .remove(0)
+    };
     let mut u = unit(&r.0.compiled, o)?.to_string();
     if molar {
         v.value = v.value.zip(total).map(|(x, n)| x / n);
@@ -317,6 +323,13 @@ fn batch(
 }
 // A rejected equilibrium can retain its last point for diagnostics. It
 // cannot supply a derivative, even when all of those coordinates are finite.
+fn unavailable_status(central: &EquilibriumResult) -> q::SolvedStateActionStatus {
+    if central.0.generic_rank.is_some() && central.0.compiled.inputs().specification.flash_pair() {
+        q::SolvedStateActionStatus::RankDeficient
+    } else {
+        q::SolvedStateActionStatus::CentralSolveUnavailable
+    }
+}
 fn available_center(central: &EquilibriumResult) -> bool {
     central.0.success
         && central
@@ -358,11 +371,7 @@ fn solved_state_actions(
         return batch(
             py,
             central,
-            sens::SolvedStateActionBatch::refused(
-                &reads,
-                ds.len(),
-                q::SolvedStateActionStatus::CentralSolveUnavailable,
-            ),
+            sens::SolvedStateActionBatch::refused(&reads, ds.len(), unavailable_status(central)),
             &os,
             &ds,
         );
@@ -405,11 +414,7 @@ fn solved_state_first_actions(
         if os.is_empty() || directions.is_empty() {
             return Err(ParameterError::new_err("empty solved-state request"));
         }
-        let refused = sens::SolvedStateActionBatch::refused(
-            &os,
-            1,
-            q::SolvedStateActionStatus::CentralSolveUnavailable,
-        );
+        let refused = sens::SolvedStateActionBatch::refused(&os, 1, unavailable_status(central));
         return directions
             .iter()
             .map(|_| batch(py, central, refused.clone(), &observables, &[]))

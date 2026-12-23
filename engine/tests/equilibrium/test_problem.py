@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from epcsaft import DeclarationError, Mixture, ParameterError, Parameters, Pure, _core, equilibrium, regression, tolerances
+from epcsaft import DeclarationError, Mixture, ParameterError, Parameters, Pure, StatePoint, _core, equilibrium, regression, tolerances
 from epcsaft.equilibrium import (
     Amounts,
     Free,
@@ -303,6 +303,7 @@ def test_discovery_retains_the_three_liquid_rank_limit_state() -> None:
     found = solve_equilibrium(model, Problem(T=300., P=1e7, feed=Amounts(dict.fromkeys(model.component_ids, 1 / 3)),
                                             phases=equilibrium.Discover()))
     assert found.success and found.phase_count == 3 and found.discovery is not None
+    assert found.discovery.termination == "admitted_multiphase"
     assert found.discovery.rounds[-1].no_descent_in_trial_set
     assert found.objective == pytest.approx(4.853173166818561, rel=1e-10)
     for i, (amount, density, fractions) in zip(sorted(range(3), key=found.molar_densities.__getitem__), (
@@ -354,6 +355,11 @@ def test_ionic_discovery_reproduces_the_declared_split(mode: str) -> None:
     assert min(max(abs(d) for d in pairs[:10]), max(abs(d) for d in pairs[10:])) <= 1e-9
     assert abs(found.objective - declared.objective) <= 1e-9 * max(1.0, abs(declared.objective))
     assert found.objective < -8.662995081104183
+    point = StatePoint(model, feed=feed, temperature=293.15, pressure=1e5, phase=equilibrium.Discover(mode=mode))
+    for result in (point.result, equilibrium.flash(model, T=293.15, P=1e5, feed=feed, mode=mode)):
+        assert result is not None and result.success and result.discovery is not None
+        assert result.mole_fractions == pytest.approx(found.mole_fractions, rel=1e-10, abs=1e-12)
+        assert result.discovery.rounds[-1].no_descent_in_trial_set
     if mode == "fast":
         exhausted = solve_equilibrium(model, Problem(T=293.15, P=1e5, feed=feed, row_tolerance=1e-10,
             phases=equilibrium.Discover(mode="fast", declaration_budget=1)))
@@ -648,6 +654,9 @@ def test_flash_resolves_declared_water_isobutanol_descent(water: float, pressure
     assert record is not None and record.mode == _core.DiscoveryMode.Full
     assert sum(span.name == "tangent_plane_trial" for span in flash_capture.spans) == int(record.work["trial_invocations"]) > 0
     assert record.rounds[-1].completed and record.rounds[-1].descent == "no_witness"
+    point = StatePoint(model, feed=feed, temperature=293.15, pressure=pressure)
+    assert point.success and point.result is not None and point.result.discovery is not None
+    assert point.result.amounts == result.amounts and point.result.mole_fractions == result.mole_fractions
     assert declared().objective == parent.objective
 
 
@@ -665,6 +674,16 @@ def test_fast_flash_checks_single_phase_even_at_rank_one() -> None:
 
     exact_budget = int(first.work["trial_invocations"] + endpoint.work["trial_invocations"])
     assert exact_budget == 4
+    for budget in (3, 4):
+        point = StatePoint(model, temperature=300., pressure=1e5, feed=feed,
+                           phase=equilibrium.Discover(mode="fast", trial_budget=budget))
+        for r in (point.result, equilibrium.flash(model, T=300., P=1e5, feed=feed, mode="fast", trial_budget=budget)):
+            assert r is not None and r.discovery is not None and r.success == (budget == 4)
+            assert r.discovery.work["trial_invocations"] == budget
+            assert len(r.discovery.rounds) == 2 and r.discovery.rounds[-1].completed == r.success
+            assert r.discovery.candidate.amounts == result.amounts
+            if not r.success:
+                assert not r.amounts and r.declaration is None and not point.phaseLabels
     exact = solve_equilibrium(model, Problem(T=300.0, P=1e5, feed=feed, phases=equilibrium.Discover(
         mode="fast-tested", trial_budget=exact_budget)))
     exact_record = exact.discovery
@@ -688,5 +707,7 @@ def test_flash_mode_and_native_discovery_refusals() -> None:
         equilibrium.flash(model, T=190.0, P=1e6, feed=feed, mode="fast-tested")
     with pytest.raises(TypeError, match="phases"):
         equilibrium.flash(model, T=190.0, P=1e6, feed=feed, phases=[])  # type: ignore[call-arg]
-    with pytest.raises(ParameterError, match="discovery requires .*fixed positive T/P"):
+    with pytest.raises(ParameterError, match="fast flash requires nonreacting TP"):
+        equilibrium.flash(model, T=Free(190.0), P=1e6, feed=feed, enthalpy_j=0.0, mode="fast")
+    with pytest.raises(ParameterError, match="thermal records"):
         equilibrium.flash(model, T=Free(190.0), P=1e6, feed=feed, enthalpy_j=0.0)

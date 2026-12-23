@@ -34,6 +34,9 @@ pub(crate) fn error(e: q::DeclaredError) -> PyErr {
             ParameterError::new_err(detail)
         }
         q::DeclaredError::RefusedOperation { detail, .. } => EosError::new_err(detail),
+        q::DeclaredError::DriverDefect(d) => {
+            pyo3::exceptions::PyRuntimeError::new_err(format!("equilibrium driver defect: {d:?}"))
+        }
         other => EosError::new_err(format!("{other:?}")),
     }
 }

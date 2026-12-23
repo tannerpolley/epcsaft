@@ -231,6 +231,50 @@ impl StabilityReport {
         self.0.candidate_coordinates.clone()
     }
     #[getter]
+    fn parent_coordinates(&self) -> Vec<f64> {
+        self.0.parent_coordinates.clone()
+    }
+    #[getter]
+    fn projection_failure(&self) -> Option<String> {
+        self.0.projection_failure.clone()
+    }
+    #[getter]
+    fn plane_uncertainty_over_rt(&self) -> Vec<f64> {
+        self.0.plane_uncertainty_over_rt.clone()
+    }
+    #[getter]
+    fn prevented_precipitation(&self) -> Vec<usize> {
+        self.0.prevented_precipitation.clone()
+    }
+    #[getter]
+    fn solid_tests(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
+        let Some(solids) = &self.0.solid_candidate else {
+            return Ok(vec![]);
+        };
+        solids
+            .rows
+            .iter()
+            .enumerate()
+            .map(|(i, row)| {
+                let tied = solids
+                    .ties
+                    .iter()
+                    .find(|t| t.solid == i)
+                    .map_or(&[][..], |t| &t.tied_with);
+                output!(
+                    py,
+                    SolidTest,
+                    ordinal = i,
+                    status = format!("{:?}", solids.status[i]),
+                    amount_mol = row.amount_mol,
+                    saturation_index = self.0.saturation_indices[i],
+                    margin = solids.margins[i],
+                    tied_with = tied
+                )
+            })
+            .collect()
+    }
+    #[getter]
     fn descent(&self) -> &'static str {
         match self.0.descent() {
             q::StabilityDescent::ResolvedDescent => "resolved_descent",
@@ -487,7 +531,36 @@ fn declaration(
     solved: bool,
 ) -> Output {
     let decl = class(py, "_snapshot")?.call1((problem,))?;
-    let mut phases = result.compiled.phases().to_vec();
+    // Inner solves usually have fixed T,P and no targets. Preserve the
+    // original target basis on the corrected cell, including molar requests.
+    let c = &result.compiled;
+    let spec = &c.problem().map_or(c.inputs(), |p| p.inputs()).specification;
+    for (key, value) in [
+        ("temperature", spec.temperature),
+        ("pressure", spec.pressure),
+    ] {
+        let v = decl.getattr(key)?;
+        v.setattr("free", value.is_free())?;
+        v.setattr("value", value.seed())?;
+    }
+    for (kind, extensive, molar) in target_fields() {
+        decl.setattr(extensive, py.None())?;
+        decl.setattr(molar, py.None())?;
+        for (_, target) in spec.targets.iter().filter(|(k, _)| *k == kind) {
+            match target {
+                q::TargetValue::Molar(x) => decl.setattr(molar, *x)?,
+                q::TargetValue::Extensive(x) => decl.setattr(extensive, *x)?,
+            }
+        }
+    }
+    let mut phases = c.phases().to_vec();
+    if matches!(spec.pair(), Some(q::FlashPair::Px | q::FlashPair::Tx)) {
+        for p in &mut phases {
+            if matches!(p.name.as_str(), "L1" | "V1") {
+                p.name.truncate(1);
+            }
+        }
+    }
     if solved
         && result.success
         && let Some(at) = &result.state
@@ -526,6 +599,9 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
         }
     }
     let a = inputs(m, p)?;
+    let records = solid_calorics(p)?;
+    let quality = get!(o, phase_fraction, Option<f64>);
+    let checked = get!(o, require_decided, bool);
     let mut opt = read(Some(o), m.species.len())?;
     if !o.getattr("prepared_trials")?.is_none() || opt.mode == st::StabilitySearchMode::Supplied {
         return Err(ParameterError::new_err("invalid discovery trial schedule"));
@@ -537,26 +613,74 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
         .as_str()
     {
         "Full" => st::StabilitySearchMode::Full,
+        "Fast" if checked => st::StabilitySearchMode::FastTested,
         "Fast" => st::StabilitySearchMode::Fast,
         "FastTested" => st::StabilitySearchMode::FastTested,
         _ => return Err(ParameterError::new_err("invalid discovery mode")),
     };
+    if checked && opt.mode == st::StabilitySearchMode::FastTested {
+        if a.specification.pair() != Some(q::FlashPair::Tp)
+            || quality.is_some()
+            || !a.reactions.is_empty()
+            || !a.solids.is_empty()
+            || opt.trials.is_some()
+        {
+            return Err(ParameterError::new_err(
+                "fast flash requires nonreacting TP fluids and default trials",
+            ));
+        }
+        o.setattr("mode", member(py, "DiscoveryMode", "FastTested")?)?;
+    }
     let v = run(py, "discover_phases", || {
-        st::discover_phases(
-            &mut PounceBackend,
-            model,
-            &a,
-            &opt,
-            &mut DriverLimits::default(),
-        )
+        let work = &mut DriverLimits::default();
+        if let Some(beta) = quality {
+            st::discover_quality(&mut PounceBackend, model, &a, beta, &opt, work)
+        } else {
+            st::discover_with_solid_calorics(&mut PounceBackend, model, &a, &records, &opt, work)
+        }
     })?;
     let completed = v.completed();
     let mut candidate = v
         .candidate
+        .or_else(|| v.declarations.last().cloned())
         .ok_or_else(|| EosError::new_err(v.message.clone()))?;
-    let accepted = candidate.success;
+    let decided_at_candidate = |r: &st::StabilityReport| {
+        r.completed
+            && r.descent() == q::StabilityDescent::NoWitness
+            && r.undecided().is_empty()
+            && r.projection_failure.is_none()
+            && r.parent_coordinates == candidate.coordinates()
+    };
+    // After liquid disappearance the Full endpoint check is partitioned
+    // between the vanished support and the remaining families. Both must
+    // close on the same surviving vapor before it can be published.
+    let full_round = v.final_round.or_else(|| {
+        let &(_, first) = v.vanished_rounds.last()?;
+        (completed
+            && opt.mode == st::StabilitySearchMode::Full
+            && first < v.rounds.len()
+            && v.rounds[first..].iter().all(decided_at_candidate))
+        .then(|| v.rounds.len() - 1)
+    });
+    let decided = full_round
+        .and_then(|i| v.rounds.get(i))
+        .is_some_and(decided_at_candidate);
+    let accepted = candidate.success && completed && (!checked || decided);
+    // The TP controller exits early on descent or exhaustion. Preserve the
+    // attempted FastTested endpoint even when it could not admit the state.
+    let final_round = full_round.or_else(|| {
+        let i = v.rounds.len().checked_sub(1)?;
+        (opt.mode == st::StabilitySearchMode::FastTested
+            && (i > 0 || candidate.compiled.phases().len() > 1)
+            && v.rounds[i].parent_coordinates == candidate.coordinates())
+        .then_some(i)
+    });
     let decl = declaration(py, p, &candidate, true)?;
-    let candidate_view = solve::wrap(py, candidate.clone(), accepted.then(|| decl.clone_ref(py)))?;
+    let candidate_view = solve::wrap(
+        py,
+        candidate.clone(),
+        candidate.success.then(|| decl.clone_ref(py)),
+    )?;
     let declarations = v
         .declarations
         .iter()
@@ -579,6 +703,8 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
     work.insert("trial_invocations", v.trial_invocations);
     use st::DiscoveryTermination::*;
     let termination = match v.termination {
+        _ if completed && !accepted => "undecided",
+        AdmittedSplit if candidate.compiled.phases().len() > 2 => "admitted_multiphase",
         AdmittedSplit => "admitted_two_phase",
         NoAdmittedSplit => "no_admitted_split",
         Constrained => "constrained",
@@ -595,13 +721,44 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
             .bind(py)
             .setattr("_vanished_phase_stability", &rounds[round])?;
     }
+    let mut previous = None::<&driver::EquilibriumResult>;
+    let mut changes = vec![];
+    for (i, r) in v.declarations.iter().enumerate().filter(|(_, r)| r.success) {
+        if previous.is_some_and(|last| {
+            last.active_solids != r.active_solids
+                || last
+                    .compiled
+                    .phases()
+                    .iter()
+                    .map(|p| (p.kind, &p.support, p.amount))
+                    .ne(r
+                        .compiled
+                        .phases()
+                        .iter()
+                        .map(|p| (p.kind, &p.support, p.amount)))
+        }) {
+            changes.push(i);
+        }
+        previous = Some(r);
+    }
+    let message = if completed && !accepted {
+        "Full endpoint search did not establish decided no-witness evidence".to_owned()
+    } else {
+        v.message
+    };
     let record = output!(
         py,
         DiscoveryRecord,
+        completed = completed,
+        message = &message,
+        failures = v.failures,
+        outer_points = v.outer_points,
+        final_round = final_round,
+        face_changes = changes,
         mode = o.getattr("mode")?,
         termination = termination,
         unsearched = v.unsearched,
-        declaration = &decl,
+        declaration = accepted.then_some(&decl),
         candidate = candidate_view,
         rounds = rounds,
         declarations = declarations,
@@ -609,14 +766,18 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
         declaration_attempt_coordinates = v.declaration_attempt_coordinates,
         work = work
     )?;
-    if !completed {
+    if !accepted {
+        candidate.state = None;
+        candidate.active_solids.clear();
+        candidate.solid_candidate = None;
+        candidate.optimizer_outcome = None;
         candidate.success = false;
         candidate.converged = false;
         candidate.converged_to_floor = false;
         candidate.requested_tolerance_met = false;
         candidate.failure = Some(q::DeclaredError::RefusedOperation {
             operation: q::RefusedOperation::SearchCandidateAdmission,
-            detail: v.message,
+            detail: message,
         });
     }
     EquilibriumResult(candidate, accepted.then_some(decl), Some(record), None).into_py_any(py)

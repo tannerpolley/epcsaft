@@ -161,6 +161,7 @@ impl StabilityReport {
                 (!t.resolved_descent
                     && t.disposition != TrialDisposition::ReturnedToParent
                     && t.evidence != "evaluated"
+                    && t.evidence != "no_liquid_root"
                     && !(t.evidence == "no_resolved_descent"
                         && (t.seed == "grid"
                             || t.quantities.get("optimizer_success") == Some(&1.0))))
@@ -470,6 +471,7 @@ pub(super) struct Parent<'a> {
     pub errors: Vec<f64>,
     pub repair_error: f64,
     pub feasibility: f64,
+    row_residual: f64,
     pub shift: Vec<f64>,
     pub reservoir: Option<(&'a CompiledSystem, Matrix)>,
 }
@@ -733,6 +735,7 @@ impl<'a> Parent<'a> {
             errors,
             repair_error,
             feasibility,
+            row_residual: r.residual_norm,
             shift,
             reservoir: None,
         })
@@ -1111,15 +1114,42 @@ impl Search<'_, '_> {
         if grid {
             t.composition.clone_from(&x);
         }
+        let charged = t.phase.support.iter().any(|&i| z[i] != 0);
+        let condensed = charged
+            && epcsaft_core::parameters::condensed_only_permittivity(
+                a.model.parameters().fixed.permittivity_form,
+            );
+        let mut sole_start = None;
         let mut eta = if supplied && let Some(value) = t.phase.packing_guess {
             value
         } else {
             let density = root(a.model, temp, p, &x, t.phase.kind)?;
-            if t.phase.support.iter().any(|&i| z[i] != 0)
-                && epcsaft_core::parameters::condensed_only_permittivity(
-                    a.model.parameters().fixed.permittivity_form,
+            // The liquid request may return the only stable root. A complete
+            // enumeration with no liquid-side root excludes this start from
+            // the condensed domain. A missing count or a failed search cannot.
+            if charged
+                && t.phase.kind == PhaseKind::Liquid
+                && self.options.mode == StabilitySearchMode::Full
+                && !grid
+                && a.reservoir.is_none()
+                && density.stable_root_count == Some(1)
+                && density.first_numerical_failure.is_none()
+                && matches!(
+                    density.density_side(),
+                    DensitySide::Vapor | DensitySide::NoLoopEvidence
                 )
             {
+                sole_start = Some(density.molar_density);
+                if condensed {
+                    t.composition = x;
+                    t.quantities
+                        .insert("sole_start_density_mol_m3".into(), density.molar_density);
+                    t.evidence = "no_liquid_root".into();
+                    t.message = "sole stable start root outside the condensed domain".into();
+                    return Ok(());
+                }
+            }
+            if condensed {
                 require(
                     density.density_side() == DensitySide::Liquid,
                     if grid {
@@ -1194,10 +1224,29 @@ impl Search<'_, '_> {
             .packing_fraction_coefficient(temp, &x)
             .map_err(invalid)?;
         let mut v = coefficient / eta;
-        // Only the neutral Michelsen path uses local density starts. Reclose
-        // the reconstructed composition cold before evaluating any verdict.
+        let constrained = !supplied
+            && (!a.c.inputs().specification.targets.is_empty()
+                || a.c
+                    .phases()
+                    .iter()
+                    .any(|p| matches!(p.amount, AmountKind::Pinned(_))));
+        let present_branch = |composition: &[f64], volume: f64| {
+            a.at.phases.iter().enumerate().position(|(j, f)| {
+                a.c.phases()[j].support == t.phase.support
+                    && difference(&f.composition, composition).max((volume / f.volume).ln().abs())
+                        <= policy::PHASE_COINCIDENCE_DISTANCE.value
+            })
+        };
+        // A neutral Michelsen search can migrate from its starting branch
+        // onto the other present phase. Reclose on that phase's cold root
+        // and still require the original row tolerance on the volume.
         let cold = if x.len() == 2 && dual.is_some() && t.optimizer.is_none() {
-            let root = root(a.model, temp, p, &x, t.phase.kind)?;
+            let kind = if constrained && let Some(j) = present_branch(&x, v) {
+                a.c.phases()[j].kind
+            } else {
+                t.phase.kind
+            };
+            let root = root(a.model, temp, p, &x, kind)?;
             require(
                 (root.molar_density * v).ln().abs() <= policy.tolerances.row,
                 "trial stationary point left the cold density root",
@@ -1220,11 +1269,6 @@ impl Search<'_, '_> {
             }
         }
         let (mut q, _) = energy(a.model, temp, p, &x, v, &r.standard_over_rt)?;
-        let charged = t.phase.support.iter().any(|&i| z[i] != 0);
-        let condensed = charged
-            && epcsaft_core::parameters::condensed_only_permittivity(
-                a.model.parameters().fixed.permittivity_form,
-            );
         if !supplied || t.phase.packing_guess.is_none() || charged {
             let mut density = match cold {
                 Some(density) => density,
@@ -1269,6 +1313,36 @@ impl Search<'_, '_> {
                     .insert("liquid_root_residual".into(), density.convergence.residual);
                 t.quantities
                     .insert("liquid_root_log_displacement".into(), distance);
+            }
+            // With a vacuum-limit permittivity the sole seed root can still
+            // lead to an admitted minimum. Keep that result. Only a converged
+            // migration onto a verified, distinct vapor root establishes that
+            // the liquid start supplied no liquid branch. Off-root or
+            // ambiguous endpoints remain undecided.
+            if !anchored
+                && let Some(rho) = sole_start
+                && t.quantities.get("optimizer_success") == Some(&1.)
+                && density.stable_root_count == Some(2)
+                && density.first_numerical_failure.is_none()
+                && side == DensitySide::Liquid
+            {
+                let vapor = root(a.model, temp, p, &x, PhaseKind::Vapor)?;
+                let displacement = (vapor.molar_density * v).ln().abs();
+                if vapor.stable_root_count == Some(2)
+                    && vapor.first_numerical_failure.is_none()
+                    && vapor.density_side() == DensitySide::Vapor
+                    && displacement <= policy::DENSITY_ANCHOR_LOG_WINDOW.value
+                {
+                    t.composition = x;
+                    t.quantities.insert("sole_start_density_mol_m3".into(), rho);
+                    t.quantities
+                        .insert("vapor_root_log_displacement".into(), displacement);
+                    t.quantities
+                        .insert("liquid_root_log_displacement".into(), distance);
+                    t.evidence = "no_liquid_root".into();
+                    t.message = "sole stable start root led to the vapor branch".into();
+                    return Ok(());
+                }
             }
             require(anchored, "trial outside pressure-root window")?;
             // A charged fitting trial must stay on its declared branch even
@@ -1356,24 +1430,21 @@ impl Search<'_, '_> {
             "no_resolved_descent"
         }
         .into();
-        // At a target-constrained endpoint a new copy of an existing
-        // branch cannot release the extensive constraints. Do not price a
-        // transfer between copies inside the projected plane uncertainty.
-        let same_branch = !supplied
-            && !a.c.inputs().specification.targets.is_empty()
-            && t.present_phase_comparisons.iter().any(|d| {
-                d.added_species.is_empty()
-                    && d.missing_species.is_empty()
-                    && d.composition_max_distance.max(d.volume_log_distance)
-                        <= policy::PHASE_COINCIDENCE_DISTANCE.value
-            });
-        if same_branch
+        // A copy of a present branch cannot release a target or amount pin.
+        // Its apparent TPD can include the parent's unclosed stationarity row
+        // as well as the uncertainty in the projected plane.
+        // Contraction onto the plane combines the chemical and pressure
+        // rows, so its residual can exceed either individual row.
+        if constrained
+            && let Some(j) = present_branch(&t.composition, v)
             && a.errors.iter().all(|e| e.is_finite())
             && a.feasibility.is_finite()
+            && a.row_residual.is_finite()
             && tpd.abs()
                 <= t.quantities["tpd_error_estimate_over_rt"]
                     + dot(&t.composition, &a.errors)
                     + a.feasibility
+                    + a.row_residual.max(r.present_phases[j]["tpd_over_rt"].abs())
         {
             t.disposition = TrialDisposition::ReturnedToParent;
         } else if supplied || tpd < 0. || a.reservoir.is_some() {

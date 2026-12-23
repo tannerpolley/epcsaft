@@ -7,8 +7,8 @@ Sections state required methods; not every required action is available yet.
 The [limits page](https://tannerpolley.github.io/epcsaft/limits.html) lists what the installed package supports.
 PH/PS uses the caloric specifications below, including charged and source-referenced
 reacting declarations through the anchored completion of ALG-REFERENCE; neutral critical-equation
-candidates and phase envelopes use ALG-EQUILIBRIUM; UV remains future work. The
-explicit native fixed-T/P discovery and tangent-plane testing path in
+candidates and phase envelopes use ALG-EQUILIBRIUM. The
+explicit native closed-system discovery and tangent-plane testing path in
 ALG-STABILITY has retained numerical qualification on the stated neutral and
 admitted ionic/reacting cases, within the retained limits.
 Declared-branch continuation and mechanical/local checks remain required.
@@ -2296,13 +2296,13 @@ quadratic coefficient is $\mathrm{d}x\,\mathrm{d}N_{\mathrm{feed}}$, where $x$
 denotes the molar target. The solved-state actions apply those coefficients
 before evaluating the existing extensive rows.
 
-TV adds `extensive_volume_specification` to the same constant-objective feasibility driver at fixed T and free P. It admits declared neutral nonreacting free fluid phases without caloric, solid, critical, envelope or amount-pin conditions. The row sums N_p v_p, using the exact shared packing geometry; its target control is total volume in m³, including the moving denominator. The returned physical potential is A/(RT), with fixed-inventory species reference terms. The optimizer objective remains constant.
+TV adds `extensive_volume_specification` to the same constant-objective feasibility driver at fixed T and free P. It admits free fluid phases, including ionic and fixed-source reacting fluids, without caloric, solid, critical, envelope or amount-pin conditions. The row sums N_p v_p, using the exact shared packing geometry; its target control is total volume in m³, including the moving denominator. The returned physical potential is A/(RT), with fixed-inventory species reference terms. The optimizer objective remains constant.
 
-TV physical admission evaluates the existing Hessian of A+P*V_tot directly on phase primal coordinates at solved P*, retains material multiplier weights and restricts to the material, normalization and total-volume tangent. Pressure and chemical-dual coordinates are excluded; chemical and EOS stationarity rows are excluded from the physical constraint matrix. The existing congruent equilibration, eigensolve and uncertainty band apply. Pure coexistence retains both free amounts and the volume constraint; no ordinary TP compilation or flat-curvature bypass is used. Each phase also receives the existing neutral local phase-matrix and density-branch checks. A homogeneous result has rho=N_feed/V_spec and x=z, and represents a locally admitted declared candidate. Exact phase-boundary states use the corresponding single-phase declaration. Neither a declared root nor a finite fixed-T/P tangent-plane search proves global stability. A finite TP donor split need not conserve V and is not TV descent evidence.
+TV physical admission evaluates the existing Hessian of A+P*V_tot directly on phase primal coordinates at solved P*, retains material and charge multiplier weights and restricts to the material, charge, normalization and total-volume tangent. Pressure and chemical-dual coordinates are excluded; chemical and EOS stationarity rows are excluded from the physical constraint matrix. The existing congruent equilibration, eigensolve and uncertainty band apply. Pure coexistence retains both free amounts and the volume constraint; no ordinary TP compilation or flat-curvature bypass is used. Each phase also receives the existing neutral local phase-matrix and density-branch checks. A nonreacting homogeneous result has rho=N_feed/V_spec and x=z, and represents a locally admitted declared candidate. Exact phase-boundary states use the corresponding single-phase declaration. Neither a declared root nor a finite fixed-T/P tangent-plane search proves global stability. A finite TP donor split need not conserve V and is not TV descent evidence.
 
-The native seed owner evaluates a homogeneous state at its specified density, or reuses one fixed-T/P seed on the declared pair. Pure two-phase starts use the existing fixed-T saturation cell and the volume lever rule. Auxiliary work shares the caller limits and retains its cause. Exterior pure-coexistence targets require a single-phase declaration. Exact first volume-target actions and straight continuation use the same defining rows and control geometry; actions across phase appearance remain unavailable. UV adds `internal_energy_j` [J] to the existing volume condition with both T and P free (`extensive_internal_energy_specification`). Only one or two declared neutral nonreacting free fluid phases are admitted, with complete ideal thermochemistry in a smooth interior of every consumed interval. Missing records, outside-interval temperatures and exact interval endpoints are refused; no extrapolation or displacement supplies an unavailable derivative. H/S targets, pins, solids and phase discovery are excluded.
+The native seed owner evaluates a homogeneous state at its specified density, or reuses one fixed-T/P seed on the declared pair. Pure two-phase starts use the existing fixed-T saturation cell and the volume lever rule. Auxiliary work shares the caller limits and retains its cause. Exterior pure-coexistence targets require a single-phase declaration. Exact first volume-target actions and straight continuation use the same defining rows and control geometry. Actions across phase appearance remain unavailable. UV adds `internal_energy_j` [J] to the existing volume condition with both T and P free (`extensive_internal_energy_specification`). Free fluid phases including reacting and charged phases require consistent thermal completion in a smooth interior of every consumed interval. Missing records, outside-interval temperatures and exact interval endpoints are refused; no extrapolation or displacement supplies an unavailable derivative. H/S targets, pins and solids are excluded. Use fixed-source reaction standards for every V or U row.
 
-The shared caloric assembly evaluates u=h_ideal-RT-RT² a_T and the same volume row, including free-T packing derivatives and moving normalizations. The existing constant-objective feasibility driver solves all rows together; there is no outer T/P inversion. The returned physical potential is -S_tot/R. Positive phase isochoric heat capacities, mechanical and neutral local phase checks accompany the reduced entropy Lagrangian curvature. Its physical tangent retains T and the inventory, normalization, U and V constraints, excluding P, chemical duals and stationarity rows. The shared Hessian assembly holds T*, P* and physical chemical potentials fixed, converts the reduced chemical gauge through the record owner, and includes normalization multipliers. Its scaling retains the separate thermodynamic and weighted-constraint magnitudes before cancellation, using the existing eigensolve and rounding band. Pure coexistence has no fixed-TP flat-curvature bypass. This is local declared-phase qualification, not a global entropy certificate.
+The shared caloric assembly evaluates u=h_ideal-RT-RT² a_T and the same volume row, including free-T packing derivatives and moving normalizations. The existing constant-objective feasibility driver solves all rows together; there is no outer T/P inversion. The returned physical potential is -S_tot/R. Positive phase isochoric heat capacities, mechanical and neutral local phase checks accompany the reduced entropy Lagrangian curvature. Its physical tangent retains T and the inventory, charge, normalization, U and V constraints with their multiplier curvature, excluding P, chemical duals and stationarity rows. The shared Hessian assembly holds T*, P* and physical chemical potentials fixed, converts the reduced chemical gauge through the record owner, and includes normalization multipliers. Its scaling retains the separate thermodynamic and weighted-constraint magnitudes before cancellation, using the existing eigensolve and rounding band. Pure coexistence has no fixed-TP flat-curvature bypass. This is local declared-phase qualification, not a global entropy certificate.
 
 UV initialization reuses TV's exact homogeneous density or one fixed-T/P auxiliary pair. Pure seeds fix T and use the existing saturation calculation. An interior seed-volume lever supplies amounts; an exterior seed volume preserves the original positive split, since the final T is unknown. Failed auxiliary work retains its cause and original start under the shared limits. The PH/PS temperature scan and sensible-heat update do not apply. Exact first U/V actions and continuation retain the same defining-row factorization. Energy directions use J, volume directions m³; free T/P are outputs. Interval edges, disappearing phases and singular branches have no differentiable continuation claim.
 
@@ -2315,6 +2315,15 @@ curvature on the fixed-solved-(T, P) recompile where the phase rule permits it.
 Above that rank, distinct interior phases must each pass local stability.
 Curvature selection for TV and UV remains the volume-constrained Helmholtz
 and entropy criterion, respectively.
+
+For TP, PH and PS retain all declared solid candidates, including absent
+ones, throughout the search. Initialize the PH/PS face from the TP seed.
+Polish present affinity or absent amount equalities and reclassify using
+projected margins. Reconsider supersaturation at each corrected state.
+Keep unresolved violations and repeated faces at the solid-count-plus-one
+limit. Compare feasible faces beyond propagated errors by lower G at TP,
+higher S at PH or lower H at PS. Transfer the reference and crystal law at
+each temperature and include crystal pressure work once.
 
 PH/PS adds one extensive caloric row to the same feasibility driver (k + e > 0).
 Its objective is constant; all chemical, pressure, material and caloric rows
@@ -2600,7 +2609,7 @@ coordinate directions and optimizer multipliers.
 
 ## ALG-STABILITY
 
-The explicit native tangent-plane test and fixed-T/P discovery
+The explicit native tangent-plane test and closed-system discovery
 reuse `CompiledSystem`,
 `run_driver`, density/association owners and exact jet value/derivative chains.
 No production finite differences or Python search loop is admitted. One second minimizer is admitted: the native Michelsen trial minimizer below, for all-neutral, non-reacting systems only. It
@@ -2830,7 +2839,8 @@ phase topologies. Salt-rich minima, remote splits and a third phase may be
 missed. No component-order invariance or global stability follows.
 
 `flash(..., mode="full")` (the default) requests `Discover(mode="full")`.
-`flash(..., mode="fast")` requests `Discover(mode="fast-tested")`. Both
+`flash(..., mode="fast")` passes `fast` to the Rust binding, which selects
+`FastTested` for a checked flash. Both modes
 return the native discovery result. Declared `tp_flash` runs no discovery.
 
 `Discover(mode="fast-tested")` uses Fast to select a candidate. After an
@@ -3059,6 +3069,18 @@ It introduces no density cutoff, new tolerance or failed-trial filter.
 Compositions with no loop at T are under-admitted, and admission establishes
 condensed density only, not the correlation's fitted range. Declared solves,
 continuation, fitting and ASL are unaffected.
+
+A Full charged-liquid search records `no_liquid_root` for a start outside
+the admitted liquid domain. This requires a regular, sole stable root with
+a complete count, no numerical failure and either vapor-side or no loop
+evidence. For a condensed-only model this excludes the start directly.
+For a vacuum-limit model keep any minimum that closes on the requested
+root. An off-branch minimum excludes the start only when optimization
+succeeds and independent root enumeration at the reconstructed composition
+resolves two stable roots and matches the volume to the vapor alone within
+`DENSITY_ANCHOR_LOG_WINDOW`. A failed or ambiguous match stays undecided.
+The excluded start supplies no descent evidence. Supplied points, grids,
+fitting and vanished-liquid reservoir searches retain their own checks.
 
 Second pass (#21). Only on request (`StabilityOptions.retry_condensed_refusals`,
 default off), after the public Full optimized `stability_test` completes its
@@ -3394,6 +3416,52 @@ Deduplicate physical trials using `PHASE_COINCIDENCE_DISTANCE` as a topology
 resolution, not an energy-error threshold. Never discard actual resolved finite
 descent solely because the trial is close to a present phase.
 
+### Discovery with free intensives
+
+Start at the supplied guesses. Only a completed, decided Full TP search
+can supply a bracket endpoint or a new assemblage. Use total G on the same
+thermal basis as the targets, including the admitted solids and reaction
+standards. Maximize the following functions using re-equilibrated actions.
+
+| Pair | Function | Gradient in free coordinates |
+|---|---|---|
+| PH | (G − H*)/T | −(H − H*)/T² |
+| PS | G + TS* | −(S − S*) |
+| TV | G − PV* | V − V* |
+| UV | (G − U* − PV*)/T | −[U − U* + P(V − V*)]/T², (V − V*)/T |
+
+Use safeguarded Newton steps on the scalar residual for PH, PS or TV.
+Bracket opposite signs and bisect unsafe steps. For UV use the coupled
+U,V Jacobian and require ascent beyond propagated error. On rank loss or
+a non-ascent direction use the shifted curvature or scaled gradient.
+At a jump match branches by support, composition and density. Seed the
+union with nonnegative conserving amounts from the frozen inventory
+problem, using the pure lever rule where applicable. Correct the original
+rows together and remove vanished bulk phases. Above TP amount rank,
+test the solved plane without a free-amount TP recompile.
+
+For PV, PU, TH, TS, TU and HS the first complete TP search seeds a local
+correction. Quality starts with the declared pinned solve, including its
+coalescence recovery, and may recover a start from TP branches. Evaluate
+the diagnostic plane at the solved coordinates with the pin retained.
+For a target or pin, an optimized trial matching a present support,
+composition and log volume within the coincidence distance counts as a
+return to that phase only if its absolute TPD is within the sum of trial
+arithmetic error, projected plane uncertainty, feasibility error and the
+larger of the parent's classified row residual norm and the absolute
+plane residual of the matching phase. The latter combines chemical and
+pressure rows. A binary neutral trial that moves onto another present
+branch must still close on that branch's cold root at the row tolerance.
+A new witness
+can seed another correction with the same requested rows and pins.
+No extremum or uniqueness is asserted for these pairs. Bound attempted
+outer points by `EQUILIBRIUM_MAX_ITERATIONS`. Share all caller work limits
+across cold and warm TP solves, corrections, retries and endpoint checks.
+A checked flash accepts only the original cell with decided Full evidence
+and available plane uncertainty on those exact coordinates. On failure,
+retain the attempted points, candidates, causes, trials and residuals in
+the discovery record. Global and certified searches remain pending.
+
 ### Conserved topology changes and work limits
 
 For neutral nonreacting feeds with the default work budgets and trial families,
@@ -3408,7 +3476,7 @@ Use the final compositions and phase amounts only as a start for the shared
 driver. Record the attempt as `k-seed`. It can replace the first trial round
 only with an admitted branch, closed rows, and the same uncertainty-qualified
 Gibbs decrease as any other addition. Otherwise run the original first round
-with its original budget. Full discovery still runs the complete endpoint
+with the remaining budget. A K-seed driver invocation consumes one declaration even when rejected. Explicit caps disable this speculative start. Full discovery still runs the complete endpoint
 trial set.
 
 Rank distinct resolved descending trials by actual donor slope, more negative
@@ -3497,7 +3565,11 @@ exhaustion prevents admission. Retain any row-qualified lower-G liquid–vapor
 restart in the discovery declaration history. In other disappearance cases
 without a recipient, report unresolved removal.
 
-For r=rank B, simultaneous phases cannot exceed r. The caller declaration-solve
+Let r be `amount_rank`, the rank available to neutral phase inventories
+after support reduction. Independent charge gauges can make rank B larger.
+For k independent fluid pins and e extensive rows, count incipient fluids
+and present free solids in Π and require Π − k ≤ r + e. Check actual row
+independence separately. At TP the caller declaration-solve
 budget defaults to **2r** and counts every initial invocation, seeded fallback,
 failed addition, replacement, retry and reduced removal solve. Trial minimizations are counted
 separately: for pair h with n_h neutral species and m_h removed-phase seeds,

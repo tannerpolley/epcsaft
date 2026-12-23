@@ -3,11 +3,7 @@
 This document specifies required phase, reaction and reactive-phase mathematics.
 [Equation definitions](../equations.md) own the displayed relations;
 [algorithms](../science/algorithms.md) own their numerical solution.
-A proposed or registered equation is not a capability claim. Declared-phase
-specifications and the explicit native tangent-plane test/fixed-T/P discovery
-path have retained numerical qualification for the stated
-neutral and admitted ionic/reacting cases. These
-retained cases have stated limits; PH/PS, TV and UV use the bounded neutral formulations below.
+A proposed or registered equation is not a capability claim. The closed specification matrix below applies to declared cells and bounded native discovery on Helmholtz models.
 Mechanical/local stability checks and truthful global-claim limits apply to
 both declared and discovered results.
 
@@ -239,9 +235,22 @@ include record-less species, uses the record-anchored Gibbs completion
 records, determined neutral combinations and admitted record and source-law
 intervals. Charged declarations follow either path.
 
-TV declares positive total `volume_m3` [m³], fixed T, free P, free phase amounts and neutral nonreacting declared supports (`extensive_volume_specification`). The driver solves Helmholtz stationarity as a feasibility system and admits a minimum on the total-volume-conserving tangent through the shared physical Hessian. A homogeneous declaration returns its local branch; it does not discover other phases. TV needs no ideal thermal records. Automatic TV/UV phase discovery remains unavailable. UV additionally declares finite `internal_energy_j` [J], both T and P free, one or two free fluid phases and complete ideal records strictly inside their intervals (`extensive_internal_energy_specification`). It reuses the volume and caloric geometry and qualifies the entropy Lagrangian on the inventory/normalization/U/V tangent, retaining T and excluding P and chemical duals. The reported physical potential is -S_tot/R; missing records and exact interval endpoints are refused.
+TV fixes T and positive total volume in m³ and solves P with free fluid
+amounts (EqID: `extensive_volume_specification`). UV also fixes total U
+in J and solves T (EqID: `extensive_internal_energy_specification`).
+Both admit neutral, reacting and ionic fluids, including multiple liquids.
+Use fixed-source reaction standards so the mechanical volume equals the
+equilibrated pressure derivative of G and U = H − PV. A system-pressure
+standard would contribute its own pressure derivative. TV needs no ideal
+thermal records. UV requires consistent thermal completion and interior
+temperatures. Solids are excluded from both cells.
 
-The following pairs require declared neutral nonreacting fluid phases with free
+At TV check Helmholtz curvature on the inventory, charge, normalization
+and volume tangent. At UV retain T and the U constraint and check curvature
+of −S/R. Both checks include charge multiplier curvature and eliminate
+pressure and chemical dual coordinates. Homogeneous declarations stay local.
+
+The following pairs require neutral nonreacting fluid phases with free
 amounts and an explicit `Free(guess)` for each solved intensive. Every caloric
 row requires complete ideal records for the participating species.
 
@@ -534,10 +543,13 @@ P° (required) and its molar volume V_s. EqIDs: `solid_standard_gibbs`,
 no upper bound and no stationarity row in the optimizer; it is counted as a
 complementarity pair. S6 selects an independent support and adds either its
 saturation row or n_s = 0, so the classified declaration is square. A
-`Pinned(0)` solid adds no coordinate and reports SI_s only. Solids require fixed
-T and P and a neutral reference; PH/PS, critical, envelope, azeotrope, pinned
-free-intensive cells, discovery, stability trials, continuation, and caloric and
-stability fit observations refuse them.
+`Pinned(0)` solid adds no coordinate and reports SI_s only. The closed solid cells are TP, PH and PS with a neutral reference.
+PH and PS require temperature-dependent dissolution laws and crystal thermal
+records. Recompute the reference transfer at each T. Include each crystal's
+enthalpy or entropy in the corresponding system total and its derivatives.
+An absent pinned solid retains its saturation test even if precipitation
+would lower G. The pin restricts the claim. Solid discovery excludes fluid
+amount pins, critical and envelope constraints, azeotropes and open systems.
 
 The default ASL equilibrium record `epcsaft.asl.equilibrium.v9` requires
 every declared solid to have positive solved amount, including at the
@@ -584,7 +596,8 @@ qualified so far:
 - sylvite saturation at 283.15 and 363.15 K;
 - the mirabilite/thenardite switch within 293.15–313.15 K;
 - calcite with carbonate hydrolysis, dilute and in 1 mol/kg NaCl.
-Three coexisting solids use the same code path but are not qualified.
+Three independent solids have a manufactured inventory and onset check.
+This does not establish physical mixed-solvent precipitation data.
 
 ## Stationarity, feasibility and stability
 
@@ -636,8 +649,18 @@ balance multipliers, recovered for all-free cells or primal for pinned cells,
 not optimizer constraint multipliers. Freeze actual standard terms, including
 reference transfer and gauge, at the solved T/P snapshot.
 
-`flash` requests `Discover()` by default. Its `mode="fast"` selects
-`Discover(mode="fast-tested")`, which requires a completed Full check on
+For unknown topology use `flash` or omit `phase` on a StatePoint equilibrium
+pair. Supply a guess for every free intensive on nested and local pairs.
+At fixed T or P, vapor quality β pins vapor to β times feed moles for
+0 ≤ β < 1 and pins liquid to zero for dew. Interior quality requires conserved
+total moles. A supporting-plane witness supplies a new topology to correct
+under the original constraints. It need not conserve the target totals by
+itself. Every checked result requires a completed Full search at the exact
+corrected state, with projected uncertainty and a decided no-witness verdict.
+Raw `Discover` retains the distinction between completion and this verdict.
+
+`flash` requests `Discover()` by default. With `mode="fast"` it passes
+`fast` to the Rust binding, which selects `FastTested` and requires a completed Full check on
 the Fast candidate even when no split was found. An incomplete Full check
 returns `incomplete` and retains the candidate and partial round for diagnosis.
 Declared `tp_flash` runs no discovery. Only explicit

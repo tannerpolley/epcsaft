@@ -20,8 +20,10 @@ composition until another `fraction=` is supplied. To specify the feed basis,
 pass exactly one of `fraction=` and `feed=` at construction. Every admitted route
 accepts `eq.Amounts` in mol, `eq.MoleFractions`, `eq.MassFractions`, or
 `eq.Molalities` in mol/kg solvent. Native feed resolution applies the declared
-basis and checks charge balance. Native discovery runs at T–P when `phase`
-is omitted. Supply a `Discover` object to select its trials or mode.
+basis and checks charge balance. Omit `phase` to request a checked flash for every equilibrium pair.
+T–ρ stays a direct homogeneous read. A `Discover` object selects trials,
+mode or work budgets. The point requires a decided Full endpoint even with
+fast selection. Explicit fluid branches stay on their declared topology.
 
 ```python
 from epcsaft import equilibrium as eq
@@ -47,10 +49,17 @@ A raising refusal or native exception leaves the previous state unchanged.
 | `temperature`, `pressure` | PT | State with temperature and pressure, or PhaseEquilibrium.tp_flash | One declared phase uses `model.state(T, P=..., phase=...)`. Chemistry, several declared phases, or discovery use `eq.Problem`. |
 | `temperature`, `phaseFraction` | QT | PhaseEquilibrium.bubble_point, dew_point, pure | Free pressure. Liquid and vapor are implied. |
 | `pressure`, `phaseFraction` | PQ | Boundary methods at fixed pressure | Free temperature. Liquid and vapor are implied. |
-| `pressure`, `enthalpy` | HmolarP | State with pressure and molar_enthalpy, or PhaseEquilibrium.ph_flash | Free temperature. Declare `phase=` and supply thermal records for the consuming species. |
+| `pressure`, `enthalpy` | HmolarP | State with pressure and molar_enthalpy, or PhaseEquilibrium.ph_flash | Free temperature. Supply thermal records for the consuming species. |
 | `pressure`, `entropy` | PSmolar | State with pressure and molar_entropy, or PhaseEquilibrium.ps_flash | Same requirements as P–H. |
-| `internalEnergy`, `volume` | DmolarUmolar | State with volume and molar_internal_energy | Free temperature and pressure. Declare one or two neutral, nonreacting fluid phases. |
-| `temperature`, `volume` | — | — | Free pressure. Declare two neutral, nonreacting fluid phases. |
+| `internalEnergy`, `volume` | DmolarUmolar | State with volume and molar_internal_energy | Free temperature and pressure. Supply both guesses and thermal records. |
+| `temperature`, `volume` | — | — | Free pressure. Supply a pressure guess. |
+| `pressure`, `volume` or `density` | DmolarP | — | Solve T with molar volume or reciprocal molar density. |
+| `pressure`, `internalEnergy` | PUmolar | — | Solve T. |
+| `temperature`, `enthalpy`, `entropy` or `internalEnergy` | HmolarT, SmolarT, TUmolar | — | Pair T with one caloric property and solve P. |
+| `enthalpy`, `entropy` | HmolarSmolar | — | Solve T and P. |
+
+PV, P–ρ, PU, TH, TS, TU and HS select a local solution on a neutral,
+nonreacting fluid branch. Each free intensive needs a guess.
 
 One-phase T–P accepts `"Liquid"`, `"Vapor"`, or a free-amount `Phase`. Native
 compilation admits explicit supports and guesses. Multiple phases can be given
@@ -64,8 +73,9 @@ when it cannot identify a side.
 
 Construction accepts `reactions`, `solids`, `neutral_reference`,
 `standard_gibbs_j_per_mol` and `row_tolerance` and forwards them to `eq.Problem`.
-A T–ρ point refuses chemistry. Solids require fixed T and P with declared fluid
-phases (`phase=`); discovery requires fixed T and P without solids.
+A T–ρ point refuses chemistry. Solids admit TP, PH and PS. Supply crystal calorics and
+temperature-dependent dissolution laws for PH and PS. TV and UV admit
+reacting and ionic fluids with fixed-source reaction standards.
 A one-phase T–P point with chemistry uses the solved fluid for `fraction`
 and `density`.
 
@@ -78,7 +88,8 @@ conserved total moles. Read the solved vapor share with
 
 A molar target requires conserved total moles. For reacting P–H and P–S, use the
 native total targets `enthalpy_j` (J) or `entropy_j_per_k` (J/K) when moles
-are not conserved. A target outside the declared two-phase caloric interval
+are not conserved. For TV and UV the corresponding extensive inputs are
+`volume_m3` and `internal_energy_j`. A target outside the declared two-phase caloric interval
 can be refused by the native solve. See [declared equilibrium](declared-equilibrium.md).
 
 Phase-fraction solves return the solution reached from their initialization.
@@ -88,11 +99,9 @@ The Engine assigns no supercritical label.
 
 | Pair | CoolProp names | Reason |
 |---|---|---|
-| T–H, T–S, H–S | HmolarT, SmolarT, HmolarSmolar | A single caloric specification uses free T and fixed P. |
 | Q–H, Q–S | HmolarQ, QSmolar | A caloric row requires free phase amounts. |
-| T–U, P–U, S–U | TUmolar, PUmolar, SmolarUmolar | Internal energy requires a volume row. |
-| P–ρ, ρ–H, ρ–S, Q–ρ | DmolarP, DmolarHmolar, DmolarSmolar, DmolarQ | Homogeneous density requires fixed T. The native volume row pairs with T or U and requires free phases. |
-| P–V | — | Native volume targets require free P and either fixed T or internal energy. |
+| S–U | SmolarUmolar | This combination has no admitted cell. |
+| ρ–H, ρ–S, Q–ρ | DmolarHmolar, DmolarSmolar, DmolarQ | Density requires fixed T or P. |
 | Mass-basis pairs | Dmass, Hmass and other mass keys | The state point serves the Mole basis. |
 
 ## Property names

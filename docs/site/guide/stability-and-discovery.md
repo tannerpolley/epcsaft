@@ -2,7 +2,7 @@
 
 A converged declared split satisfies the equations for the phases you allowed.
 It does not establish that another phase cannot lower the Gibbs energy.
-Request a stability test or fixed-T/P phase discovery explicitly. The
+Request a stability test or phase discovery explicitly. The
 [water/isobutanol notebook](../examples/water-isobutanol-discovery.ipynb)
 compares a declared split with discovery and inspects finite trials. See the
 [stability algorithm](../theory/algorithms.md#alg-stability) and
@@ -25,10 +25,35 @@ The [equilibrium reference](../api/equilibrium.rst) and
 [native stability records](../api/native/equilibrium.rst) expose these calls
 and evidence fields.
 
-## Discover at fixed temperature and pressure
+## Check an unknown phase set
+
+Use `eq.flash(model, feed=feed, T=eq.Free(310.), P=1e5, enthalpy_j=H)`
+to specify total enthalpy H in J at fixed pressure. For a bubble point use
+`eq.flash(model, feed=feed, T=300., P=eq.Free(), phase_fraction=0.)`.
+Quality is vapor mole share. See the [pair table](state-point.md) for
+the corresponding StatePoint inputs and domain restrictions.
+
+The default Full route rechecks the original equations and searches for
+descent at the solved T and P. Fast selection applies to nonreacting TP
+fluids and ends in a Full check even on a single phase. Inspect `success`
+before using the result. On failure the outer result has no declaration
+or usable state. Its `discovery` record keeps the diagnostic candidate,
+attempts, ordered declaration roles, failures, work and attempted outer
+points in K and Pa. `face_changes` indexes successful declarations whose
+phase supports, amount pins or active solids differ from the previous
+successful declaration. `final_round` indexes the endpoint report when
+available. Inspect its witnesses, undecided indices and projection failure.
+Each solid test gives the ordinal, status, amount, saturation index, ties
+and classification margin in mol for present amounts or natural-log
+affinity units for absent solids. Pinned supersaturation is listed in
+`prevented_precipitation`. Evidence covers only the recorded supports
+and starts. Global and certified modes remain pending.
+
+## Inspect a raw discovery schedule
 
 A `Problem` with `phases=Discover()` asks the native search to consider topology
-changes at fixed T/P. Supply a feed and explicit search budgets. Optional trial
+changes on the closed specification. Supply a feed and optional search budgets.
+A completed raw schedule can still have undecided trials. Optional trial
 declarations restrict the starts and supports examined. The search uses the
 shared equilibrium driver for admitted subproblems and retains its work and
 stopping causes.

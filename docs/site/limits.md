@@ -66,8 +66,8 @@ formulae and references; this is not a general solid-solution model. The
 [halite notebook](examples/halite-solubility.ipynb) supports its one-salt,
 one-temperature comparison with separate complementarity and balance checks.
 
-Neutral PH/PS specifications require fixed pressure, free temperature,
-declared free phase amounts, one extensive enthalpy or entropy target and
+PH/PS specifications require fixed pressure, free temperature,
+free fluid phase amounts, one extensive enthalpy or entropy target and
 complete consuming thermal records, or, for reacting declarations, records
 that with the reactions determine every neutral caloric combination. On a smooth
 branch the reference supplies up to four derivatives in total, including at most
@@ -82,8 +82,9 @@ standards is an error. The
 [declared-equilibrium guide](guide/declared-equilibrium.md) explain admission.
 The ammonia notebook is isothermal and does not qualify reacting calorics.
 
-Fixed internal energy and volume (UV) is available for
-[declared neutral, nonreacting fluid phases](guide/declared-equilibrium.md#fixed-internal-energy-and-volume-uv).
+[TV and UV](guide/declared-equilibrium.md#fixed-internal-energy-and-volume-uv)
+admit ionic and reacting fluids with fixed-source reaction standards.
+Pure solids are limited to TP, PH and PS in closed discovery.
 
 Without ideal thermal records, residual properties can remain available while
 Ideal and Total calorics are unavailable. An available endpoint value does not

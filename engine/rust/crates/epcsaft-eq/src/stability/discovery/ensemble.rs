@@ -746,7 +746,30 @@ pub(super) fn discover(
                 }),
             "quality requires liquid and vapor, and conserved total moles for an interior vapor pin",
         )?;
-        let mut result = ctrl.solve(c, &StartPoint::default(), "quality")?;
+        // The first pin is the user's declaration. Preserve its coalescence
+        // recovery while charging the attempt to the same discovery limits.
+        let mut result = if ctrl.calls < ctrl.cap && !ctrl.work.exhausted() {
+            ctrl.calls += 1;
+            ctrl.record.declaration_invocations += 1;
+            let start = StartPoint::default();
+            match try_solve_compiled(c, &start, ctrl.backend, ctrl.work) {
+                Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+                Err(e) => {
+                    ctrl.record.failures.push(format!("quality: {e:?}"));
+                    None
+                }
+                Ok(s) => {
+                    ctrl.record
+                        .declaration_attempt_coordinates
+                        .push(start.coordinates);
+                    ctrl.record.declarations.push(s.clone());
+                    ctrl.record.declaration_roles.push("quality");
+                    Some(s)
+                }
+            }
+        } else {
+            None
+        };
         if result.as_ref().is_none_or(|s| !s.success)
             && c.n_feed().len() > 1
             && spec.temperature.seed().is_some()
