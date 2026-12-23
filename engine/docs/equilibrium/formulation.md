@@ -417,6 +417,92 @@ the same specification. Admission and numerical qualification must cover
 phase/support, reaction, charge, pin and free-intensive combinations explicitly;
 structural acceptance of a cell is not evidence that it solves.
 
+### Open conditions and neutral titrants (S10)
+
+At fixed positive $T,P$ and declared free fluid amounts, pair each of $K$
+bounded extents $\xi_k$ (mol) with one condition on a named phase. The
+`Amounts` feed $n^0$ stays fixed as the origin of $n(\xi)=n^0+D\xi$.
+Each column $d_k$ gives mol species per mol extent and satisfies $z^\top d_k=0$.
+Require finite $l_k<u_k$, seeds in the box and, for every species,
+
+$$
+n_i^0+\sum_k\min(d_{ik}l_k,d_{ik}u_k)\ge0 .
+$$
+
+Apply the same minimum to the total using column sums and require strict
+positivity. Normalize balances by $\mathbf1^\top n(\xi)$, which can differ
+from the total after reaction. For the reachable inventory face, write
+$\xi=l+t$ in the inventory linear program. Include $-BDt$ on the balance
+left side, $B(n^0+Dl)$ on the right and $0\le t\le u-l$. A zero seed
+inventory alone cannot exclude a reachable species. On the reduced conserved
+basis $B$, require $\operatorname{rank}(BD)=K$ for independence modulo
+reactions. The $K$ defining rows close the feasibility system without
+extent stationarity equations.
+
+Use EqID: `fixed_fugacity` for a supported species or
+EqID: `fixed_partial_pressure` for its vapor partial pressure.
+EqID: `fixed_water_activity` uses the pure liquid at system pressure.
+EqID: `fixed_molal_ph` uses the declared hydrogen ion and solvent on the
+single-ion basis of EqID: `aqueous_molality_ph` and
+EqID: `molality_activity_conversion`. EqID: `fixed_redox` requires a
+liquid half-reaction, matching solvent, molal standard, temperature law or
+constant and electrode reference. Its electron and half-reaction do not
+enter the conserved basis. Subtract the pure-solvent infinite-dilution
+log reference and $\ln(M_wm^\circ)$ for each solute, and only the pure
+liquid reference for solvent. A fixed-source reference has zero derivative
+with respect to system pressure. A pressure-following reference moves with
+$P$. EqID: `fixed_loading_ratio` requires a positive denominator throughout
+evaluation.
+
+At the solved inventory freeze extents and support for the closed physical
+stability test. Target rows and extent columns have no place in the Gibbs
+tangent. An explicit stability search within ALG-STABILITY concerns that
+closed inventory alone. With closed equations $F(y,\xi)=0$ and actual
+conditions $c(y,\xi)$ in target units, local dose uniqueness additionally
+requires regular $F_y$ and full rank of
+
+$$
+S=\frac{dc}{d\xi}=c_\xi-c_yF_y^{-1}F_\xi .
+$$
+
+S10 and S11 are mutually exclusive and both exclude `Discover`. S10 also
+excludes free global intensives, caloric pairs, phase pins and path conditions.
+
+### Confined carriers and compartment pressures (S11)
+
+Species supports define transfer. A confined carrier has explicit EOS
+parameters, positive inventory, charge, support in exactly one liquid and
+zero stoichiometry in reactions and dissolutions. Count it once in the
+feed, balances, EOS and local electroneutrality. Separate inventories need
+distinct species. An independent charge offset would double count charge.
+Require countercharge and retain each required compartment.
+
+Choose a charge gauge within each independently neutral connected component
+of charged supports. Check the combined conserved and local charge rows for
+independence and audit charge even in gauge phases. Subtraction of stationarity
+rows for a shared ion gives $L_{ib}-L_{ia}-z_i(\phi_b-\phi_a)=0$ with
+$\phi_p=-F\psi_p/(RT)$ by EqID: `interphase_potential_equality`.
+Report $\psi_b-\psi_a$ relative to liquid $a$ only with a shared positive
+mobile ion inventory and a resolved common gauge. Solvent-only exchange
+can determine osmotic pressure while voltage remains unavailable.
+EqID: `nonideal_donnan_identity` checks the special 1:1 salt case.
+
+In S11a use EqID: `compartment_pressure_offset` for each fixed offset.
+Use local absolute pressure for mechanical closure, density branches,
+Gibbs work and properties. A pressure-following reaction standard uses
+the common base pressure across phases so that subtraction cancels it.
+
+In S11b anchor at least one fixed compartment and pair each free offset
+with EqID: `rigid_compartment_volume`. Require S5 fixed-source reaction
+and dissolution standards. At fixed temperature combine Helmholtz energy
+for rigid phases with Gibbs energy for fixed-pressure phases. Include each
+volume multiplier term once. Project the Lagrangian Hessian at fixed
+multipliers onto the balance, normalization and charge tangent with
+$v_p\,dN_p+N_p\,dv_p=0$ separately for every rigid phase. A single total
+volume constraint would allow volume exchange between rigid compartments.
+Common-pressure discovery and tangent-plane searches cannot certify this
+pressure-separated state.
+
 ### Liquid–liquid equilibrium from a prescribed composition
 
 At fixed $T$ and $x_a^*$, both densities, the conjugate composition and common

@@ -4626,3 +4626,153 @@ $$
 \delta\sigma=\int_{-\infty}^{\infty}
 \left[(\delta f)_r-r^T\delta\mu^b+\delta P^b+\tfrac12 r'^T(\delta C)r'\right]dz .
 $$
+
+## `fixed_fugacity`
+
+- Section: Equilibrium / Open conditions
+- Status: Exact derivation
+- Source: [ADR 0017 S10](../../docs/scientific/decisions/0017-equilibrium-specifications-and-paths.md#volume-energy-and-open-systems), density standard
+- Description: Actual fugacity and positive target in Pa for supported species $i$ in phase $p$. Here $x$ is true mole fraction, $v_p$ is in m³/mol, $T$ in K and $\mu^{res}$ in J/mol.
+- Change note: For all six open conditions $r$ is the dimensionless raw residual set to zero and the target partial holds the state fixed.
+
+$$
+\begin{aligned}
+\rho^\circ&=1\,\mathrm{mol\,m^{-3}},&
+L_{ip}&=\ln\frac{x_{ip}}{v_p\rho^\circ}+\frac{\mu^{res}_{ip}}{RT},\\
+f_i&=RT\rho^\circ\exp L_{ip},&
+r&=L_{ip}-\ln\frac{f_i^*}{RT\rho^\circ},&
+\partial_{f_i^*}r&=-1/f_i^* .
+\end{aligned}
+$$
+
+## `fixed_partial_pressure`
+
+- Section: Equilibrium / Open conditions
+- Status: Exact derivation
+- Source: ADR 0017 S10, vapor mole-fraction definition
+- Description: Actual vapor partial pressure and target in Pa with $0<P_i^*\le P$.
+- Change note: Fugacity also includes the species fugacity coefficient.
+
+$$
+P_i=x_{ip}P,\qquad r=\ln x_{ip}+\ln(P/P_i^*),\qquad
+\partial_{P_i^*}r=-1/P_i^* .
+$$
+
+## `fixed_water_activity`
+
+- Section: Equilibrium / Open conditions
+- Status: Exact derivation
+- Source: ADR 0017 S10 and EqID: `fixed_fugacity`
+- Description: Dimensionless liquid solvent activity and positive target, relative to the pure neutral liquid at the same temperature and pressure.
+- Change note: The reference changes with the state and EOS parameters.
+
+$$
+a_w=\exp[L_{wp}-L_w^{\rm pure,liq}(T,P)],\qquad
+r=\ln a_w-\ln a_w^*,\qquad \partial_{a_w^*}r=-1/a_w^* .
+$$
+
+## `fixed_molal_ph`
+
+- Section: Equilibrium / Open conditions
+- Status: Exact derivation
+- Source: ADR 0017 S10, EqID: `aqueous_molality_ph` and EqID: `molality_activity_conversion`
+- Description: Dimensionless pH for the declared +1 hydrogen ion in the liquid EOS single-ion convention. The neutral solvent molar mass $M_w$ is in kg/mol and $m^\circ=1$ mol/kg.
+- Change note: The infinite-dilution reference follows system pressure. The finite target has no imposed 0–14 interval.
+
+$$
+\begin{aligned}
+a_H^{(m)}&=\gamma_H^{*,(m)}\frac{x_{Hp}}{x_{wp}M_wm^\circ},&
+\mathrm{pH}&=-\ln a_H^{(m)}/\ln 10,\\
+r&=\ln a_H^{(m)}+\ln(10)\,\mathrm{pH}^*,&
+\partial_{\mathrm{pH}^*}r&=\ln 10 .
+\end{aligned}
+$$
+
+## `fixed_redox`
+
+- Section: Equilibrium / Open conditions
+- Status: Exact derivation
+- Source: ADR 0017 S10, products-positive half-reaction mass action with electron activity $10^{-\mathrm{pe}}$
+- Description: Specify dimensionless pe or electrode potential $E_h$ in V on the declared electrode reference. Use signed electron coefficient $\nu_e$, charge numbers $z_i$, dimensionless molal activities and matching positive $K_{\rm half}$.
+- Change note: The electron enters only this condition. The two target partials correspond to alternative declarations. $F$ is in C/mol.
+
+$$
+\begin{aligned}
+\sum_i z_i\nu_i-\nu_e&=0,\quad \nu_e\ne0,&
+A&=\sum_i\nu_i\ln a_i^{(m)}-\ln K_{\rm half}(T),\\
+\mathrm{pe}&=\frac{A}{\nu_e\ln 10},&
+E_h&=\frac{RT\ln 10}{F}\mathrm{pe},\\
+r&=A-\nu_e\ln(10)\,\mathrm{pe}^*,&
+\mathrm{pe}^*&=\frac{F E_h^*}{RT\ln 10}\quad\text{for a voltage target},\\
+\partial_{\mathrm{pe}^*}r&=-\nu_e\ln 10,&
+\partial_{E_h^*}r&=-\nu_e F/(RT).
+\end{aligned}
+$$
+
+## `fixed_loading_ratio`
+
+- Section: Equilibrium / Open conditions
+- Status: Exact derivation
+- Source: ADR 0017 S10, ratio of weighted species amounts
+- Description: Dimensionless loading and nonnegative target for two nonzero, nonnegative dimensionless weight vectors.
+- Change note: The classified row divides by the moving denominator. Its target partial is $-1$.
+
+$$
+\alpha=\frac{a^\top x_p}{b^\top x_p},\quad b^\top x_p>0,\qquad
+r=(a-\alpha^*b)^\top x_p,\qquad
+\partial_{\alpha^*}r=-b^\top x_p,\qquad r_{\rm scaled}=r/(b^\top x_p).
+$$
+
+## `compartment_pressure_offset`
+
+- Section: Equilibrium / Compartments
+- Status: Exact derivation
+- Source: ADR 0017 S11, fixed offsets and EqID: `system_gibbs_helmholtz_coordinates`
+- Description: Absolute pressure and signed offset in Pa, reduced molar pressure work and confined charge in mol of elementary charge. $n_f$ is the amount in mol of a conserved carrier confined to phase $p$.
+- Change note: The charge is a subtotal of the phase inventory. Pressure differences subtract both offsets.
+
+$$
+\begin{aligned}
+P_p&=P+\Delta P_p>0,&P_b-P_a&=\Delta P_b-\Delta P_a,&
+q_p&=\sum_{f\in p} z_f n_f,\\
+w_p&=\frac{P_p v_p}{RT},&
+r_p&=\frac{v_p(P_{\rm EOS,p}-P_p)}{RT},&
+\partial_{\Delta P_p}r_p&=-\frac{v_p}{RT}.
+\end{aligned}
+$$
+
+## `rigid_compartment_volume`
+
+- Section: Equilibrium / Compartments
+- Status: Exact derivation
+- Source: ADR 0017 S11, individual constraint version of EqID: `extensive_volume_specification`
+- Description: A positive extensive volume target in m³ determines one signed offset in Pa. $N_p$ is in mol and $v_p$ in m³/mol.
+- Change note: The multiplier term replaces the fixed-pressure work for this compartment in the reduced Lagrangian.
+
+$$
+V_p=N_pv_p,\qquad r_{V,p}=\frac{N_pv_p}{V_p^*}-1=0,\qquad
+\partial_{V_p^*}r_{V,p}=-\frac{N_pv_p}{(V_p^*)^2},\qquad
+\mathcal L_{V,p}=\frac{P_p(N_pv_p-V_p^*)}{RT}.
+$$
+
+## `nonideal_donnan_identity`
+
+- Section: Equilibrium / Compartments
+- Status: Exact derivation
+- Source: EqID: `interphase_potential_equality` and inside electroneutrality for a permeating 1:1 salt
+- Description: Equal outside ion concentrations $c_s>0$, one inside carrier and no other charged solutes. Ion concentrations $c_i$ and signed charge density $q_c$ are in mol/m³. The voltage is inside minus outside in V.
+- Change note: $\phi_p$ denotes the reduced charge multiplier $\hat{\varphi}_p$. The sign test applies after subtracting the individual-ion activity asymmetry.
+
+$$
+\begin{aligned}
+\phi_p&=-F\psi_p/(RT),&\Delta\psi_{b-a}&=-RT(\phi_b-\phi_a)/F,\\
+\ln\gamma_{ip}&=L_{ip}-\ln(c_{ip}/\rho^\circ),&
+r_\pm&=\ln(\gamma_\pm^{\rm out}/\gamma_\pm^{\rm in}),\\
+\Gamma&=\exp[(r_++r_-)/2],&\delta&=(r_+-r_-)/2,\\
+q_c&=z_fn_f/V_{\rm in},&
+c_\pm^{\rm in}&=c_s\exp(r_\pm\mp y),\\
+y&=\frac{F(\psi_{\rm in}-\psi_{\rm out})}{RT}
+=\delta+\operatorname{asinh}\!\left(\frac{q_c}{2\Gamma c_s}\right),&
+\operatorname{sgn}(y-\delta)&=\operatorname{sgn}(q_c).
+\end{aligned}
+$$
