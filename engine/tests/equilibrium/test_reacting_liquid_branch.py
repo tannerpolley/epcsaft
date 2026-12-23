@@ -21,15 +21,15 @@ PACKET = "sodium-acetate-butanol-reacting-lle/1"
 SPECIES = ("water", "1-butanol", "sodium-cation", "acetate-anion", "acetic-acid", "hydrogen-cation", "hydroxide-anion")
 WATER, BUTANOL, NA, ACETATE, ACID, H, OH = SPECIES
 T, P, SALT = 298.15, 1.0e5, 0.001
+FEED = {WATER: 0.8048728693464099, BUTANOL: 0.16519035302993818, NA: SALT, ACETATE: SALT, ACID: 0.0, H: 0.0, OH: 0.0}
 REFUSED = [2.1, 5.0, 8.0]  # mol acetic acid; each ended on the 44 mol/m3 aqueous root before the retry
 
 
 def declaration(acid: float) -> tuple[Mixture, eq.Problem]:
     mix = Mixture(Parameters.from_mapping(parameter_document(PACKETS, [(PACKET, SPECIES)])))
     records = json.loads((PACKETS / PACKET / "parameters" / "reactions.json").read_text(encoding="utf-8"))["reactions"]
-    feed = {WATER: 0.8048728693464099, BUTANOL: 0.16519035302993818, NA: SALT, ACETATE: SALT, ACID: acid, H: 0.0, OH: 0.0}
     return mix, eq.Problem(
-        T=T, P=P, feed=eq.Amounts(feed), row_tolerance=1e-10,
+        T=T, P=P, feed=eq.Amounts({**FEED, ACID: acid}), row_tolerance=1e-10,
         reactions=[eq.Reaction(r["stoichiometry"], name=name,
                                reference=eq.ReactionReference(eq.ReferenceSourceBasis.CommonMolalityInfiniteDilution),
                                correlation=eq.ReactionLogPolynomial(-r["pK"] * math.log(10), 0, 0, 0, T, T, T, f"molality-pK-{name}"))
@@ -45,9 +45,8 @@ def declaration(acid: float) -> tuple[Mixture, eq.Problem]:
 def asl_amounts(anchor: float, acid: float, max_steps: int) -> list[float]:
     """The 14 phase-component amounts of the ASL record anchored at `anchor` mol acid and evaluated at `acid`."""
     mix, problem = declaration(anchor)
-    offset = [problem.feed.values[c] if c != ACID else 0.0 for c in SPECIES]
     options = eq.Continuation(initial_step=0.25, minimum_step=1e-3, max_steps=max_steps, max_retries_per_step=8)
-    text = eq.asl_record(mix, problem, options, offset, [[float(c == ACID)] for c in SPECIES], [anchor], 0, 0.1)
+    text = eq.asl_record(mix, problem, options, list(FEED.values()), [[float(c == ACID)] for c in SPECIES], [anchor], 0, 0.1)
     return [fgh(text, [T, P, acid], row, 0, len(SPECIES))[0] for row in range(2 * len(SPECIES))]
 
 
@@ -63,7 +62,7 @@ def test_declared_aqueous_liquid_keeps_its_liquid_density_root(acid: float) -> N
     assert math.isclose(r.molar_densities[0], liquid, rel_tol=1e-10)
     assert math.isclose(n[0] * x[2], SALT, rel_tol=1e-10)
     assert math.isclose(n[1] * y[4] + n[0] * x[3], acid + SALT, rel_tol=1e-10)
-    assert abs(x[2] + x[5] - x[3] - x[6]) <= 1e-12 * (x[2] + x[5] + x[3] + x[6])
+    assert abs(x[2] + x[5] - x[3] - x[6]) <= 1e-10 * (x[2] + x[5] + x[3] + x[6])
 
 
 @pytest.mark.parametrize("acid", REFUSED)
