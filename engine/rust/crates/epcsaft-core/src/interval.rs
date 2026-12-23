@@ -54,15 +54,18 @@ impl Interval {
         if x == 0. {
             return Self::ONE;
         }
-        if x > 1024. {
+        // e > 5/2 and (5/2)^4 > 2^5, hence exp(1024) > 2^1280.
+        // Its reciprocal lies below the least binary64 subnormal.
+        let limit = f64::from(f64::MAX_EXP);
+        if x > limit {
             return Self::new(f64::MAX, f64::INFINITY);
         }
-        if x < -1024. {
+        if x < -limit {
             return Self::new(0., 0_f64.next_up());
         }
         let mut r = x.abs();
         let mut k = 0;
-        while r > 0.5 {
+        while r + r > 1. {
             r *= 0.5;
             k += 1;
         }

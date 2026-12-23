@@ -97,7 +97,7 @@ pub fn stability_test_global(
             // Compare log((TPD-best)/product_j ||x-x_j||⁴) to avoid
             // overflow at a pole. Only downhill deflated steps advance.
             let mut previous = f64::INFINITY;
-            let mut fraction = 1. / 16.;
+            let mut fraction: f64 = 1. / 16.;
             let mut escaped = None;
             while fraction < 1. {
                 if report.iterations >= options.iterations
@@ -158,11 +158,9 @@ pub fn stability_test_global(
                     break;
                 }
                 previous = value;
-                fraction = if fraction < 0.5 {
-                    2. * fraction
-                } else {
-                    (1. + fraction) * 0.5
-                };
+                // Double the distance from the pole, then halve the
+                // remaining distance to the vertex on each step.
+                fraction = (2. * fraction).min(fraction.midpoint(1.));
             }
             let Some(seed) = escaped else {
                 report.unresolved += 1;
