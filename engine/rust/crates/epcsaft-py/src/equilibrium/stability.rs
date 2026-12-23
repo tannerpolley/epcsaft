@@ -394,6 +394,145 @@ fn stability_test(
     })
     .map(StabilityReport::from)
 }
+/// Run Full followed by a finite budget of pole-deflated restarts.
+#[pyfunction(signature=(compiled, central, options=None, *, restarts, iterations, evaluations))]
+fn stability_test_global(
+    py: Python<'_>,
+    compiled: &CompiledSystem,
+    central: &EquilibriumResult,
+    options: Option<&Any<'_>>,
+    restarts: usize,
+    iterations: usize,
+    evaluations: usize,
+) -> Output {
+    solve::check(compiled, central)?;
+    if let Some(o) = options
+        && (!o.getattr("prepared_trials")?.is_none()
+            || o.getattr("mode")?.getattr("name")?.extract::<String>()? != "Full")
+    {
+        return Err(ParameterError::new_err(
+            "global search requires Full starts",
+        ));
+    }
+    let c = &compiled.0;
+    let limits = st::GlobalStabilityOptions {
+        full: read(options, c.inputs().species.len())?,
+        restarts,
+        iterations,
+        evaluations,
+    };
+    let r = run(py, "stability_test_global", || {
+        st::stability_test_global(
+            &mut PounceBackend,
+            c,
+            &central.0,
+            &limits,
+            &mut DriverLimits::default(),
+        )
+    })?;
+    output!(
+        py,
+        GlobalStabilityReport,
+        full = StabilityReport::from(r.full),
+        additional_witnesses = r.additional_witnesses.view(py)?,
+        restarts = r.restarts,
+        iterations = r.iterations,
+        evaluations = r.evaluations,
+        unresolved = r.unresolved,
+        exhausted = r.exhausted
+    )
+}
+
+#[pyfunction(signature=(model, temperature, pressure, composition, density, *, boxes, candidates=Vec::new()))]
+#[allow(clippy::too_many_arguments)]
+fn stability_test_certified(
+    py: Python<'_>,
+    model: &HelmholtzModel,
+    temperature: f64,
+    pressure: f64,
+    composition: Vec<f64>,
+    density: f64,
+    boxes: usize,
+    candidates: Vec<Vec<f64>>,
+) -> Output {
+    use st::CertifiedOutcome::*;
+    let parent = st::CertifiedParent::exact(temperature, pressure, &composition, density);
+    let outcome = run(py, "stability_test_certified", || {
+        Ok(st::stability_test_certified(
+            &model.inner,
+            &parent,
+            &st::CertifiedOptions {
+                boxes,
+                candidates: &candidates,
+            },
+        ))
+    })?;
+    match outcome {
+        CertifiedStable {
+            lower_bound,
+            delta,
+            boxes,
+        } => output!(
+            py,
+            CertifiedOutcome,
+            verdict = "certified_stable",
+            lower_bound = lower_bound,
+            delta = delta,
+            boxes = boxes
+        ),
+        CertifiedUnstable { rho, distance } => output!(
+            py,
+            CertifiedOutcome,
+            verdict = "certified_unstable",
+            rho = rho,
+            distance = output!(
+                py,
+                StabilityInterval,
+                lower = distance.lower(),
+                upper = distance.upper()
+            )?
+        ),
+        NumericalWitness {
+            rho,
+            distance,
+            enclosure,
+            remaining_boxes,
+            lower_bound,
+        } => output!(
+            py,
+            CertifiedOutcome,
+            verdict = "numerical_witness",
+            rho = rho,
+            distance = distance,
+            enclosure = output!(
+                py,
+                StabilityInterval,
+                lower = enclosure.lower(),
+                upper = enclosure.upper()
+            )?,
+            remaining_boxes = remaining_boxes,
+            lower_bound = lower_bound
+        ),
+        Undecided {
+            remaining_boxes,
+            lower_bound,
+        } => output!(
+            py,
+            CertifiedOutcome,
+            verdict = "undecided",
+            remaining_boxes = remaining_boxes,
+            lower_bound = lower_bound
+        ),
+        InvalidInput => output!(py, CertifiedOutcome, verdict = "invalid_input"),
+        Unsupported(reason) => output!(
+            py,
+            CertifiedOutcome,
+            verdict = "unsupported",
+            reason = format!("{reason:?}")
+        ),
+    }
+}
+
 #[pyfunction(signature=(compiled,result,options=None))]
 fn stability_measure(
     py: Python<'_>,
@@ -794,6 +933,8 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         m,
         prepare_supplied_trials,
         stability_test,
+        stability_test_global,
+        stability_test_certified,
         stability_measure,
         stability_grid,
         cooling_onset

@@ -3204,6 +3204,45 @@ def stability_grid(compiled: CompiledSystem, parent: EquilibriumResult, phases: 
     """
     ...
 
+class GlobalStabilityReport:
+    """Full evidence and additional finite-search work."""
+    full: StabilityReport
+    additional_witnesses: list[StabilityTrial]
+    restarts: int
+    iterations: int
+    evaluations: int
+    unresolved: int
+    exhausted: bool
+
+class StabilityInterval:
+    """Outward-rounded endpoints in mol/m³."""
+    lower: float
+    upper: float
+
+class CertifiedOutcome:
+    """Variant-specific evidence. Fields absent from the native outcome are None."""
+    verdict: str
+    reason: str | None
+    lower_bound: float | None
+    delta: float | None
+    boxes: int | None
+    remaining_boxes: int | None
+    rho: list[float] | None
+    distance: StabilityInterval | float | None
+    enclosure: StabilityInterval | None
+
+def stability_test_global(compiled: CompiledSystem, central: EquilibriumResult,
+                          options: StabilityOptions | None = None, *, restarts: int,
+                          iterations: int, evaluations: int) -> GlobalStabilityReport:
+    """Run Full and budget additional deflated restarts, iterations and evaluations."""
+    ...
+
+def stability_test_certified(model: HelmholtzModel, temperature: float, pressure: float,
+                             composition: Sequence[float], density: float, *, boxes: int,
+                             candidates: Sequence[Sequence[float]] = ...) -> CertifiedOutcome:
+    """Test an exact parent (K, Pa, mole fractions, mol/m³) with partial density candidates."""
+    ...
+
 def stability_test(compiled: CompiledSystem, central: EquilibriumResult,
                    options: StabilityOptions = ...) -> StabilityReport:
     """Search declared tangent-plane trials around an admitted candidate.

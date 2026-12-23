@@ -14,7 +14,8 @@ FUNCTIONS = """pure_saturation_pressure pure_saturation_temperature pure_critica
 build_superancillary compare_equilibrium_quantity project_numerical_estimate equilibrium_numerical_estimates
 property_asl_record property_asl_rows ionic_reference_asl_record solid_activities reaction_activities
 reaction_affinity phase_transfer_driving_force salt_solute_molalities prepare_supplied_trials stability_grid
-stability_measure cooling_onset stability_test trace_characteristic density_pathology_report solve_equilibrium_starts
+stability_measure cooling_onset stability_test stability_test_global stability_test_certified
+trace_characteristic density_pathology_report solve_equilibrium_starts
 continue_equilibrium boundary_actions solid_lcp solid_boundary_actions solved_state_difference solved_state_actions
 solved_state_first_actions inventory_bounds equilibrium_asl_record linear_solver feed_inventory feed_composition
 compile_problem sensitivity solve_equilibrium""".split()
@@ -55,7 +56,7 @@ class Equilibrium(unittest.TestCase):
         declared = [node for node in stub.body if isinstance(node, ast.FunctionDef) and node.name in FUNCTIONS]
         self.assertEqual({node.name for node in declared}, set(FUNCTIONS))
         # Both native numerical-estimate overloads share one union annotation.
-        self.assertEqual(len(declared) + 1, 44)
+        self.assertEqual(len(declared) + 1, 46)
         kinds = inspect.Parameter
         for name in FUNCTIONS:
             overloads = [node.args for node in declared if node.name == name]
