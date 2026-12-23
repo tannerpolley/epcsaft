@@ -649,6 +649,31 @@ balance multipliers, recovered for all-free cells or primal for pinned cells,
 not optimizer constraint multipliers. Freeze actual standard terms, including
 reference transfer and gauge, at the solved T/P snapshot.
 
+The Python `epcsaft.equilibrium` module exposes two explicit S12 entrypoints.
+Neither changes `stability_test`, `DiscoveryMode` or `flash`.
+
+- `stability_test_global(compiled, central, options=None, *, restarts, iterations, evaluations)`
+  accepts Full options. Inspect `full` for ordinary trials and witnesses,
+  `additional_witnesses` for new resolved descents and `restarts`, `iterations`,
+  `evaluations`, `unresolved` and `exhausted` for extra search work. This
+  finite search cannot certify stability.
+- `stability_test_certified(model, temperature, pressure, composition, density, *, boxes, candidates=())`
+  specifies one exact parent independently of a flash. Supply K, Pa, positive
+  mole fractions in component order and a molar density hint in mol/m³.
+  Each optional candidate is a vector of partial densities in mol/m³.
+  The proof applies to this specified plane and the fluid domain in
+  [ALG-STABILITY](../science/algorithms.md#alg-stability).
+
+Read the certified result's `verdict`. Fields outside its variant are `None`.
+`certified_stable` reports `lower_bound`, `delta` and processed `boxes`.
+`certified_unstable` returns `rho` and a `distance` interval with negative
+upper endpoint. `undecided` retains `remaining_boxes` and `lower_bound`.
+`numerical_witness` retains both plus `rho`, a scalar `distance` and its
+`enclosure`. Intervals have `lower` and `upper` endpoints. Densities and
+distance bounds or allowances are in mol/m³. `invalid_input` includes an
+unverified parent. `unsupported` gives a `reason` of `Dimension`, `Electrolyte`,
+`Association` or `Multipole`.
+
 For unknown topology use `flash` or omit `phase` on a StatePoint equilibrium
 pair. Supply a guess for every free intensive on nested and local pairs.
 At fixed T or P, vapor quality β pins vapor to β times feed moles for

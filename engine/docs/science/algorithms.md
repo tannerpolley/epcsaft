@@ -2645,6 +2645,28 @@ density-dependent ionic/reacting cases, explicit density-independent
 charged-search refusals and unchanged declared work. Method adoption is recorded in
 [ADR 0012](../../../docs/scientific/decisions/0012-native-tangent-plane-phase-discovery.md).
 
+Two opt-in S12 tests run independently of discovery, fitting and flash.
+`stability_test_global` retains Full and its unresolved trials. From distinct
+stationary points it searches rays toward charge-neutral simplex vertices,
+deflating each known pole by the fourth power of composition distance. The
+deflated objective selects starts only. The original minimizer and conserving
+split checks determine additional witnesses. Restart, iteration and evaluation
+limits apply to extra work. Exhaustion and unresolved attempts remain visible.
+Even a completed search without a witness is finite evidence.
+
+`stability_test_certified` v1 encloses the supporting-plane distance
+\(D=(A/V-\rho\cdot\mu^0+P^0)/(RT)\) in mol/m³ on nonnegative partial
+densities up to the packing ceiling. It admits at most three neutral components
+without electrolyte, association or multipole terms. For nonideal fluids,
+interval Newton verifies the pressure root near the supplied density. Outward
+rounding encloses the shared Helmholtz terms, including the ideal zero-density
+limit. Subdivision retains clipped packing faces and uses verified convex
+neighborhoods at parents. A feasible point with strictly negative upper bound
+proves instability. Stability requires complete domain closure with lower
+bound at least \(-\delta\), including the reported allowance. A negative
+estimate whose enclosure overlaps zero remains numerical. Unclosed boxes
+retain their count and the lower bound. Neither outcome proves stability.
+
 Explicit `stability_test` calls retain diagnostic root-side evidence and
 structural support and composition/volume comparisons for indeterminate trials
 before `stability_measure` returns unavailable. Comparisons refer to the
@@ -3484,7 +3506,8 @@ across cold and warm TP solves, corrections, retries and endpoint checks.
 A checked flash accepts only the original cell with decided Full evidence
 and available plane uncertainty on those exact coordinates. On failure,
 retain the attempted points, candidates, causes, trials and residuals in
-the discovery record. Global and certified searches remain pending.
+the discovery record. Flash and discovery do not invoke the opt-in
+`stability_test_global` or `stability_test_certified` searches automatically.
 
 ### Conserved topology changes and work limits
 

@@ -470,6 +470,9 @@ class IpoptIterations:
         self._active = False
         return False
 NeutralReferenceReactionDiagnostic = _record("NeutralReferenceReactionDiagnostic", "solver_options reaction_index terminal_contraction terminal_contraction_pressure_derivative terminal_contraction_pressure_second_derivative reference_pressure_pa status message diagnostics density_convergence")
+GlobalStabilityReport = _record("GlobalStabilityReport", "full additional_witnesses restarts iterations evaluations unresolved exhausted")
+StabilityInterval = _record("StabilityInterval", "lower upper")
+CertifiedOutcome = _record("CertifiedOutcome", "verdict reason lower_bound delta boxes remaining_boxes rho distance enclosure")
 StabilityOptimizer = _record("StabilityOptimizer", "success convergence iterations evaluations hessian_calls message")
 DiscoveryRecord = _record("DiscoveryRecord", "mode termination unsearched declaration candidate rounds declarations declaration_roles declaration_attempt_coordinates work failures outer_points final_round face_changes completed message")
 DriverAttempt = _record("DriverAttempt", "kind origin status limit topology_event residual_norm failure iterations evaluations hessian_calls")
