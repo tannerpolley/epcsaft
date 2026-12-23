@@ -112,7 +112,11 @@ impl Json<'_> {
     }
 }
 
-pub fn load(packet: &str, version: u32, ids: [&str; 5]) -> Option<ParameterDocument> {
+pub fn load<const N: usize>(
+    packet: &str,
+    version: u32,
+    ids: [&str; N],
+) -> Option<ParameterDocument> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
         .nth(4)
