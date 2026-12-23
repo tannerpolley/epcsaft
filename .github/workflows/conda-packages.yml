@@ -81,11 +81,12 @@ jobs:
           render() {
             uv run --no-project --python 3.13 python packaging/conda-forge/render_recipe.py "${args[@]}" "$@"
           }
-          if [[ "$PLATFORM" == osx-64 ]]; then
-            render --cargo-cache "$RUNNER_TEMP/epcsaft-cargo-3.14" --output packaging/conda-forge/build-recipe-3.14.yaml
-          fi
           if [[ "$RUNNER_OS" != Linux ]]; then
             args+=(--cargo-cache "$RUNNER_TEMP/epcsaft-cargo")
+          fi
+          if [[ "$PLATFORM" == osx-64 ]]; then
+            render --cargo-target-dir "$RUNNER_TEMP/epcsaft-cargo-target-3.14" \
+              --output packaging/conda-forge/build-recipe-3.14.yaml
           fi
           render --output packaging/conda-forge/build-recipe.yaml
       - name: Restore Cargo build artifacts
@@ -141,14 +142,14 @@ jobs:
             exit 0
           fi
 
-          cargo_clone="$RUNNER_TEMP/epcsaft-cargo-3.14"
+          cargo_target_clone="$RUNNER_TEMP/epcsaft-cargo-target-3.14"
           rattler_clone="$RUNNER_TEMP/rattler-cache-3.14"
-          trap 'rm -rf "$cargo_clone" "$rattler_clone" "$RUNNER_TEMP/epcsaft-cargo/target/wheels"' EXIT
+          trap 'rm -rf "$cargo_target_clone" "$rattler_clone" "$RUNNER_TEMP/epcsaft-cargo/target/wheels"' EXIT
           build --recipe "$recipe" --variant "python=3.12.* *_cpython" --output-dir out 2>&1 | tee build-3.12.log build.log
           clone() {
             cp -c -R "$1" "$2" || cp -R "$1" "$2"
           }
-          clone "$RUNNER_TEMP/epcsaft-cargo" "$cargo_clone"
+          clone "$RUNNER_TEMP/epcsaft-cargo/target" "$cargo_target_clone"
           clone "$RATTLER_CACHE_DIR" "$rattler_clone"
           # Wait on a subshell so each PID reports the whole pipeline's status.
           (build --recipe "$recipe" --variant "python=3.13.* *_cp313" --output-dir out-3.13 2>&1 | tee build-3.13.log) &

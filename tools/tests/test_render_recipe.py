@@ -60,7 +60,8 @@ def test_missing_release_source() -> None:
         render(RECIPE.read_text().replace(URL, ""), release_sha256="a" * 64)
 
 
-def test_cargo_cache_only_changes_build_environment(tmp_path):
+@pytest.mark.parametrize("override", [False, True])
+def test_cargo_cache_only_changes_build_environment(tmp_path, override):
     import subprocess
 
     recipe = RECIPE.read_text()
@@ -69,11 +70,18 @@ def test_cargo_cache_only_changes_build_environment(tmp_path):
     assert render(recipe, release_sha256=digest) == plain
     assert "CARGO_HOME" not in recipe and "CARGO_TARGET_DIR" not in recipe
     cache = tmp_path / "cargo cache"
+    target = tmp_path / "target clone" if override else cache / "target"
+    args = ["--cargo-target-dir", target] if override else []
     output = tmp_path / "build-recipe.yaml"
     subprocess.run([sys.executable, RECIPE.with_name("render_recipe.py"), "--release-sha256", digest,
-                    "--cargo-cache", cache, "--output", output], check=True)
+                    "--cargo-cache", cache, *args, "--output", output], check=True)
     expected = yaml.safe_load(plain)
     expected["build"]["script"]["env"].update(
-        CARGO_HOME=(cache / "home").as_posix(), CARGO_TARGET_DIR=(cache / "target").as_posix()
+        CARGO_HOME=(cache / "home").as_posix(), CARGO_TARGET_DIR=target.as_posix()
     )
     assert yaml.safe_load(output.read_text()) == expected
+
+
+def test_cargo_target_requires_cache(tmp_path):
+    with pytest.raises(ValueError, match="--cargo-target-dir requires --cargo-cache"):
+        render(RECIPE.read_text(), release_sha256="a" * 64, cargo_target_dir=tmp_path)
