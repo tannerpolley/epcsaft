@@ -669,20 +669,56 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
     solve::report_states(py, model, &answer, states)?;
     Ok(answer)
 }
-domain_record!(
-    EquilibriumStartsResult,
-    eq::EquilibriumStartsResult,
-    [
-        selected,
-        results,
-        causes,
-        attempt_seconds,
-        iterations,
-        seconds,
-        overrun_seconds,
-        budget_exhausted
-    ]
-);
+#[pyclass(module = "epcsaft._core", dict)]
+struct EquilibriumStartsResult(eq::EquilibriumStartsResult, Object);
+
+#[pymethods]
+impl EquilibriumStartsResult {
+    #[getter]
+    fn domain_violations(slf: &Bound<'_, Self>) -> Output {
+        domains::violations(slf.as_any())
+    }
+    #[getter]
+    fn results(&self, py: Python<'_>) -> PyResult<Vec<Option<Object>>> {
+        self.0
+            .results
+            .iter()
+            .map(|r| {
+                r.as_ref()
+                    .map(|state| solve::wrap(py, state.clone(), Some(self.1.clone_ref(py))))
+                    .transpose()
+            })
+            .collect()
+    }
+    #[getter]
+    fn selected(&self, py: Python<'_>) -> Output {
+        self.0.selected.view(py)
+    }
+    #[getter]
+    fn causes(&self, py: Python<'_>) -> Output {
+        self.0.causes.view(py)
+    }
+    #[getter]
+    fn attempt_seconds(&self, py: Python<'_>) -> Output {
+        self.0.attempt_seconds.view(py)
+    }
+    #[getter]
+    fn iterations(&self, py: Python<'_>) -> Output {
+        self.0.iterations.view(py)
+    }
+    #[getter]
+    fn seconds(&self, py: Python<'_>) -> Output {
+        self.0.seconds.view(py)
+    }
+    #[getter]
+    fn overrun_seconds(&self, py: Python<'_>) -> Output {
+        self.0.overrun_seconds.view(py)
+    }
+    #[getter]
+    fn budget_exhausted(&self, py: Python<'_>) -> Output {
+        self.0.budget_exhausted.view(py)
+    }
+}
 #[pyfunction]
 fn solve_equilibrium_starts(
     py: Python<'_>,
@@ -707,11 +743,12 @@ fn solve_equilibrium_starts(
             })
         })
         .collect::<PyResult<Vec<_>>>()?;
-    let c = compiled(&Model::eos(model, vec![])?, problem)?;
+    let declaration = class(py, "_snapshot")?.call1((problem,))?;
+    let c = compiled(&Model::eos(model, vec![])?, &declaration)?;
     let v = run(py, "solve_equilibrium_starts", || {
         eq::solve_equilibrium_starts(&mut PounceBackend, &c, &starts, &limits)
     })?;
-    let value = Bound::new(py, EquilibriumStartsResult(v))?;
+    let value = Bound::new(py, EquilibriumStartsResult(v, declaration.unbind()))?;
     let r = value.borrow();
     let states =
         r.0.results

@@ -156,6 +156,9 @@ class PhaseSpec:
     amount: AmountSpec = _field(default_factory=AmountSpec)
     composition_guess: list = _field(default_factory=list)
     packing_guess: float | None = None
+    pressure_offset_pa: FreeValue = _field(default_factory=lambda: FreeValue.fixed(0.))
+    volume_m3: float | None = None
+    confined_carriers: list = _field(default_factory=list)
 
 
 @_declaration
@@ -230,8 +233,21 @@ class EnvelopeCondition:
     target: float = 0.
 
 
+FugacitySpec = _record("FugacitySpec", "phase species pa")
+PartialPressureSpec = _record("PartialPressureSpec", "phase species pa")
+WaterActivitySpec = _record("WaterActivitySpec", "phase solvent value")
+PHSpec = _record("PHSpec", "phase hydrogen solvent value")
+RedoxSpec = _record("RedoxSpec", "phase reaction nu_e standard_state_id solvent electrode_reference pe eh_v")
+LoadingRatioSpec = _record("LoadingRatioSpec", "phase numerator denominator value")
+type OpenConditionSpec = FugacitySpec | PartialPressureSpec | WaterActivitySpec | PHSpec | RedoxSpec | LoadingRatioSpec
+TitrantSpec = _record("TitrantSpec", "name direction lower_mol upper_mol seed_mol condition")
+ConditionEvaluation = _record("ConditionEvaluation", "actual raw residual raw_target_derivative")
+ClosedResponse = _record("ClosedResponse", "matrix rank condition closed_condition")
+
+
 @_declaration
 class EquilibriumProblem:
+    titrants: list = _field(default_factory=list)
     temperature: FreeValue = _field(default_factory=FreeValue)
     pressure: FreeValue = _field(default_factory=FreeValue)
     feed: FeedSpec = _field(default_factory=FeedSpec)
@@ -281,7 +297,7 @@ def _copied(cls, name):
                                 lambda obj, value: slot.__set__(obj, _snapshot(value))))
 
 
-for _name in ("phases", "reactions", "solids"):
+for _name in ("phases", "reactions", "solids", "titrants"):
     _copied(EquilibriumProblem, _name)
 _copied(StabilityOptions, "trials")
 
@@ -362,6 +378,9 @@ class SolvedStateActionDirection:
     entropy_j_per_mol_k: float = 0.
     volume_m3_per_mol: float = 0.
     internal_energy_j_per_mol: float = 0.
+    condition_targets: list = _field(default_factory=list)
+    pressure_offsets_pa: list = _field(default_factory=list)
+    phase_volumes_m3: list = _field(default_factory=list)
     solid_log_k: list = _field(default_factory=list, init=False)
 
     def __setattr__(self, name, value):

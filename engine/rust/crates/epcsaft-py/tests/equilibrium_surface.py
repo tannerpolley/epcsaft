@@ -31,6 +31,25 @@ def vapor():
 
 
 class Equilibrium(unittest.TestCase):
+    def test_open_and_compartment_surface(self):
+        for name in ("Titrant", "HalfReaction", "OpenCondition", "Fugacity", "PartialPressure",
+                     "WaterActivity", "PH", "Redox", "LoadingRatio", "condition"):
+            self.assertIn(name, eq.__all__)
+            self.assertTrue(hasattr(eq, name))
+        for name in ("TitrantAmount", "ConditionValue", "PressureOffset", "ConfinedCharge",
+                     "PotentialDifference", "PhasePressure", "PhaseVolume", "Loading"):
+            kind = getattr(eq.SolvedStateObservableKind, name)
+            observable = eq.SolvedStateObservable(kind, 0, 1 if name == "PotentialDifference" else None)
+            self.assertEqual(observable.kind, kind)
+        model = methane()
+        result = eq.solve_equilibrium(model, vapor())
+        value = eq.condition(model, result, eq.PartialPressure("V", "methane", 1.e5))
+        self.assertIsInstance(value, core.ConditionEvaluation)
+        self.assertAlmostEqual(value.actual, 1.e5, delta=1.e-5)
+        self.assertAlmostEqual(value.residual, 0., delta=1.e-12)
+        self.assertEqual(result.titrant_names, [])
+        self.assertEqual(result.solved_feed_mol, [1.])
+
     def test_contract(self):
         stub = ast.parse(Path(core.__file__).with_name("_core.pyi").read_text(encoding="utf-8"))
         declared = [node for node in stub.body if isinstance(node, ast.FunctionDef) and node.name in FUNCTIONS]

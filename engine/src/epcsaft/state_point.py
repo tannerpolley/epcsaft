@@ -519,6 +519,7 @@ class StatePoint(_Reads):
         fraction: _Composition | None = None,
         feed: eq.Feed | None = None,
         reactions: Sequence[eq.Reaction] | None = None,
+        titrants: Sequence[eq.Titrant] | None = None,
         solids: Sequence[eq.Solid] | None = None,
         neutral_reference: eq.NeutralReference | None = None,
         row_tolerance: float | None = None,
@@ -527,7 +528,7 @@ class StatePoint(_Reads):
     ) -> None:
         self._model = model
         self._chemistry = _chemistry_fields(
-            reactions=reactions, solids=solids, neutral_reference=neutral_reference,
+            reactions=reactions, titrants=titrants, solids=solids, neutral_reference=neutral_reference,
             standard_gibbs_j_per_mol=standard_gibbs_j_per_mol, row_tolerance=row_tolerance,
         )
         if fraction is not None and feed is not None:
@@ -606,6 +607,8 @@ class StatePoint(_Reads):
         phases: dict[str, _Phase] = {}
         result = compiled = None
         single = declared[0] if route is _PairRoute.TP and isinstance(declared, tuple) and len(declared) == 1 else None
+        if single is not None and (single.pressure_offset_pa != 0 or single.volume_m3 is not None or single.confined_carriers):
+            single = None
         if route is _PairRoute.TRHO or (single is not None and not self._chemistry):
             T = pair["temperature"]
             # Native compilation admits any support and guesses attached to a Phase.
@@ -660,13 +663,13 @@ class StatePoint(_Reads):
         assert declaration is not None and result.temperature is not None
         identified = result.identified_phase_states(compiled) if discovered else []
         phases = {}
-        fluids = zip(declaration.phases, result.molar_densities, result.phase_fractions, strict=True)
-        for k, (fluid, density, share) in enumerate(fluids):
+        fluids = zip(declaration.phases, result.molar_densities, result.phase_fractions, result._local_pressures(), strict=True)
+        for k, (fluid, density, share, pressure) in enumerate(fluids):
             composition = result.phase_mole_fractions(k)
             state = self._model.state(result.temperature, rho=density, x=composition, derived_properties=True)
             kind = _BRANCH[identified[k]] if discovered else ("Liquid" if fluid.kind == _core.PhaseKind.Liquid else "Vapor")
             phases[fluid.name] = _Phase(
-                self._model, fluid.name, kind, state, result.temperature, result.pressure, tuple(composition),
+                self._model, fluid.name, kind, state, result.temperature, pressure, tuple(composition),
                 result, k, compiled, share,
             )
         for k, solid in enumerate(declaration.solids):
@@ -861,8 +864,13 @@ class StatePoint(_Reads):
         key = "state" if name == "state" else (system or _identifier(name))
         if key == "phaseFraction":
             return (1.0,) if result is None else tuple(result.phase_fractions)
-        if key in ("temperature", "pressure"):
-            return first[key]
+        if key == "temperature":
+            return first["temperature"]
+        if key == "pressure":
+            # Single-phase offset states report their local phase pressure; multi-phase
+            # compartments report the order-independent declared base pressure at the top
+            # level while each `point.phase(label)` retains its local solved pressure.
+            return result.pressure if result is not None and result.phase_count > 1 else first["pressure"]
         if result is not None:
             solid_present = any(eq.solid_activities(result))
             if mass and system:
@@ -875,7 +883,12 @@ class StatePoint(_Reads):
                 self.property_results[key] = action = result.system_property(self._compiled, kind, molar=molar)
                 return action.value if action.status == eq.SolvedStateActionStatus.Available else None
             if key == "fraction" and result.phase_count > 1:
-                return None if self._chemistry.get("reactions") or solid_present else tuple(result.feed_composition)
+                if self._chemistry.get("reactions") or solid_present:
+                    return None
+                if self._chemistry.get("titrants") and (solved := result.solved_feed_mol) is not None:
+                    total = sum(solved)
+                    return tuple(amount / total for amount in solved)
+                return tuple(result.feed_composition)
             if result.phase_count > 1 or (solid_present and key != "fraction"):
                 raise StatePointError(f"{name}: select a phase from {self.phaseLabels}")
         return first.state if key == "state" else first._read(key, mass)

@@ -99,7 +99,7 @@ def probe(library, directory):
         text=True,
         check=True,
     )
-    print("dlopen/dlsym/funcadd_ASL: PASS (25 registrations and live equilibrium, pressure and ionic calls)")
+    print("dlopen/dlsym/funcadd_ASL: PASS (43 registrations and live equilibrium, pressure and ionic calls)")
     for name in ("AmplExports", "arglist"):
         layout = [row.split() for row in rows if row.startswith(name + " ")]
         _, size, alignment = layout[0]

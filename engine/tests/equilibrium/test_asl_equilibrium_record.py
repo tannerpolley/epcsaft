@@ -41,7 +41,8 @@ def record(model: Mixture, T: float = 298.15, **options: bool) -> str:
 
 def test_asl_warm_start_is_opt_in_for_reactive_lle() -> None:
     model = water_isobutanol()
-    assert record(model) == record(model, warm_start=False)
+    frozen = (Path(__file__).parents[1] / "fixtures/asl/equilibrium.v9.txt").read_text(encoding="utf-8")
+    assert record(model) == record(model, warm_start=False) == frozen
     with pytest.raises(ValueError, match="warm start requires reactive liquid-liquid equilibrium"):
         record(model, warm_start=True)
 
@@ -877,7 +878,7 @@ def test_candidate_record_grammar_and_inactive_anchor() -> None:
 
     text = emit(halite_problem(H_Q0))
     assert text.startswith("27:epcsaft.asl.equilibrium.v10,")
-    assert text.split(",", 1)[1] == legacy.split(",", 1)[1]
+    assert text == legacy.replace("26:epcsaft.asl.equilibrium.v9,", "27:epcsaft.asl.equilibrium.v10,", 1)
     with pytest.raises(ValueError, match="candidate solids"):
         emit(halite_problem(H_Q0), warm=True)
     with pytest.raises(ValueError, match="solid amount free"):
@@ -965,3 +966,103 @@ def test_candidate_salt_traversal() -> None:
         for suffix, degree in (("", 0), ("_first_order", 0), ("_first_order", 1), ("", 2)):
             with pytest.raises(RuntimeError, match="phase_boundary_not_differentiable"):
                 raw(SOLID + suffix, args, degree)
+
+
+def v11_outlets(m: Mixture, p: eq.Problem, text: str, q: list[float],
+                directions: list[eq.SolvedStateActionDirection], reads: dict[str, eq.SolvedStateObservable]) -> None:
+    """Each live callback must preserve every packed cross term in control order."""
+    c, r = eq.compile_problem(m, p), eq.solve_equilibrium(m, p)
+    assert r.success and text.startswith("27:epcsaft.asl.equilibrium.v11,")
+    assert len(directions) == len(q)
+
+    def batch(*ds: eq.SolvedStateActionDirection) -> Any:
+        return eq.solved_state_actions(c, r, eq.SolvedStateActionRequest(list(reads.values()), list(ds))).results
+
+    first = [batch(d) for d in directions]
+    second = [batch(i, j) for k, j in enumerate(directions) for i in directions[:k+1]]
+    for k, (name, observable) in enumerate(reads.items()):
+        row = [first[0][k].value, *(b[k].action for b in first), *(b[k].action for b in second)]
+        assert np.isfinite(row).all() and observable.phase is not None
+        check_outlet(text, q, name, observable.phase, row)
+        with pytest.raises(RuntimeError, match="selector|dimension mismatch"):
+            raw("epcsaft_equilibrium_" + name, [*q, text, "63"], 2)
+
+
+@pytest.mark.parametrize("unit", ["ph", "pe", "eh_v"])
+def test_v11_open_actions(unit: str) -> None:
+    from tests.equilibrium.test_open_specs import A, B, D, H, K, Observable, W, close, electrolyte, half, open_case
+
+    # Shorter synthetic solvent molar mass makes the molal pH target negative.
+    m = electrolyte(mass=9.)
+    desc: eq.OpenCondition = eq.PH("L", H, W, 0.) if unit == "ph" else eq.Redox("L", half(.01), **{unit: 0.})
+    p, closed = open_case(m, desc)
+    target = eq.condition(m, closed, desc).actual
+    assert target < 0.
+    matrix = [[1., 0.], [0., 1.], [0., 1.], [0., 0.]]
+    text = eq.asl_record(m, p, OPTIONS, [0., 0., 0., .1], matrix, [1., .02], 0, 0.)
+    q = [280., 5e6, 1., .02, .03, target]
+    directions = [D(1., 0., [], []), D(0., 1., [], []), D(0., 0., [1., 0., 0., 0.], []),
+                  D(0., 0., [0., 1., 1., 0.], []), D(0., 0., [], [1.]), D(0., 0., [], [], condition_targets=[1.])]
+    v11_outlets(m, p, text, q, directions, {"titrant_amount": Observable(K.TitrantAmount, 0),
+                                           "condition_value": Observable(K.ConditionValue, 0)})
+    name = "epcsaft_equilibrium_titrant_amount_value"
+    moved = [*q[:-1], target+1e-5]
+    close(raw("epcsaft_equilibrium_condition_value_value", [*moved, text, "0"], 0)[0], moved[-1])
+    assert abs(raw(name, [*moved, text, "0"], 0)[0] - .04) > 1e-8
+    close(raw(name, [*q[:3], .021, *q[4:], text, "0"], 0)[0], .039)
+    with pytest.raises(RuntimeError, match="outside_interval"):
+        raw(name, [*q[:3], -.01, *q[4:], text, "0"], 0)
+    close(raw(name, [*q, text, "0"], 0)[0], .04)
+    if unit == "ph":
+        # A structurally invalid anchor selects an anion as hydrogen.
+        malformed = text.replace("2:pH,1:0,1:1,", "2:pH,1:0,1:2,")
+        with pytest.raises(RuntimeError, match="untyped:.*invalid anchor declaration"):
+            raw(name, [*q, malformed, "0"], 0)
+        bounded = dataclasses.replace(p, feed=eq.Amounts({W: 1., B: .1}), titrants=[
+            eq.Titrant("dose", {H: 1., A: 1.}, 0., .2, 0., eq.LoadingRatio("L", {H: 1.}, {W: 1.}, .2))])
+        text = eq.asl_record(m, bounded, OPTIONS, [0., 0., 0., .1], matrix, [1., 0.], 0, 0.)
+        args = [280., 5e6, 1., 0., .03, .2, text, "0"]
+        with pytest.raises(RuntimeError, match="phase_boundary_not_differentiable"):
+            raw("epcsaft_equilibrium_titrant_amount", args, 2)
+        close(raw(name, args, 0)[0], .2)
+
+
+@pytest.mark.parametrize("rigid", [False, True])
+def test_v11_compartment_actions(rigid: bool) -> None:
+    from tests.equilibrium.test_donnan import P, T, confined
+    from tests.equilibrium.test_open_specs import D, K, Observable, close, electrolyte
+
+    m = electrolyte((0, 1, -1, -1, 0))
+    p = confined(m, rigid)
+    matrix = [[0., 0.], [1., 1.], [1., 0.], [0., 1.], [0., 0.]]
+    text = eq.asl_record(m, p, OPTIONS, [1., 0., 0., 0., .8], matrix, [.03, .06], 0, .1)
+    assert not isinstance(p.phases, eq.Discover)
+    control = p.phases[1].volume_m3 if rigid else -1e5
+    assert control is not None
+    q = [T, P, .03, .06, .03, 2e5, control]
+    directions = [D(1., 0., [], []), D(0., 1., [], []), D(0., 0., [0., 1., 1., 0., 0.], []),
+                  D(0., 0., [0., 1., 0., 1., 0.], []), D(0., 0., [], [1.]),
+                  D(0., 0., [], [], pressure_offsets_pa=[1.] if rigid else [1., 0.]),
+                  D(0., 0., [], [], phase_volumes_m3=[1.]) if rigid else D(0., 0., [], [], pressure_offsets_pa=[0., 1.])]
+    v11_outlets(m, p, text, q, directions, {"potential_difference": Observable(K.PotentialDifference, 1, 0),
+                                           "phase_volume": Observable(K.PhaseVolume, 1),
+                                           "phase_pressure": Observable(K.PhasePressure, 1),
+                                           "confined_charge": Observable(K.ConfinedCharge, 1)})
+    name = "epcsaft_equilibrium_phase_pressure_value"
+    if not rigid:
+        close(raw(name, [*q[:-1], -2e5, text, "1"], 0)[0], P-2e5)
+        close(raw(name, [*q, text, "1"], 0)[0], P-1e5)
+
+
+def test_v11_withheld_voltage() -> None:
+    from tests.equilibrium.test_donnan import P, T, osmotic
+    from tests.equilibrium.test_open_specs import electrolyte
+
+    m = electrolyte(kij=0.)
+    p = osmotic(m)
+    assert not isinstance(p.phases, eq.Discover)
+    text = eq.asl_record(m, p, OPTIONS, [2., 0., 0., 0.], [[0.], [1.], [1.], [0.]], [.002], 0, 1e-8)
+    args = [T, P, .002, 0., 0., p.phases[1].volume_m3, text, "1"]
+    with pytest.raises(RuntimeError, match="central_property_unavailable"):
+        raw("epcsaft_equilibrium_potential_difference", args, 2)
+    assert raw("epcsaft_equilibrium_phase_pressure_value", args, 0)[0] > P

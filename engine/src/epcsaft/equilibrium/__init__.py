@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, NewType, cast
 from .. import _core
 from .._units import si
 from .problem import (
+    Fugacity, PartialPressure, WaterActivity, PH, Redox, HalfReaction, LoadingRatio, Titrant, OpenCondition, condition,
     _call,
     _index,
     _Model,
@@ -168,16 +169,21 @@ def _observable(model: _Model, declaration: _core.EquilibriumProblem | None,
     kind_name, *indices = (of,) if isinstance(of, str) else of
     kind = getattr(SolvedStateObservableKind, kind_name)
     phase, component = indices + [None] * (2 - len(indices))
+    if kind_name == "PotentialDifference" and isinstance(component, str):
+        component = compiled._phase_names().index(component)
     if isinstance(phase, str):
-        solid = kind_name.startswith("Solid")
-        if solid:
+        selector = "solid" if kind_name.startswith("Solid") else "phase"
+        if kind_name in ("TitrantAmount", "ConditionValue"):
+            selector = "titrant"
+            names = [t.name for t in declaration.titrants] if declaration is not None else []
+        elif selector == "solid":
             names = [spec.name for spec in declaration.solids] if declaration is not None else []
         else:
             names = [spec.name for spec in declaration.phases] if declaration is not None else compiled._phase_names()
         try:
             phase = names.index(phase)
         except ValueError as error:
-            raise ValueError(f"unknown {'solid' if solid else 'phase'} {phase!r}") from error
+            raise ValueError(f"unknown {selector} {phase!r}") from error
     component = _index(model.component_ids, component) if isinstance(component, str) else component
     return SolvedStateObservable(kind, phase, component)
 
@@ -228,7 +234,11 @@ def derivative(
     Observable tuples add a phase name or ordinal and optionally a component
     id or index. Solid observables take a solid name or ordinal. PhaseEnthalpy and
     SolidEnthalpy select extensive contributions in J on the system basis.
-    Direction tuples select a feed component or active parameter index. A native observable
+    TitrantAmount and ConditionValue select a titrant. PotentialDifference
+    selects the measured phase followed by its voltage reference. Direction
+    tuples select a feed component, active parameter, condition_targets by
+    titrant, pressure_offsets_pa by fixed phase or phase_volumes_m3 by rigid
+    phase. Each vector uses its own declaration order. A native observable
     or direction can be passed directly. Named directions use unit increments.
     By default, compile the declaration recorded by the solve.
     """
@@ -241,9 +251,19 @@ def derivative(
             fields[wrt] = 1.0
         else:
             name, index = wrt
+            if name in ("condition_targets", "pressure_offsets_pa", "phase_volumes_m3"):
+                if declaration is None:
+                    raise ValueError("missing equilibrium declaration")
+                if name == "condition_targets":
+                    names = [t.name for t in declaration.titrants]
+                else:
+                    names = [p.name for p in declaration.phases if p.pressure_offset_pa.free == (name == "phase_volumes_m3")]
+                fields[name] = [0.] * len(names)
+                if isinstance(index, str):
+                    index = names.index(index)
             if name == "feed_amounts_mol" and isinstance(index, str):
                 index = _index(model.component_ids, index)
-            if not isinstance(index, int) or index < 0 or not isinstance(vector := fields[name], list):
+            if not isinstance(index, int) or index < 0 or not isinstance(vector := fields.get(name), list) or index >= len(vector):
                 raise ValueError(f"invalid {name} index {index!r}")
             vector[index] = 1.0
         wrt = SolvedStateActionDirection(**cast(dict[str, Any], fields))
@@ -253,6 +273,8 @@ def derivative(
 __all__ = (
     "Quantity", "ComparisonMode", "NumericalEstimate", "ComparisonEligibility", "EquilibriumComparison",
     "EquilibriumNumericalEstimates", "compare_equilibrium_quantity", "equilibrium_numerical_estimates", "project_numerical_estimate",
+    "Fugacity", "PartialPressure", "WaterActivity", "PH", "Redox", "HalfReaction", "LoadingRatio",
+    "Titrant", "OpenCondition", "condition",
     "Amounts",
     "IdealMoleFraction",
     "reaction_activities",

@@ -2554,6 +2554,38 @@ between-node and undiscovered-branch claims. EqID `finite_addition_enthalpy`
 owns the heat, moving denominator and switch derivative.
 
 
+### Titrant and compartment admission
+
+For the [S10 and S11 declarations](../equilibrium/formulation.md#open-conditions-and-neutral-titrants-s10),
+scale each linear extent by $u_k-l_k$ and each solved pressure offset by
+the positive absolute seed pressure $P+\Delta P_p^{\rm seed}$. Both scales
+remain positive through a zero crossing. Require positive absolute pressures
+at evaluation. Retain the raw loading row and differentiate its normalization
+by $b^\top x_p$. Check the solved feed, every phase charge, supported species,
+mechanical slope and density branch at the endpoint.
+
+For S10 reconstruct the closed state at the returned inventory and check
+its physical curvature. Factor the scaled closed Jacobian and solve
+$F_y y_k=-F_{\xi_k}$ for each extent. Evaluate the actual condition
+derivatives along $(y_k,e_k)$ to form $S$. Before equilibrating the
+response, compare the directional condition-row sum with its summation
+roundoff plus the componentwise closed solve error projected through the
+transposed closed solve. Count an entry within this bound as zero for rank.
+Scale columns by extent widths and check the equilibrated rank. Loss of
+closed or response rank gives `RankDeficient` even at zero residual.
+An extent at either bound can retain its central value but two-sided
+actions return `PhaseBoundaryNotDifferentiable`.
+
+For a coincident fixed-offset pair, only a confined carrier in the pair
+and a resolved projected curvature minimum can exempt the pair from
+`NonuniqueCoalescedPhases`. A rigid member supplies a separate volume
+constraint and exempts the pair from this coincidence test. The coupled
+rank and individual-volume curvature checks still apply. A projected
+minimum below the negative uncertainty band indicates instability.
+A minimum within the band leaves the sign unresolved. Unsupported
+combinations such as simultaneous S10 and S11 or discovery with either
+are declaration refusals, without a physical infeasibility conclusion.
+
 ### Fixed-temperature declared-phase Hessians
 
 For a fixed-temperature phase, evaluate the derivatives of the shared
@@ -4066,6 +4098,34 @@ pressure rate use radius $u_\theta+|q|u_\lambda+
 (|a_\lambda|+u_\lambda)(E_\theta+|q|E_\lambda)/(|g_\lambda|-E_\lambda)$.
 A failed location check leaves the side actions intact.
 
+### Open conditions and compartment actions
+
+After temperature, base pressure, neutral base-feed directions, active EOS
+parameters and the existing law and specification controls, append `condition_targets` in titrant
+order and declared units, `pressure_offsets_pa` for fixed offsets and
+`phase_volumes_m3` for rigid phases, each in phase order. Solved extents
+and free offsets are outputs. A carrier perturbation needs compensating
+feed charge and contributes $dq_p=z_f\,dn_f$ for that carrier.
+
+Project first and mixed second actions onto `TitrantAmount` (mol),
+`ConditionValue` (target units), `PressureOffset` and `PhasePressure` (Pa),
+`PhaseVolume` (m³), `ConfinedCharge` (mol charge) and `PotentialDifference`
+(V). Include moving feed totals, solvent references, redox conversion and
+local pressure work. For $\Delta\phi=\phi_b-\phi_a$ and independent linear
+directions $d,e$, EqID: `interphase_potential_equality` gives
+
+$$
+\begin{aligned}
+D_d\Delta\psi&=-\frac{R}{F}(T D_d\Delta\phi+\Delta\phi D_dT),\\
+D_{de}\Delta\psi&=-\frac{R}{F}(T D_{de}\Delta\phi+
+D_dT D_e\Delta\phi+D_eT D_d\Delta\phi).
+\end{aligned}
+$$
+
+With only osmotic exchange or disconnected electrical gauges, voltage and
+its actions are unavailable. A missing higher action leaves qualified lower
+orders intact.
+
 ### Difference checks of exact actions
 
 `CompiledSystem.jacobian_difference`, `solved_state_difference` and
@@ -4080,8 +4140,9 @@ reproduced zero (ratio 0) and otherwise fails (ratio $+\infty$). Any nonfinite
 operand gives `nonfinite`. Step, $\tau$ and $\kappa$ must be finite and
 positive. The Jacobian check perturbs column $j$ by
 `relative_step * max(1, |x_j|)`, and labels each entry by its row and by
-`coordinate_labels()`. The solved-state check supports fixed T or P, feed
-amounts and declared enthalpy or entropy directions. It re-solves each neighbor
+`coordinate_labels()`. For Helmholtz models the solved-state check supports fixed T or P, feed
+amounts, active EOS parameters, declared enthalpy or entropy directions,
+condition targets, fixed offsets and rigid volumes. It re-solves each neighbor
 from the central result and reports `neighbor_unavailable` or `branch_changed`
 when a neighbor fails, changes phase count or solids, or leaves the central
 density's `DENSITY_ANCHOR_LOG_WINDOW`. The property check supports T, P and

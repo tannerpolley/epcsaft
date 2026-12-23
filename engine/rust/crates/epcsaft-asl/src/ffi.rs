@@ -188,7 +188,22 @@ macro_rules! callbacks {
     )*};
 }
 callbacks!(
-    Amount, SystemH, Solid, PhaseH, SolidH, Index, Property, Caloric, Saturation, Ionic
+    Amount,
+    SystemH,
+    Solid,
+    PhaseH,
+    SolidH,
+    Index,
+    TitrantAmount,
+    ConditionValue,
+    PhasePressure,
+    PhaseVolume,
+    ConfinedCharge,
+    PotentialDifference,
+    Property,
+    Caloric,
+    Saturation,
+    Ionic
 );
 
 unsafe fn evaluate(
@@ -262,7 +277,16 @@ unsafe fn evaluate(
                 || family == Family::Amount && (row >= 2 || phase >= 64)
                 || matches!(
                     family,
-                    Family::Solid | Family::SolidH | Family::PhaseH | Family::Index
+                    Family::Solid
+                        | Family::SolidH
+                        | Family::PhaseH
+                        | Family::Index
+                        | Family::TitrantAmount
+                        | Family::ConditionValue
+                        | Family::PhasePressure
+                        | Family::PhaseVolume
+                        | Family::ConfinedCharge
+                        | Family::PotentialDifference
                 ) && row >= 64
                 || ionic && row > 1
                 || family == Family::Saturation && row > 2

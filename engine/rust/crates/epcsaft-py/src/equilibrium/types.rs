@@ -36,7 +36,14 @@ named!(
     CriticalCubic,
     EnvelopeCondition,
     AzeotropeCondition,
-    SolidAffinity
+    SolidAffinity,
+    Fugacity,
+    PartialPressure,
+    WaterActivity,
+    PH,
+    Redox,
+    LoadingRatio,
+    PhaseVolume
 );
 named!(
     ch::CharacteristicCause,
@@ -84,7 +91,13 @@ named!(
     PhaseLogFugacityCoefficient,
     PhaseFraction,
     PhaseEnthalpy,
-    SolidEnthalpy
+    SolidEnthalpy,
+    Loading,
+    TitrantAmount,
+    ConditionValue,
+    PressureOffset,
+    ConfinedCharge,
+    PotentialDifference
 );
 named!(
     q::SolvedStateActionStatus,
@@ -137,7 +150,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "RowKind",
-        "ReactionMolarity ReactionMassAction Chemical Pressure SaturationPressure Moiety Electro Normalization PrescribedComposition Enthalpy InternalEnergy Entropy Volume CriticalMode CriticalNormalization SpinodalMode SpinodalNormalization CriticalCubic EnvelopeCondition AzeotropeCondition SolidAffinity",
+        "ReactionMolarity ReactionMassAction Chemical Pressure SaturationPressure Moiety Electro Normalization PrescribedComposition Enthalpy InternalEnergy Entropy Volume CriticalMode CriticalNormalization SpinodalMode SpinodalNormalization CriticalCubic EnvelopeCondition AzeotropeCondition SolidAffinity Fugacity PartialPressure WaterActivity PH Redox LoadingRatio PhaseVolume",
     )?;
     enumeration(
         m,
@@ -174,7 +187,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "SolvedStateObservableKind",
-        "Temperature Pressure PhaseAmount PhaseComponentAmount PhaseMoleFraction PhaseVolume PhaseMolarDensity PhasePackingFraction PhasePressure PhaseResidualChemicalPotentialOverRt PhaseProperty PhaseLogActivity PhaseGibbsMolarVolume SystemEnthalpy SystemEntropy SystemInternalEnergy SystemVolume EquilibriumIsobaricHeatCapacity SolidAmount SolidSaturationIndex PhaseCompressibilityFactor PhaseIsothermalCompressibility PhaseIsobaricExpansivity PhaseSpeedOfSound PhaseJouleThomsonCoefficient PhaseLogFugacityCoefficient PhaseFraction PhaseEnthalpy SolidEnthalpy",
+        "Temperature Pressure PhaseAmount PhaseComponentAmount PhaseMoleFraction PhaseVolume PhaseMolarDensity PhasePackingFraction PhasePressure PhaseResidualChemicalPotentialOverRt PhaseProperty PhaseLogActivity PhaseGibbsMolarVolume SystemEnthalpy SystemEntropy SystemInternalEnergy SystemVolume EquilibriumIsobaricHeatCapacity SolidAmount SolidSaturationIndex PhaseCompressibilityFactor PhaseIsothermalCompressibility PhaseIsobaricExpansivity PhaseSpeedOfSound PhaseJouleThomsonCoefficient PhaseLogFugacityCoefficient PhaseFraction PhaseEnthalpy SolidEnthalpy Loading TitrantAmount ConditionValue PressureOffset ConfinedCharge PotentialDifference",
     )?;
     enumeration(
         m,
@@ -581,6 +594,134 @@ pub fn inputs(model: &Model, p: &Any<'_>) -> PyResult<DeclaredInputs> {
         limits: Default::default(),
     })
 }
+use eq::{
+    declared::{CompartmentSpec, PressureOffset},
+    open::{HalfReaction, OpenCondition, RedoxStandard, RedoxTarget, Titrant},
+};
+
+pub fn open_condition(c: &Any<'_>) -> PyResult<OpenCondition> {
+    let is = |name| c.is_instance(&class(c.py(), name)?);
+    Ok(if is("FugacitySpec")? {
+        OpenCondition::Fugacity {
+            species: get!(c, species),
+            target_pa: get!(c, pa),
+        }
+    } else if is("PartialPressureSpec")? {
+        OpenCondition::PartialPressure {
+            species: get!(c, species),
+            target_pa: get!(c, pa),
+        }
+    } else if is("WaterActivitySpec")? {
+        OpenCondition::WaterActivity {
+            solvent: get!(c, solvent),
+            target: get!(c, value),
+        }
+    } else if is("PHSpec")? {
+        OpenCondition::PH {
+            solvent: get!(c, solvent),
+            hydrogen: get!(c, hydrogen),
+            target: get!(c, value),
+        }
+    } else if is("LoadingRatioSpec")? {
+        OpenCondition::LoadingRatio {
+            numerator: get!(c, numerator),
+            denominator: get!(c, denominator),
+            target: get!(c, value),
+        }
+    } else if is("RedoxSpec")? {
+        let r = reaction(&c.getattr("reaction")?)?;
+        let standard = RedoxStandard {
+            solvent: get!(c, solvent),
+            standard_state_id: get!(c, standard_state_id),
+            electrode_reference: get!(c, electrode_reference),
+            reference: r
+                .reference
+                .ok_or_else(|| ParameterError::new_err("missing half-reaction reference"))?,
+        };
+        OpenCondition::Redox {
+            reaction: Box::new(HalfReaction {
+                stoichiometry: r.stoichiometry,
+                nu_e: get!(c, nu_e),
+                law: r.law,
+                standard: standard.clone(),
+            }),
+            standard,
+            target: RedoxTarget::new(get!(c, pe), get!(c, eh_v)).map_err(error)?,
+        }
+    } else {
+        return Err(ParameterError::new_err("unknown open condition"));
+    })
+}
+
+pub fn compartment(p: &Any<'_>) -> PyResult<CompartmentSpec> {
+    let confined_carriers = get!(p, confined_carriers, Vec<usize>);
+    if !confined_carriers.is_empty() && !get!(p, support_declared, bool) {
+        return Err(ParameterError::new_err(
+            "confined carriers require explicit support",
+        ));
+    }
+    let offset = match (
+        intensive(&p.getattr("pressure_offset_pa")?)?,
+        get!(p, volume_m3, Option<f64>),
+    ) {
+        (q::Intensive::Fixed(v), None) => PressureOffset::Fixed(v),
+        (q::Intensive::Free(Some(guess_pa)), Some(volume_m3)) => PressureOffset::Free {
+            guess_pa,
+            volume_m3,
+        },
+        _ => {
+            return Err(ParameterError::new_err(
+                "pair a free pressure offset guess with volume_m3 or use a fixed offset alone",
+            ));
+        }
+    };
+    Ok(CompartmentSpec {
+        offset,
+        confined_carriers,
+    })
+}
+
+pub fn extensions(p: &Any<'_>) -> PyResult<(Vec<Titrant>, Vec<CompartmentSpec>)> {
+    let titrants = get!(p, titrants, Vec<Any>)
+        .iter()
+        .map(|t| {
+            let c = t.getattr("condition")?;
+            Ok(Titrant {
+                name: get!(t, name),
+                direction: get!(t, direction),
+                lower: get!(t, lower_mol),
+                upper: get!(t, upper_mol),
+                seed: get!(t, seed_mol),
+                phase: get!(c, phase),
+                condition: open_condition(&c)?,
+            })
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    let mut compartments = get!(p, phases, Vec<Any>)
+        .iter()
+        .map(compartment)
+        .collect::<PyResult<Vec<_>>>()?;
+    if compartments
+        .iter()
+        .all(|c| c == &CompartmentSpec::default())
+    {
+        compartments.clear();
+    }
+    if !titrants.is_empty() && !compartments.is_empty() {
+        return Err(ParameterError::new_err(
+            "mixed open and membrane declarations",
+        ));
+    }
+    if (!titrants.is_empty() || !compartments.is_empty())
+        && (condition(p)?.is_some() || !p.getattr("discovery")?.is_none())
+    {
+        return Err(ParameterError::new_err(
+            "open and membrane declarations require explicit phases without path conditions",
+        ));
+    }
+    Ok((titrants, compartments))
+}
+
 fn condition(p: &Any<'_>) -> PyResult<Option<layout::Condition>> {
     use layout::{Condition::*, EnvelopeCoordinate::*};
     let mut conditions = vec![];
@@ -636,13 +777,20 @@ pub fn compiled(m: &Model, p: &Any<'_>) -> PyResult<compile::CompiledSystem> {
         })
         .collect();
     let special = condition(p)?;
+    let (titrants, compartments) = extensions(p)?;
     run(p.py(), "compile_problem", || match special {
         Some(s) => compile::compile_special(&m.kind, &top, &inputs, &s)?
             .with_solid_calorics(solid_calorics),
-        None => compile::compile_declared(
-            &m.kind,
-            &DeclaredProblem::new(top, inputs)?.with_solid_calorics(solid_calorics)?,
-        ),
+        None => {
+            let problem = if !titrants.is_empty() {
+                DeclaredProblem::with_titrants(top, inputs, titrants)?
+            } else if !compartments.is_empty() {
+                DeclaredProblem::with_compartments(top, inputs, compartments)?
+            } else {
+                DeclaredProblem::new(top, inputs)?
+            };
+            compile::compile_declared(&m.kind, &problem.with_solid_calorics(solid_calorics)?)
+        }
     })
 }
 pub fn options(o: &Any<'_>) -> PyResult<ch::ContinuationOptions> {

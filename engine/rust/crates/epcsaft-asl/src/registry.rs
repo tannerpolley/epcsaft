@@ -29,6 +29,13 @@ pub(crate) enum Family {
     PhaseH,
     SolidH,
     Index,
+    TitrantAmount,
+    ConditionValue,
+    PhasePressure,
+    PhaseVolume,
+    ConfinedCharge,
+    PotentialDifference,
+
     Property,
     Caloric,
     Saturation,
@@ -176,6 +183,96 @@ pub(crate) const FUNCTIONS: &[Registration] = &[
         name: c"epcsaft_ionic_reference",
         callback: ffi::Ionic::<2>,
         nargs: 4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_titrant_amount",
+        callback: ffi::TitrantAmount::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_condition_value",
+        callback: ffi::ConditionValue::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_pressure",
+        callback: ffi::PhasePressure::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_volume",
+        callback: ffi::PhaseVolume::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_confined_charge",
+        callback: ffi::ConfinedCharge::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_potential_difference",
+        callback: ffi::PotentialDifference::<2>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_titrant_amount_first_order",
+        callback: ffi::TitrantAmount::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_condition_value_first_order",
+        callback: ffi::ConditionValue::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_pressure_first_order",
+        callback: ffi::PhasePressure::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_volume_first_order",
+        callback: ffi::PhaseVolume::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_confined_charge_first_order",
+        callback: ffi::ConfinedCharge::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_potential_difference_first_order",
+        callback: ffi::PotentialDifference::<1>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_titrant_amount_value",
+        callback: ffi::TitrantAmount::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_condition_value_value",
+        callback: ffi::ConditionValue::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_pressure_value",
+        callback: ffi::PhasePressure::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_phase_volume_value",
+        callback: ffi::PhaseVolume::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_confined_charge_value",
+        callback: ffi::ConfinedCharge::<0>,
+        nargs: -4,
+    },
+    Registration {
+        name: c"epcsaft_equilibrium_potential_difference_value",
+        callback: ffi::PotentialDifference::<0>,
+        nargs: -4,
     },
 ];
 static EQUILIBRIUM: Registry<Equilibrium> = OnceLock::new();

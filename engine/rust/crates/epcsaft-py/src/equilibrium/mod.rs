@@ -77,6 +77,12 @@ pub(crate) mod types {
 
     pub fn topology(m: &Model, p: &Any<'_>) -> PyResult<DeclaredTopology> {
         let top = bindings::topology(m, p)?;
+        let (titrants, compartments) = bindings::extensions(p)?;
+        if !titrants.is_empty() || !compartments.is_empty() {
+            return Err(ParameterError::new_err(
+                "unsupported fit equilibrium extension",
+            ));
+        }
         if !p.getattr("spinodal")?.is_none()
             || !p.getattr("envelope")?.is_none()
             || get!(p, azeotrope, bool)

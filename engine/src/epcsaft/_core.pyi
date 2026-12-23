@@ -11,7 +11,7 @@ integer code). These introspection properties have no physical unit. Individual
 enum declarations link here rather than duplicating this convention.
 """
 from pathlib import Path as _Path
-from typing import Any, Mapping, Optional, Self, Sequence, Union, overload
+from typing import Any, Mapping, Optional, Self, Sequence, TypeAlias, Union, overload
 
 from numpy import float64
 from numpy.typing import NDArray
@@ -2660,6 +2660,9 @@ class PhaseSpec:
     composition_guess: list[float]
     """Dimensionless mole-fraction seed in support order, length len(support), or empty for native initialization. For direct supplied stability trials, use n entries in component order with zero outside support.
     """
+    pressure_offset_pa: FreeValue
+    volume_m3: float | None
+    confined_carriers: list[int]
     packing_guess: Optional[float]
     """Optional dimensionless packing-fraction seed, not a density in mol/m^3."""
     def __init__(self) -> None:
@@ -3406,6 +3409,72 @@ def equilibrium_numerical_estimates(model: HelmholtzModel | IdealMoleFraction, r
     """Estimate numerical error at the frozen returned state of the declared model."""
     ...
 
+class FugacitySpec:
+    phase: int
+    species: int
+    pa: float
+    def __init__(self, phase: int, species: int, pa: float) -> None: ...
+
+class PartialPressureSpec:
+    phase: int
+    species: int
+    pa: float
+    def __init__(self, phase: int, species: int, pa: float) -> None: ...
+
+class WaterActivitySpec:
+    phase: int
+    solvent: int
+    value: float
+    def __init__(self, phase: int, solvent: int, value: float) -> None: ...
+
+class PHSpec:
+    phase: int
+    hydrogen: int
+    solvent: int
+    value: float
+    def __init__(self, phase: int, hydrogen: int, solvent: int, value: float) -> None: ...
+
+class RedoxSpec:
+    phase: int
+    reaction: ReactionSpec
+    nu_e: float
+    standard_state_id: str
+    solvent: int
+    electrode_reference: str
+    pe: float | None
+    eh_v: float | None
+    def __init__(self, phase: int, reaction: ReactionSpec, nu_e: float, standard_state_id: str, solvent: int, electrode_reference: str, pe: float | None, eh_v: float | None) -> None: ...
+
+class LoadingRatioSpec:
+    phase: int
+    numerator: list[float]
+    denominator: list[float]
+    value: float
+    def __init__(self, phase: int, numerator: list[float], denominator: list[float], value: float) -> None: ...
+
+OpenConditionSpec: TypeAlias = FugacitySpec | PartialPressureSpec | WaterActivitySpec | PHSpec | RedoxSpec | LoadingRatioSpec
+
+class TitrantSpec:
+    name: str
+    direction: list[float]
+    lower_mol: float
+    upper_mol: float
+    seed_mol: float
+    condition: OpenConditionSpec
+    def __init__(self, name: str, direction: list[float], lower_mol: float, upper_mol: float, seed_mol: float, condition: OpenConditionSpec) -> None: ...
+
+class ConditionEvaluation:
+    actual: float
+    raw: float
+    residual: float
+    raw_target_derivative: float
+
+class ClosedResponse:
+    matrix: list[list[float]]
+    rank: int
+    condition: float | None
+    closed_condition: float | None
+
 class EquilibriumProblem:
     """Declared fluid/reaction/solid equilibrium and extensive constraints.
 
@@ -3440,6 +3509,7 @@ class EquilibriumProblem:
         ...
     discovery: Optional[StabilityOptions]
     """Optional finite stability/discovery request; None retains the declared topology solve."""
+    titrants: list[TitrantSpec]
     phases: list[PhaseSpec]
     """Fluid phase declarations in the order used by every phase array."""
     temperature: FreeValue
@@ -3624,6 +3694,13 @@ class RowKind:
     """Selected dimensionless logarithmic envelope condition."""
     AzeotropeCondition: RowKind
     """Binary azeotrope composition equality, dimensionless."""
+    Fugacity: RowKind
+    PartialPressure: RowKind
+    WaterActivity: RowKind
+    PH: RowKind
+    Redox: RowKind
+    LoadingRatio: RowKind
+    PhaseVolume: RowKind
     SolidAffinity: RowKind
     """Present free solid: -A_s/(RT), dimensionless. Absent free solid: n_s, in mol. Pinned(0) solids have no row."""
 
@@ -4132,6 +4209,19 @@ class EquilibriumResult:
     def to_numpy(self) -> dict[str, Any]: ...
     def to_pandas(self) -> Any: ...
     def to_xarray(self) -> Any: ...
+    titrant_names: list[str]
+    titrant_amounts_mol: list[float]
+    solved_feed_mol: list[float] | None
+    condition_values: list[float]
+    condition_residuals: list[float]
+    pressure_reference: int | None
+    voltage_references: list[int]
+    confined_charge: list[float]
+    def _local_pressures(self) -> list[float]: ...
+    def relative_pressure_pa(self, phase: int) -> float: ...
+    def voltage(self, reference: int, phase: int) -> float | None: ...
+    def condition(self, descriptor: OpenConditionSpec) -> ConditionEvaluation: ...
+    def condition_response(self, open: CompiledSystem, extents: Sequence[float]) -> ClosedResponse: ...
     declaration: EquilibriumProblem | None
     """Detached copy of the recorded declaration, if the solve recorded one."""
     def _belongs_to(self, model: HelmholtzModel) -> bool: ...
@@ -4693,6 +4783,12 @@ class SolvedStateObservableKind:
     """Selected phase moles divided by total fluid moles, dimensionless."""
     PhaseEnthalpy: SolvedStateObservableKind
     """Extensive fluid enthalpy contribution in J on the system reference basis."""
+    Loading: SolvedStateObservableKind
+    TitrantAmount: SolvedStateObservableKind
+    ConditionValue: SolvedStateObservableKind
+    PressureOffset: SolvedStateObservableKind
+    ConfinedCharge: SolvedStateObservableKind
+    PotentialDifference: SolvedStateObservableKind
     SolidEnthalpy: SolvedStateObservableKind
     """Extensive solid enthalpy contribution in J on the system reference basis."""
 
@@ -4755,6 +4851,9 @@ class SolvedStateActionDirection:
     """Total-volume target direction in m³; zero if no volume target is declared."""
     entropy_j_per_k: float
     """Increment of the extensive entropy target in J/K."""
+    condition_targets: list[float]
+    pressure_offsets_pa: list[float]
+    phase_volumes_m3: list[float]
     solid_log_k: list[float]
     """Source ln K increments per declared solid at fixed T, or empty."""
     enthalpy_j_per_mol: float
@@ -4765,7 +4864,8 @@ class SolvedStateActionDirection:
                  active_parameters: Sequence[float], reaction_coefficients: Sequence[Sequence[float]] = ...,
                  enthalpy_j: float = ..., entropy_j_per_k: float = ..., volume_m3: float = ..., internal_energy_j: float = ...,
                  *, enthalpy_j_per_mol: float = ..., entropy_j_per_mol_k: float = ..., volume_m3_per_mol: float = ...,
-                 internal_energy_j_per_mol: float = ...) -> None:
+                 internal_energy_j_per_mol: float = ..., condition_targets: Sequence[float] = ...,
+                 pressure_offsets_pa: Sequence[float] = ..., phase_volumes_m3: Sequence[float] = ...) -> None:
         """Initialize SolvedStateActionDirection from the declared inputs.
 
         Parameters

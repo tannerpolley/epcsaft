@@ -11,6 +11,7 @@ from .. import _core
 from .._declarations import array, mapping, set_fields
 from .._units import TARGET_UNITS, si, values
 from .problem import (
+    Fugacity, PartialPressure, WaterActivity, PH, Redox, HalfReaction, LoadingRatio, Titrant,
     Amounts, Discover, Feed, Free, MassFractions, Molalities, MoleFractions,
     NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial,
     ReactionReference, Solid,
@@ -75,6 +76,8 @@ def problem_from_mapping(declaration: Mapping[str, object]) -> Problem:
             data["envelope"] = set_fields(_core.EnvelopeCondition(), **record)
         if data.get("reactions") is not None:
             data["reactions"] = [_reaction(item) for item in array(data["reactions"], "reactions")]
+        if data.get("titrants") is not None:
+            data["titrants"] = [_titrant(item) for item in array(data["titrants"], "titrants")]
         if data.get("solids") is not None:
             data["solids"] = [_solid(item) for item in array(data["solids"], "solids")]
         return Problem(**data)
@@ -165,6 +168,12 @@ def _phases(value: object) -> list[Phase]:
             array(phase["support"], "support")
         if isinstance(phase.get("composition_guess"), (str, bytes)):
             raise _core.ParameterError("composition_guess requires a sequence or mapping")
+        if "pressure_offset_pa" in phase:
+            phase["pressure_offset_pa"] = _intensive(phase["pressure_offset_pa"], "pressure_offset_pa")
+        if phase.get("volume_m3") is not None:
+            _scalar(phase["volume_m3"], "volume_m3")
+        if "confined_carriers" in phase:
+            array(phase["confined_carriers"], "confined_carriers")
         phase["amount"] = _amount(phase.get("amount"))
         phases.append(Phase(**phase))
     return phases
@@ -193,6 +202,35 @@ def _chemistry(value: object, name: str) -> dict[str, Any]:
     if (law := record.get("correlation")) is not None and not isinstance(law, _core.ReactionLogPolynomial):
         record["correlation"] = ReactionLogPolynomial(**_record(law, "correlation"))
     return record
+
+
+def _titrant(value: object) -> Titrant:
+    if isinstance(value, Titrant):
+        return value
+    record = _record(value, "titrant")
+    mapping(record["direction"], "titrant direction")
+    for key in ("lower_mol", "upper_mol", "seed_mol"):
+        _scalar(record[key], key)
+    kinds = {"fugacity": Fugacity, "partial_pressure": PartialPressure, "water_activity": WaterActivity,
+             "ph": PH, "redox": Redox, "loading_ratio": LoadingRatio}
+    if not isinstance(record["condition"], tuple(kinds.values())):
+        c = _record(record["condition"], "open condition")
+        kind = c.pop("kind")
+        if kind not in kinds:
+            raise _core.ParameterError(f"unknown open condition {kind!r}")
+        for key in ("pa", "value", "pe", "eh_v"):
+            if c.get(key) is not None:
+                _scalar(c[key], key)
+        if kind == "redox" and not isinstance(c["half_reaction"], HalfReaction):
+            half = _chemistry(c["half_reaction"], "half reaction")
+            mapping(half["stoichiometry"], "half-reaction stoichiometry")
+            _scalar(half["nu_e"], "nu_e")
+            c["half_reaction"] = HalfReaction(**half)
+        if kind == "loading_ratio":
+            for key in ("numerator", "denominator"):
+                mapping(c[key], key)
+        record["condition"] = kinds[kind](**c)
+    return Titrant(**record)
 
 
 def _reaction(value: object) -> Reaction:

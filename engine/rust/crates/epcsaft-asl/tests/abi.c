@@ -10,7 +10,7 @@
 
 static int registrations;
 static AmplExports host;
-static rfunc callbacks[25];
+static rfunc callbacks[43];
 static const char *const names[] = {
     "epcsaft_equilibrium_phase_component_amount",
     "epcsaft_equilibrium_system_enthalpy",
@@ -37,11 +37,30 @@ static const char *const names[] = {
     "epcsaft_pure_saturation",
     "epcsaft_pure_saturation_first_order",
     "epcsaft_ionic_reference",
+    "epcsaft_equilibrium_titrant_amount",
+    "epcsaft_equilibrium_condition_value",
+    "epcsaft_equilibrium_phase_pressure",
+    "epcsaft_equilibrium_phase_volume",
+    "epcsaft_equilibrium_confined_charge",
+    "epcsaft_equilibrium_potential_difference",
+    "epcsaft_equilibrium_titrant_amount_first_order",
+    "epcsaft_equilibrium_condition_value_first_order",
+    "epcsaft_equilibrium_phase_pressure_first_order",
+    "epcsaft_equilibrium_phase_volume_first_order",
+    "epcsaft_equilibrium_confined_charge_first_order",
+    "epcsaft_equilibrium_potential_difference_first_order",
+    "epcsaft_equilibrium_titrant_amount_value",
+    "epcsaft_equilibrium_condition_value_value",
+    "epcsaft_equilibrium_phase_pressure_value",
+    "epcsaft_equilibrium_phase_volume_value",
+    "epcsaft_equilibrium_confined_charge_value",
+    "epcsaft_equilibrium_potential_difference_value",
 };
-static const int arities[] = {-5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -7, -7, -7, -7, -3, -3, 4};
+static const int arities[] = {-5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -7, -7, -7, -7, -3, -3, 4,
+    -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4};
 
 static void record(const char *name, rfunc f, int flags, int nargs, void *info, AmplExports *ae) {
-    assert(registrations < 25 && name && f && ae == &host && !info);
+    assert(registrations < 43 && name && f && ae == &host && !info);
     assert(!strcmp(name, names[registrations]));
     assert(nargs == arities[registrations]);
     assert(flags == (FUNCADD_REAL_VALUED | FUNCADD_STRING_ARGS));
@@ -66,7 +85,7 @@ int main(int argc, char **argv) {
     entry(&host);
     host.Addfunc = record;
     entry(&host);
-    assert(registrations == 25);
+    assert(registrations == 43);
     int map[] = {0, 1, 2, 3, 4, -1, -2, -3};
     int ion_map[] = {0, 1, -1, -2};
     const char *strings[] = {argv[2], "0", "0"};
@@ -117,7 +136,7 @@ int main(int argc, char **argv) {
     assert(entry);
     registrations = 0;
     entry(&host);
-    assert(registrations == 25);
+    assert(registrations == 43);
     assert(isfinite(callbacks[24](&args)) && !args.Errmsg);
     assert(dlclose(lib) == 0);
 
