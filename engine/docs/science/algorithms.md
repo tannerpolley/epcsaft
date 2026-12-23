@@ -2051,7 +2051,31 @@ a stalled stop and no topology event. Ordered and supplied-coordinate calls,
 previous results, warm fallbacks, continuation, discovery, nested solves,
 Newton and physical-mol attempts gain no retry from this exit.
 
-`check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, fatal stops and nonfatal errors outside the listed cases, and other admission refusals do not enter this recovery. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
+`check_topology` alone owns disappearance classification. An exhausted attempt qualifies without it: whether its last, unconverged iterate classifies a phase as vanished depends on last-bit arithmetic (one retained MEA case classified a vanished phase on some platform builds and not on another). Successful attempts, nonreacting declarations, feasibility cells, solids, critical candidates, fatal stops and nonfatal errors outside the listed cases, and other admission refusals do not enter this recovery. The [liquid-branch retry](#equilibrium-liquid-branch-retry) covers one density refusal. Ordinary solves rebuild the original declaration's start after their existing attempts; discovery uses its conserved declaration coordinates and spends another declaration-solve slot; explicit starts and continuation use their declared or predicted coordinates. The physical-mol invocation carries no optimizer multipliers and uses the same equations, exact derivatives, options, polish and physical admission. It never restarts from a vanished endpoint and never retries itself. All caller limits remain shared and are checked again after preparation. Retain primary, preparation and recovery work, each counted once, and both causes on failure, including exceptions: an ordinary result reports their sum, while each discovery declaration record keeps its own invocation's work and the discovery total sums the records; an unavailable public result has no usable physical-state arrays. If discovery has no new raw endpoint, retain its primary point only for a budget-permitted conserved removal and keep the failed invocation's raw-point record empty. Remaining disappearance is returned to the existing caller; recovery supplies no physical-absence or global-stability conclusion.
+
+<a id="equilibrium-liquid-branch-retry"></a>
+
+A reacting declaration of two or more fluid phases at fixed T and P, without
+solids, has one more retry. It applies when the endpoint check refuses a cold
+attempt with `density outside anchored branch` and no exit above applies: the
+optimizer closed the equations with a charged liquid on its vapor density root.
+The shared driver then makes one more cold attempt from the original start. It
+bounds every charged liquid with a condensed-only permittivity form by
+$\ln\eta_p\ge\ln[\rho_-(T,P,x_p^0)\,\eta_p/\rho_p]$, where $x_p^0$ is the
+start composition, $\rho_-$ the liquid-side negative-slope density of its
+density scan and $\eta_p/\rho_p$ the packing coefficient at $x_p^0$. A stability
+addition gives an entering charged liquid the same bound. Without a density
+loop, or when the scan at $x_p^0$ fails, that liquid has no bound. The retry
+runs only if a bounded liquid of the refused state lies below its bound.
+
+The bound limits the optimizer box of this attempt alone. Polish, the density
+check and the other admission rules are unchanged, so an iterate held at the
+bound ends on a true root or is refused. The retry uses the bounded recovery
+allowance, and its work is counted once. If it fails, the result keeps the
+original refusal, status and state, and adds the attempt and its cause. The rule
+covers direct and ASL solves. Supplied coordinates, warm starts, ordered starts,
+nested solves, stability trials, discovery, reaction-relaxed splits and paths
+gain no retry, and neither does a solve that already used the physical-mol retry.
 
 For a public fixed-T/P flash, a failed physical-mol retry can leave the primary
 disappearance as the reported outcome when the surviving declaration closes

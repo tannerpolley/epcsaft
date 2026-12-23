@@ -812,6 +812,139 @@ fn reactive_retry_table_and_nested_source_defect() {
         }))
     ));
 }
+/// Puts the declared liquids on their vapor density side in the first call.
+/// Every later call records the packing bounds and stops at its start.
+struct VaporSideFirst {
+    packing: Vec<usize>,
+    crossing: usize,
+    calls: usize,
+    lower: Vec<f64>,
+}
+impl NlpBackend for VaporSideFirst {
+    fn solve(
+        &mut self,
+        p: Rc<RefCell<dyn NlpProblem>>,
+        s: &Start,
+        opt: &Options,
+    ) -> Result<SolveOutcome, DriverDefect> {
+        self.calls += 1;
+        if self.calls > 1 {
+            let l = p.borrow().layout();
+            self.lower = self.packing.iter().map(|&j| l.x_bounds[j].0).collect();
+            return StopAtStart {
+                calls: 0,
+                status: Status::DivergingIterates,
+            }
+            .solve(p, s, opt);
+        }
+        let mut s = s.clone();
+        s.x[self.packing[self.crossing]] = 1e-3f64.ln();
+        PounceBackend.solve(p, &s, opt)
+    }
+}
+#[test]
+fn refused_vapor_side_liquids_retry_once_with_every_charged_liquid_bounded() {
+    // The common anion couples the charge balances of two disjoint cations.
+    let m = model(&[0, 1, -1, 0, 1]);
+    let mut a = inputs(&m, vec![1., 0.1, 0.2, 1., 0.1]);
+    a.specification.pressure = Intensive::Fixed(1e5);
+    a.reactions.push(reaction(&[0., 1., 1., -1., 0.], 2.));
+    let mut second = phase(Liquid, Free, &[2, 3, 4]);
+    second.name = "second".into();
+    let topology = DeclaredTopology::new(phase(Liquid, Free, &[0, 1, 2]), vec![second]).unwrap();
+    let c = compile(&m, topology, a);
+    let packing = c
+        .layout()
+        .phases()
+        .iter()
+        .map(|b| b.volume.unwrap())
+        .collect::<Vec<_>>();
+    let coordinates = cold_start(&c).unwrap();
+    let solve = |start: StartPoint, crossing| {
+        let mut backend = VaporSideFirst {
+            packing: packing.clone(),
+            crossing,
+            calls: 0,
+            lower: vec![],
+        };
+        let mut limits = DriverLimits::default();
+        let r = try_solve_compiled(&c, &start, &mut backend, &mut limits).unwrap();
+        assert!(!r.success);
+        assert_eq!(
+            r.failure,
+            Some(DeclaredError::InvalidInput(
+                "density outside anchored branch".into()
+            ))
+        );
+        assert_eq!(r.work_consumed, limits.consumed);
+        assert_eq!(r.attempts.len(), backend.calls);
+        (r, backend)
+    };
+    for crossing in 0..2 {
+        // Each of these starts reports the first refusal without a retry.
+        let supplied = StartPoint {
+            coordinates: coordinates.clone(),
+            ..Default::default()
+        };
+        let trial = StartPoint {
+            trial: true,
+            ..Default::default()
+        };
+        let nested = StartPoint {
+            origin: SolveOrigin::Nested,
+            ..Default::default()
+        };
+        let refused = [supplied, trial, nested].map(|start| {
+            let (r, backend) = solve(start, crossing);
+            assert_eq!(backend.calls, 1);
+            r
+        });
+        let (r, backend) = solve(StartPoint::default(), crossing);
+        assert_eq!(backend.calls, 2);
+        // The failed retry leaves the original outcome and adds its own record.
+        let original = &refused[2];
+        assert_eq!(
+            r.optimizer_outcome.as_ref().unwrap().status,
+            Status::SolveSucceeded
+        );
+        assert_eq!(r.coordinates(), original.coordinates());
+        assert_eq!(r.residual_norm, original.residual_norm);
+        assert!(r.message_suffix.contains("; recovery: "));
+        let [first, retry] = &r.attempts[..] else {
+            panic!("expected two attempts")
+        };
+        assert_eq!(first.work, original.work_consumed);
+        assert_eq!(
+            (retry.kind, retry.status),
+            (AttemptKind::Cold, Some(Status::DivergingIterates))
+        );
+        assert!(retry.failure.is_some() && retry.failure != r.failure);
+        assert!(retry.work.evaluations > 0);
+        assert_eq!(
+            r.work_consumed.evaluations,
+            first.work.evaluations + retry.work.evaluations
+        );
+        assert_eq!(r.work_consumed.attempts, 2);
+        // Each bound sits inside the density loop at the seed composition, so
+        // it separates that liquid from its vapor root.
+        for (p, b) in c.layout().phases().iter().enumerate() {
+            let mut x = vec![0.; 5];
+            for (j, &i) in b.composition.clone().zip(&c.phases()[p].support) {
+                x[i] = coordinates[j].exp();
+            }
+            let coefficient = m.packing_fraction_coefficient(280., &x).unwrap();
+            let slope = |ln_eta: f64| {
+                let rho = ln_eta.exp() / coefficient;
+                m.state(280., rho, &x, false, Default::default())
+                    .unwrap()
+                    .pressure_density_derivative
+            };
+            assert!(slope(backend.lower[p]) < 0. && slope(coordinates[packing[p]]) > 0.);
+            assert!(backend.lower[p] < coordinates[packing[p]]);
+        }
+        assert!(r.coordinates()[packing[crossing]] < backend.lower[crossing]);
+    }
+}
 #[test]
 fn mechanical_instability_refuses_a_stationary_point() {
     let m = model(&[0]);

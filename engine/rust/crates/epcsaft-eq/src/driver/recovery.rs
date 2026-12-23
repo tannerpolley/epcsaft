@@ -14,6 +14,7 @@ enum Retry {
     None,
     Physical,
     Source,
+    LiquidBranch,
 }
 fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
     use Status::*;
@@ -46,6 +47,8 @@ fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
     ) || out.stop == Some(Stop::WorkLimit);
     let stalled = !r.converged && !r.converged_to_floor && !local;
     let s = &c.inputs().specification;
+    let off_branch = matches!(&r.failure, Some(DeclaredError::InvalidInput(s))
+        if s == "density outside anchored branch");
     if !c.inputs().reactions.is_empty() {
         if status == InfeasibleProblemDetected && none {
             return Retry::Source;
@@ -71,14 +74,18 @@ fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
         {
             return Retry::Physical;
         }
+        if off_branch && fixed_tp(c) && c.phases().len() > 1 {
+            return Retry::LiquidBranch;
+        }
     } else if !disappeared {
         let pinned = !s.temperature.is_free()
             && s.pressure.is_free()
             && c.phases()
                 .iter()
                 .any(|p| p.kind == PhaseKind::Vapor && p.amount == AmountKind::Pinned(0.));
-        let branch = matches!(&r.failure, Some(DeclaredError::InvalidInput(s))
-            if s.ends_with("swapped phase labels") || s.contains("branch not admitted") || s == "density outside anchored branch");
+        let branch = off_branch
+            || matches!(&r.failure, Some(DeclaredError::InvalidInput(s))
+                if s.ends_with("swapped phase labels") || s.contains("branch not admitted"));
         if pinned && (branch || (stalled && attempt::correct(status)))
             || matches!(
                 status,
@@ -231,6 +238,45 @@ fn fixed_tp(c: &CompiledSystem) -> bool {
         && !spec.pressure.is_free()
         && c.solids().is_empty()
         && c.model().kind() == ModelKind::Helmholtz
+}
+/// Restart of a cold declared solve whose charged liquid ended on the vapor side
+/// of its own density loop. Every charged liquid is bounded at its seed composition.
+/// None when no bounded liquid crossed, which leaves the refusal as it is.
+fn liquid_branch_start(
+    c: &CompiledSystem,
+    seed: &[f64],
+    start: &StartPoint,
+    refused: &EquilibriumResult,
+) -> Option<StartPoint> {
+    let m = c.model().helmholtz()?;
+    let at = refused.state.as_ref()?;
+    let mut bounds = vec![];
+    for (p, (spec, b)) in c.phases().iter().zip(c.layout().phases()).enumerate() {
+        let mut x = vec![0.; c.inputs().species.len()];
+        for (j, &i) in b.composition.clone().zip(&spec.support) {
+            x[i] = seed[j].exp();
+        }
+        let sum = x.iter().sum::<f64>();
+        x.iter_mut().for_each(|v| *v /= sum);
+        // An unresolved seed root gives no bound; the refusal stays the outcome.
+        if let Ok(Some(lower)) = crate::stability::liquid_packing_bound(
+            m,
+            spec,
+            c.seed_temperature(),
+            c.seed_pressure(),
+            &x,
+        ) {
+            bounds.push((p, lower));
+        }
+    }
+    bounds
+        .iter()
+        .any(|&(p, lower)| at.phases[p].eta.ln() < lower)
+        .then(|| StartPoint {
+            origin: SolveOrigin::Recovery,
+            log_packing_lower_bounds: bounds,
+            ..start.clone()
+        })
 }
 pub fn solve_compiled_with_recovery(
     c: &CompiledSystem,
@@ -737,7 +783,25 @@ fn local(
             limits.remaining.iterations =
                 prior.saturating_sub(limits.consumed.iterations - before.iterations);
         }
-        let physical = !limits.exhausted() && retry(c, &result) == Retry::Physical;
+        let next = if limits.exhausted() {
+            Retry::None
+        } else {
+            retry(c, &result)
+        };
+        if next == Retry::LiquidBranch
+            && start.origin == SolveOrigin::Declaration
+            && unseeded
+            && !warm
+            && !start.trial
+            && !c.reaction_relaxed_split()
+            && !limits.recovering
+            && let Some(bounded) = liquid_branch_start(c, &seed, start, &result)
+        {
+            result = recover(c, result, backend, limits, &mut |c, _, backend, limits| {
+                attempt::run(c, &seed, &bounded, AttemptKind::Cold, backend, limits).map(Some)
+            })?;
+        }
+        let physical = next == Retry::Physical;
         let disappeared = |r: &EquilibriumResult| match r.topology_event {
             TopologyEvent::PhaseDisappearance(i) => Some(i),
             _ => None,

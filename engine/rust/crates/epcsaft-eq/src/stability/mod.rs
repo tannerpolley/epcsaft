@@ -6,6 +6,7 @@ pub use grid::{Coverage, Grid, GridError, Node, Schedule, Vertex};
 pub use tpd::{TangentPlane, TpdPoint, TpdSearch};
 
 mod addition;
+pub(crate) use addition::liquid_packing_bound;
 mod discovery;
 pub(crate) use discovery::{reservoir_applicable, vanished_phase_stability_from};
 mod measure;
