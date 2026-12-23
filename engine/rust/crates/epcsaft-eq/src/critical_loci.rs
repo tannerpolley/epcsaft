@@ -98,12 +98,17 @@ impl CriticalSeed {
         )?;
         let (a, b) = (&s.phases[i], &s.phases[j]);
         require(a.composition.len() == b.composition.len(), "pair width")?;
-        let composition: Vec<_> = a
+        let mut composition: Vec<_> = a
             .composition
             .iter()
             .zip(&b.composition)
             .map(|(x, y)| (x + y) / 2.)
             .collect();
+        let sum: f64 = composition.iter().sum();
+        require(sum.is_finite() && sum > 0., "pair composition")?;
+        for x in &mut composition {
+            *x /= sum;
+        }
         let mut mode: Vec<_> = a
             .composition
             .iter()
