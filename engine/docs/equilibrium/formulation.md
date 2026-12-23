@@ -688,9 +688,9 @@ Raw `Discover` retains the distinction between completion and this verdict.
 `fast` to the Rust binding, which selects `FastTested` and requires a completed Full check on
 the Fast candidate even when no split was found. An incomplete Full check
 returns `incomplete` and retains the candidate and partial round for diagnosis.
-Declared `tp_flash` runs no discovery. Only explicit
-`stability_test(...)` calls test an accepted declared result. Declared solves,
-continuation, parameter fitting and ASL never invoke either implicitly.
+Declared `tp_flash` runs no discovery. Use `stability_test(...)` for an accepted
+snapshot or explicitly request path monitoring to track stationary minima
+along a branch. Unmonitored continuation performs no trial searches.
 The fixed-T/P phase-disappearance exception has its own finite search. When
 a reacting ionic liquid vanishes and the neutral vapor closes, the vapor
 chemical potentials \(\bar\mu_v\) determine a plane on the original

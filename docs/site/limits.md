@@ -170,3 +170,23 @@ fixed-T/P ionic two-liquid feed mapping and outer process equations. Neither
 establishes arbitrary ionic/reacting thermal process derivatives or physical
 process validation. Application acceptance requires its own source-backed
 inputs and independent evidence for the intended operating domain.
+
+## Phase diagrams and critical candidates
+
+Finite stability and discovery searches establish evidence only for their
+declared domains, starts and work budgets. They cannot certify global
+stability, rule out disconnected branches or establish an experimental
+phase type. Critical equations give candidates. A critical endpoint also
+requires coexistence with a distinct spectator. Its upper or lower character
+can remain unresolved.
+
+The binary global diagram compares observed connectivity with Scott–van
+Konynenburg types I–VI. A high-pressure bound exit alone proves no type.
+Censored connections, budget exhaustion or unlocated events leave the
+classification `undetermined`. Retain the partial graph and compatible types.
+Independent comparisons with FeOs, teqp and Clapeyron belong to
+`validation/benchmarks/2026-phase-diagram-loci`. No package match is claimed here.
+
+The builders exclude pressure–enthalpy and temperature–entropy diagrams,
+melting, sublimation and triple-point loci, polymer cloud and shadow curves,
+and cage-hydrate continuation.

@@ -240,7 +240,25 @@ so $B_T>0$ throughout the positive temperature domain.
 using native prediction and correction. It records accepted states, retries,
 reached path and the stopping cause. An earlier accepted state does not mean
 the requested endpoint was reached. Ordinary path fractions differ from
-logarithmic envelope coordinates; inspect the continuation records.
+logarithmic envelope coordinates. Inspect the continuation records.
+
+The default `parameterization="natural"` advances the path fraction. Use
+`parameterization="arclength"` to follow a regular turning point where that
+fraction can reverse. Set finite temperature and pressure bounds in K and Pa.
+A bound exit can precede the target. Keep EOS parameter paths in natural mode.
+A prescribed liquid composition can move along its own chord with the rest
+of the declaration fixed.
+
+Use `event_policy` to stop at a located phase change or cross after a
+qualified restart. Request a [monitor](stability-and-discovery.md#monitor-a-path)
+to detect an absent fluid. Set `work_limits` for the whole trace, including
+retries and event corrections. Read each state's reconstructed declaration
+for its active phases, controls and pins. After a crossing the original
+declaration may describe a different phase set. Inspect attempts, rejected
+and auxiliary corrections, tangent and turning-point evidence, event brackets,
+one-sided actions, work totals and the stopping cause before using the prefix.
+
+### Enthalpy and entropy targets
 
 Admitted PH and PS problems keep pressure fixed and temperature free,
 with declared free phase amounts. Supply one extensive target:
@@ -308,8 +326,32 @@ at T in K and P in Pa and returns the existing native result. It performs no
 phase discovery and supplies no global stability certificate. Use `Problem`
 for reactions, solids, special supports and nondefault phase guesses.
 
-`eq.critical_point(pure, T_guess=375, P_guess=1e6, rho_guess=5000)` requires a
-`Pure` model and explicit K, Pa and mol/m³ guesses. Inspect the returned critical
+`eq.critical_point(pure, T_guess=375, P_guess=1e6, rho_guess=5000)` uses
+explicit K, Pa and mol/m³ guesses. For a neutral nonreacting mixture supply
+`feed` with positive component amounts in model order and optionally
+`mode_guess` for the critical direction. Inspect the returned critical
 eigenvalues, zero band and residuals: a critical-equation candidate is not a
 global stability certificate. See the runnable
 [critical and continuation recipe](../examples/critical-and-continuation.ipynb).
+
+## Phase diagrams and critical loci
+
+These functions live in `epcsaft.equilibrium`. Supply neutral, nonreacting
+fluid models. Seeds identify the phases, mole fractions in component order,
+molar densities (mol/m³), temperature (K) and pressure (Pa). Use positive
+interior compositions and set bounds and search budgets through the options.
+
+| Call | Section or result |
+| --- | --- |
+| `binary_phase_diagram(model, *, T=None, P=None, options=None)` | Supply exactly one intensive. Fixed T gives Pxy and fixed P gives Txy. |
+| `ternary_phase_diagram(model, *, T, P, options=None)` | Fixed T and P give binodals, tie lines and any located three-phase triangles or plait candidates. |
+| `critical_line(model, seed, *, options=None)` | Follow a binary critical candidate as composition varies. |
+| `three_phase_line(model, seed, *, T=None, P=None, options=None)` | Leave both intensives free for a binary or fix one for a ternary. |
+| `azeotrope_line(model, seed, *, options=None)` | Trace a homogeneous binary liquid–vapor azeotrope. |
+| `critical_endpoint(model, seed, pair, *, adjacent=(), floor=None, limits=None)` | Solve a binary critical phase and distinct spectator together. Supply the merging pair and adjacent three-phase temperature evidence to resolve upper or lower character. |
+| `global_phase_diagram(model, *, temperatures=(), options=None)` | Combine binary sections and critical and three-phase connections. Inspect compatible types, censored edges and unresolved events. |
+
+At a heteroazeotrope the vapor matches the amount-weighted composition
+of the two liquids. A coalescing pair alone cannot establish a critical
+endpoint. Read the [claim limits](../limits.md#phase-diagrams-and-critical-candidates)
+before assigning a type.
