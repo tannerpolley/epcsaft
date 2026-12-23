@@ -365,10 +365,11 @@ pub struct PhaseDiagram {
 }
 
 pub(crate) fn close(a: f64, b: f64) -> bool {
+    use epcsaft_core::numerical_policy::{EQUILIBRIUM_POLISH_CORRECTION, EQUILIBRIUM_ROW_RESIDUAL};
     (a - b).abs()
-        <= 1e-12_f64.max(
-            epcsaft_core::numerical_policy::EQUILIBRIUM_ROW_RESIDUAL.value * a.abs().max(b.abs()),
-        )
+        <= EQUILIBRIUM_POLISH_CORRECTION
+            .value
+            .max(EQUILIBRIUM_ROW_RESIDUAL.value * a.abs().max(b.abs()))
 }
 fn same_phase(p: &PhaseSeed, q: &PhaseSeed) -> bool {
     p.kind == q.kind

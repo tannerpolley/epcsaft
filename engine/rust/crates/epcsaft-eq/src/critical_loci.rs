@@ -445,7 +445,7 @@ pub fn global_phase_diagram(
     require(
         m.parameters().component_count() == 2
             && positive(o.line.floor)
-            && o.line.floor < 0.5
+            && o.line.floor * (m.parameters().component_count() as f64) < 1.
             && temperatures.iter().copied().all(positive),
         "binary global diagram",
     )?;
