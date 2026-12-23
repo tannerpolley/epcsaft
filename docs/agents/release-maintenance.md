@@ -46,8 +46,9 @@ It shares the Git archive's filename but has its own digest and contents.
   uses one runner per platform. Each of the five runners builds CPython
   3.12, 3.13 and 3.14 wheels with the pinned Rust toolchain
   and `engine/tools/build_backend.py`. On Intel macOS, the wheel
-  job builds 3.12 first, then builds 3.13 and 3.14 in parallel with a shared
-  `CARGO_HOME` and cloned `CARGO_TARGET_DIR`. Verify each wheel in a fresh
+  job builds `epcsaft-asl` and `epcsaft-fit` once, then builds all three wheels
+  in parallel. Python 3.12 uses the cached Cargo target directory and 3.13
+  and 3.14 each use a temporary copy. Verify each wheel in a fresh
   environment and retain its evidence separately. Keep the
   fifteen wheel artifacts separate until their target keys match. Supply
   extra corresponding sources under `wheel-sources/` by archive basename.
