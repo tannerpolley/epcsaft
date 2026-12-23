@@ -79,9 +79,13 @@ fn mode_start(c: &CompiledSystem, rho: f64, guess: &[f64]) -> Result<Vec<f64>> {
         .filter(|v| positive(*v))
         .unwrap_or(c.seed_pressure());
     c.layout().pack(|col| match col {
-        Coordinate::LogMoleFraction { species, .. } => x[species],
+        Coordinate::LogMoleFraction { phase: 0, species } => x[species],
+        Coordinate::LogMoleFraction { phase, species } => {
+            c.phases()[phase].composition_guess[species]
+        }
         Coordinate::Amount(_) => c.feed_total(),
-        Coordinate::LogPacking(_) => eta,
+        Coordinate::LogPacking(0) => eta,
+        Coordinate::LogPacking(i) => c.phases()[i].packing_guess.unwrap_or(eta),
         Coordinate::Mode(i) => u[i],
         Coordinate::Temperature => t,
         Coordinate::Pressure => pressure,
@@ -107,7 +111,7 @@ pub(crate) fn correct_scanned(
 ) -> Result<EquilibriumResult> {
     let mut r = driver::continue_compiled(c, start, b, w)?;
     if c.layout().column(Coordinate::Mode(0)).is_some()
-        && r.converged
+        && r.success
         && r.topology_event == driver::TopologyEvent::None
         && !matches!(r.failure, Some(DeclaredError::Budget(_)))
     {
@@ -119,7 +123,13 @@ pub(crate) fn correct_scanned(
         let j = Matrix::new(n, n, rows::jacobian_at(c, at, false)?).map_err(refused)?;
         let evidence = driver::admit_null_mode(c, at, &j, &r.raw_residuals, search)?;
         r.success = evidence.accepted(densities(at)[0]);
-        r.failure = (!r.success).then(|| refused(evidence));
+        r.failure = (!r.success).then(|| refused(&evidence));
+        r.null_mode = Some(evidence);
+        if r.success && c.rank() > 1 {
+            let j = c.layout().column(Coordinate::Mode(0)).unwrap();
+            let previous = (!start.anchors.is_empty()).then(|| &start.coordinates[j..j + c.rank()]);
+            driver::orient_result(&mut r, previous)?;
+        }
     }
     Ok(r)
 }
