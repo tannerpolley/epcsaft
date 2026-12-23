@@ -905,3 +905,214 @@ where
     out.availability = limits;
     Ok(())
 }
+
+/// Isothermal neutral chart for interval consumers. Keep the composition
+/// normalization out of the linear packing sums and bound the composition
+/// moments by their pure-component hull, even on the vacuum face.
+pub mod enclosure {
+    use super::*;
+    use epcsaft_core::{
+        Base,
+        interval::Interval as I,
+        jet::StateJet,
+        numerical_policy::CLOSE_PACKING_FRACTION,
+        parameters::PolarFamily,
+        physical_constants::{NUMBER_DENSITY_PER_ANGSTROM3, PI},
+    };
+    type J = StateJet<I, 10>;
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Unsupported {
+        Dimension,
+        Electrolyte,
+        Association,
+        Multipole,
+    }
+
+    pub fn unsupported(p: &Parameters) -> Option<Unsupported> {
+        let f = &p.fixed;
+        if p.component_count() > 3 {
+            Some(Unsupported::Dimension)
+        } else if f.charge_number.iter().any(|&z| z != 0)
+            || f.electrolyte_form.declared()
+            || !f.cation_mixing.is_empty()
+        {
+            Some(Unsupported::Electrolyte)
+        } else if p.site_count() != 0 || !p.pathway_weight.is_empty() {
+            Some(Unsupported::Association)
+        } else if f.polar_family.declared() && !f.polar_family.is(PolarFamily::None)
+            || !p.dipole_moment_dipole_unit.is_empty()
+            || !p.quadrupole_moment_dipole_unit_angstrom.is_empty()
+        {
+            Some(Unsupported::Multipole)
+        } else {
+            None
+        }
+    }
+
+    pub struct Neutral {
+        p: Parameters<J>,
+        geometry: geometry::Geometry<J>,
+        moments: Vec<[I; 4]>,
+        packing: Vec<I>,
+    }
+    impl Neutral {
+        /// Parameters must be from the admitted model. Only fixed parameters
+        /// consumed by the two active contributions are lifted here.
+        pub fn new(t: f64, source: &Parameters) -> Result<Self, Failure> {
+            if unsupported(source).is_some() || source.fixed.ideal_gas || !(t > 0. && t.is_finite())
+            {
+                return Err(Failure::Domain("neutral residual interval chart".into()));
+            }
+            let lift = |v: &[f64]| v.iter().copied().map(J::from_f64).collect();
+            let p = Parameters {
+                fixed: source.fixed.clone(),
+                segment_count: lift(&source.segment_count),
+                sigma_constant: lift(&source.sigma_constant),
+                sigma_term_amplitude: lift(&source.sigma_term_amplitude),
+                dispersion_energy_over_k: lift(&source.dispersion_energy_over_k),
+                k_ij: lift(&source.k_ij),
+                l_ij: lift(&source.l_ij),
+                k_ij_reciprocal_temperature_slope: lift(&source.k_ij_reciprocal_temperature_slope),
+                temperature_law_coefficient: lift(&source.temperature_law_coefficient),
+                ..Default::default()
+            };
+            let mut geometry = geometry::Geometry::default();
+            let mut moments = Vec::new();
+            let mut x = vec![J::ZERO; p.component_count()];
+            for i in 0..x.len() {
+                x[i] = J::ONE;
+                geometry::prepare(
+                    J::from_f64(t),
+                    J::ZERO,
+                    &x,
+                    &p,
+                    geometry::Mode::Vacuum,
+                    &mut geometry,
+                )?;
+                moments.push(geometry.m_moments.map(Scalar::center));
+                x[i] = J::ZERO;
+            }
+            let packing: Vec<_> = moments.iter().map(|m| factor() * m[3]).collect();
+            if packing.iter().any(|v| v.lower() <= 0. || !v.is_finite()) {
+                return Err(Failure::Arithmetic("unresolved packing coefficients"));
+            }
+            Ok(Self {
+                p,
+                geometry,
+                moments,
+                packing,
+            })
+        }
+        pub fn packing(&self) -> &[I] {
+            &self.packing
+        }
+
+        /// A_res/(RT) at V = 1 m³ and raw partial density derivatives.
+        /// On a box containing vacuum use rho*d(x_j)/d(rho_i)=delta_ij-x_j.
+        /// Only the value and first derivatives extend through vacuum.
+        pub fn residual(&self, rho: &[I]) -> Result<StateJet<I, 10>, Failure> {
+            if rho.len() != self.packing.len()
+                || rho.iter().any(|v| v.lower() < 0. || !v.is_finite())
+            {
+                return Err(Failure::Domain("partial density box".into()));
+            }
+            let mut total = rho.iter().copied().fold(I::ZERO, Add::add);
+            total = total
+                .intersect(I::new(0., f64::INFINITY))
+                .ok_or(Failure::Arithmetic("total density"))?;
+            let vacuum = total.lower() == 0.;
+            let scaled = if vacuum { total } else { I::ONE };
+            let mut n = J::constant(total);
+            let mut amounts = Vec::new();
+            for (i, &v) in rho.iter().enumerate() {
+                n.set(i + 1, scaled);
+                let mut a = J::constant(v);
+                a.set(i + 1, scaled);
+                amounts.push(a);
+            }
+            let mut x = Vec::new();
+            for (i, &a) in amounts.iter().enumerate() {
+                let mut y = if rho.len() == 1 {
+                    J::ONE
+                } else if vacuum {
+                    let mut y = J::constant(I::new(0., 1.));
+                    for j in 0..rho.len() {
+                        y.set(
+                            j + 1,
+                            I::new(if i == j { 0. } else { -1. }, if i == j { 1. } else { 0. }),
+                        );
+                    }
+                    y
+                } else {
+                    a / n
+                };
+                y.set(
+                    0,
+                    y.center()
+                        .intersect(I::new(0., 1.))
+                        .ok_or(Failure::Arithmetic("composition"))?,
+                );
+                x.push(y);
+            }
+            let mut g = self.geometry.clone();
+            g.rho = n;
+            g.r = n * J::from_f64(NUMBER_DENSITY_PER_ANGSTROM3);
+            g.x.clone_from(&x);
+            for k in 0..4 {
+                let mut m = J::ZERO;
+                let mut z = J::ZERO;
+                let mut hull = self.moments[0][k];
+                let mut ratio = I::ZERO;
+                for (i, coeff) in self.moments.iter().enumerate() {
+                    hull = hull.hull(coeff[k]);
+                    ratio = ratio.hull(coeff[k] / coeff[3]);
+                    m += x[i] * J::constant(coeff[k]);
+                    z += amounts[i] * J::constant(factor() * coeff[k]);
+                }
+                m.set(
+                    0,
+                    m.center()
+                        .intersect(hull)
+                        .ok_or(Failure::Arithmetic("moment hull"))?,
+                );
+                // zeta_k/eta is a convex combination of M_ki/M_3i.
+                let limit = (I::point(CLOSE_PACKING_FRACTION.value) * ratio).upper();
+                z.set(
+                    0,
+                    z.center()
+                        .intersect(I::new(0., limit))
+                        .ok_or(Failure::Arithmetic("packing sum"))?,
+                );
+                g.m_moments[k] = m;
+                g.zeta[k] = z;
+            }
+            g.mean_count = g.m_moments[0];
+            g.ratio = g.m_moments[2] / g.m_moments[3];
+            g.eta = g.zeta[3];
+            g.eta.set(
+                0,
+                g.eta
+                    .center()
+                    .intersect(I::new(0., CLOSE_PACKING_FRACTION.value))
+                    .ok_or(Failure::Arithmetic("outside packing domain"))?,
+            );
+            g.zeta[3] = g.eta;
+            let molar = hard_chain::evaluate(&x, &self.p, &g)?.chain
+                + dispersion::evaluate(g.t, &x, &self.p, &g)?.energy;
+            if !vacuum {
+                return Ok(n * molar);
+            }
+            let mut result = J::constant(total * molar.center());
+            for i in 1..=rho.len() {
+                result.set(i, molar.center() + molar.get(i));
+            }
+            J::pairs(|k, _, _| result.set(k, I::WHOLE));
+            Ok(result)
+        }
+    }
+    use std::ops::Add;
+    fn factor() -> I {
+        I::point(PI) / I::point(6.) * I::point(NUMBER_DENSITY_PER_ANGSTROM3)
+    }
+}

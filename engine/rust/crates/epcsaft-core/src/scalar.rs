@@ -53,6 +53,15 @@ pub trait Scalar:
 }
 
 pub trait Base: Scalar<Real = Self> + PartialOrd {
+    /// Only set for bases with set-valued comparisons. The ordinary
+    /// monomorphizations retain their single-branch evaluation.
+    const ENCLOSURE: bool = false;
+    fn hull(self, _other: Self) -> Self {
+        self
+    }
+    fn exact_integer(self) -> Option<(u64, usize)> {
+        integer_exponent(self)
+    }
     const EPSILON: Self;
     const INFINITY: Self;
 
@@ -319,7 +328,7 @@ fn integer_power<L: Lanes>(x: L, negative: bool, mut n: u64, shift: usize, cente
 fn power<L: Convolution>(x: L, p: L) -> L {
     let center = x.center().pow(p.center());
     if is_constant(p) {
-        if let Some((n, shift)) = integer_exponent(p.center()) {
+        if let Some((n, shift)) = p.center().exact_integer() {
             return integer_power(x, p.center() < L::Real::ZERO, n, shift, center);
         }
         return binomial(x, p.center(), center);
@@ -511,7 +520,10 @@ macro_rules! impl_scalar {
                 yes: impl FnOnce() -> Self,
                 no: impl FnOnce() -> Self,
             ) -> Self {
-                if left.center() < right.center() {
+                if B::ENCLOSURE && left.center().partial_cmp(&right.center()).is_none() {
+                    let (a, b) = (yes(), no());
+                    Self::$new(core::array::from_fn(|i| a.get(i).hull(b.get(i))))
+                } else if left.center() < right.center() {
                     yes()
                 } else {
                     no()

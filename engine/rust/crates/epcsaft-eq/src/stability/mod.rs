@@ -25,3 +25,11 @@ pub use trials::{
 
 mod cooling;
 pub use cooling::cooling_onset;
+
+mod global;
+pub use global::{GlobalStabilityOptions, GlobalStabilityReport, stability_test_global};
+mod certified;
+pub use certified::{
+    CertifiedOptions, CertifiedOutcome, CertifiedParent, CertifiedPhase, Unsupported,
+    ideal_distance, stability_test_certified,
+};

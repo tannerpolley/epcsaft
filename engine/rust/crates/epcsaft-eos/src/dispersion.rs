@@ -528,13 +528,22 @@ fn visit_pairs<P: Lanes, S: Scalar<Real = P::Real>, R>(
                     continue;
                 }
                 let pair = groups.pair(i, j);
-                let mut e =
-                    geometric_energy(groups.rows[i].epsilon, groups.rows[j].epsilon, i == j)?
-                        * (1. - pair.k);
-                if !groups.phi.is_empty() {
-                    e *= (groups.phi[a] * groups.phi[b]).sqrt()
+                if S::Real::ENCLOSURE {
+                    let mut e = (c(groups.rows[i].epsilon) * c(groups.rows[j].epsilon)).sqrt()
+                        * (S::ONE - c(pair.k));
+                    if !groups.phi.is_empty() {
+                        e *= (c(groups.phi[a]) * c(groups.phi[b])).sqrt();
+                    }
+                    (c(pair.l), e)
+                } else {
+                    let mut e =
+                        geometric_energy(groups.rows[i].epsilon, groups.rows[j].epsilon, i == j)?
+                            * (1. - pair.k);
+                    if !groups.phi.is_empty() {
+                        e *= (groups.phi[a] * groups.phi[b]).sqrt()
+                    }
+                    (c(pair.l), c(e))
                 }
-                (c(pair.l), c(e))
             } else {
                 let l =
                     projected_correction(TemperatureLaw::Lij, i, j, input_t, p, &g.laws, project)?;
@@ -768,10 +777,20 @@ fn integrals<S: Lanes>(e: S, m: S, table: Option<&Table<S::Real>>, out: &mut [S;
     let e4 = e3 * e;
     let w = S::ONE - e;
     let d = w * (c(2.) - e);
-    let c1 = S::ONE
-        / (S::ONE
-            + m * (c(8.) * e - c(2.) * e2) / (w * w * w * w)
-            + (S::ONE - m) * (c(20.) * e - c(27.) * e2 + c(12.) * e3 - c(2.) * e4) / (d * d));
+    // For wide packing boxes, write the same denominator as
+    // 1 + B + m(A-B). Both numerators are nonnegative for 0 <= e < 1.
+    let c1 = if S::Real::ENCLOSURE {
+        let w2 = w * w;
+        let b = e * (c(3.) + w * (c(9.) + w * (c(6.) + c(2.) * w))) / (d * d);
+        let difference = e * (c(6.) + w * (c(14.) - w2 * w * (c(6.) + c(2.) * w)) + c(7.) * w2 * e)
+            / (w2 * d * d);
+        S::ONE / (S::ONE + b + m * difference)
+    } else {
+        S::ONE
+            / (S::ONE
+                + m * (c(8.) * e - c(2.) * e2) / (w * w * w * w)
+                + (S::ONE - m) * (c(20.) * e - c(27.) * e2 + c(12.) * e3 - c(2.) * e4) / (d * d))
+    };
     out[0] = i1;
     out[1] = i2;
     out[2] = c1;
