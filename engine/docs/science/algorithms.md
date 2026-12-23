@@ -3482,7 +3482,8 @@ across cold and warm TP solves, corrections, retries and endpoint checks.
 A checked flash accepts only the original cell with decided Full evidence
 and available plane uncertainty on those exact coordinates. On failure,
 retain the attempted points, candidates, causes, trials and residuals in
-the discovery record. Global and certified searches remain pending.
+the discovery record. Flash and discovery do not invoke the opt-in
+`stability_test_global` or `stability_test_certified` searches automatically.
 
 ### Conserved topology changes and work limits
 

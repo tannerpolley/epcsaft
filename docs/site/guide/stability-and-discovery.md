@@ -47,7 +47,10 @@ Each solid test gives the ordinal, status, amount, saturation index, ties
 and classification margin in mol for present amounts or natural-log
 affinity units for absent solids. Pinned supersaturation is listed in
 `prevented_precipitation`. Evidence covers only the recorded supports
-and starts. Global and certified modes remain pending.
+and starts. Flash and discovery do not invoke the opt-in
+`stability_test_global` or `stability_test_certified` checks automatically;
+call them explicitly on a solved state or exact neutral parent (see the
+[equilibrium formulation](../theory/equilibrium.md)).
 
 ## Inspect a raw discovery schedule
 
