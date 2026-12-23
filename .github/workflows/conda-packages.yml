@@ -52,6 +52,7 @@ jobs:
       - name: Render build recipe
         shell: bash
         env:
+          PLATFORM: ${{ inputs.platform }}
           MODE: ${{ inputs.source_mode }}
           ARTIFACT: ${{ inputs.candidate_artifact }}
           DIGEST: ${{ inputs.archive_sha256 }}
@@ -77,10 +78,24 @@ jobs:
           else
             exit 1
           fi
+          render() {
+            uv run --no-project --python 3.13 python packaging/conda-forge/render_recipe.py "${args[@]}" "$@"
+          }
+          if [[ "$PLATFORM" == osx-64 ]]; then
+            render --cargo-cache "$RUNNER_TEMP/epcsaft-cargo-3.14" --output packaging/conda-forge/build-recipe-3.14.yaml
+          fi
           if [[ "$RUNNER_OS" != Linux ]]; then
             args+=(--cargo-cache "$RUNNER_TEMP/epcsaft-cargo")
           fi
-          uv run --no-project --python 3.13 python packaging/conda-forge/render_recipe.py "${args[@]}" --output packaging/conda-forge/build-recipe.yaml
+          render --output packaging/conda-forge/build-recipe.yaml
+      - name: Restore Cargo build artifacts
+        if: inputs.platform != 'linux-64'
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/epcsaft-cargo/target
+            ${{ runner.temp }}/epcsaft-cargo/home/registry/cache
+          key: cargo-conda-v2-${{ inputs.platform || 'win-64' }}-${{ hashFiles('engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/VERSION.txt', 'engine/asl.def', 'engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml', 'engine/rust/crates/**/*.h', 'engine/rust/crates/**/*.map', 'engine/rust/crates/**/*.def', 'packaging/conda-forge/variants*.yaml') }}
       - name: Configure rattler cache
         shell: bash
         run: echo "RATTLER_CACHE_DIR=$RUNNER_TEMP/rattler-cache" >> "$GITHUB_ENV"
@@ -109,11 +124,50 @@ jobs:
       - name: Build and test macOS packages
         if: inputs.platform == 'osx-64' || inputs.platform == 'osx-arm64'
         shell: bash
+        env:
+          PLATFORM: ${{ inputs.platform }}
         run: |
           set -euo pipefail
           curl -fsSL -o rattler-build "https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-$(uname -m | sed s/arm64/aarch64/)-apple-darwin"
           chmod +x rattler-build
-          ./rattler-build build --recipe packaging/conda-forge/build-recipe.yaml --target-platform ${{ inputs.platform }} --variant-config packaging/conda-forge/variants.yaml --variant-config packaging/conda-forge/variants-${{ inputs.platform }}.yaml -c conda-forge --output-dir out 2>&1 | tee build.log
+          build() {
+            ./rattler-build build --target-platform "$PLATFORM" -c conda-forge \
+              --variant-config packaging/conda-forge/variants.yaml \
+              --variant-config "packaging/conda-forge/variants-$PLATFORM.yaml" "$@"
+          }
+          recipe=packaging/conda-forge/build-recipe.yaml
+          if [[ "$PLATFORM" != osx-64 ]]; then
+            build --recipe "$recipe" --output-dir out 2>&1 | tee build.log
+            exit 0
+          fi
+
+          cargo_clone="$RUNNER_TEMP/epcsaft-cargo-3.14"
+          rattler_clone="$RUNNER_TEMP/rattler-cache-3.14"
+          trap 'rm -rf "$cargo_clone" "$rattler_clone" "$RUNNER_TEMP/epcsaft-cargo/target/wheels"' EXIT
+          build --recipe "$recipe" --variant "python=3.12.* *_cpython" --output-dir out 2>&1 | tee build-3.12.log build.log
+          clone() {
+            cp -c -R "$1" "$2" || cp -R "$1" "$2"
+          }
+          clone "$RUNNER_TEMP/epcsaft-cargo" "$cargo_clone"
+          clone "$RATTLER_CACHE_DIR" "$rattler_clone"
+          # Wait on a subshell so each PID reports the whole pipeline's status.
+          (build --recipe "$recipe" --variant "python=3.13.* *_cp313" --output-dir out-3.13 2>&1 | tee build-3.13.log) &
+          pid13=$!
+          (RATTLER_CACHE_DIR="$rattler_clone" build --recipe packaging/conda-forge/build-recipe-3.14.yaml \
+            --variant "python=3.14.* *_cp314" --output-dir out-3.14 2>&1 | tee build-3.14.log) &
+          pid14=$!
+          status13=0 status14=0
+          wait "$pid13" || status13=$?
+          wait "$pid14" || status14=$?
+          cat build-3.12.log build-3.13.log build-3.14.log > build.log
+          shopt -s nullglob
+          for package in out-3.{13,14}/osx-64/*.conda; do
+            cp "$package" out/osx-64/
+          done
+          if (( status13 || status14 )); then
+            echo "Conda build exit codes: 3.13=$status13 3.14=$status14" >&2
+            exit "$((status13 ? status13 : status14))"
+          fi
       - name: Verify tested packages and record checksums
         if: success() || (failure() && hashFiles('out/*/*.conda') != '')
         shell: bash

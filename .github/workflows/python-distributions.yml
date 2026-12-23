@@ -146,9 +146,16 @@ jobs:
           mkdir source
           tar -xzf "$archive" --strip-components=1 -C source
           echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
+      - name: Restore Cargo build artifacts
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: ${{ runner.temp }}/epcsaft-cargo-target
+          key: cargo-wheels-v2-${{ matrix.platform }}-${{ hashFiles('engine/rust-toolchain.toml', 'engine/rust/Cargo.lock', 'engine/VERSION.txt', 'engine/asl.def', 'engine/rust/Cargo.toml', 'engine/rust/crates/**/*.rs', 'engine/rust/crates/**/Cargo.toml', 'engine/rust/crates/**/*.h', 'engine/rust/crates/**/*.map', 'engine/rust/crates/**/*.def') }}
       - name: Build, stage and verify the installed release wheel
         shell: bash
         env:
+          PLATFORM: ${{ matrix.platform }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/epcsaft-cargo-target
           ARCHIVE: epcsaft-${{ inputs.version }}.tar.gz
           COMMIT: ${{ inputs.commit }}
           PYTHONUTF8: '1'
@@ -184,10 +191,34 @@ jobs:
               bash tools/check-wheel-container.sh "$wheel" "quay.io/pypa/manylinux_2_28_$(uname -m)@sha256:$digest" "$ARCHIVE" "$evidence"
             fi
           }
-          for python in $PYTHONS; do
-            mkdir -p "wheels/$python/evidence" "wheels/$python/upload/dist"
-            build "$python" 2>&1 | tee "wheels/$python/evidence/build.log"
-          done
+          run_wheel() {
+            mkdir -p "wheels/$1/evidence" "wheels/$1/upload/dist"
+            build "$1" 2>&1 | tee "wheels/$1/evidence/build.log"
+          }
+          case "$PLATFORM" in
+            macosx_arm64) export MACOSX_DEPLOYMENT_TARGET=11.0 ;;
+            macosx_x86_64) export MACOSX_DEPLOYMENT_TARGET=10.12 ;;
+          esac
+          trap 'rm -rf "$CARGO_TARGET_DIR/wheels"' EXIT
+          if [[ "$PLATFORM" == macosx_x86_64 ]]; then
+            run_wheel 3.12
+            clone="$RUNNER_TEMP/epcsaft-cargo-target-3.14"
+            cp -c -R "$CARGO_TARGET_DIR" "$clone" || cp -R "$CARGO_TARGET_DIR" "$clone"
+            run_wheel 3.13 &
+            pid13=$!
+            CARGO_TARGET_DIR="$clone" run_wheel 3.14 &
+            pid14=$!
+            status13=0 status14=0
+            wait "$pid13" || status13=$?
+            wait "$pid14" || status14=$?
+            rm -rf "$clone"
+            if (( status13 || status14 )); then
+              echo "Wheel build exit codes: 3.13=$status13 3.14=$status14" >&2
+              exit "$((status13 ? status13 : status14))"
+            fi
+          else
+            for python in $PYTHONS; do run_wheel "$python"; done
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always() && hashFiles('wheels/3.12/evidence/**') != ''
         with:
