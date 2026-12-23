@@ -391,10 +391,23 @@ fn equilibrium_asl_record(
             candidate_solids,
         },
     };
-    r.map
-        .validate(&r, &model.inner.parameters().fixed.charge_number)
-        .map_err(ParameterError::new_err)?;
-    r.encode().map_err(ParameterError::new_err)
+    let (titrants, compartments) = extensions(problem)?;
+    if titrants.is_empty() && compartments.is_empty() {
+        r.map
+            .validate(&r, &model.inner.parameters().fixed.charge_number)
+            .map_err(ParameterError::new_err)?;
+        return r.encode().map_err(ParameterError::new_err);
+    }
+    // Validate the source basis and specification before the wire format
+    // reduces the feed to absolute amounts and the intensives to fixed T/P.
+    let _ = compiled(&m, problem)?;
+    let cell = eq::asl_record::EquilibriumAslDeclaration {
+        record: r,
+        titrants,
+        compartments,
+    };
+    cell.declaration(&model.inner).map_err(error)?;
+    cell.encode().map_err(ParameterError::new_err)
 }
 pub fn simplex(c: &compile::CompiledSystem) -> eq::math::SimplexControls {
     let tol = policy::COMPOSITION_SUM_TOLERANCE.value;

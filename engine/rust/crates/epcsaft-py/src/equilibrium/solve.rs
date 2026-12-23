@@ -559,7 +559,15 @@ pub(super) fn report_states<'a>(
                 .flat_map(|f| f.composition.iter().copied())
                 .collect::<Vec<_>>();
             for phase in 0..a.phases.len() {
-                phase_domains(model, &mut rows, row, phase, &x, a.temperature, a.pressure)?;
+                phase_domains(
+                    model,
+                    &mut rows,
+                    row,
+                    phase,
+                    &x,
+                    a.temperature,
+                    a.phases[phase].pressure,
+                )?;
             }
         }
     }
@@ -595,6 +603,8 @@ fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool
         )
     );
     if (!critical && a.condition() != b.condition())
+        || a.topology().titrants() != b.topology().titrants()
+        || a.topology().compartments() != b.topology().compartments()
         || a.phases().len() != b.phases().len()
         || !a
             .phases()
@@ -844,6 +854,84 @@ impl EquilibriumResult {
         }
     }
     #[getter]
+    fn titrant_names(&self) -> Vec<&str> {
+        self.0
+            .compiled
+            .topology()
+            .titrants()
+            .iter()
+            .map(|t| t.name.as_str())
+            .collect()
+    }
+    #[getter]
+    fn titrant_amounts_mol(&self) -> Vec<f64> {
+        self.0.titrant_amounts().map(|(_, v)| v).collect()
+    }
+    #[getter]
+    fn solved_feed_mol(&self) -> Option<Vec<f64>> {
+        self.0.state.as_ref().map(|a| a.feed.clone())
+    }
+    #[getter]
+    fn condition_values(&self) -> Vec<f64> {
+        self.0.conditions.iter().map(|c| c.actual).collect()
+    }
+    #[getter]
+    fn condition_residuals(&self) -> Vec<f64> {
+        self.0.conditions.iter().map(|c| c.residual).collect()
+    }
+    fn condition(&self, py: Python<'_>, descriptor: &Any<'_>) -> Output {
+        let c = open_condition(descriptor)?;
+        let phase = get!(descriptor, phase, usize);
+        let v = run(py, "condition", || self.0.condition(phase, &c))?;
+        output!(
+            py,
+            ConditionEvaluation,
+            actual = v.actual,
+            raw = v.raw,
+            residual = v.residual,
+            raw_target_derivative = v.raw_target_derivative
+        )
+    }
+    fn condition_response(
+        &self,
+        py: Python<'_>,
+        open: &CompiledSystem,
+        extents: Vec<f64>,
+    ) -> Output {
+        let r = run(py, "condition_response", || {
+            self.0.condition_response(&open.0, &extents)
+        })?;
+        let matrix = (0..r.matrix.rows())
+            .map(|i| r.matrix.row(i).to_vec())
+            .collect::<Vec<_>>();
+        output!(
+            py,
+            ClosedResponse,
+            matrix = matrix,
+            rank = r.rank,
+            condition = r.condition,
+            closed_condition = r.closed_condition
+        )
+    }
+    #[getter]
+    fn pressure_reference(&self) -> Option<usize> {
+        self.0.pressure_reference()
+    }
+    #[getter]
+    fn voltage_references(&self) -> Vec<usize> {
+        self.0.voltage_references().to_vec()
+    }
+    #[getter]
+    fn confined_charge(&self) -> PyResult<Vec<f64>> {
+        self.0.confined_charge().map_err(error)
+    }
+    fn relative_pressure_pa(&self, phase: usize) -> PyResult<f64> {
+        self.0.relative_pressure_pa(phase).map_err(error)
+    }
+    fn voltage(&self, reference: usize, phase: usize) -> PyResult<Option<f64>> {
+        self.0.voltage(reference, phase).map_err(error)
+    }
+    #[getter]
     fn phase_pressure_closures(&self, py: Python<'_>) -> Output {
         let rows = py
             .detach(|| self.0.phase_pressure_closures())
@@ -855,6 +943,9 @@ impl EquilibriumResult {
         use epcsaft_core::physical_constants::{GAS_CONSTANT_J_PER_MOL_K, MOLAR_CHARGE_C_PER_MOL};
         let c = &self.0.compiled;
         let [a, b] = self.phases() else { return None };
+        if !c.topology().compartments().is_empty() {
+            return self.0.voltage(0, 1).ok().flatten();
+        }
         if c.phases().iter().any(|p| p.kind != q::PhaseKind::Liquid)
             || c.charge_row().iter().flatten().count() != 1
             || !c.inputs().species.iter().enumerate().any(|(i, s)| {

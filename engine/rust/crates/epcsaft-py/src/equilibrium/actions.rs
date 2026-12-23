@@ -106,17 +106,10 @@ fn reads(v: &[SolvedStateObservable]) -> PyResult<Vec<Observable>> {
         .collect()
 }
 fn direction(d: &Any<'_>) -> PyResult<Direction> {
-    let optional = |name: &str| -> PyResult<Vec<f64>> {
-        if d.hasattr(name)? {
-            d.getattr(name)?.extract()
-        } else {
-            Ok(Vec::new())
-        }
-    };
     Ok(Direction {
-        condition_targets: optional("condition_targets")?,
-        pressure_offsets_pa: optional("pressure_offsets_pa")?,
-        phase_volumes_m3: optional("phase_volumes_m3")?,
+        condition_targets: get!(d, condition_targets),
+        pressure_offsets_pa: get!(d, pressure_offsets_pa),
+        phase_volumes_m3: get!(d, phase_volumes_m3),
         temperature_k: get!(d, temperature_k),
         pressure_pa: get!(d, pressure_pa),
         feed_amounts_mol: get!(d, feed_amounts_mol),
@@ -126,15 +119,21 @@ fn direction(d: &Any<'_>) -> PyResult<Direction> {
         targets: targets(d, true)?,
     })
 }
-fn unit(c: &compile::CompiledSystem, o: Observable) -> &'static str {
+fn unit(c: &compile::CompiledSystem, o: Observable) -> PyResult<&'static str> {
     use Kind::*;
-    match o.kind {
+    Ok(match o.kind {
         Temperature => "K",
         Pressure | PhasePressure | PressureOffset => "Pa",
         TitrantAmount => "mol",
         ConfinedCharge => "mol charge",
         PotentialDifference => "V",
-        ConditionValue => match &c.topology().titrants()[o.phase].condition {
+        ConditionValue => match &c
+            .topology()
+            .titrants()
+            .get(o.phase)
+            .ok_or_else(|| ParameterError::new_err("invalid condition selector"))?
+            .condition
+        {
             eq::open::OpenCondition::Fugacity { .. }
             | eq::open::OpenCondition::PartialPressure { .. } => "Pa",
             eq::open::OpenCondition::Redox {
@@ -170,7 +169,7 @@ fn unit(c: &compile::CompiledSystem, o: Observable) -> &'static str {
             _ => "J/(mol K)",
         },
         _ => "1",
-    }
+    })
 }
 fn item(
     py: Python<'_>,
@@ -212,7 +211,7 @@ pub fn system(
     let mut v = run(py, "system_property", || {
         sens::solved_state_observable_value(&r.0.action_state(), o)
     })?;
-    let mut u = unit(&r.0.compiled, o).to_string();
+    let mut u = unit(&r.0.compiled, o)?.to_string();
     if molar {
         v.value = v.value.zip(total).map(|(x, n)| x / n);
         u = if kind == Kind::SystemEntropy {
@@ -292,7 +291,7 @@ fn batch(
                     }
                     _ => None,
                 };
-                item(py, v, b.order, o.clone(), unit(c,v.observable), detail)
+                item(py, v, b.order, o.clone(), unit(c,v.observable)?, detail)
             })
             .collect::<PyResult<Vec<_>>>()?;
     let diagnostics = output!(

@@ -515,6 +515,16 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
         .kind
         .helmholtz()
         .ok_or_else(|| ParameterError::new_err("discovery requires Helmholtz model"))?;
+    extensions(p)?;
+    if let Some(trials) = get!(o, trials, Option<Vec<Any>>) {
+        for trial in trials {
+            if compartment(&trial)? != Default::default() {
+                return Err(ParameterError::new_err(
+                    "discovery trials cannot declare compartments",
+                ));
+            }
+        }
+    }
     let a = inputs(m, p)?;
     let mut opt = read(Some(o), m.species.len())?;
     if !o.getattr("prepared_trials")?.is_none() || opt.mode == st::StabilitySearchMode::Supplied {

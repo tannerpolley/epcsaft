@@ -186,8 +186,14 @@ class Phase:
     kind: str | None = None
     composition_guess: Sequence[float] | Mapping[str, float] = ()  # a mapping is ordered at compile time
     packing_guess: float | None = None
+    pressure_offset_pa: float | Free = 0.
+    volume_m3: float | None = None
+    confined_carriers: Sequence[str] = ()
 
     def __post_init__(self) -> None:  # None selects each default
+        if isinstance(self.confined_carriers, (str, bytes)):
+            raise _core.ParameterError("confined_carriers requires a sequence of component names")
+        self.confined_carriers = tuple(self.confined_carriers)
         self.support = None if self.support is None else tuple(self.support)
         self.amount = Free() if self.amount is None else self.amount
         guess = () if self.composition_guess is None else self.composition_guess
@@ -688,6 +694,116 @@ def phase_transfer_driving_force(model: _Model, donor: PhaseSnapshot, receiver: 
                                              _vector(transfer, model.component_ids))
 
 
+@dataclass(frozen=True, slots=True)
+class Fugacity:
+    phase: str
+    species: str
+    pa: float
+
+
+@dataclass(frozen=True, slots=True)
+class PartialPressure:
+    phase: str
+    species: str
+    pa: float
+
+
+@dataclass(frozen=True, slots=True)
+class WaterActivity:
+    phase: str
+    solvent: str
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
+class PH:
+    """Single-ion molal pH on the declared solvent reference."""
+    phase: str
+    hydrogen: str
+    solvent: str
+    value: float
+
+
+@dataclass(frozen=True, slots=True)
+class HalfReaction:
+    """Products positive, with the electron coefficient separate from species."""
+    stoichiometry: Mapping[str, float]
+    nu_e: float
+    _: KW_ONLY
+    standard_state_id: str
+    solvent: str
+    reference: _core.ReactionReference
+    electrode_reference: str
+    equilibrium_constant: float | None = None
+    correlation: _core.ReactionLogPolynomial | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class Redox:
+    phase: str
+    half_reaction: HalfReaction
+    _: KW_ONLY
+    pe: float | None = None
+    eh_v: float | None = None
+
+    def __post_init__(self) -> None:
+        if (self.pe is None) == (self.eh_v is None):
+            raise _core.ParameterError("supply exactly one of pe or eh_v")
+
+
+@dataclass(frozen=True, slots=True)
+class LoadingRatio:
+    phase: str
+    numerator: Mapping[str, float]
+    denominator: Mapping[str, float]
+    value: float
+
+
+type OpenCondition = Fugacity | PartialPressure | WaterActivity | PH | Redox | LoadingRatio
+
+
+@dataclass(frozen=True, slots=True)
+class Titrant:
+    """One neutral direction in component mol per mol of bounded extent."""
+    name: str
+    direction: Mapping[str, float]
+    lower_mol: float
+    upper_mol: float
+    seed_mol: float
+    condition: OpenCondition
+
+
+def _condition(c: OpenCondition, ids: tuple[str, ...], phases: Sequence[str]) -> _core.OpenConditionSpec:
+    if phases.count(c.phase) != 1:
+        raise _core.ParameterError(f"unknown or ambiguous condition phase {c.phase!r}")
+    p = phases.index(c.phase)
+    if isinstance(c, (Fugacity, PartialPressure)):
+        cls = _core.FugacitySpec if isinstance(c, Fugacity) else _core.PartialPressureSpec
+        return cls(p, _index(ids, c.species), si(c.pa, "Pa", "pa"))
+    if isinstance(c, WaterActivity):
+        return _core.WaterActivitySpec(p, _index(ids, c.solvent), si(c.value, "", "water activity"))
+    if isinstance(c, PH):
+        return _core.PHSpec(p, _index(ids, c.hydrogen), _index(ids, c.solvent), si(c.value, "", "pH"))
+    if isinstance(c, LoadingRatio):
+        return _core.LoadingRatioSpec(p, _vector(c.numerator, ids), _vector(c.denominator, ids), si(c.value, "", "loading"))
+    if isinstance(c, Redox):
+        h = c.half_reaction
+        reaction = Reaction(h.stoichiometry, equilibrium_constant=h.equilibrium_constant,
+                            correlation=h.correlation, reference=h.reference)
+        return _core.RedoxSpec(p, _native_reaction(reaction, ids), si(h.nu_e, "", "nu_e"),
+                               h.standard_state_id, _index(ids, h.solvent), h.electrode_reference,
+                               si(c.pe, "", "pe"), si(c.eh_v, "V", "eh_v"))
+    raise _core.ParameterError("expected an open condition")
+
+
+def condition(model: _Model, result: _core.EquilibriumResult, descriptor: OpenCondition) -> _core.ConditionEvaluation:
+    """Evaluate a named condition on a solved state without releasing an extent."""
+    declaration = result.declaration
+    if not result._belongs_to(model._model) or declaration is None:
+        raise ValueError("condition requires a declared result from this model")
+    return result.condition(_condition(descriptor, model.component_ids, [p.name for p in declaration.phases]))
+
+
 def _native_phase(phase: Phase, ids: tuple[str, ...]) -> _core.PhaseSpec:
     kind = _phase_kind(phase)
     support = sorted(_index(ids, name) for name in phase.support or ())
@@ -696,6 +812,9 @@ def _native_phase(phase: Phase, ids: tuple[str, ...]) -> _core.PhaseSpec:
     guess = phase.composition_guess
     return _set_fields(
         _core.PhaseSpec(), name=phase.name, kind=kind, support_declared=phase.support is not None,
+        pressure_offset_pa=_free_value(phase.pressure_offset_pa, "Pa", "pressure_offset_pa"),
+        volume_m3=si(phase.volume_m3, "m**3", "volume_m3"),
+        confined_carriers=[_index(ids, name) for name in phase.confined_carriers],
         support=support, amount=amount, packing_guess=si(phase.packing_guess, "", "packing_guess"),
         composition_guess=_vector(guess, order) if isinstance(guess, Mapping) else _values(guess, "", "composition_guess"),
     )
@@ -802,12 +921,13 @@ class Problem:
     envelope: _core.EnvelopeCondition | None = None
     azeotrope: bool = False
     solids: Sequence[Solid] = ()
+    titrants: Sequence[Titrant] = ()
 
     def __post_init__(self) -> None:  # None selects each default
         phases = self.phases
         if not isinstance(phases, Discover):
             self.phases = tuple(() if phases is None else phases)
-        for name in ("reactions", "solids", "standard_gibbs_j_per_mol"):
+        for name in ("reactions", "solids", "titrants", "standard_gibbs_j_per_mol"):
             value = getattr(self, name)
             setattr(self, name, tuple(() if value is None else value))
         topology = self.topology_declared
@@ -840,6 +960,13 @@ class Problem:
             native.phases = []
         else:
             native.phases = [_native_phase(phase, ids) for phase in phases]
+        if self.titrants:
+            names = [p.name for p in native.phases]
+            native.titrants = [
+                _core.TitrantSpec(t.name, _vector(t.direction, ids), si(t.lower_mol, "mol", "lower_mol"),
+                                  si(t.upper_mol, "mol", "upper_mol"), si(t.seed_mol, "mol", "seed_mol"),
+                                  _condition(t.condition, ids, names)) for t in self.titrants
+            ]
         native.reactions = [_native_reaction(r, ids) for r in self.reactions]
         native.solids = [solid._native(model) for solid in self.solids]
         return native
@@ -1057,6 +1184,9 @@ def asl_record(model: Mixture, problem: Problem, continuation: _core.Continuatio
 
     Notes
     -----
+    A titrant or compartment declaration selects v11. Append targets in
+    titrant order, then fixed pressure offsets in Pa and prescribed phase
+    volumes in m³, each in phase order, after the active EOS parameters.
     The map n_feed = feed_offset + feed_matrix*controls must preserve charge and reproduce the declared anchor feed. Source-reference and unsupported reaction forms are refused. Serialization is not a solve.
     """
     document = _record_document(model.parameters)
@@ -1100,6 +1230,8 @@ class SolvedStateActionDirection(_core.SolvedStateActionDirection):
                  internal_energy_j: float | None = None, *, enthalpy_j_per_mol: float | None = None,
                  entropy_j_per_mol_k: float | None = None, volume_m3_per_mol: float | None = None,
                  internal_energy_j_per_mol: float | None = None,
+                 condition_targets: Sequence[float] = (), pressure_offsets_pa: Sequence[float] = (),
+                 phase_volumes_m3: Sequence[float] = (),
                  parameter_families: Sequence[_core.ParameterFamily] | None = None,
                  parameter_descriptors: Sequence[_core.ActiveParameter] | None = None,
                  parameters: Parameters | None = None) -> None:
@@ -1131,7 +1263,10 @@ class SolvedStateActionDirection(_core.SolvedStateActionDirection):
                  for value, unit in zip(row, ("", "K", "", "1/K"), strict=True)] for row in reaction_coefficients
             ]
         super().__init__(si(temperature_k, "K", "temperature_k", increment=True), si(pressure_pa, "Pa", "pressure_pa"),
-                         _values(feed_amounts_mol, "mol", "feed_amounts_mol"), active_parameters, **options)
+                         _values(feed_amounts_mol, "mol", "feed_amounts_mol"), active_parameters,
+                         condition_targets=list(condition_targets),
+                         pressure_offsets_pa=_values(pressure_offsets_pa, "Pa", "pressure_offsets_pa"),
+                         phase_volumes_m3=_values(phase_volumes_m3, "m**3", "phase_volumes_m3"), **options)
 
 
 class BoundaryControls(_core.BoundaryControls):
