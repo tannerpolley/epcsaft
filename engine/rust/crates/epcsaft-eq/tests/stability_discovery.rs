@@ -620,6 +620,76 @@ fn pure_phase_replacement_at_rank() {
 }
 
 #[test]
+fn vapor_displaces_a_present_solid_at_rank() {
+    let (m, mut a) = binary();
+    a.specification.temperature = Intensive::Fixed(180.);
+    a.source_reference = Some(NeutralReference {
+        solvent_index: Some(1),
+        solute_molality_ratios: vec![1., 0.],
+        standard_molality_mol_per_kg: 1.,
+        species_reference: vec![],
+    });
+    a.solids.push(SolidSpec {
+        dissolution: ReactionSpec {
+            name: "manufactured".into(),
+            stoichiometry: vec![1., 0.],
+            law: ReactionLaw::EquilibriumConstant(1.),
+            reference: Some(ReactionReference {
+                reference_pressure_pa: Some(1e6),
+                source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+            }),
+        },
+        amount: AmountKind::Pinned(0.),
+        molar_volume_m3_per_mol: 2.7e-5,
+        pressure_min_pa: None,
+        pressure_max_pa: None,
+    });
+    // Set ln K to the activity in a liquid with x_0 = 0.4. Add one
+    // mole of the volatile solid to make the parent saturate at rank.
+    a.feed.values = vec![2., 3.];
+    let probe = solved(&compile(&m, one(2), a.clone()));
+    let log_k = probe.solid_candidate.unwrap().rows[0].affinity;
+    a.solids[0].dissolution.law = ReactionLaw::EquilibriumConstant(log_k.exp());
+    a.solids[0].amount = Free;
+    a.feed.values[0] += 1.;
+    let c = compile(&m, one(2), a);
+    let parent = solved(&c);
+    assert_eq!(parent.active_solids, [true]);
+    assert_eq!(c.layout().amount_rank(), 2);
+    assert!((parent.solid_candidate.as_ref().unwrap().rows[0].amount_mol - 1.).abs() < 1e-10);
+    let d = discover_from(
+        &mut PounceBackend,
+        &c,
+        Some(&parent),
+        &Default::default(),
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    let s = assert_checked(&d);
+    assert_eq!(d.declaration_roles, ["replacement"]);
+    // The replacement LP must release the solid before the correction.
+    let column = s
+        .compiled
+        .layout()
+        .column(epcsaft_eq::layout::Coordinate::SolidAmount(0))
+        .unwrap();
+    assert_eq!(d.declaration_attempt_coordinates[0][column], 0.);
+    assert_eq!(s.compiled.phases()[1].kind, Vapor);
+    assert_eq!(s.active_solids, [false]);
+    assert_eq!(s.solid_candidate.as_ref().unwrap().rows[0].amount_mol, 0.);
+    assert!(s.objective < parent.objective);
+    let f = &s.state.as_ref().unwrap().phases;
+    assert_eq!(f.len(), 2);
+    assert!(f.iter().all(|v| v.amount > 0.));
+    // Here B is the identity. Check both species against the whole
+    // inventory, including the mole initially bound in the crystal.
+    for (i, &b) in c.n_feed().iter().enumerate() {
+        let actual = f.iter().map(|p| p.amount * p.composition[i]).sum::<f64>();
+        assert!((actual - b).abs() < 1e-10);
+    }
+}
+
+#[test]
 fn collective_transfer_from_disjoint_supports() {
     let (m, mut a) = binary();
     a.specification.temperature = Intensive::Fixed(180.);
@@ -854,6 +924,110 @@ fn pure_quality_pins_and_displaced_uv() {
         }
     }
 }
+
+fn replay_free_temperature(
+    m: &HelmholtzModel,
+    reference: &EquilibriumResult,
+    guess: f64,
+    pressure_guess: Option<f64>,
+    targets: &[TargetKind],
+) -> DiscoveryResult {
+    let mut a = reference.compiled.problem().unwrap().inputs().clone();
+    a.specification.temperature = Intensive::Free(Some(guess));
+    let at = reference.state.as_ref().unwrap();
+    a.specification.pressure =
+        pressure_guess.map_or(Intensive::Fixed(at.pressure), |p| Intensive::Free(Some(p)));
+    a.specification.targets = targets
+        .iter()
+        .map(|&k| (k, TargetValue::Extensive(total(reference, k))))
+        .collect();
+    let d = search(m, &a, &Default::default());
+    let s = assert_checked(&d);
+    let recovered = s.state.as_ref().unwrap();
+    assert_eq!(recovered.phases.len(), at.phases.len());
+    assert!((recovered.temperature / at.temperature - 1.).abs() < 1e-10);
+    assert!((recovered.pressure / at.pressure - 1.).abs() < 1e-10);
+    d
+}
+
+#[test]
+fn pure_caloric_crosses_saturation_in_both_directions() {
+    let m = thermal(&model(&[0]));
+    let mut a = inputs(&m, vec![1.]);
+    a.specification.pressure = Intensive::Fixed(1e6);
+    for (t, guess) in [(150., 144.), (144., 150.)] {
+        a.specification.temperature = Intensive::Fixed(t);
+        let tp = search(&m, &a, &Default::default());
+        for k in [TargetKind::Enthalpy, TargetKind::Entropy] {
+            let d = replay_free_temperature(&m, assert_checked(&tp), guess, None, &[k]);
+            assert!(
+                d.declaration_roles
+                    .windows(3)
+                    .any(|w| w == ["warm TP", "initial", "initial"])
+            );
+        }
+    }
+}
+
+#[test]
+fn uv_crosses_the_saturation_ridge() {
+    let m = thermal(&model(&[0]));
+    let mut a = inputs(&m, vec![1.]);
+    let uv = [TargetKind::Volume, TargetKind::InternalEnergy];
+    // The first Newton direction exits the pressure domain. The small
+    // vapor fraction also tests slow progress under Hessian damping alone.
+    for (t, beta, dt, dp) in [(120., 0.3, 0.99, 1.), (180., 0.02, 0.9, 1.2)] {
+        let p = epcsaft_eq::pure_saturation::pure_saturation_pressure(
+            &mut PounceBackend,
+            &m,
+            t,
+            &mut DriverLimits::default(),
+        )
+        .unwrap()
+        .pressure;
+        a.specification.temperature = Intensive::Fixed(t);
+        a.specification.pressure = Intensive::Free(Some(p));
+        let quality = discover_quality(
+            &mut PounceBackend,
+            &m,
+            &a,
+            beta,
+            &Default::default(),
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        let d = replay_free_temperature(&m, assert_checked(&quality), dt * t, Some(dp * p), &uv);
+        let at = assert_checked(&d).state.as_ref().unwrap();
+        let vapor = at
+            .phases
+            .iter()
+            .max_by(|a, b| a.volume.total_cmp(&b.volume))
+            .unwrap();
+        assert!((vapor.amount - beta).abs() < 1e-10);
+        a.specification.pressure = Intensive::Fixed(p * 1.01);
+        let liquid = search(&m, &a, &Default::default());
+        replay_free_temperature(&m, assert_checked(&liquid), 1.01 * t, Some(p), &uv);
+    }
+}
+
+#[test]
+fn water_pentanol_uv_recovers_across_phase_appearance() {
+    let m = thermal(&vlle::c4());
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(298.15);
+    a.specification.pressure = Intensive::Fixed(3000.);
+    let tp = search(&m, &a, &Default::default());
+    let reference = assert_checked(&tp);
+    let d = replay_free_temperature(
+        &m,
+        reference,
+        0.99 * 298.15,
+        Some(1.01 * 3000.),
+        &[TargetKind::Volume, TargetKind::InternalEnergy],
+    );
+    assert!(d.declaration_roles.contains(&"union"));
+}
+
 #[test]
 fn gross_methane_ethane_full_work() {
     let (m, mut a) = binary();

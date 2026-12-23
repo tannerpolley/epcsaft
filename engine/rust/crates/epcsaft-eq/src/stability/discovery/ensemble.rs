@@ -163,7 +163,8 @@ impl Endpoint {
                     (d(0, 1) * dv - d(1, 1) * residual[0]) / det,
                     (d(1, 0) * residual[0] - d(0, 0) * dv) / det,
                 ];
-                step = uv_ascent(step, [t, p], gradient, dv, d);
+                let records = &model(c)?.thermochemistry().unwrap().component_intervals;
+                step = uv_ascent(step, [t, p], gradient, dv, d, records);
             } else {
                 let i = usize::from(pair == Tv);
                 step[i] = -residual[0] / d(0, i);
@@ -191,34 +192,64 @@ impl Endpoint {
 }
 
 fn uv_ascent(
-    mut step: [f64; 2],
+    step: [f64; 2],
     [t, p]: [f64; 2],
     gradient: [f64; 2],
     dv: f64,
     d: impl Fn(usize, usize) -> f64,
+    records: &[Vec<epcsaft_props::ideal::Interval>],
 ) -> [f64; 2] {
-    if !step.iter().all(|x| x.is_finite()) || step[0] * gradient[0] + step[1] * gradient[1] <= 0. {
-        // Precondition in fractional T,P coordinates. The
-        // off-diagonal follows from dQ/dP = (V - V*)/T.
-        let a = d(0, 0) + p * d(1, 0) + 2. * t * gradient[0];
-        let b = p * (dv / t - d(1, 0));
-        let h = -p * p * d(1, 1) / t;
-        let lo = 0.5 * (a + h - (a - h).hypot(2. * b));
-        let shift = if lo > 0. {
-            0.
-        } else {
-            -lo + a.abs().max(b.abs()).max(h.abs())
-        };
-        let (a, h) = (a + shift, h + shift);
-        let det = a * h - b * b;
-        let (x, y) = (t * gradient[0], p * gradient[1]);
-        step = if det.is_finite() && det > 0. {
-            [t * (h * x - b * y) / det, p * (a * y - b * x) / det]
-        } else {
-            [t * x, p * y]
-        };
+    // A single fraction preserves the directional derivative's sign.
+    // Keep the trial inside the thermal records and positive pressure.
+    let limit = |[dt, dp]: [f64; 2]| {
+        let mut f = if p + dp <= 0. { -0.5 * p / dp } else { 1. };
+        if t + dt <= 0. {
+            f = f.min(-0.5 * t / dt);
+        }
+        for seq in records {
+            if let Some(at) = epcsaft_props::ideal::interval(seq, t)
+                && !seq.iter().any(|r| r.lower < t + dt && t + dt < r.upper)
+                && dt != 0.
+            {
+                let bound = if dt < 0. { at.lower } else { at.upper };
+                f = f.min(0.5 * (bound - t) / dt);
+            }
+        }
+        [f * dt, f * dp]
+    };
+    let newton = limit(step);
+    let limited = newton != step;
+    let gain = dot(&newton, &gradient);
+    if !limited && positive(gain) {
+        return newton;
     }
-    step
+    // Precondition in fractional T,P coordinates. The
+    // off-diagonal follows from dQ/dP = (V - V*)/T.
+    let a = d(0, 0) + p * d(1, 0) + 2. * t * gradient[0];
+    let b = p * (dv / t - d(1, 0));
+    let h = -p * p * d(1, 1) / t;
+    let lo = 0.5 * (a + h - (a - h).hypot(2. * b));
+    let shift = if lo > 0. && !limited {
+        0.
+    } else {
+        (-lo).max(0.) + a.abs().max(b.abs()).max(h.abs())
+    };
+    let (a, h) = (a + shift, h + shift);
+    let det = a * h - b * b;
+    let (x, y) = (t * gradient[0], p * gradient[1]);
+    let fallback = limit(if det.is_finite() && det > 0. {
+        [t * (h * x - b * y) / det, p * (a * y - b * x) / det]
+    } else {
+        [t * x, p * y]
+    });
+    // On a stiff liquid branch the full Newton pressure change can
+    // dwarf P. Compare the feasible first-order gains, since either
+    // limiting Newton or damping the Hessian can stall a coordinate.
+    if positive(gain) && gain > dot(&fallback, &gradient) {
+        newton
+    } else {
+        fallback
+    }
 }
 
 impl Controller<'_> {
@@ -241,7 +272,6 @@ impl Controller<'_> {
         o: &StabilityOptions,
     ) -> Result<Option<Endpoint>> {
         self.record.outer_points.push(tp);
-        let start = self.calls;
         let mut warm = None;
         if let Some(end) = previous {
             let s = &end.solution;
@@ -264,7 +294,9 @@ impl Controller<'_> {
             &base
         };
         let mut options = self.remaining(o);
-        let available = (2 * cell.layout().amount_rank()).saturating_sub(self.calls - start);
+        // Only a successful warm declaration supplies the first TP state.
+        // A failed attempt still counts against the global limits.
+        let available = 2 * cell.layout().amount_rank() - usize::from(warm.is_some());
         if previous.is_some() || options.declaration_budget.is_some() {
             options.declaration_budget = Some(
                 options
@@ -915,8 +947,14 @@ pub(super) fn discover(
         if pair.local() {
             break;
         }
-        if pair == Uv && !ascent {
-            let base = previous.unwrap();
+        // A slope reversal across a topology change brackets a maximum
+        // along the UV search line. Bisect after a failed union instead
+        // of accepting a point far beyond the saturation ridge.
+        if pair == Uv
+            && let Some(base) = previous
+            && (!ascent
+                || changed && dot(&next.gradient, &[tp[0] - base.tp[0], tp[1] - base.tp[1]]) <= 0.)
+        {
             let half = std::array::from_fn(|i| 0.5 * (tp[i] + base.tp[i]));
             if half == tp || half == base.tp {
                 break;
@@ -932,15 +970,15 @@ pub(super) fn discover(
             }
         }
         let mut proposed = std::array::from_fn(|i| tp[i] + next.step[i]);
+        // A Newton step can bounce between opposite sides of a latent
+        // heat jump even when both endpoints carry the same phase label.
         if let Some([lo, hi]) = bracket
-            && (changed || proposed[axis] <= lo || proposed[axis] >= hi)
+            && (changed || !ascent || proposed[axis] <= lo || proposed[axis] >= hi)
         {
             proposed[axis] = 0.5 * (lo + hi);
         }
-        for i in 0..2 {
-            if !positive(proposed[i]) {
-                proposed[i] = tp[i] * 0.5;
-            }
+        if pair != Uv && !positive(proposed[axis]) {
+            proposed[axis] = tp[axis] * 0.5;
         }
         if proposed == tp {
             break;
@@ -956,7 +994,7 @@ pub(super) fn discover(
 fn reversed_uv_newton_step_recovers_ascent() {
     let gradient = [1., -1.];
     for value in [-1., f64::NAN] {
-        let corrected = uv_ascent([-1., 1.], [300., 1e5], gradient, -300., |_, _| value);
+        let corrected = uv_ascent([-1., 1.], [300., 1e5], gradient, -300., |_, _| value, &[]);
         assert!(corrected.iter().all(|v| v.is_finite()));
         assert!(dot(&corrected, &gradient) > 0.);
     }
