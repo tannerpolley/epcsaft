@@ -1,13 +1,15 @@
-//! S6 pure stoichiometric solids at fixed temperature and pressure.
+//! Pure stoichiometric solids and their saturation boundaries.
 //! Solid ordinals always follow declaration order, including zero pins.
 //! Affinity and SI here use natural logarithms. Divide by ln(10) for decades.
 mod active;
 mod admission;
+mod fusion;
 mod rows;
 mod ties;
 
 pub use active::*;
 pub use admission::*;
+pub use fusion::*;
 pub use rows::*;
 pub use ties::TieGroup;
 

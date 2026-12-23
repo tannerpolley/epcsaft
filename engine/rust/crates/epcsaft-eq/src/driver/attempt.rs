@@ -210,6 +210,7 @@ pub(super) fn seed_with_limits(
         .phases()
         .iter()
         .map(|p| match p.amount {
+            AmountKind::Saturated => unreachable!("validated fluid"),
             AmountKind::Free => 0.,
             AmountKind::Pinned(x) => x,
         })
