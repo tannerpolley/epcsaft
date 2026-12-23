@@ -208,9 +208,15 @@ pub fn system(
         ));
     }
     let o = Observable::new(kind);
-    let mut v = run(py, "system_property", || {
-        sens::solved_state_observable_value(&r.0.action_state(), o)
-    })?;
+    let mut v = if available_center(r) {
+        run(py, "system_property", || {
+            sens::solved_state_observable_value(&r.0.action_state(), o)
+        })?
+    } else {
+        sens::SolvedStateActionBatch::refused(&[o], 0, unavailable_status(r))
+            .results
+            .remove(0)
+    };
     let mut u = unit(&r.0.compiled, o)?.to_string();
     if molar {
         v.value = v.value.zip(total).map(|(x, n)| x / n);

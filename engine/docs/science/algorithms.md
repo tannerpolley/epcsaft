@@ -2839,7 +2839,8 @@ phase topologies. Salt-rich minima, remote splits and a third phase may be
 missed. No component-order invariance or global stability follows.
 
 `flash(..., mode="full")` (the default) requests `Discover(mode="full")`.
-`flash(..., mode="fast")` requests `Discover(mode="fast-tested")`. Both
+`flash(..., mode="fast")` passes `fast` to the Rust binding, which selects
+`FastTested` for a checked flash. Both modes
 return the native discovery result. Declared `tp_flash` runs no discovery.
 
 `Discover(mode="fast-tested")` uses Fast to select a candidate. After an
@@ -3068,6 +3069,18 @@ It introduces no density cutoff, new tolerance or failed-trial filter.
 Compositions with no loop at T are under-admitted, and admission establishes
 condensed density only, not the correlation's fitted range. Declared solves,
 continuation, fitting and ASL are unaffected.
+
+A Full charged-liquid search records `no_liquid_root` for a start outside
+the admitted liquid domain. This requires a regular, sole stable root with
+a complete count, no numerical failure and either vapor-side or no loop
+evidence. For a condensed-only model this excludes the start directly.
+For a vacuum-limit model keep any minimum that closes on the requested
+root. An off-branch minimum excludes the start only when optimization
+succeeds and independent root enumeration at the reconstructed composition
+resolves two stable roots and matches the volume to the vapor alone within
+`DENSITY_ANCHOR_LOG_WINDOW`. A failed or ambiguous match stays undecided.
+The excluded start supplies no descent evidence. Supplied points, grids,
+fitting and vanished-liquid reservoir searches retain their own checks.
 
 Second pass (#21). Only on request (`StabilityOptions.retry_condensed_refusals`,
 default off), after the public Full optimized `stability_test` completes its
@@ -3428,8 +3441,18 @@ rows together and remove vanished bulk phases. Above TP amount rank,
 test the solved plane without a free-amount TP recompile.
 
 For PV, PU, TH, TS, TU and HS the first complete TP search seeds a local
-correction. Quality uses the pinned cell directly and may recover a start
-from TP branches. Evaluate the diagnostic plane at the solved coordinates with the pin retained. A new witness
+correction. Quality starts with the declared pinned solve, including its
+coalescence recovery, and may recover a start from TP branches. Evaluate
+the diagnostic plane at the solved coordinates with the pin retained.
+For a target or pin, an optimized trial matching a present support,
+composition and log volume within the coincidence distance counts as a
+return to that phase only if its absolute TPD is within the sum of trial
+arithmetic error, projected plane uncertainty, feasibility error and the
+larger of the parent's classified row residual norm and the absolute
+plane residual of the matching phase. The latter combines chemical and
+pressure rows. A binary neutral trial that moves onto another present
+branch must still close on that branch's cold root at the row tolerance.
+A new witness
 can seed another correction with the same requested rows and pins.
 No extremum or uniqueness is asserted for these pairs. Bound attempted
 outer points by `EQUILIBRIUM_MAX_ITERATIONS`. Share all caller work limits

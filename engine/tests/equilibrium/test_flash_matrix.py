@@ -318,12 +318,18 @@ def test_ideal_gas_pressure_rank(kind: str) -> None:
     assert point.result is None
 
 
-def failed(r: Any) -> None:
+def failed(model: Mixture, r: Any) -> None:
     assert not r.success and r.declaration is None and r.temperature is None and r.pressure is None
     assert not any((r.amounts, r.mole_fractions, r.molar_densities, r.packing_fractions, r.coordinates,
                     r.phase_fractions, r.solid_amounts, r.multipliers))
     d = r.discovery
     assert d.declaration is None and d.candidate.success and d.candidate.amounts
+    compiled = eq.compile_problem(model, d.candidate.declaration)
+    for _, _, kind in TOTALS.values():
+        read = r.system_property(compiled, kind)
+        assert read.status == _core.SolvedStateActionStatus.CentralSolveUnavailable
+        assert read.value is None and read.action is None
+    assert d.candidate.system_property(compiled, K.SystemVolume).value is not None
     assert d.declarations[-1].attempts and d.declarations[-1].classified_residuals
     assert d.message and d.work["declaration_invocations"] >= len(d.declarations)
 
@@ -338,7 +344,7 @@ def test_full_endpoint_retains_partial_witnesses(budget: int) -> None:
     point = StatePoint(model, feed=feed, temperature=300., pressure=1e7, phase=eq.Discover(mode="fast", trial_budget=budget))
     assert not point.phaseLabels
     for result in (point.result, eq.flash(model, T=300., P=1e7, feed=feed, mode="fast", trial_budget=budget)):
-        failed(result)
+        failed(model, result)
         assert result is not None and result.discovery is not None
         d = result.discovery
         assert d.work["trial_invocations"] == budget and d.final_round == len(d.rounds)-1
@@ -353,7 +359,7 @@ def test_exhausted_outer_work() -> None:
                        temperature_guess=255., phase=eq.Discover(declaration_budget=2))
     for result in (point.result, eq.flash(model, T=eq.Free(255.), P=ref.pressure, feed=base.feed,
                                           enthalpy_j=totals["H"], declaration_budget=2)):
-        failed(result)
+        failed(model, result)
         assert result is not None and result.discovery is not None
         assert result.discovery.outer_points == [[255., ref.pressure]]
         assert result.discovery.final_round is None and "outer work exhausted" in result.message
@@ -471,12 +477,41 @@ def test_local_pair_disappearance(pair: str) -> None:
         assert not result.discovery.failures
 
 
-def test_failed_quality_check_retains_witness() -> None:
+def test_exhausted_quality_check_retains_candidate() -> None:
     model, base, _, _ = reference("pure-split")
     assert base.feed is not None
-    point = StatePoint(model, feed=base.feed, temperature=300., pressure_guess=1e6, phaseFraction=.3)
-    for r in (point.result, eq.flash(model, T=300., P=eq.Free(1e6), feed=base.feed, phase_fraction=.3)):
-        failed(r)
+    point = StatePoint(model, feed=base.feed, temperature=300., phaseFraction=.3, phase=eq.Discover(trial_budget=1))
+    for r in (point.result, eq.flash(model, T=300., P=eq.Free(), feed=base.feed, phase_fraction=.3, trial_budget=1)):
+        failed(model, r)
         assert r is not None and r.discovery is not None
-        assert r.discovery.rounds[-1].witnesses and r.discovery.failures
+        report = r.discovery.rounds[-1]
+        assert not report.completed and report.message == "trial budget exhausted"
+        assert len(report.trials) == 1 and r.discovery.work["trial_invocations"] == 1
         assert r.discovery.candidate.phase_fractions == pytest.approx([.7, .3], rel=1e-10, abs=1e-12)
+
+
+@pytest.mark.parametrize("quality", [0., .25, 1.])
+@pytest.mark.parametrize("binary", [False, True])
+def test_unguessed_temperature_quality(binary: bool, quality: float) -> None:
+    model = methane_ethane("methane", "ethane") if binary else propane()
+    feed = eq.Amounts(dict.fromkeys(model.component_ids, 1 / len(model.component_ids)))
+    for temperature in (range(106, 227, 4) if binary else range(200, 341, 4)):
+        point = StatePoint(model, feed=feed, temperature=temperature, phaseFraction=quality)
+        r = point.result
+        assert r is not None and r.success and r.discovery is not None, temperature
+        assert r.phase_fractions == pytest.approx([1 - quality, quality], rel=1e-10, abs=1e-12)
+        assert r.molar_densities[0] > r.molar_densities[1]
+        assert r.discovery.rounds[-1].no_descent_in_trial_set
+
+
+@pytest.mark.parametrize(("quality", "first"), [(0., 16), (1., 10)])
+def test_unguessed_pressure_quality(quality: float, first: int) -> None:
+    model = methane_ethane("methane", "ethane")
+    # All bubble and dew points admitted by the unguessed declared solve on this grid.
+    for pressure in np.geomspace(1e5, 4e6, 25)[first:]:
+        point = StatePoint(model, fraction=(.5, .5), pressure=float(pressure), phaseFraction=quality)
+        r = point.result
+        assert r is not None and r.success and r.discovery is not None, pressure
+        assert r.phase_fractions == pytest.approx([1 - quality, quality], rel=1e-10, abs=1e-12)
+        assert r.molar_densities[0] > r.molar_densities[1]
+        assert r.discovery.rounds[-1].no_descent_in_trial_set

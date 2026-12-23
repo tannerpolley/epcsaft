@@ -644,20 +644,31 @@ pub fn discover(py: Python<'_>, m: &Model, p: &Any<'_>, o: &Any<'_>) -> Output {
         .candidate
         .or_else(|| v.declarations.last().cloned())
         .ok_or_else(|| EosError::new_err(v.message.clone()))?;
-    let decided = v
-        .final_round
+    let decided_at_candidate = |r: &st::StabilityReport| {
+        r.completed
+            && r.descent() == q::StabilityDescent::NoWitness
+            && r.undecided().is_empty()
+            && r.projection_failure.is_none()
+            && r.parent_coordinates == candidate.coordinates()
+    };
+    // After liquid disappearance the Full endpoint check is partitioned
+    // between the vanished support and the remaining families. Both must
+    // close on the same surviving vapor before it can be published.
+    let full_round = v.final_round.or_else(|| {
+        let &(_, first) = v.vanished_rounds.last()?;
+        (completed
+            && opt.mode == st::StabilitySearchMode::Full
+            && first < v.rounds.len()
+            && v.rounds[first..].iter().all(decided_at_candidate))
+        .then(|| v.rounds.len() - 1)
+    });
+    let decided = full_round
         .and_then(|i| v.rounds.get(i))
-        .is_some_and(|r| {
-            r.completed
-                && r.descent() == q::StabilityDescent::NoWitness
-                && r.undecided().is_empty()
-                && r.projection_failure.is_none()
-                && r.parent_coordinates == candidate.coordinates()
-        });
+        .is_some_and(decided_at_candidate);
     let accepted = candidate.success && completed && (!checked || decided);
     // The TP controller exits early on descent or exhaustion. Preserve the
     // attempted FastTested endpoint even when it could not admit the state.
-    let final_round = v.final_round.or_else(|| {
+    let final_round = full_round.or_else(|| {
         let i = v.rounds.len().checked_sub(1)?;
         (opt.mode == st::StabilitySearchMode::FastTested
             && (i > 0 || candidate.compiled.phases().len() > 1)

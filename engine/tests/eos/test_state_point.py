@@ -472,16 +472,15 @@ def test_reacting_mea_compares_to_solved_phase_and_closes_entropy(evidence: Any)
         neutral_reference=reference,
         row_tolerance=source.row_tolerance,
     )
-    # A pressure above the CO2-rich branch limit admits every Full liquid trial.
-    liquid = StatePoint(model, feed=feed, temperature=333.15, pressure=5e6, phase="Liquid",
+    liquid = StatePoint(model, feed=feed, temperature=333.15, pressure=1e5, phase="Liquid",
                         reactions=reactions, neutral_reference=reference)
     h = liquid.SystemEnthalpy
-    ph = StatePoint(model, feed=feed, pressure=5e6, enthalpy_j=h, temperature_guess=329.15,
+    ph = StatePoint(model, feed=feed, pressure=1e5, enthalpy_j=h, temperature_guess=329.15,
                     reactions=reactions, neutral_reference=reference)
-    original = eq.solve_equilibrium(model, eq.Problem(T=eq.Free(329.15), P=5e6, feed=feed, enthalpy_j=h,
+    original = eq.solve_equilibrium(model, eq.Problem(T=eq.Free(329.15), P=1e5, feed=feed, enthalpy_j=h,
         phases=[eq.Phase("L", kind="liquid")], reactions=reactions, neutral_reference=reference))
     assert original.success and original.temperature == pytest.approx(333.15, rel=1e-10)
-    for solved in (ph.result, eq.flash(model, T=eq.Free(329.15), P=5e6, feed=feed, enthalpy_j=h,
+    for solved in (ph.result, eq.flash(model, T=eq.Free(329.15), P=1e5, feed=feed, enthalpy_j=h,
                                       reactions=reactions, neutral_reference=reference)):
         assert solved is not None and solved.success and solved.discovery is not None
         assert solved.temperature == pytest.approx(original.temperature, rel=1e-10, abs=1e-12)
@@ -577,12 +576,14 @@ def test_reacting_mea_bubble_point(evidence: Any) -> None:
         model, eq.bubble_point(liquid=eq.Phase("L", kind="liquid"), T=318.15, feed=feed, reactions=reactions)
     )
     point = StatePoint(model, temperature=318.15, phaseFraction=0.0, feed=feed, reactions=reactions)
-    assert native.success and not point.success and not point.phaseLabels
+    assert native.success and point.success and point.pressure == native.pressure
     assert point.result is not None and point.result.discovery is not None
     record = point.result.discovery
     assert record.candidate.pressure == native.pressure and record.candidate.phase_fractions == [1., 0.]
     report = record.rounds[-1]
-    assert report.undecided and report.trials[report.undecided[0]].message == "trial start outside condensed domain"
+    assert report.no_descent_in_trial_set and not report.undecided
+    excluded, = [t for t in report.trials if t.evidence == "no_liquid_root"]
+    assert excluded.seed == "near-pure-0" and excluded.quantities["sole_start_density_mol_m3"] > 0
     same(evidence, "state-point/MEA/bubble-pressure", record.candidate.pressure, 7427.553577761159, atol=0.0, rtol=1e-10)
 
 
@@ -1009,7 +1010,7 @@ def test_bulk_mole_mass_reads_and_aliases(evidence: Any) -> None:
     with pytest.raises(StatePointError, match="Mole or Mass"):
         point.read("enthalpy", basis="volume")
 
-    split = StatePoint(model, temperature=150.0, phaseFraction=0.25, pressure_guess=9e5)
+    split = StatePoint(model, temperature=150.0, phaseFraction=0.25)
     assert split.success
     with pytest.raises(StatePointError, match="select a phase"):
         split.read("density", basis="Mass")
@@ -1410,7 +1411,7 @@ def test_propane_and_methane_ethane_derivatives(evidence: Any) -> None:
         check_action(evidence, f"propane/bubble/{direction}", point.derivative("pressure", wrt=direction),
                      eq.derivative(model, point.result, "Pressure", saturation_wrt))
 
-    point.update(temperature=300.0, phaseFraction=0.25, pressure_guess=9e5)
+    point.update(temperature=300.0, phaseFraction=0.25)
     beta = point.derivative(("phaseFraction", 1), "temperature")
     assert isinstance(beta, eq.SolvedStateActionResult) and beta.status == eq.SolvedStateActionStatus.Available
     assert beta.value == pytest.approx(0.25, rel=1e-10, abs=0) and beta.action == pytest.approx(0, abs=1e-12)

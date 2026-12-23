@@ -659,8 +659,8 @@ itself. Every checked result requires a completed Full search at the exact
 corrected state, with projected uncertainty and a decided no-witness verdict.
 Raw `Discover` retains the distinction between completion and this verdict.
 
-`flash` requests `Discover()` by default. Its `mode="fast"` selects
-`Discover(mode="fast-tested")`, which requires a completed Full check on
+`flash` requests `Discover()` by default. With `mode="fast"` it passes
+`fast` to the Rust binding, which selects `FastTested` and requires a completed Full check on
 the Fast candidate even when no split was found. An incomplete Full check
 returns `incomplete` and retains the candidate and partial round for diagnosis.
 Declared `tp_flash` runs no discovery. Only explicit
