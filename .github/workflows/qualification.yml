@@ -191,12 +191,12 @@ jobs:
           retention-days: 14
 
   qualification:
-    if: inputs.scope != 'linux-release'
+    if: inputs.scope != 'linux-release' && !(inputs.prebuilt && inputs.platform == 'osx-arm64' && (!inputs.python || inputs.python == 'all'))
     needs: source
     strategy:
       fail-fast: false
       matrix:
-        platform: ${{ fromJSON((!inputs.platform || inputs.platform == 'all') && '["linux-64","win-64","osx-arm64","osx-64"]' || inputs.platform == 'both' && '["linux-64","win-64"]' || format('["{0}"]', inputs.platform)) }}
+        platform: ${{ fromJSON((!inputs.platform || inputs.platform == 'all') && (inputs.prebuilt && (!inputs.python || inputs.python == 'all') && '["linux-64","win-64","osx-64"]' || '["linux-64","win-64","osx-arm64","osx-64"]') || inputs.platform == 'both' && '["linux-64","win-64"]' || format('["{0}"]', inputs.platform)) }}
         python: ${{ fromJSON((!inputs.python || inputs.python == 'all') && '["3.12","3.13","3.14"]' || format('["{0}"]', inputs.python)) }}
     runs-on: ${{ fromJSON('{"linux-64":"ubuntu-24.04","win-64":"windows-2022","osx-64":"macos-15-intel","osx-arm64":"macos-15"}')[matrix.platform] }}
     timeout-minutes: 150
@@ -289,4 +289,119 @@ jobs:
             out/${{ matrix.platform }}/*.conda
             out/${{ matrix.platform }}/SHA256SUMS
             out/${{ matrix.platform }}/packages.json
+          retention-days: 14
+
+  qualification-osx-arm64:
+    if: inputs.scope != 'linux-release' && inputs.prebuilt && (!inputs.platform || inputs.platform == 'all' || inputs.platform == 'osx-arm64') && (!inputs.python || inputs.python == 'all')
+    needs: source
+    runs-on: macos-15
+    timeout-minutes: 150
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ inputs.commit || github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: ${{ inputs.candidate_artifact || 'candidate-source' }}
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: '0.11.28'
+          python-version: '3.13'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: conda-packages-osx-arm64
+          path: packages
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: dist-wheel-3.12-macosx_arm64
+          path: wheels/3.12
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: dist-wheel-3.13-macosx_arm64
+          path: wheels/3.13
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: dist-wheel-3.14-macosx_arm64
+          path: wheels/3.14
+      - name: Restore rattler downloads
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        with:
+          path: |
+            ${{ runner.temp }}/rattler-cache/pkgs
+            ${{ runner.temp }}/rattler-cache/repodata
+          key: rattler-0.79.0-osx-arm64-prebuilt-${{ hashFiles('packaging/conda-forge/recipe.yaml', 'packaging/conda-forge/variants*.yaml', 'packaging/conda-forge/qualification/recipe.py') }}
+      - name: Restore non-commercial test packets
+        shell: bash
+        run: bash data/tools/restore_feos.sh
+      - name: Qualify prebuilt Apple Silicon packages
+        shell: bash
+        env:
+          RATTLER_CACHE_DIR: ${{ runner.temp }}/rattler-cache
+          DIGEST: ${{ needs.source.outputs.digest }}
+        run: |
+          set -euo pipefail
+          curl -fsSL -o rattler-build https://github.com/prefix-dev/rattler-build/releases/download/v0.79.0/rattler-build-aarch64-apple-darwin
+          chmod +x rattler-build
+          revision=$(git rev-parse HEAD)
+          qualify() {
+            uv run --no-project --python 3.13 python packaging/conda-forge/qualification/recipe.py \
+              epcsaft-*.tar.gz "$revision" "$DIGEST" --conda-dir packages --wheel-dir "wheels/$py/dist" \
+              --platform osx-arm64 --python "$py" || return 1
+            ./rattler-build test --package-file out/osx-arm64/*.conda -c conda-forge || return 1
+            ./rattler-build build --recipe packaging/conda-forge/qualification-recipe.yaml --target-platform osx-arm64 \
+              --variant-config packaging/conda-forge/variants-osx-arm64.yaml --variant "python=$variant" \
+              -c conda-forge --output-dir out 2>&1 | tee "$EPCSAFT_QUALIFICATION_EVIDENCE/build.log"
+          }
+          status=0
+          for py in 3.12 3.13 3.14; do
+            case "$py" in
+              3.12) variant="3.12.* *_cpython" ;;
+              3.13) variant="3.13.* *_cp313" ;;
+              3.14) variant="3.14.* *_cp314" ;;
+            esac
+            rm -rf out
+            export EPCSAFT_QUALIFICATION_EVIDENCE="$PWD/results/$py/evidence"
+            mkdir -p "$EPCSAFT_QUALIFICATION_EVIDENCE" "results/$py/out"
+            qualify || status=1
+            if [[ -d out/osx-arm64 ]]; then
+              uv run --no-project --python 3.13 --with pyyaml==6.0.3 python packaging/conda-forge/package_evidence.py \
+                out/osx-arm64 packaging/conda-forge/build-recipe.yaml --python "$py" || status=1
+              mv out/osx-arm64 "results/$py/out/"
+            else
+              status=1
+            fi
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('results/3.12/**') != ''
+        with:
+          name: qualification-osx-arm64-py3.12
+          path: |
+            results/3.12/evidence
+            results/3.12/out/osx-arm64/*.conda
+            results/3.12/out/osx-arm64/SHA256SUMS
+            results/3.12/out/osx-arm64/packages.json
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('results/3.13/**') != ''
+        with:
+          name: qualification-osx-arm64-py3.13
+          path: |
+            results/3.13/evidence
+            results/3.13/out/osx-arm64/*.conda
+            results/3.13/out/osx-arm64/SHA256SUMS
+            results/3.13/out/osx-arm64/packages.json
+          retention-days: 14
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && hashFiles('results/3.14/**') != ''
+        with:
+          name: qualification-osx-arm64-py3.14
+          path: |
+            results/3.14/evidence
+            results/3.14/out/osx-arm64/*.conda
+            results/3.14/out/osx-arm64/SHA256SUMS
+            results/3.14/out/osx-arm64/packages.json
           retention-days: 14

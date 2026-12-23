@@ -31,18 +31,23 @@ The `scope: linux-release` call starts alongside the builds and uses a
 separate wheel for the Linux full suite and frozen consumer replay.
 After the Conda and Python builds finish, the `scope: conda` call with
 `prebuilt: true` tests each of the twelve built Conda packages and compares
-it against the matching release wheel.
+it against the matching release wheel. Apple Silicon qualifies all three
+Python versions on one runner with separate test environments, output
+directories and evidence artifacts. Intel uses one runner per Python version.
 
 Keep the separately tested PyPI source distribution in `python-dist`.
 It shares the Git archive's filename but has its own digest and contents.
 
+- The [Intel macOS Conda build](../../.github/workflows/conda-packages.yml)
+  uses two Intel runners. One builds 3.12 and the other builds 3.13 followed
+  by 3.14 with warm Cargo and rattler caches. A Linux job combines their
+  logs, verifies all three packages and publishes the platform artifacts.
 - The [Python build](../../.github/workflows/python-distributions.yml)
   uses one runner per platform. Each of the five runners builds CPython
   3.12, 3.13 and 3.14 wheels with the pinned Rust toolchain
-  and `engine/tools/build_backend.py`. On Intel macOS, both wheel and Conda
-  jobs build 3.12 first, then build 3.13 and 3.14 in parallel. Within each
-  job, both builds share `CARGO_HOME`. Only `CARGO_TARGET_DIR` is cloned
-  for Cargo, and Conda also clones the rattler cache. Verify each wheel in a fresh
+  and `engine/tools/build_backend.py`. On Intel macOS, the wheel
+  job builds 3.12 first, then builds 3.13 and 3.14 in parallel with a shared
+  `CARGO_HOME` and cloned `CARGO_TARGET_DIR`. Verify each wheel in a fresh
   environment and retain its evidence separately. Keep the
   fifteen wheel artifacts separate until their target keys match. Supply
   extra corresponding sources under `wheel-sources/` by archive basename.
