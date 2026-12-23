@@ -975,7 +975,7 @@ def test_property_solvent_preserves_solid_and_active_columns() -> None:
         "density": 0, "molar_enthalpy": 1, "first_ln_fugacity_coefficient": 2, "first_solid": 5,
         "osmotic_pressure": 6, "osmotic_pressure_constant_volume": 7, "ln_solvent_activity": 8,
         "compressibility_factor": 9, "speed_of_sound": 10, "isothermal_compressibility": 11,
-        "isobaric_expansivity": 12, "joule_thomson_coefficient": 13,
+        "isobaric_expansivity": 12, "joule_thomson_coefficient": 13, "bulk_relative_permittivity": 14,
     }
     q = [298.15, 101325.0, 0.9, 0.05, 0.05, *model.active_parameter_values]
     for row in (rows["first_ln_fugacity_coefficient"], rows["first_solid"]):
@@ -1355,7 +1355,8 @@ def slice8_osmotic_sample(q: tuple[float, ...]) -> np.ndarray:
 
 
 def slice8_stencils(sample: Callable[[tuple[float, ...]], np.ndarray], q: np.ndarray, axes: dict[str, np.ndarray],
-                    row: int, evidence: Any, name: str) -> list[tuple[tuple[str, ...], np.ndarray, float]]:
+                    row: int, evidence: Any, name: str, patterns: list[tuple[str, ...]] | None = None,
+                    ) -> list[tuple[tuple[str, ...], np.ndarray, float]]:
     steps = (1., 0.5, 0.25)
 
     def centered(at: np.ndarray, direction: np.ndarray, h: float,
@@ -1367,8 +1368,9 @@ def slice8_stencils(sample: Callable[[tuple[float, ...]], np.ndarray], q: np.nda
         return sample(tuple(at))[:, row]
 
     checks = []
-    patterns = [*((a,) for a in axes), ("T", "P"), ("T", "weight"), ("weight", "weight"),
-                ("weight", "epsilon"), ("P", "epsilon")]
+    if patterns is None:
+        patterns = [*((a,) for a in axes), ("T", "P"), ("T", "weight"), ("weight", "weight"),
+                    ("weight", "epsilon"), ("P", "epsilon")]
     for directions in patterns:
         d = axes[directions[0]]
         if len(directions) == 1:
@@ -1738,3 +1740,69 @@ def test_local_field_neutral_pressure_callback(names: tuple[str, ...], common: b
             value0, gradient, _ = property_fgh(text, [T, P, *x], row, 1)
             assert value0 == pytest.approx(expected[0], rel=1e-10, abs=1e-10)
             assert 10*gradient[0] == pytest.approx(expected[1], rel=1e-10, abs=1e-10)
+
+
+@pytest.mark.parametrize("law", ["ion-fraction-suppression", "density-temperature", "local-field-density-ion-suppression"])
+def test_bulk_permittivity_pressure_actions(law: str, evidence: Any) -> None:
+    from tests.eos.test_local_field import field_document
+    from tests.eos.test_permittivity_forms import _document as selection
+
+    independent = law == "ion-fraction-suppression"
+    if independent:
+        doc = selection(law)
+        water = next(c for c in doc["correlations"] if c["family"] == "relative_permittivity" and c["component_id"] == "water")
+        water.update(form="constant-plus-polynomial-in-temperature",
+                     reference_temperature=dict(magnitude=300., unit="kelvin"),
+                     terms=[dict(power=1, coefficient=dict(identity="water/slope", value=dict(magnitude=-0.3, unit="1 / kelvin"))),
+                            dict(power=2, coefficient=dict(identity="water/quadratic", value=dict(magnitude=0.001, unit="1 / kelvin ** 2")))])
+        family, field, step = ParameterFamily.PermittivityTermCoefficient, "permittivity_term_coefficient", 0.02
+    elif law == "density-temperature":
+        doc = selection(law)
+        family, field, step = ParameterFamily.DielectricTemperature, "dielectric_temperature", 4.
+    else:
+        doc = field_document()
+        family, field, step = ParameterFamily.DispersionEnergyOverK, "dispersion_energy_over_k", 4.
+    source = Parameters.from_mapping(doc, components=BRINE)
+    model = Mixture(source, active_parameters=[ActiveParameter(family, (0,))])
+    assert source._document is not None
+    identity = next(e.identity for e in _core.ParameterDocument(source._document).entries if e.field == field and e.index[0] == 0)
+
+    @cache
+    def sample(point: tuple[float, ...]) -> np.ndarray:
+        t, p, *weights, theta = point
+        document = changed(_core.ParameterDocument(source._document), {identity: theta})
+        fresh = Mixture(Parameters(_core.build_parameters(document), source.component_ids, source.site_ids))
+        x = [w / sum(weights) for w in weights]
+        state = fresh.state(t, P=p, x=x, phase="liquid")
+        eps = state.bulk_relative_permittivity
+        action = fresh.pressure_actions(t, p, x=x, phase="liquid", anchor=state,
+                                        observables=[PropertyObservable.BulkRelativePermittivity],
+                                        directions=[PressureActionDirection(0., 1., [0.] * 3)]).results[0].action
+        assert action is not None
+        return np.array([[eps], [abs(action) * liquid_pressure_error(state) + 1e-12 * eps]])
+
+    q = np.array([298.15, 5e7, 1.84, 0.08, 0.08, *model.active_parameter_values])
+    unit = np.eye(len(q))
+    axes = {"T": 4 * unit[0], "weight": 0.012 * (unit[3] + unit[4]), "theta": step * unit[-1]}
+    patterns = [("T", "T"), ("T", "theta"), ("T", "weight"), ("weight", "weight"), ("weight", "theta")]
+    if not independent:
+        axes["P"] = 4e6 * unit[1]
+        patterns.extend([("P", "P"), ("T", "P"), ("P", "theta")])
+    patterns.extend((a,) for a in axes)
+    options = slice8_options(model)
+    row, text = options["rows"]["bulk_relative_permittivity"], options["record"]
+    v, g, h = property_fgh(text, q, row, 2)
+    first = PropertyExternalFunction(library=str(asl_library()), function="epcsaft_pressure_property_first_order")
+    args = [*q, text, str(row), "0"]
+    value_first, gradient_first, hessian_first = first._evaluate(args, [False] * len(args), 2)
+    assert v == value_first
+    np.testing.assert_array_equal(g, gradient_first[:len(q)])
+    assert np.isnan(hessian_first[:len(q) * (len(q) + 1) // 2]).all()
+    if independent:
+        assert g[1] == 0 and (h[1] == 0).all()
+    expected, floor = sample(tuple(q))[:, 0]
+    same(evidence, f"permittivity/{law}/value", v, expected, atol=floor, rtol=0.)
+    for directions, ladder, allowance in slice8_stencils(sample, q, axes, 0, evidence, law, patterns):
+        a = axes[directions[0]]
+        exact = float(g @ a) if len(directions) == 1 else float(a @ h @ axes[directions[1]])
+        same(evidence, f"permittivity/{law}/{'/'.join(directions)}", exact, ladder[-1, 0], atol=allowance, rtol=0.)

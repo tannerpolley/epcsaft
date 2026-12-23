@@ -343,7 +343,12 @@ fn caloric_asl_rows(py: Python<'_>) -> Output {
 fn property_asl_rows(py: Python<'_>, model: &HelmholtzModel, solid_count: usize) -> Output {
     let rows = asl::property_asl_rows(model.inner.parameters().component_count(), solid_count);
     let result = PyDict::from_sequence(&rows.into_bound_py_any(py)?)?;
-    for (i, (key, _)) in asl::transport_rows(&model.inner).into_iter().enumerate() {
+    for (i, key) in asl::transport_rows(&model.inner)
+        .into_iter()
+        .map(|(key, _)| key)
+        .chain(["bulk_relative_permittivity".to_owned()])
+        .enumerate()
+    {
         result.set_item(key, rows[11].1 + 1 + i)?;
     }
     Ok(result.into_any().unbind())

@@ -24,7 +24,7 @@ use std::{
 
 pub(crate) struct Property {
     pub(crate) model: HelmholtzModel,
-    transport: Vec<(Observable, usize)>,
+    single_rows: Vec<(Observable, usize)>,
     identity: bool,
     solvent: Option<usize>,
     solids: Vec<SolidRow>,
@@ -103,19 +103,20 @@ impl Property {
             })
             .transpose()?;
         let available = epcsaft_props::surface::asl_record::transport_rows(&model);
-        let mut transport = Vec::new();
+        let mut single_rows = Vec::new();
         for key in &r.transport_rows {
             let &(_, observable) = available
                 .iter()
                 .find(|(name, _)| name == key)
                 .ok_or("undeclared transport selector")?;
-            if transport.contains(&observable) {
+            if single_rows.contains(&observable) {
                 return Err("duplicate transport selector".into());
             }
-            transport.push(observable);
+            single_rows.push(observable);
         }
+        single_rows.push((Observable::BulkRelativePermittivity, 0));
         Ok(Self {
-            transport,
+            single_rows,
             model,
             identity: r.require_phase_identity,
             solvent,
@@ -161,9 +162,9 @@ impl Property {
     pub fn evaluate(&mut self, r: &Request<'_>, caloric: bool) -> Result<Row, String> {
         let c = self.model.parameters().component_count();
         let layout = property_asl_rows(c, self.solids.len());
-        let (solid, osmotic, response, transport) =
+        let (solid, osmotic, response, single_rows) =
             (layout[3].1, layout[4].1, layout[7].1, layout[11].1 + 1);
-        let end = transport + self.transport.len();
+        let end = single_rows + self.single_rows.len();
         let q = r.q;
         if q.len() != solid + self.model.active_parameters().len() {
             return Err("argument count differs".into());
@@ -190,10 +191,10 @@ impl Property {
         }
         let (first, count) = if caloric {
             (end, caloric_asl_rows().len())
-        } else if row >= transport {
+        } else if row >= single_rows {
             (row, 1)
         } else if row >= response {
-            (response, transport - response)
+            (response, single_rows - response)
         } else if row >= osmotic {
             (osmotic, response - osmotic)
         } else if row >= solid {
@@ -281,8 +282,8 @@ impl Property {
                             TotalIsochoricHeatCapacity,
                             TotalGibbs,
                         ]
-                    } else if first >= transport {
-                        std::slice::from_ref(&self.transport[first - transport].0)
+                    } else if first >= single_rows {
+                        std::slice::from_ref(&self.single_rows[first - single_rows].0)
                     } else if first == response {
                         &[
                             CompressibilityFactor,
@@ -294,8 +295,8 @@ impl Property {
                     } else {
                         &[TotalEnthalpy, LogFugacityCoefficient]
                     };
-                    let offset = if first >= transport && !caloric {
-                        self.transport[first - transport].1
+                    let offset = if first >= single_rows && !caloric {
+                        self.single_rows[first - single_rows].1
                     } else {
                         0
                     };

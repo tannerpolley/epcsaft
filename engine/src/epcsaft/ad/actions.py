@@ -164,6 +164,8 @@ def _property_axes(model: Mixture, observables: Sequence[PropertyObservable]) ->
         name = _name(obs)
         if obs == PropertyObservable.LogFugacityCoefficient:
             axes.extend(Axis(f"{name}[{c}]", "1") for c in model.component_ids)
+        elif obs == PropertyObservable.BulkRelativePermittivity:
+            axes.append(Axis(name, "1"))
         elif obs in _RESPONSE_UNITS:
             axes.append(Axis(name, _RESPONSE_UNITS[obs]))
         elif obs == PropertyObservable.MolarVolumeTemperatureDerivative:
