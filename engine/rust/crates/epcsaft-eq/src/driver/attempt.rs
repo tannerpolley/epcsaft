@@ -427,7 +427,8 @@ pub(super) fn eligible(c: &CompiledSystem, discovery: bool) -> bool {
         _ => return false,
     };
     let s = &c.inputs().specification;
-    if c.condition().is_some()
+    if c.path.is_some()
+        || c.condition().is_some()
         || c.model().helmholtz().is_none()
         || !c.inputs().reactions.is_empty()
         || !c.solids().is_empty()

@@ -1146,6 +1146,54 @@ pub fn reaction_rank(
     Ok(basis.independent().rows())
 }
 
+/// An affine inventory direction in mol per unit coordinate, measured from
+/// the declared inventory at zero. Composition directions conserve total mol.
+#[derive(Clone, Debug)]
+pub struct AffineLever {
+    pub direction: Vec<f64>,
+    pub bounds: [f64; 2],
+    pub composition: bool,
+}
+
+/// Linear equation in physical defining coordinates, evaluated about a
+/// reference point to avoid subtracting large dimensional dot products.
+#[derive(Clone, Debug)]
+pub struct Section {
+    pub normal: Vec<f64>,
+    pub origin: Vec<f64>,
+}
+#[derive(Clone, Debug)]
+pub(crate) struct PathCell {
+    pub levers: Vec<AffineLever>,
+    pub ties: Vec<Section>,
+    pub section: Section,
+    pub physical: Specification,
+    pub targets: Vec<(TargetKind, f64)>,
+}
+
+impl DeclaredTopology {
+    pub(crate) fn release_amount(&mut self, i: usize) -> Result<()> {
+        let phase = self
+            .phases
+            .get_mut(i)
+            .ok_or_else(|| DeclaredError::InvalidInput("unknown phase pin".into()))?;
+        require(
+            matches!(phase.amount,AmountKind::Pinned(x) if x>0.),
+            "require a positive phase pin",
+        )?;
+        phase.amount = AmountKind::Free;
+        Ok(())
+    }
+    pub(crate) fn switch_vle(&mut self) {
+        for phase in &mut self.phases {
+            phase.kind = match phase.kind {
+                PhaseKind::Liquid => PhaseKind::Vapor,
+                PhaseKind::Vapor => PhaseKind::Liquid,
+            };
+        }
+    }
+}
+
 #[cfg(test)]
 mod extension_tests {
     use super::*;

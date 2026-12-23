@@ -100,6 +100,10 @@ fn physical_bounds(c: &CompiledSystem) -> Vec<(f64, f64)> {
                     .ln(),
             ),
             Coordinate::Temperature | Coordinate::Pressure => (f64::EPSILON, inf),
+            Coordinate::Lever(i) => {
+                let [lo, hi] = c.path.as_ref().unwrap().levers[i].bounds;
+                (lo, hi)
+            }
             Coordinate::Titrant(i) => {
                 let t = &c.topology().titrants[i];
                 (t.lower, t.upper)
@@ -153,7 +157,7 @@ impl EquilibriumNlpView {
         if let Some(j) = c.layout().prescribed_pressure() {
             chart[j] = start[j];
         }
-        if c.augmented() {
+        if c.augmented() || c.path.is_some() {
             for (s, &col) in chart.iter_mut().zip(c.layout().columns()) {
                 *s = c.chart_scale(col);
             }

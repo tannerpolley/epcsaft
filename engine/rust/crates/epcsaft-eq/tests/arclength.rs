@@ -1,0 +1,1152 @@
+//! Pseudo-arclength on the equimolar Gross methane/ethane envelope.
+use AmountKind::{Free, Pinned};
+use PhaseKind::{Liquid, Vapor};
+use epcsaft_eq::{
+    boundary::boundary_start,
+    characteristic::{ContinuationOptions, ContinuationStop},
+    compile::*,
+    continuation::*,
+    declared::*,
+    driver::*,
+    layout::{Coordinate::*, RowKind},
+    nlp::PounceBackend,
+    rows::*,
+};
+use epcsaft_props::HelmholtzModel;
+#[allow(dead_code)]
+#[path = "common/gibbs.rs"]
+mod gibbs;
+use gibbs::*;
+
+fn options() -> ArclengthRequest {
+    ArclengthRequest {
+        options: ContinuationOptions {
+            initial_step: 0.05,
+            minimum_step: 1e-6,
+            max_steps: 600,
+            max_retries_per_step: 10,
+            envelope_max_log_step: 0.05,
+            envelope_straddle: 0.01,
+        },
+        maximum_step: 0.05,
+        resolution: 1e-6,
+        max_refinements: 32,
+        initial_axis: Pressure,
+        sign: 1.,
+        temperature: [80., 400.],
+        pressure: [1e4, 1e7],
+        target: Some((Pressure, 1e5)),
+        straddle: true,
+    }
+}
+fn envelope(dew: bool) -> (CompiledSystem, StartPoint) {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Free(Some(if dew { 175. } else { 120. }));
+    a.specification.pressure = Intensive::Fixed(1e5);
+    let top = if dew {
+        DeclaredTopology::new(
+            phase(Liquid, Pinned(0.), &[0, 1]),
+            vec![phase(Vapor, Free, &[0, 1])],
+        )
+        .unwrap()
+    } else {
+        vle(2, Pinned(0.))
+    };
+    let physical = compile(&m, top, a);
+    let c = release_intensive(&physical, Pressure).unwrap();
+    let seed = boundary_start(&physical).unwrap();
+    let start = path_start(&c, &physical, &seed.coordinates).unwrap();
+    (c, start)
+}
+fn at(r: &EquilibriumResult) -> &PhasePoint {
+    r.state.as_ref().unwrap()
+}
+#[test]
+fn folds() {
+    let (c, seed) = envelope(true);
+    let mut w = DriverLimits::default();
+    let r = trace_arclength(&mut PounceBackend, &c, &seed, &options(), &mut w).unwrap();
+    eprintln!(
+        "stop {:?} work {:?} points {} rejected {} retries {} failure {:?} last {:?} turns {:?} critical {:?}",
+        r.stop,
+        w.budget_spent(),
+        r.states.len(),
+        r.rejected.len(),
+        r.retries,
+        r.failure,
+        r.states.last().map(|r| (at(r).temperature, at(r).pressure)),
+        r.arc.turns,
+        r.critical_points
+            .iter()
+            .map(|r| (
+                &r.failure,
+                r.state.as_ref().map(|p| (p.temperature, p.pressure))
+            ))
+            .collect::<Vec<_>>()
+    );
+    for v in r.rejected.iter().take(3) {
+        eprintln!(
+            "rejected {:?} {:?} {:?}",
+            v.failure,
+            v.residual_norm,
+            v.state.as_ref().map(|p| (p.temperature, p.pressure))
+        );
+    }
+    assert_eq!(r.stop, ContinuationStop::ReachedTarget);
+    assert_eq!(r.arc.turns.len(), 2);
+    assert!(r.arc.turns.iter().all(|e| e.simple));
+    assert_eq!(r.critical_points.len(), 1);
+    assert_eq!(r.arc.tangents.len(), r.states.len());
+    // Recorded full E1 sweep, including both corrected brackets and
+    // the independently solved critical cell.
+    let work = w.budget_spent();
+    assert!(
+        r.arc
+            .log
+            .iter()
+            .all(|a| a.searches == 0 && a.trials == 0 && a.subsets == 0)
+    );
+    assert!(work.attempts <= 310 && work.iterations <= 631);
+    assert!(work.evaluations <= 3274 && work.hessian_calls <= 944);
+    let mut max_error = 0_f64;
+    for (i, t) in r.arc.tangents.iter().enumerate() {
+        let state = &r.states[i];
+        let pt = at(state);
+        let n = pt.point.len();
+        let jac = jacobian_at(&state.compiled, pt, false).unwrap();
+        let section = state.compiled.layout().section_row().unwrap();
+        for (k, row) in jac.chunks_exact(n).enumerate() {
+            if k != section {
+                let (s, scale) = row
+                    .iter()
+                    .zip(&t.direction)
+                    .fold((0., 0.), |(s, scale), (a, b)| {
+                        (s + a * b, scale + (a * b).abs())
+                    });
+                assert!(s.abs() <= 1e-12 + 1e-10 * scale);
+            }
+        }
+        let overlap = |v: &[f64]| {
+            t.direction
+                .iter()
+                .zip(&t.metric)
+                .zip(v)
+                .map(|((x, w), y)| x * w * y)
+                .sum::<f64>()
+        };
+        max_error = max_error.max((overlap(&t.direction) - 1.).abs());
+        assert!(max_error <= 1e-12);
+        if i > 0 {
+            assert!(overlap(&r.arc.tangents[i - 1].direction) > 0.);
+        }
+        assert!(r.states[i].residual_norm <= c.inputs().policy.tolerances.row);
+    }
+    eprintln!("max tangent norm error {max_error:e}");
+    let t_max = r
+        .arc
+        .turns
+        .iter()
+        .find(|e| e.coordinate == Temperature)
+        .unwrap()
+        .extremum;
+    let t = at(&r.critical_points[0]).temperature.midpoint(t_max);
+    let dew = dew_sections(&r, t);
+    retrograde(&dew);
+    compare_envelope(&r, &c, &seed);
+}
+
+fn thermal() -> HelmholtzModel {
+    use epcsaft_props::{
+        ThermochemistryRecord,
+        ideal::{Anchor, Correlation, Form, Interval},
+    };
+    let interval = Interval {
+        lower: 100.,
+        upper: 500.,
+        lower_inclusive: true,
+        upper_inclusive: true,
+        correlation: Correlation {
+            source_pressure: 1e5,
+            form: Form::Polynomial(
+                vec![40., 0.],
+                Anchor {
+                    t: 300.,
+                    h: 1000.,
+                    s: 40.,
+                },
+            ),
+        },
+    };
+    HelmholtzModel::with_options(
+        model(&[0, 0]).parameters().clone(),
+        vec![],
+        Some(ThermochemistryRecord {
+            standard_pressure: 1e5,
+            component_intervals: vec![vec![interval]; 2],
+            formation_references: vec![],
+        }),
+        Default::default(),
+    )
+    .unwrap()
+}
+#[test]
+fn affine_caloric_derivatives() {
+    let m = thermal();
+    let make = |q: f64| {
+        let mut a = inputs(&m, vec![1. + q, 3.]);
+        a.specification.temperature = Intensive::Free(Some(280.));
+        a.specification.pressure = Intensive::Fixed(5e6 + 1e6 * q);
+        a.specification.targets =
+            vec![(TargetKind::Enthalpy, TargetValue::Molar(-250. + 100. * q))];
+        compile(&m, one(2), a)
+    };
+    let c = straight_cell(&make(0.), &make(1.), &[]).unwrap();
+    let mut y = c.generic_point().unwrap();
+    let l = c.layout();
+    let j = l.column(Lever(0)).unwrap();
+    y[j] = 0.4;
+    let n = y.len();
+    let p = prepare_point(&c, &y, Default::default()).unwrap();
+    let jac = jacobian_at(&c, &p, false).unwrap();
+    let tie = l.tie_rows().next().unwrap();
+    assert_eq!(jac[tie * n + j], -0.2);
+    let mut lambda = vec![0.; n];
+    let h = l.row_index(RowKind::Enthalpy, 0).unwrap();
+    lambda[h] = 2.;
+    lambda[tie] = 3.;
+    lambda[l.section_row().unwrap()] = 5.;
+    let hess = constraint_hessian_at(&c, &p, &lambda).unwrap();
+    let mut misplaced = lambda.clone();
+    misplaced.swap(h, tie);
+    let bad = constraint_hessian_at(&c, &p, &misplaced).unwrap();
+    let mut caught_multiplier = false;
+    let mut caught_sign = false;
+    let sample = |x: &[f64]| {
+        let at = prepare_point(&c, x, Default::default()).unwrap();
+        let a = jacobian_at(&c, &at, false).unwrap();
+        let mut out = evaluate_at(&c, &at).unwrap().values;
+        out.extend((0..n).map(|i| (0..n).map(|k| lambda[k] * a[k * n + i]).sum::<f64>()));
+        out
+    };
+    for k in 0..n {
+        let derivative = |d: f64| {
+            let mut x = y.clone();
+            x[k] += d;
+            let plus = sample(&x);
+            x[k] = y[k] - d;
+            let minus = sample(&x);
+            plus.iter()
+                .zip(minus)
+                .map(|(a, b)| (a - b) / (2. * d))
+                .collect::<Vec<_>>()
+        };
+        let d = 0.0003 * y[k].abs().max(1.);
+        let a = derivative(d);
+        let b = derivative(d / 2.);
+        for i in 0..2 * n {
+            let fd = (4. * b[i] - a[i]) / 3.;
+            let exact = if i < n {
+                jac[i * n + k]
+            } else {
+                hess[(i - n) * n + k]
+            };
+            let passes = |v: f64| (fd - v).abs() <= 1e-8 * fd.abs().max(1.);
+            if i >= n {
+                caught_multiplier |= !passes(bad[(i - n) * n + k]);
+            }
+            if i == tie && k == j {
+                caught_sign = !passes(-exact);
+            }
+            assert!(passes(exact), "{i} {k} {fd} {exact}");
+        }
+    }
+    assert!(caught_multiplier && caught_sign);
+}
+
+#[test]
+fn frozen_admission_matches_live_flashes() {
+    use TargetKind::*;
+    use epcsaft_props::PropertyObservable as Obs;
+    let m = thermal();
+    for pair in [
+        vec![Enthalpy],
+        vec![Entropy],
+        vec![Volume],
+        vec![Volume, InternalEnergy],
+    ] {
+        let make = |q: f64| {
+            let feed = vec![1. + q, 3.];
+            let total = feed.iter().sum::<f64>();
+            let x = feed.iter().map(|v| v / total).collect::<Vec<_>>();
+            let temp = 340. + q;
+            let state = m.state(temp, 500., &x, true, Default::default()).unwrap();
+            let mut a = inputs(&m, feed);
+            a.specification.temperature = if pair == [Volume] {
+                Intensive::Fixed(temp)
+            } else {
+                Intensive::Free(Some(temp))
+            };
+            a.specification.pressure = if pair.contains(&Volume) {
+                Intensive::Free(Some(state.pressure))
+            } else {
+                Intensive::Fixed(state.pressure)
+            };
+            for &k in &pair {
+                let v = match k {
+                    Volume => 1. / 500.,
+                    Enthalpy => state.caloric(Obs::TotalEnthalpy).unwrap(),
+                    Entropy => state.caloric(Obs::TotalEntropy).unwrap(),
+                    InternalEnergy => state.caloric(Obs::TotalInternalEnergy).unwrap(),
+                };
+                let target = if matches!(k, Entropy | InternalEnergy) {
+                    TargetValue::Extensive(total * v)
+                } else {
+                    TargetValue::Molar(v)
+                };
+                a.specification.targets.push((k, target));
+            }
+            compile(&m, one(2), a)
+        };
+        let a = make(0.);
+        let b = make(1.);
+        let c = straight_cell(&a, &b, &[]).unwrap();
+        let initial = solve_compiled(&a).unwrap();
+        let independent = solve_compiled(&b).unwrap();
+        assert!(
+            initial.success && independent.success,
+            "{:?} {:?} {:?}",
+            pair,
+            initial.failure,
+            independent.failure
+        );
+        let start = path_start(&c, &a, &at(&initial).point).unwrap();
+        let o = ArclengthRequest {
+            initial_axis: Lever(0),
+            straddle: false,
+            target: Some((Lever(0), 1.)),
+            ..options()
+        };
+        let r = trace_arclength(
+            &mut PounceBackend,
+            &c,
+            &start,
+            &o,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            r.stop,
+            ContinuationStop::ReachedTarget,
+            "{pair:?} {:?} {:?} {:?}",
+            r.failure,
+            r.path_values,
+            r.rejected.last().map(|r| r.residual_norm)
+        );
+        let last = r.states.last().unwrap();
+        assert!(last.reduced_hessian_ok);
+        assert!((at(last).feed_total - 5.).abs() <= 5e-10);
+        let compare =
+            |a: f64, b: f64| assert!((a - b).abs() <= 1e-12 + 1e-10 * b.abs(), "{pair:?} {a} {b}");
+        compare(at(last).temperature, at(&independent).temperature);
+        compare(at(last).pressure, at(&independent).pressure);
+        let minima = [last, &independent].map(|r| r.reduced_hessian_minimum.unwrap());
+        let scaled = [last, &independent].map(|r| r.reduced_hessian_equilibrated.unwrap());
+        eprintln!("{pair:?} minimum {minima:?} scaled {scaled:?}");
+        compare(minima[0], minima[1]);
+        compare(scaled[0], scaled[1]);
+    }
+}
+
+#[test]
+fn critical_rows_precede_section() {
+    use epcsaft_eq::layout::Condition;
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Free(Some(265.));
+    a.specification.pressure = Intensive::Free(Some(7e6));
+    let physical = compile_special(
+        &CompiledModel::Helmholtz(m),
+        &one(2),
+        &a,
+        &Condition::Critical {
+            density_guess: 9000.,
+            mode_guess: vec![0.45, 0.89],
+        },
+    )
+    .unwrap();
+    let n = physical.layout().unknown_count() + 1;
+    let mut eq = Section {
+        normal: vec![0.; n],
+        origin: vec![0.; n],
+    };
+    eq.normal[physical.layout().primal_size()] = 1.;
+    let lever = AffineLever {
+        direction: vec![0.1, -0.1],
+        bounds: [-1., 1.],
+        composition: true,
+    };
+    let c = physical.path_cell(vec![lever], &[], vec![], eq).unwrap();
+    let seed = boundary_start(&physical).unwrap();
+    let y = path_start(&c, &physical, &seed.coordinates)
+        .unwrap()
+        .coordinates;
+    let expected = evaluate(&physical, &seed.coordinates).unwrap().values;
+    let actual = evaluate(&c, &y).unwrap().values;
+    let cubic = c.layout().row_index(RowKind::CriticalCubic, 3).unwrap();
+    let section = c.layout().section_row().unwrap();
+    let correct_order = |values: &[f64]| values[cubic] == expected[cubic] && values[section] == 0.;
+    assert!(correct_order(&actual));
+    let mut misplaced = actual;
+    misplaced.swap(cubic, section);
+    assert!(!correct_order(&misplaced));
+    let mut moved = y;
+    moved[c.layout().column(Lever(0)).unwrap()] = 0.5;
+    let at = prepare_point(&c, &moved, Default::default()).unwrap();
+    let jac = jacobian_at(&c, &at, false).unwrap();
+    let j = c.layout().column(Lever(0)).unwrap();
+    assert_eq!(jac[section * n + j], 1.);
+    assert_ne!(jac[cubic * n + j], 0.);
+}
+
+struct FailSecond(usize, bool);
+impl epcsaft_eq::nlp::NlpBackend for FailSecond {
+    fn solve(
+        &mut self,
+        p: std::rc::Rc<std::cell::RefCell<dyn epcsaft_eq::nlp::NlpProblem>>,
+        s: &epcsaft_eq::nlp::Start,
+        o: &epcsaft_eq::nlp::Options,
+    ) -> Result<epcsaft_eq::nlp::SolveOutcome, epcsaft_eq::nlp::DriverDefect> {
+        use epcsaft_eq::nlp::*;
+        self.0 += 1;
+        if self.0 == 2 {
+            if self.1 {
+                return Err(DriverDefect {
+                    cause: Cause::MissingSlack(2),
+                    evidence: Box::default(),
+                });
+            }
+            return Ok(SolveOutcome {
+                status: Status::UserRequestedStop,
+                stop: Some(Stop::Cancelled),
+                evidence: Default::default(),
+            });
+        }
+        if self.0 == 3 {
+            assert!(s.warm.is_none());
+        }
+        PounceBackend.solve(p, s, o)
+    }
+}
+#[test]
+fn retry_keeps_failed_attempt() {
+    let (c, start) = envelope(true);
+    let mut w = DriverLimits::default();
+    w.remaining.attempts = 3;
+    let path = trace_arclength(&mut FailSecond(0, false), &c, &start, &options(), &mut w).unwrap();
+    assert_eq!(
+        path.arc.exhausted,
+        Some(ArcLimit::Driver(WorkLimit::Attempts)),
+        "{:?}",
+        path.failure
+    );
+    assert_eq!(path.retries, 1);
+    assert_eq!(path.rejected.len(), 1);
+    assert_eq!(path.states.len(), 2);
+    assert_eq!(
+        path.arc.log.iter().map(|a| a.work.attempts).sum::<usize>(),
+        3
+    );
+    assert!(path.rejected[0].dual.is_none());
+}
+
+fn matching_start(from: &EquilibriumResult, to: &CompiledSystem) -> StartPoint {
+    let p = at(from);
+    let y = to
+        .layout()
+        .columns()
+        .iter()
+        .map(|&col| p.point[from.compiled.layout().column(col).unwrap()])
+        .collect();
+    StartPoint {
+        anchors: p.phases.iter().map(|f| 1. / f.volume).collect(),
+        ..StartPoint::coordinates(y)
+    }
+}
+fn matched(from: &EquilibriumResult, to: &CompiledSystem) -> EquilibriumResult {
+    let r = continue_compiled(
+        to,
+        &matching_start(from, to),
+        &mut PounceBackend,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(r.success, "{:?} {}", r.failure, r.residual_norm);
+    r
+}
+fn close(a: f64, b: f64) {
+    assert!((a - b).abs() <= 1e-12 + 1e-10 * b.abs(), "{a} {b}");
+}
+
+fn dew_sections(path: &ContinuationResult, temp: f64) -> [EquilibriumResult; 2] {
+    let mut dew = vec![];
+    for pair in path.states.windows(2) {
+        let p = at(&pair[0]);
+        let next = at(&pair[1]);
+        if (p.temperature - temp) * (next.temperature - temp) >= 0. {
+            continue;
+        }
+        let c = &pair[0].compiled;
+        let mut a = c.inputs().clone();
+        a.specification.temperature = Intensive::Fixed(temp);
+        let physical = compile(c.model().helmholtz().unwrap(), c.topology().clone(), a);
+        let mut eq = Section {
+            normal: vec![0.; p.point.len()],
+            origin: p.point.clone(),
+        };
+        let j = c.layout().column(Temperature).unwrap();
+        eq.normal[j] = 1. / temp;
+        eq.origin[j] = temp;
+        let cell = c.with_section(eq).unwrap();
+        let mut start = matching_start(&pair[0], &cell);
+        let f = (temp - p.temperature) / (next.temperature - p.temperature);
+        for (x, y) in start.coordinates.iter_mut().zip(&next.point) {
+            *x += f * (y - *x);
+        }
+        start.anchors = p
+            .phases
+            .iter()
+            .zip(&next.phases)
+            .map(|(a, b)| 1. / (a.volume + f * (b.volume - a.volume)))
+            .collect();
+        let arc = continue_compiled(
+            &cell,
+            &start,
+            &mut PounceBackend,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        assert!(arc.success, "{:?}", arc.failure);
+        let fixed = matched(&arc, &physical);
+        close(at(&arc).pressure, at(&fixed).pressure);
+        dew.push(fixed);
+    }
+    assert_eq!(dew.len(), 2);
+    dew.sort_by(|a, b| at(a).pressure.total_cmp(&at(b).pressure));
+    assert!(at(&dew[0]).pressure < at(&dew[1]).pressure);
+    eprintln!(
+        "dew T={temp} P={:?}",
+        dew.iter().map(|r| at(r).pressure).collect::<Vec<_>>()
+    );
+    dew.try_into().ok().unwrap()
+}
+
+fn retrograde(dew: &[EquilibriumResult; 2]) {
+    let m = dew[0].compiled.model().helmholtz().unwrap();
+    let [lo, hi] = dew.each_ref().map(|r| at(r).pressure);
+    let temperature = at(&dew[0]).temperature;
+    let make = |p: f64, top| {
+        let mut a = inputs(m, vec![0.5, 0.5]);
+        a.specification.temperature = Intensive::Fixed(temperature);
+        a.specification.pressure = Intensive::Fixed(p);
+        compile(m, top, a)
+    };
+    let vapor = DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap();
+    for p in [lo - (hi - lo) / 2., hi + (hi - lo) / 2.] {
+        let r = solve_compiled(&make(p, vapor.clone())).unwrap();
+        assert!(r.success, "{:?}", r.failure);
+        close(at(&r).phases[0].amount, 1.);
+    }
+    let p = lo + (hi - lo) / 4.;
+    let physical = make(p, vle(2, Free));
+    let mut y = physical.generic_point().unwrap();
+    for (i, block) in physical.layout().phases().iter().enumerate() {
+        let f = &at(&dew[0]).phases[i];
+        for (j, x) in block.composition.clone().zip(&f.composition) {
+            y[j] = x.ln();
+        }
+        y[block.amount.unwrap()] = if i == 0 { 0.1 } else { 0.9 };
+        y[block.volume.unwrap()] = f.eta.ln();
+    }
+    let seed = continue_compiled(
+        &physical,
+        &StartPoint::coordinates(y),
+        &mut PounceBackend,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(seed.success, "{:?}", seed.failure);
+    let cell = release_intensive(&physical, Pressure).unwrap();
+    let start = path_start(&cell, &physical, &at(&seed).point).unwrap();
+    let mut liquid = vec![];
+    for (direction, target) in [(-1., lo + (hi - lo) / 20.), (1., hi - (hi - lo) / 20.)] {
+        let o = ArclengthRequest {
+            sign: direction,
+            straddle: false,
+            target: Some((Pressure, target)),
+            ..options()
+        };
+        let split = trace_arclength(
+            &mut PounceBackend,
+            &cell,
+            &start,
+            &o,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            split.stop,
+            ContinuationStop::ReachedTarget,
+            "{:?} {:?}",
+            split.failure,
+            split.path_values
+        );
+        for r in &split.states {
+            let p = at(r);
+            let fixed = make(p.pressure, vle(2, Free));
+            let mut initial = matching_start(r, &fixed);
+            // Use the ordinary fixed-TP defining equations from the matched
+            // physical state. A cold minimization can coalesce the phases.
+            initial.origin = SolveOrigin::Declaration;
+            assert!(newton_eligible(&fixed));
+            let tp = continue_compiled(
+                &fixed,
+                &initial,
+                &mut PounceBackend,
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(
+                tp.success,
+                "P={} beta={} {:?} residual={} {:?}",
+                p.pressure, p.phases[0].amount, tp.failure, tp.residual_norm, tp.attempts
+            );
+            close(at(&tp).phases[0].amount, p.phases[0].amount);
+            close(
+                tp.reduced_hessian_equilibrated.unwrap(),
+                r.reduced_hessian_equilibrated.unwrap(),
+            );
+            assert!(r.reduced_hessian_equilibrated.unwrap() > r.reduced_hessian_band.unwrap());
+            liquid.push(p.phases[0].amount);
+        }
+        if direction < 0. {
+            liquid.reverse();
+        }
+    }
+    let peak = liquid.iter().copied().fold(0., f64::max);
+    assert!(peak > liquid[0] && peak > *liquid.last().unwrap());
+    eprintln!("retrograde liquid peak {peak}");
+}
+
+// Refine a maximum on the independent legacy trace. Each half-section is
+// solved with LogK rather than the path's frozen tangent plane.
+fn legacy_maximum(old: &ContinuationResult, axis: epcsaft_eq::layout::Coordinate) -> (f64, f64) {
+    use epcsaft_eq::layout::{Condition, EnvelopeCoordinate};
+    let value = |r: &EquilibriumResult| at(r).point[r.compiled.layout().column(axis).unwrap()];
+    let logk = |r: &EquilibriumResult| {
+        let f = &at(r).phases;
+        (f[0].composition[0] / f[1].composition[0]).ln()
+    };
+    let index = |x: &[EquilibriumResult]| {
+        (0..x.len())
+            .max_by(|&i, &j| value(&x[i]).total_cmp(&value(&x[j])))
+            .unwrap()
+    };
+    let i = index(&old.states);
+    let mut triple = old.states[i - 1..=i + 1].to_vec();
+    let mut change = f64::INFINITY;
+    for _ in 0..options().max_refinements {
+        if (logk(&triple[2]) - logk(&triple[0])).abs() <= options().resolution {
+            let v = value(&triple[1]);
+            let err = triple
+                .iter()
+                .map(|r| {
+                    let j = r.compiled.layout().column(axis).unwrap();
+                    (v - value(r)).abs() + r.correction.get(j).map_or(0., |x| x.abs())
+                })
+                .fold(change, f64::max);
+            return (v, err);
+        }
+        let before = value(&triple[1]);
+        let mut samples = vec![triple[0].clone()];
+        for pair in triple.windows(2) {
+            let c = &pair[0].compiled;
+            let local = compile_special(
+                c.model(),
+                c.topology(),
+                c.inputs(),
+                &Condition::Envelope {
+                    coordinate: EnvelopeCoordinate::LogK(0),
+                    target: logk(&pair[0]).midpoint(logk(&pair[1])),
+                },
+            )
+            .unwrap();
+            let mut start = matching_start(&pair[0], &local);
+            let end = matching_start(&pair[1], &local);
+            for (a, b) in start.coordinates.iter_mut().zip(end.coordinates) {
+                *a = a.midpoint(b);
+            }
+            for (a, b) in start.anchors.iter_mut().zip(end.anchors) {
+                *a = (*a * b).sqrt();
+            }
+            let corrected = continue_compiled(
+                &local,
+                &start,
+                &mut PounceBackend,
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(corrected.success, "{:?} {:?}", axis, corrected.failure);
+            samples.push(corrected);
+            samples.push(pair[1].clone());
+        }
+        let i = index(&samples);
+        assert!((1..4).contains(&i));
+        triple = samples[i - 1..=i + 1].to_vec();
+        change = (value(&triple[1]) - before).abs();
+    }
+    panic!("legacy refinement exhausted")
+}
+
+fn compare_envelope(path: &ContinuationResult, c: &CompiledSystem, start: &StartPoint) {
+    use epcsaft_eq::layout::{Condition, EnvelopeCoordinate};
+    let mut o = options();
+    o.maximum_step /= 2.;
+    let fine = trace_arclength(
+        &mut PounceBackend,
+        c,
+        start,
+        &o,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        fine.stop,
+        ContinuationStop::ReachedTarget,
+        "{:?}",
+        fine.failure
+    );
+    assert_eq!(fine.arc.turns.len(), 2);
+    let other = compile_special(
+        c.model(),
+        c.topology(),
+        c.inputs(),
+        &Condition::Envelope {
+            coordinate: EnvelopeCoordinate::LogPressure,
+            target: 1e5_f64.ln(),
+        },
+    )
+    .unwrap();
+    let old = epcsaft_eq::envelope::trace_envelope(
+        &mut PounceBackend,
+        &other,
+        options().options,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        old.stop,
+        ContinuationStop::ReachedTarget,
+        "{:?}",
+        old.failure
+    );
+    for (a, b) in path.arc.turns.iter().zip(&fine.arc.turns) {
+        assert_eq!(a.coordinate, b.coordinate);
+        let value =
+            |r: &EquilibriumResult| at(r).point[r.compiled.layout().column(a.coordinate).unwrap()];
+        let delta = (a.extremum - b.extremum).abs();
+        let paired = a.location_error + b.location_error;
+        eprintln!(
+            "turn {:?} T={} P={} delta={} paired={}",
+            a.coordinate,
+            at(path.result(a.best)).temperature,
+            at(path.result(a.best)).pressure,
+            delta,
+            paired
+        );
+        assert!(delta <= paired);
+        let (reference, error) = legacy_maximum(&old, a.coordinate);
+        eprintln!(
+            "legacy {:?} delta={} paired={}",
+            a.coordinate,
+            (reference - a.extremum).abs(),
+            error + a.location_error
+        );
+        assert!((reference - a.extremum).abs() <= error + a.location_error);
+        // Independently correct a logarithmic K section through each solved
+        // side and the best state, with the legacy envelope row.
+        for id in [a.sides[0], a.best, a.sides[1]] {
+            let r = path.result(id);
+            let phases = &at(r).phases;
+            let target = (phases[0].composition[0] / phases[1].composition[0]).ln();
+            let local = compile_special(
+                c.model(),
+                c.topology(),
+                c.inputs(),
+                &Condition::Envelope {
+                    coordinate: EnvelopeCoordinate::LogK(0),
+                    target,
+                },
+            )
+            .unwrap();
+            let corrected = matched(r, &local);
+            close(value(&corrected), value(r));
+        }
+    }
+    for r in [&fine, &old] {
+        let p = at(&path.critical_points[0]);
+        let q = at(&r.critical_points[0]);
+        close(p.temperature, q.temperature);
+        close(p.pressure, q.pressure);
+        close(1. / p.phases[0].volume, 1. / q.phases[0].volume);
+        close(
+            at(path.states.last().unwrap()).temperature,
+            at(r.states.last().unwrap()).temperature,
+        );
+        close(at(r.states.last().unwrap()).pressure, 1e5);
+    }
+}
+
+#[test]
+fn locator_budget_keeps_both_sides() {
+    let (cell, start) = envelope(true);
+    let o = ArclengthRequest {
+        max_refinements: 1,
+        ..options()
+    };
+    let mut w = DriverLimits::default();
+    let r = trace_arclength(&mut PounceBackend, &cell, &start, &o, &mut w).unwrap();
+    assert_eq!(
+        r.arc.exhausted,
+        Some(ArcLimit::Refinements),
+        "{:?}",
+        r.failure
+    );
+    assert_eq!(r.stop, ContinuationStop::BudgetExhausted);
+    assert_eq!(r.arc.auxiliary.len(), 1);
+    let sides = r.arc.bracket.unwrap();
+    assert!(sides.iter().all(|&id| r.result(id).success));
+    assert!(sides.contains(&Record::Auxiliary(0)));
+    let work = w.budget_spent();
+    assert_eq!(
+        work.attempts,
+        r.arc.log.iter().map(|v| v.work.attempts).sum::<usize>()
+    );
+    assert_eq!(
+        work.evaluations,
+        r.arc.log.iter().map(|v| v.work.evaluations).sum::<usize>()
+    );
+    assert_eq!(
+        work.hessian_calls,
+        r.arc
+            .log
+            .iter()
+            .map(|v| v.work.hessian_calls)
+            .sum::<usize>()
+    );
+}
+#[test]
+fn active_bounds_and_inventory_validation() {
+    let m = model(&[0, 0]);
+    let a = inputs(&m, vec![1., 1.]);
+    let physical = compile(&m, one(2), a);
+    let lift = |directions: Vec<Vec<f64>>| {
+        let n = physical.layout().unknown_count() + directions.len();
+        let levers = directions
+            .into_iter()
+            .map(|direction| AffineLever {
+                direction,
+                bounds: [0., 1.],
+                composition: true,
+            })
+            .collect::<Vec<_>>();
+        let mut rows = (0..levers.len())
+            .map(|i| {
+                let mut normal = vec![0.; n];
+                normal[physical.layout().primal_size() + i] = 1.;
+                Section {
+                    normal,
+                    origin: vec![0.; n],
+                }
+            })
+            .collect::<Vec<_>>();
+        let section = rows.pop().unwrap();
+        physical.path_cell(levers, &[], rows, section)
+    };
+    assert!(lift(vec![vec![-0.1, 0.1]]).is_ok());
+    assert!(lift(vec![vec![-1., 1.]]).is_err());
+    assert!(lift(vec![vec![-0.1, 0.1], vec![0.2, -0.2]]).is_err());
+    assert!(lift(vec![vec![0.1, 0.1]]).is_err());
+    assert!(straight_cell(&physical, &physical, &[1.]).is_err());
+    let ion = model(&[0, 1, -1]);
+    let a = inputs(&ion, vec![1., 0.1, 0.1]);
+    let salt = compile(&ion, one(3), a);
+    let n = salt.layout().unknown_count() + 1;
+    let eq = Section {
+        normal: vec![1.; n],
+        origin: vec![0.; n],
+    };
+    let direction = AffineLever {
+        direction: vec![-0.1, 0.1, 0.],
+        bounds: [0., 1.],
+        composition: true,
+    };
+    assert!(salt.path_cell(vec![direction], &[], vec![], eq).is_err());
+}
+
+#[test]
+fn free_amount_stops_on_loss_of_local_stability() {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    // Just above the equimolar critical temperature, the homogeneous
+    // vapor can be followed beyond the dew pressure into the spinodal.
+    a.specification.temperature = Intensive::Fixed(266.);
+    a.specification.pressure = Intensive::Fixed(6e6);
+    let physical = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let c = release_intensive(&physical, Pressure).unwrap();
+    let start = path_start(
+        &c,
+        &physical,
+        &boundary_start(&physical).unwrap().coordinates,
+    )
+    .unwrap();
+    let o = ArclengthRequest {
+        straddle: false,
+        target: Some((Pressure, 8e6)),
+        ..options()
+    };
+    let path = trace_arclength(
+        &mut PounceBackend,
+        &c,
+        &start,
+        &o,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    eprintln!(
+        "minimum {:?} {:?} last {:?} rejected {:?}",
+        path.stop,
+        path.failure,
+        path.path_values.last(),
+        path.rejected.last().map(|r| (
+            &r.failure,
+            r.unstable,
+            r.state.as_ref().map(|a| a.pressure)
+        ))
+    );
+    assert_eq!(path.stop, ContinuationStop::BranchLost);
+    let rejected = path.result(path.arc.lost_minimum.unwrap());
+    assert!(rejected.unstable && rejected.converged);
+    assert!(
+        path.states
+            .iter()
+            .all(
+                |r| r.reduced_hessian_equilibrated.unwrap() > r.reduced_hessian_band.unwrap()
+                    && !r.unstable
+            )
+    );
+    assert!(at(path.states.last().unwrap()).pressure < at(rejected).pressure);
+}
+
+#[test]
+fn driver_defect_preserves_prefix() {
+    let (c, start) = envelope(true);
+    let mut out = ContinuationResult::default();
+    let mut w = DriverLimits::default();
+    let fault = trace_arclength_into(
+        &mut FailSecond(0, true),
+        &c,
+        &start,
+        &options(),
+        &mut w,
+        &mut out,
+    );
+    assert!(matches!(fault, Err(DeclaredError::DriverDefect(_))));
+    assert_eq!(out.states.len(), 1);
+    assert_eq!(w.consumed.attempts, 2);
+    let last = out.arc.log.last().unwrap();
+    assert!(last.result.is_none() && matches!(last.failure, Some(DeclaredError::DriverDefect(_))));
+}
+#[test]
+fn independent_amount_section_releases_only_one_extra_phase() {
+    let m = model(&[0]);
+    let mut a = inputs(&m, vec![1.]);
+    a.specification.temperature = Intensive::Fixed(150.);
+    a.specification.pressure = Intensive::Free(Some(1e6));
+    let pinned = compile(&m, vle(1, Pinned(0.5)), a.clone());
+    a.specification.pressure = Intensive::Fixed(1e6);
+    assert!(DeclaredProblem::new(vle(1, Free), a).is_err());
+    let n = pinned.layout().unknown_count() + 1;
+    let mut section = Section {
+        normal: vec![0.; n],
+        origin: vec![0.; n],
+    };
+    section.normal[pinned.layout().column(Pressure).unwrap()] = 1.;
+    assert!(
+        pinned
+            .path_cell(vec![], &[Amount(1)], vec![], section.clone())
+            .is_err()
+    );
+    section.normal.fill(0.);
+    let j = pinned.layout().primal_size();
+    section.normal[j] = 1.;
+    section.origin[j] = 0.5;
+    let cell = pinned
+        .path_cell(vec![], &[Amount(1)], vec![], section)
+        .unwrap();
+    let seed = path_start(&cell, &pinned, &pinned.generic_point().unwrap()).unwrap();
+    assert_eq!(seed.coordinates[j], 0.5);
+    assert_eq!(cell.layout().free_amounts().count(), 2);
+    assert_eq!(cell.layout().rows().len(), cell.layout().unknown_count());
+}
+
+#[test]
+fn physical_admission_is_independent_of_path_chart() {
+    let m = model(&[0, 0]);
+    let mut a = inputs(&m, vec![2., 3.]);
+    a.specification.temperature = Intensive::Fixed(340.);
+    a.specification.pressure = Intensive::Fixed(1e6);
+    let physical = compile(&m, one(2), a);
+    let independent = solve_compiled(&physical).unwrap();
+    assert!(independent.success);
+    for release in [[Temperature, Pressure], [Pressure, Temperature]] {
+        let offset = physical.layout().primal_size();
+        let n = physical.layout().unknown_count() + 2;
+        let equation = |t, p| {
+            let mut normal = vec![0.; n];
+            let mut origin = vec![0.; n];
+            for (i, col) in release.iter().enumerate() {
+                let (x, weight) = if *col == Temperature {
+                    (340., t)
+                } else {
+                    (1e6, p)
+                };
+                normal[offset + i] = weight / x;
+                origin[offset + i] = x;
+            }
+            Section { normal, origin }
+        };
+        for (tie, section) in [
+            (equation(1., 0.), equation(0., 1.)),
+            (equation(1., -1.), equation(1., 2.)),
+        ] {
+            let path = physical
+                .path_cell(vec![], &release, vec![tie], section)
+                .unwrap();
+            let start = path_start(&path, &physical, &at(&independent).point).unwrap();
+            let result = continue_compiled(
+                &path,
+                &start,
+                &mut PounceBackend,
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(
+                result.success && result.reduced_hessian_ok,
+                "{:?}",
+                result.failure
+            );
+            close(at(&result).temperature, at(&independent).temperature);
+            close(at(&result).pressure, at(&independent).pressure);
+            close(
+                result.reduced_hessian_minimum.unwrap(),
+                independent.reduced_hessian_minimum.unwrap(),
+            );
+            close(
+                result.reduced_hessian_equilibrated.unwrap(),
+                independent.reduced_hessian_equilibrated.unwrap(),
+            );
+        }
+    }
+}
+
+#[test]
+fn two_composition_axes_share_the_dependent_inventory() {
+    let m = model(&[0, 0, 1, -1]);
+    let a = inputs(&m, vec![1., 1., 0.1, 0.1]);
+    let physical = compile(&m, one(4), a);
+    let n = physical.layout().unknown_count() + 2;
+    let equation = |i: usize| {
+        let mut normal = vec![0.; n];
+        normal[physical.layout().primal_size() + i] = 1.;
+        Section {
+            normal,
+            origin: vec![0.; n],
+        }
+    };
+    let levers = [vec![-0.7, 0.7, 0., 0.], vec![-0.7, 0., 0.35, 0.35]]
+        .into_iter()
+        .map(|direction| AffineLever {
+            direction,
+            bounds: [0., 1.],
+            composition: true,
+        })
+        .collect();
+    let c = physical
+        .path_cell(levers, &[], vec![equation(0)], equation(1))
+        .unwrap();
+    let mut y = c.generic_point().unwrap();
+    let mut trial = |u, v| {
+        y[c.layout().column(Lever(0)).unwrap()] = u;
+        y[c.layout().column(Lever(1)).unwrap()] = v;
+        prepare_point(&c, &y, Default::default())
+    };
+    let p = trial(0.5, 0.5).unwrap();
+    close(p.feed[0], 0.3);
+    close(p.feed_total, 2.2);
+    assert!(matches!(trial(0.9,0.9), Err(DeclaredError::InvalidInput(s)) if s.contains("simplex")));
+}
+
+#[test]
+fn singular_initial_axis_uses_the_physical_kernel() {
+    let m = model(&[0, 0]);
+    let physical = compile(&m, one(2), inputs(&m, vec![1., 1.]));
+    let solution = solve_compiled(&physical).unwrap();
+    assert!(solution.success);
+    let j = physical.layout().primal_size();
+    let n = physical.layout().unknown_count() + 2;
+    let axis = |i: usize, target: f64| {
+        let mut normal = vec![0.; n];
+        let mut origin = vec![0.; n];
+        normal[i] = 1. / target;
+        origin[i] = target;
+        Section { normal, origin }
+    };
+    let c = physical
+        .path_cell(
+            vec![],
+            &[Temperature, Pressure],
+            vec![axis(j, 280.)],
+            axis(j + 1, 5e6),
+        )
+        .unwrap();
+    let seed = path_start(&c, &physical, &at(&solution).point).unwrap();
+    let o = ArclengthRequest {
+        initial_axis: Temperature,
+        straddle: false,
+        target: None,
+        options: ContinuationOptions {
+            max_steps: 1,
+            ..options().options
+        },
+        ..options()
+    };
+    let r = trace_arclength(
+        &mut PounceBackend,
+        &c,
+        &seed,
+        &o,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    let t = &r.arc.tangents[0];
+    let i = c.layout().column(t.pivot.unwrap()).unwrap();
+    assert!(t.direction[i] > 0.);
+    assert!(t.direction[j].abs() <= t.uncertainty[j]);
+    assert_eq!(t.rank, n - 1);
+    assert_eq!(r.arc.exhausted, Some(ArcLimit::Steps));
+}

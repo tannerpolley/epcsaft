@@ -18,7 +18,18 @@ pub fn check_topology(c: &CompiledSystem, y: &[f64]) -> Result<TopologyEvent> {
     if c.inputs().model.is_ideal_solution() {
         return Ok(TopologyEvent::None);
     }
-    let total = if c.topology().titrants.is_empty() {
+    let total = if let Some(path) = &c.path {
+        c.feed_total()
+            + path
+                .levers
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    y[c.layout().column(Coordinate::Lever(i)).unwrap()]
+                        * l.direction.iter().sum::<f64>()
+                })
+                .sum::<f64>()
+    } else if c.topology().titrants.is_empty() {
         c.feed_total()
     } else {
         let xi = (0..c.topology().titrants.len())
@@ -149,6 +160,9 @@ fn branches(
         if limits.expired() || limits.remaining.evaluations == 0 {
             return Err(DeclaredError::Budget(None));
         }
+        if c.path.is_some() {
+            limits.evaluate()?;
+        }
         let root = m
             .density_root(
                 at.temperature,
@@ -187,6 +201,9 @@ fn branches(
         }
         if c.inputs().specification.pair() == Some(FlashPair::Uv) && c.inputs().reactions.is_empty()
         {
+            if c.path.is_some() {
+                limits.evaluate()?;
+            }
             let state = m
                 .state(at.temperature, rho, &x, true, Default::default())
                 .map_err(refusal)?;
@@ -197,7 +214,8 @@ fn branches(
                 "nonpositive UV heat capacity",
             )?
         }
-        if (!c.inputs().specification.targets.is_empty()
+        if (c.path.is_some()
+            || !c.inputs().specification.targets.is_empty()
             || c.phases()
                 .iter()
                 .any(|p| p.amount == AmountKind::Pinned(0.)))
@@ -283,7 +301,18 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
             &crate::declared::DeclaredProblem::new(c.topology().clone(), inputs)?
                 .with_solid_calorics(c.solid_calorics().to_vec())?,
         )?;
-        let mut y = at.point[..fixed.layout().primal_size()].to_vec();
+        let mut y = fixed
+            .layout()
+            .columns()
+            .iter()
+            .take(fixed.layout().primal_size())
+            .map(|&col| {
+                c.layout()
+                    .column(col)
+                    .map(|j| at.point[j])
+                    .ok_or_else(|| refusal("missing physical coordinate"))
+            })
+            .collect::<Result<Vec<_>>>()?;
         attempt::multipliers(&fixed, &mut y)?;
         state = rows::prepare_point(
             &fixed,
@@ -297,7 +326,15 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
     } else {
         (c, at)
     };
-    let n = base.layout().primal_size() - usize::from(volume);
+    let variables = base
+        .layout()
+        .columns()
+        .iter()
+        .enumerate()
+        .take(base.layout().primal_size())
+        .filter_map(|(i, &col)| (!(volume && col == Coordinate::Pressure)).then_some(i))
+        .collect::<Vec<_>>();
+    let n = variables.len();
     let jac = rows::jacobian_at(c, at, false)?;
     let indices = c
         .layout()
@@ -316,8 +353,16 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
             }
         })
         .collect::<Vec<_>>();
+    let cols = variables
+        .iter()
+        .map(|&index| {
+            c.layout()
+                .column(base.layout().columns()[index])
+                .ok_or_else(|| refusal("missing physical column"))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let constraints = Matrix::from_fn(indices.len(), n, |i, j| {
-        jac[indices[i] * at.point.len() + j]
+        jac[indices[i] * at.point.len() + cols[j]]
     });
     let weights = base
         .layout()
@@ -349,9 +394,9 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
             rows::constraint_hessian_at(base, p, &weights)?,
         )
     };
-    let width = p.point.len();
+    let index = |i: usize, j: usize| variables[i] * p.point.len() + variables[j];
     let mag = Matrix::from_fn(n, n, |i, j| {
-        objective[i * width + j].abs() + weighted[i * width + j].abs()
+        objective[index(i, j)].abs() + weighted[index(i, j)].abs()
     });
     let d = frozen.map_or_else(
         || {
@@ -372,14 +417,12 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
         |v| v.to_vec(),
     );
     let h = Matrix::from_fn(n, n, |i, j| {
-        d[i] * (objective[i * width + j] + weighted[i * width + j]) * d[j]
+        d[i] * (objective[index(i, j)] + weighted[index(i, j)]) * d[j]
     });
     let a = Matrix::from_fn(indices.len(), n, |i, j| constraints[(i, j)] * d[j]);
     let size = magnitude(&Matrix::from_fn(n, n, |i, j| d[i] * mag[(i, j)] * d[j]));
     let (minimum, kappa) = reduce(&h, &a)?;
-    let unscaled = Matrix::from_fn(n, n, |i, j| {
-        objective[i * width + j] + weighted[i * width + j]
-    });
+    let unscaled = Matrix::from_fn(n, n, |i, j| objective[index(i, j)] + weighted[index(i, j)]);
     let physical_minimum = reduce(&unscaled, &constraints)?.0;
     let band = f64::EPSILON * (n as f64 * size + 2. * kappa * magnitude(&h));
     Ok(Curvature {
@@ -568,6 +611,43 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
         r.reduced_hessian_ok = true;
         return Ok(());
     }
+    if c.path.is_some() {
+        if c.condition().is_none() && c.phases().iter().all(|f| f.amount == AmountKind::Free) {
+            let fixed = c.frozen_path(at)?;
+            let columns = fixed
+                .layout()
+                .columns()
+                .iter()
+                .map(|&col| {
+                    c.layout()
+                        .column(col)
+                        .ok_or_else(|| refusal("lost physical coordinate"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let point = Point::new(
+                &fixed,
+                columns.iter().map(|&j| at.point[j]).collect(),
+                Default::default(),
+            )?;
+            require(
+                norm(&point.classified) <= c.inputs().policy.tolerances.row,
+                "frozen path residual",
+            )?;
+            let correction = std::mem::take(&mut r.correction);
+            if !correction.is_empty() {
+                r.correction = columns.iter().map(|&j| correction[j]).collect();
+            }
+            let result = certify_minimum(&fixed, &point, r);
+            r.correction = correction;
+            return result;
+        }
+        return Ok(());
+    }
+    certify_minimum(c, p, r)
+}
+fn certify_minimum(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<()> {
+    let at = &p.at;
+    let scale = p.scale(c);
     let isochoric = c
         .inputs()
         .specification
@@ -726,7 +806,7 @@ pub(super) fn qualify(
             )?
         }
     }
-    if c.augmented() {
+    if c.augmented() || c.path.is_some() {
         let tol = c.inputs().policy.tolerances.row;
         for (i, f) in p.at.phases.iter().enumerate() {
             let charge: f64 = f
@@ -748,6 +828,18 @@ pub(super) fn qualify(
             if !(t.lower..=t.upper).contains(&xi) {
                 return Err(refusal(("extent outside box", &t.name, xi)));
             }
+        }
+    }
+    if c.path.is_some() {
+        limits.evaluate()?;
+        if c.condition().is_none() && c.phases().iter().all(|f| f.amount == AmountKind::Free) {
+            if limits.remaining.hessian_calls == 0 {
+                return Err(DeclaredError::Budget(None));
+            }
+            limits.charge(Work {
+                hessian_calls: 1,
+                ..Default::default()
+            });
         }
     }
     certify(c, &p, r)?;
@@ -814,14 +906,20 @@ pub fn admit_null_mode(
         .column(Coordinate::Mode(0))
         .ok_or_else(|| refusal("no null mode"))?;
     let f = &at.phases[0];
-    let spectrum = HelmholtzSpectrum::from_hessian(
-        &f.derivative,
-        &f.composition,
-        c.feed_composition(),
-        None,
-        controls(),
-    )
-    .map_err(refusal)?;
+    let live;
+    let feed = if c.path.is_some() {
+        live = at
+            .feed
+            .iter()
+            .map(|x| x / at.feed_total)
+            .collect::<Vec<_>>();
+        &live[..]
+    } else {
+        c.feed_composition()
+    };
+    let spectrum =
+        HelmholtzSpectrum::from_hessian(&f.derivative, &f.composition, feed, None, controls())
+            .map_err(refusal)?;
     let diagnostics = HelmholtzModeRecord::evaluate(
         &spectrum,
         &at.point[offset..offset + c.rank()],
@@ -832,7 +930,10 @@ pub fn admit_null_mode(
     match c.condition() {
         Some(Condition::Critical { .. }) => Ok(NullMode::Critical(CriticalRecord {
             diagnostics,
-            cubic: raw[n - 1],
+            cubic: raw[c
+                .layout()
+                .row_index(RowKind::CriticalCubic, c.rank() + 1)
+                .ok_or_else(|| refusal("missing critical cubic"))?],
         })),
         Some(Condition::Spinodal { .. }) => Ok(NullMode::Spinodal(Box::new(SpinodalRecord::new(
             diagnostics,

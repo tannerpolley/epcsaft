@@ -24,6 +24,7 @@ fn retry(c: &CompiledSystem, r: &EquilibriumResult) -> Retry {
         return Retry::None;
     };
     if r.success
+        || c.path.is_some()
         || c.augmented()
         || matches!(
             last.kind,
@@ -609,7 +610,8 @@ fn local(
             return Err(DeclaredError::Budget(None));
         }
         let warm = start.warm.is_some();
-        let fast = if !warm
+        let fast = if c.path.is_none()
+            && !warm
             && select_endpoint
             && recover_sources
             && start.origin == SolveOrigin::Declaration
@@ -627,7 +629,8 @@ fn local(
                 return Ok(r);
             }
             Some(r)
-        } else if !warm
+        } else if c.path.is_none()
+            && !warm
             && (start.origin == SolveOrigin::Declaration
                 || start.origin == SolveOrigin::Discovery
                 // A temperature source is an ordinary boundary solve. Keep

@@ -336,7 +336,7 @@ fn append<S: Lanes<Real = f64>>(
         out.pressure_offsets
             .push(g.phases.iter().map(|f| f.offset.get(j)).collect());
     }
-    if c.augmented() {
+    if c.augmented() || c.path.is_some() {
         out.feed.push(extract(g.feed));
     }
     out.solid_amount.push(

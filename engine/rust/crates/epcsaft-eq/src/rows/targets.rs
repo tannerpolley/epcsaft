@@ -346,7 +346,7 @@ pub(super) fn row<S: Lanes<Real = f64>>(
                 }
             }
             (value - dot(b, &g.feed))
-                / if a.loading.is_some() || c.augmented() {
+                / if a.loading.is_some() || c.augmented() || c.path.is_some() {
                     g.total
                 } else {
                     k(c.feed_total())
@@ -370,6 +370,12 @@ pub(super) fn row<S: Lanes<Real = f64>>(
                 .get(target_control(c, kind))
                 .copied()
                 .unwrap_or(S::ZERO);
+            let mut d = d;
+            if let Some(path) = &c.path
+                && let Some((_, delta)) = path.targets.iter().find(|(k, _)| *k == kind)
+            {
+                d += k(*delta) * y[c.layout().column(Coordinate::Lever(0)).unwrap()];
+            }
             let target = c
                 .molar_targets()
                 .iter()
@@ -384,6 +390,19 @@ pub(super) fn row<S: Lanes<Real = f64>>(
             } else {
                 (actual - v) / caloric_scale(g.total, g.t, kind == TargetKind::Entropy)
             }
+        }
+        EnvelopeCondition if c.path.is_some() => {
+            let path = c.path.as_ref().ok_or_else(|| invalid("missing path"))?;
+            let eq = if i < path.ties.len() {
+                &path.ties[i]
+            } else {
+                &path.section
+            };
+            eq.normal
+                .iter()
+                .zip(&eq.origin)
+                .zip(y)
+                .fold(S::ZERO, |s, ((&a, &b), &x)| s + k(a) * (x - k(b)))
         }
         SaturationPressure => {
             let v = k(a.loading.as_ref().unwrap().pressure_pa);
@@ -502,9 +521,9 @@ pub(super) fn row_kernel_into<S: Lanes<Real = f64>>(
             *v = (*v - w) * 0.5;
         }
     }
-    // Layout appends the mode equations, normalization and optional cubic.
-    let first = result.rows.len() - values.len();
-    for (row, v) in result.rows[first..].iter_mut().zip(values) {
+    let block = c.layout().mode_rows();
+    require(block.len() == values.len(), "mode block width")?;
+    for (row, v) in result.rows[block].iter_mut().zip(values) {
         row.set(S::COUNT - 1, v);
     }
     Ok(())
