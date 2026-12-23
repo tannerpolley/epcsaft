@@ -30,6 +30,6 @@ mod global;
 pub use global::{GlobalStabilityOptions, GlobalStabilityReport, stability_test_global};
 mod certified;
 pub use certified::{
-    CertifiedOptions, CertifiedOutcome, CertifiedParent, Unsupported, ideal_distance,
-    stability_test_certified,
+    CertifiedOptions, CertifiedOutcome, CertifiedParent, CertifiedPhase, Unsupported,
+    ideal_distance, stability_test_certified,
 };

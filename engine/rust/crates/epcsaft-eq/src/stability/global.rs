@@ -208,22 +208,21 @@ pub fn stability_test_global(
             report.iterations += used_iterations;
             report.evaluations += used_evaluations;
             let restarted = restarted?;
+            if let Some(mut trial) = restarted.trials.into_iter().next().filter(stationary) {
+                best = best.min(trial.quantities["tpd_over_rt"]);
+                if !poles.iter().any(|p| coincident(p, &trial)) {
+                    trial.seed = "pole-deflated".into();
+                    poles.push(trial.clone());
+                    if trial.resolved_descent && trial.quantities["tpd_over_rt"] < 0. {
+                        report.additional_witnesses.push(trial);
+                    }
+                }
+            } else {
+                report.unresolved += 1;
+            }
             if exhausted {
                 report.exhausted = true;
                 return Ok(report);
-            }
-            let Some(mut trial) = restarted.trials.into_iter().next().filter(stationary) else {
-                report.unresolved += 1;
-                continue;
-            };
-            best = best.min(trial.quantities["tpd_over_rt"]);
-            if poles.iter().any(|p| coincident(p, &trial)) {
-                continue;
-            }
-            trial.seed = "pole-deflated".into();
-            poles.push(trial.clone());
-            if trial.resolved_descent && trial.quantities["tpd_over_rt"] < 0. {
-                report.additional_witnesses.push(trial);
             }
         }
     }

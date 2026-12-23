@@ -106,62 +106,89 @@ fn ten_thousand_shared_residual_enclosures() {
         (seed >> 11) as f64 / (1_u64 << 53) as f64
     };
     let mut count = 0;
+    let mut checks = 0;
     for n in 1..=3 {
-        let model = neutral(n);
-        for k in 0..(3333 + usize::from(n == 3)) {
-            let t = 130. + 350. * random();
+        let mut p = neutral(n).parameters().clone();
+        for i in 0..n {
+            for j in 0..n {
+                if i != j {
+                    p.k_ij[i * n + j] = -0.1;
+                    p.l_ij[i * n + j] = 0.07;
+                }
+            }
+        }
+        let model = HelmholtzModel::new(p, vec![]).unwrap();
+        for k in 0..800 {
+            let t = 110. + 400. * random();
             let chart = Neutral::new(t, model.parameters()).unwrap();
-            let mut x: Vec<_> = (0..n).map(|_| 0.01 + random()).collect();
-            if n > 1 && k % 4 == 0 {
-                x[0] = 1e-15;
-            }
-            let total = x.iter().sum::<f64>();
-            for v in &mut x {
-                *v /= total;
-            }
+            // Pick the all-high corner inside the ceiling, so every corner
+            // and every interior sample is feasible, without rejection.
             let eta = match k % 8 {
                 0 => 1e-12,
                 1 => CLOSE_PACKING_FRACTION.value * (1. - 1e-8),
                 _ => 0.73 * random(),
             };
-            let density = eta / model.packing_fraction_coefficient(t, &x).unwrap();
-            let r: Vec<_> = x.iter().map(|v| density * v).collect();
-            let bounds: Vec<_> = r
+            let weights: Vec<_> = (0..n).map(|_| 0.01 + random()).collect();
+            let total = weights.iter().sum::<f64>();
+            let bounds: Vec<_> = chart
+                .packing()
                 .iter()
                 .enumerate()
-                .map(|(i, &v)| {
-                    I::new(
-                        if i == 0 && n > 1 && k % 4 == 0 {
-                            0.
-                        } else {
-                            v * 0.9999
-                        },
-                        v * 1.0001,
-                    )
+                .map(|(i, p)| {
+                    let high = eta * weights[i] / (total * p.upper());
+                    let low = match k % 5 {
+                        0 if i == 0 && n > 1 => 0.,
+                        1 => high * 0.9999,
+                        2 => high * 1e-10,
+                        _ => high * random(),
+                    };
+                    I::new(low, high)
                 })
                 .collect();
             let a = chart.residual(&bounds).unwrap();
-            let e = model
-                .evaluate(t, 1., &r, DerivativeOrder::IsothermalPhaseHessian)
-                .unwrap();
-            let width = e.gradient.len();
-            let check = |v: I, y: f64| {
-                assert!(
-                    v.is_finite() && y.is_finite() && v.contains(y),
-                    "n={n} k={k} rho={r:?} {v:?} misses {y}"
-                )
-            };
-            check(a.center(), e.value);
-            for i in 0..n {
-                check(a.get(i + 1), e.gradient[i + 2]);
-                for j in 0..n {
-                    check(
-                        a.get(StateJet::<I, 10>::pair_lane(i, j).unwrap()),
-                        e.hessian[(i + 2) * width + j + 2],
+            for sample in 0..(1 << n) + 2 {
+                let r: Vec<_> = bounds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        if sample >= 1 << n {
+                            (v.lower() + random() * (v.upper() - v.lower()))
+                                .clamp(v.lower(), v.upper())
+                        } else if sample & (1 << i) == 0 {
+                            v.lower()
+                        } else {
+                            v.upper()
+                        }
+                    })
+                    .collect();
+                let order = if r.contains(&0.) {
+                    DerivativeOrder::Value
+                } else {
+                    DerivativeOrder::IsothermalPhaseHessian
+                };
+                let e = model.evaluate(t, 1., &r, order).unwrap();
+                let width = e.gradient.len();
+                let mut check = |v: I, y: f64| {
+                    assert!(
+                        v.is_finite() && y.is_finite() && v.contains(y),
+                        "n={n} k={k} t={t} box={bounds:?} rho={r:?} {v:?} misses {y}"
                     );
+                    checks += 1;
+                };
+                check(a.center(), e.value);
+                if width > 0 {
+                    for i in 0..n {
+                        check(a.get(i + 1), e.gradient[i + 2]);
+                        for j in 0..n {
+                            check(
+                                a.get(StateJet::<I, 10>::pair_lane(i, j).unwrap()),
+                                e.hessian[(i + 2) * width + j + 2],
+                            );
+                        }
+                    }
                 }
+                count += 1;
             }
-            count += 1;
         }
         let vacuum = Neutral::new(300., model.parameters())
             .unwrap()
@@ -172,7 +199,8 @@ fn ten_thousand_shared_residual_enclosures() {
                 && (1..=n).all(|i| vacuum.get(i).is_finite() && vacuum.get(i).contains(0.))
         );
     }
-    assert_eq!(count, 10_000);
+    eprintln!("{count} points, {checks} containment checks");
+    assert!(count >= 10_000);
 }
 
 #[test]
@@ -183,12 +211,7 @@ fn analytic_ideal_global_minimum_and_exact_box_ranges() {
     f.molar_mass_kg_per_mol = vec![0.018; 2];
     f.charge_number = vec![0; 2];
     let model = HelmholtzModel::new(p, vec![]).unwrap();
-    let parent = CertifiedParent {
-        temperature: 300.,
-        pressure: 1e5,
-        composition: &[0.25, 0.75],
-        density: 40.,
-    };
+    let parent = CertifiedParent::exact(300., 1e5, &[0.25, 0.75], 40.);
     assert!(matches!(
         stability_test_certified(
             &model,
@@ -380,12 +403,12 @@ fn negative_liquid_point_includes_verified_plane() {
     let rho = best.quantities["molar_density_mol_m3"];
     let point: Vec<_> = best.composition.iter().map(|x| x * rho).collect();
     let at = r.state.as_ref().unwrap();
-    let parent = CertifiedParent {
-        temperature: at.temperature,
-        pressure: at.pressure,
-        composition: &[0.5, 0.5],
-        density: at.phases[0].volume.recip(),
-    };
+    let parent = CertifiedParent::exact(
+        at.temperature,
+        at.pressure,
+        &[0.5, 0.5],
+        at.phases[0].volume.recip(),
+    );
     let outcome = stability_test_certified(
         &model,
         &parent,
@@ -414,12 +437,7 @@ fn pure_nonideal_requires_all_boxes_and_verified_parent() {
         )
         .unwrap()
         .molar_density;
-    let parent = CertifiedParent {
-        temperature: 300.,
-        pressure: 1e5,
-        composition: &[1.],
-        density,
-    };
+    let parent = CertifiedParent::exact(300., 1e5, &[1.], density);
     let test = |boxes| {
         stability_test_certified(
             &m,
@@ -440,24 +458,23 @@ fn pure_nonideal_requires_all_boxes_and_verified_parent() {
     assert!(
         matches!(full,CertifiedOutcome::CertifiedStable{lower_bound,delta,..} if lower_bound>=-delta && delta<1e-8)
     );
-    let bad = CertifiedParent {
-        density: 1e12,
-        ..parent
-    };
-    assert!(matches!(
-        stability_test_certified(
-            &m,
-            &bad,
-            &CertifiedOptions {
-                boxes: 4096,
-                candidates: &[]
-            }
-        ),
-        CertifiedOutcome::Undecided {
-            remaining_boxes: 1,
-            ..
-        }
-    ));
+    for bad in [
+        CertifiedParent::exact(300., 1e5, &[1.], 1e12),
+        CertifiedParent::exact(300., 1e5, &[0.], density),
+        CertifiedParent::exact(300., 1e5, &[1., 1.], density),
+    ] {
+        assert!(matches!(
+            stability_test_certified(
+                &m,
+                &bad,
+                &CertifiedOptions {
+                    boxes: 1,
+                    candidates: &[]
+                }
+            ),
+            CertifiedOutcome::InvalidInput
+        ));
+    }
 }
 
 #[test]
@@ -475,14 +492,154 @@ fn chemistry_and_dimension_refusals() {
         (neutral(4), Unsupported::Dimension),
     ] {
         let n = m.parameters().component_count();
-        let parent = CertifiedParent {
-            temperature: 300.,
-            pressure: 1e5,
-            composition: &vec![1. / n as f64; n],
-            density: 40.,
-        };
+        let x = vec![1. / n as f64; n];
+        let parent = CertifiedParent::exact(300., 1e5, &x, 40.);
         assert!(
             matches!(stability_test_certified(&m,&parent,&CertifiedOptions{boxes:1,candidates:&[]}),CertifiedOutcome::Unsupported(reason) if reason==expected)
+        );
+    }
+}
+
+fn certify_fluid(t: f64, p: f64, x: &[f64], branch: DensityBranch, boxes: usize) {
+    let m = neutral(x.len());
+    let density = m
+        .density_root(
+            t,
+            p,
+            x,
+            DensityRequest {
+                branch,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .molar_density;
+    let parent = CertifiedParent::exact(t, p, x, density);
+    let candidate: Vec<_> = x.iter().map(|&v| v * density).collect();
+    let start = std::time::Instant::now();
+    let result = stability_test_certified(
+        &m,
+        &parent,
+        &CertifiedOptions {
+            boxes,
+            candidates: &[candidate],
+        },
+    );
+    eprintln!(
+        "T={t}, P={p}, x={x:?}, density={density}, {result:?} in {:?}",
+        start.elapsed()
+    );
+    assert!(
+        matches!(result,CertifiedOutcome::CertifiedStable{lower_bound,delta,..} if lower_bound>=-delta && delta.is_finite()),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn completed_proof_supersedes_numerical_parent_witness() {
+    for t in [200., 300., 400.] {
+        certify_fluid(t, 1e5, &[1.], DensityBranch::Vapor, 4096);
+    }
+}
+
+#[test]
+fn dense_binary_liquids_close_around_the_parent() {
+    for (t, x) in [(150., 0.5), (300., 0.1), (300., 0.01)] {
+        certify_fluid(t, 5e6, &[x, 1. - x], DensityBranch::Liquid, 100_000);
+    }
+}
+
+#[test]
+fn ternary_gas() {
+    certify_fluid(400., 1e5, &[0.4, 0.3, 0.3], DensityBranch::Vapor, 200_000);
+}
+
+#[test]
+#[ignore = "extended dense ternary whole-domain verification"]
+fn ternary_liquid() {
+    certify_fluid(
+        150.,
+        5e6,
+        &[0.4, 0.3, 0.3],
+        DensityBranch::Liquid,
+        5_000_000,
+    );
+}
+
+#[test]
+fn solved_coexisting_phases_share_one_uncertain_plane() {
+    let m = neutral(2);
+    let mut a = inputs(&m, vec![1., 1.]);
+    a.specification.temperature = Intensive::Fixed(200.);
+    a.specification.pressure = Intensive::Fixed(2e6);
+    let c = compile(&m, vle(2, Free), a);
+    let solved = solve_compiled(&c).unwrap();
+    assert!(solved.success, "{:?}", solved.failure);
+    let s = solved.state.unwrap();
+    let [liquid, vapor] = s.phases.as_slice() else {
+        panic!()
+    };
+    let candidates = [liquid
+        .composition
+        .iter()
+        .map(|v| v / liquid.volume)
+        .collect()];
+    let tol = EQUILIBRIUM_ROW_RESIDUAL.value;
+    for dx in [0., -1e-11, 1e-11] {
+        let x = [vapor.composition[0] + dx, vapor.composition[1] - dx];
+        let parent = CertifiedParent {
+            temperature: s.temperature,
+            pressure: s.pressure,
+            phases: vec![
+                CertifiedPhase {
+                    composition: &x,
+                    density: vapor.volume.recip(),
+                },
+                CertifiedPhase {
+                    composition: &liquid.composition,
+                    density: liquid.volume.recip(),
+                },
+            ],
+            plane_uncertainty_over_rt: vec![tol; 2],
+            pressure_uncertainty_over_rt: tol,
+        };
+        if dx < 0. {
+            // The candidate is genuinely below the displaced nominal plane.
+            // With only pressure uncertainty, the negative estimate survives
+            // as a witness while the enclosure and open domain stay visible.
+            let mut single =
+                CertifiedParent::exact(s.temperature, s.pressure, &x, vapor.volume.recip());
+            let limited = CertifiedOptions {
+                boxes: 1,
+                candidates: &candidates,
+            };
+            let CertifiedOutcome::CertifiedUnstable { distance, .. } =
+                stability_test_certified(&m, &single, &limited)
+            else {
+                panic!("expected a strictly negative nominal point")
+            };
+            assert!(distance.upper() < 0.);
+            single.pressure_uncertainty_over_rt = -distance.lower();
+            let witness = stability_test_certified(&m, &single, &limited);
+            eprintln!("pressure-only uncertainty {witness:?}");
+            assert!(
+                matches!(witness, CertifiedOutcome::NumericalWitness { distance, enclosure, remaining_boxes, lower_bound, .. }
+                if distance < 0. && enclosure.contains(0.) && remaining_boxes > 0 && lower_bound.is_finite() && lower_bound <= distance)
+            );
+        }
+        let start = std::time::Instant::now();
+        let result = stability_test_certified(
+            &m,
+            &parent,
+            &CertifiedOptions {
+                boxes: 100_000,
+                candidates: &candidates,
+            },
+        );
+        eprintln!("VLE dx={dx} {result:?} in {:?}", start.elapsed());
+        assert!(
+            matches!(result,CertifiedOutcome::CertifiedStable{lower_bound,delta,..} if lower_bound>=-delta && delta>=tol/liquid.volume),
+            "{result:?}"
         );
     }
 }
