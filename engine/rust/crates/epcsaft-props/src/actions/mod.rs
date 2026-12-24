@@ -9,7 +9,10 @@ use crate::{
     parameters::{positive, require},
 };
 pub use dense::*;
-pub use energy::{ResidualEnergyAction, ResidualEnergyGradient, site_conditioning};
+pub use energy::{
+    ResidualEnergyAction, ResidualEnergyGradient, classify as classify_action_failure,
+    site_conditioning,
+};
 use epcsaft_core::convergence::{Convergence, NumericalRank, Stop};
 use epcsaft_core::{
     Failure, Jet, Scalar, numerical_policy as policy,
