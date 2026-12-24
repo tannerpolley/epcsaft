@@ -453,7 +453,7 @@ Each pseudo-component receives a zero-based ID `<polymer_id>__p<index>`
 and copies the parent's partner pairs and association edges. Distinct nodes
 of the same polymer have explicit $k_{ij}=0$ and, when declared, $l_{ij}=0$.
 A parent edge between A and B gives both $A_i$–$B_j$ and $B_i$–$A_j$.
-The builder rejects polar models. Check `Mixture.outside_domains` on the
+The builder rejects a nonzero dipole or quadrupole moment on the expanded polymer. Partner polar records are copied unchanged. Check `Mixture.outside_domains` on the
 template before expansion. The expanded document omits template packet
 validity bounds and citations.
 
