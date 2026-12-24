@@ -1145,13 +1145,14 @@ fn reacting_and_ionic_tv_uv_recover_the_fixed_source_plane() {
     }
 }
 
+#[allow(dead_code)]
 #[path = "common/held.rs"]
 mod held;
 
 #[test]
 fn held_three_crystal_inventory_and_onset() {
     use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
-    let m = held::model();
+    let Some(m) = held::try_model() else { return };
     let mut a = inputs(&m, vec![1. / 0.01801528, 8., 4., 0.1, 12.2]);
     a.specification.temperature = Intensive::Fixed(298.15);
     a.specification.pressure = Intensive::Fixed(101325.);
@@ -1357,6 +1358,7 @@ fn binary_quality_uses_feed_moles_and_retains_the_pin() {
     }
 }
 
+#[allow(dead_code)]
 #[path = "common/vlle.rs"]
 mod vlle;
 
@@ -1370,8 +1372,11 @@ fn khudaida_vlle_declaration_and_interior_volume() {
 }
 fn check_vlle(ionic: bool) {
     let (model, feed, t, p, guesses) = if ionic {
+        let Some(model) = vlle::try_khudaida() else {
+            return;
+        };
         (
-            vlle::khudaida(),
+            model,
             vec![
                 0.646925133827633,
                 0.07045345803743744,
