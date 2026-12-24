@@ -286,7 +286,7 @@ fn seed(
     }
 }
 
-fn check_critical(m: &HelmholtzModel, l: &MassLever, pass: &CriticalPassage) {
+fn check_critical(m: &HelmholtzModel, l: &MassLever, pass: &CriticalPassage) -> f64 {
     assert!(
         pass.critical.success
             && matches!(&pass.critical.null_mode,Some(NullMode::Critical(r)) if r.accepted())
@@ -313,7 +313,9 @@ fn check_critical(m: &HelmholtzModel, l: &MassLever, pass: &CriticalPassage) {
     )
     .unwrap();
     assert!(repeated.success, "{:?}", repeated.failure);
-    same(repeated.state.unwrap().pressure, pressure);
+    let pc = repeated.state.unwrap().pressure;
+    same(pc, pressure);
+    pc
 }
 
 fn binary() -> (HelmholtzModel, MassLever, CloudSeed, CloudOptions) {
@@ -341,7 +343,7 @@ fn binary_passage_both_ways_and_intersection() {
         let [pass] = out.critical.as_slice() else {
             panic!()
         };
-        check_critical(&m, &l, pass);
+        let pc = check_critical(&m, &l, pass);
         if let Some(x) = xi {
             same(x, pass.xi);
         }
@@ -365,6 +367,24 @@ fn binary_passage_both_ways_and_intersection() {
         let b = after.points.first().unwrap();
         assert!((a.feed.xi - pass.xi) * (b.feed.xi - pass.xi) < 0.);
         assert!((a.shadow.xi - a.feed.xi) * (b.shadow.xi - b.feed.xi) < 0.);
+        // Bound the extrapolation error by the change from constant to
+        // linear extrapolation over the nearest two points on each arm.
+        for (near, far) in [
+            (a, &before.points[before.points.len() - 2]),
+            (b, &after.points[1]),
+        ] {
+            let delta = (near.pressure - far.pressure) * (pass.xi - near.feed.xi)
+                / (near.feed.xi - far.feed.xi);
+            let estimate = near.pressure + delta;
+            eprintln!(
+                "pc {pc} near {} far {} estimate {estimate} error allowance {}",
+                near.pressure,
+                far.pressure,
+                delta.abs()
+            );
+            assert!((near.pressure - pc).abs() < (far.pressure - pc).abs());
+            assert!((estimate - pc).abs() <= delta.abs());
+        }
         flash(&m, &before.trace.path.states[0]);
         if seed.xi == s.xi {
             let initial = &before.points[0];
@@ -394,6 +414,40 @@ fn binary_passage_both_ways_and_intersection() {
             same(q.pressure, initial.pressure);
             same(q.shadow.xi, initial.feed.xi);
         }
+    }
+}
+
+#[test]
+fn wide_bounds_passage() {
+    let m = mixture(&[16., 32., 64.], 0.08);
+    let l = lever(&m, &[0.3, 0.4, 0.3]);
+    for (xi, step, lo, hi) in [
+        (0.24, 0.25, 0.02, 0.95),
+        (0.28, 0.2, 0.02, 0.95),
+        (0.22, 0.3, 0.12, 0.56),
+    ] {
+        let s = seed(&m, &l, xi, 505., 5e7, [0.16, 0.25], 0.025);
+        let mut o = options(lo, hi);
+        o.arc.options.initial_step = step;
+        o.arc.maximum_step = step;
+        let out = curve(
+            &m,
+            &l,
+            &s,
+            FixedSection::Temperature(505.),
+            &o,
+            &mut DriverLimits::default(),
+        );
+        let pass = &out.critical[0];
+        let pc = check_critical(&m, &l, pass);
+        let n = out.arms[pass.to.unwrap()].points.len();
+        eprintln!(
+            "xi {xi} step {step} bounds {lo} {hi} critical {} {pc} outgoing {n} stop {:?}",
+            pass.xi, out.arms[pass.from].trace.path.stop
+        );
+        assert!(n > 1);
+        assert_eq!((pass.xi * 1e6).round(), 409199.);
+        assert_eq!((pc / 1e3).round(), 51455.);
     }
 }
 
@@ -493,11 +547,9 @@ fn distinct_threshold_and_homologous_partition() {
     same(a.shadow.mw, b.shadow.mw);
 }
 
-#[test]
-fn lean_shadow_certified_on_closed_support() {
-    let m = mixture(&[16., 32., 3900.], 0.08);
+fn lean_fixture(chain: f64) -> (HelmholtzModel, MassLever, CloudSeed) {
+    let m = mixture(&[16., 32., chain], 0.08);
     let l = lever(&m, &[0.5, 0.49, 0.01]);
-    // The long trace node forces an impossible shadow at the initial section.
     let mut s = seed(&m, &l, 0.75, 450., 31032264., [0.279, 0.133], -0.18);
     let y = vec![
         1. - 0.00484706 - 0.00013577,
@@ -507,27 +559,20 @@ fn lean_shadow_certified_on_closed_support() {
     ];
     s.state.phases[1].density = 0.133 / m.packing_fraction_coefficient(450., &y).unwrap();
     s.state.phases[1].composition = y;
-    let mut o = options(0.74, 0.8);
-    o.max_branches = 1;
-    let out = curve(
-        &m,
-        &l,
-        &s,
-        FixedSection::Temperature(450.),
-        &o,
-        &mut DriverLimits::default(),
-    );
-    let arm = &out.arms[0];
+    (m, l, s)
+}
+
+fn check_lean(m: &HelmholtzModel, arm: &CloudArm) -> f64 {
     let path = &arm.trace.path;
-    let rejected = path.rejected.last().unwrap();
-    let tol = rejected.compiled.inputs().policy.tolerances.row;
-    assert!(
-        rejected
-            .classified_residuals
-            .iter()
-            .zip(rejected.compiled.layout().rows())
-            .any(|(v, row)| v.abs() > tol && row.kind != epcsaft_eq::layout::RowKind::Chemical)
-    );
+    let tol = path
+        .rejected
+        .last()
+        .unwrap()
+        .compiled
+        .inputs()
+        .policy
+        .tolerances
+        .row;
     let lean = arm.lean.as_ref().unwrap();
     assert_eq!((lean.phase, lean.species), (1, 3));
     assert_eq!(lean.bound, f64::MIN_POSITIVE.ln());
@@ -562,6 +607,62 @@ fn lean_shadow_certified_on_closed_support() {
     same(lean.required, predicted);
     same(lean.residual, lean.bound - direct);
 
+    direct
+}
+
+#[test]
+fn lean_bound_after_resolved_states() {
+    let (m, l, s) = lean_fixture(3880.);
+    let mut o = options(0.5, 0.95);
+    o.arc.options.initial_step = 0.3;
+    let out = curve(
+        &m,
+        &l,
+        &s,
+        FixedSection::Temperature(450.),
+        &o,
+        &mut DriverLimits::default(),
+    );
+    let arm = &out.arms[0];
+    eprintln!(
+        "resolved {} first {} stop {:?}",
+        arm.points.len(),
+        extrapolate(&arm.trace.path.states[0]),
+        arm.trace.path.stop
+    );
+    assert!(arm.points.len() > 1);
+    let first = &arm.trace.path.states[0];
+    assert!(first.state.as_ref().unwrap().phases[1].composition[3] > f64::MIN_POSITIVE);
+    check_lean(&m, arm);
+}
+
+#[test]
+fn lean_shadow_certified_on_closed_support() {
+    let (m, l, s) = lean_fixture(3900.);
+    let mut o = options(0.74, 0.8);
+    o.max_branches = 1;
+    let out = curve(
+        &m,
+        &l,
+        &s,
+        FixedSection::Temperature(450.),
+        &o,
+        &mut DriverLimits::default(),
+    );
+    let arm = &out.arms[0];
+    let path = &arm.trace.path;
+    let rejected = path.rejected.last().unwrap();
+    let tol = rejected.compiled.inputs().policy.tolerances.row;
+    assert!(
+        rejected
+            .classified_residuals
+            .iter()
+            .zip(rejected.compiled.layout().rows())
+            .any(|(v, row)| v.abs() > tol && row.kind != epcsaft_eq::layout::RowKind::Chemical)
+    );
+    let direct = check_lean(&m, arm);
+    let lean = arm.lean.as_ref().unwrap();
+    let r = path.arc.auxiliary.last().unwrap();
     // Replay the closed state at the lower bound with a shifted material
     // dual. The two chemical rows move together and their difference stays fixed.
     struct Replay(nlp::SolveOutcome);

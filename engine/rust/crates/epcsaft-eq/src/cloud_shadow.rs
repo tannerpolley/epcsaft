@@ -383,9 +383,6 @@ fn lean_bound(
     if r.success
         || r.converged
         || r.compiled.phases().len() != 2
-        || r.optimizer_outcome
-            .as_ref()
-            .is_none_or(|o| o.status != crate::nlp::Status::InfeasibleProblemDetected)
         || r.coordinates().len() != r.compiled.layout().unknown_count()
     {
         return Ok(None);
@@ -504,7 +501,12 @@ impl Builder<'_> {
                     let result = if let Some(s) = junction_seed(arm)? {
                         self.junction(s)
                             .map(|s| s.map(|(seed, j)| (seed, 1., Some(j), None)))
-                    } else if diagram::near_termination(&arm.trace) {
+                    } else if diagram::near_termination(&arm.trace)
+                        || matches!(
+                            arm.trace.path.stop,
+                            crate::characteristic::ContinuationStop::SingularJacobian
+                        )
+                    {
                         self.passage(i)
                             .map(|s| s.map(|(seed, sign, k)| (seed, sign, None, Some(k))))
                     } else {
@@ -664,7 +666,7 @@ impl Builder<'_> {
         let d = gaps(last);
         let gap = largest(&d);
         let old = largest(&gaps(prev));
-        if gap >= old || gap == 0. {
+        if gap >= old || !gap.is_finite() || gap <= 0. {
             return Ok(None);
         }
         let q = displacement(last);
@@ -693,7 +695,7 @@ impl Builder<'_> {
         }
         let offset = center - arm.seed.xi;
         let yc = critical_coordinates(last, &pass.critical, offset);
-        let scale = (self.o.arc.options.envelope_straddle / gap).min(1.);
+        let scale = self.o.arc.options.envelope_straddle / gap;
         let y: Vec<_> = yc
             .iter()
             .zip(last.coordinates())
