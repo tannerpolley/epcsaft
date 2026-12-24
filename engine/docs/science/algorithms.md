@@ -3652,6 +3652,15 @@ values or a specific failure reason, with rank/conditioning and linear residual
 where relevant. A named phase's bulk relative permittivity admits first
 actions. Evaluate the declared law along the solved temperature, molar
 density and mole fractions with the direct active-parameter direction.
+On the density and pressure charts, `BulkRelativePermittivity` is a
+dimensionless scalar. Evaluate the declared law directly on the temperature,
+density, composition and active-parameter jets. The density chart needs no
+energy derivatives and remains regular for salt insertion at zero ionic
+strength. On the pressure chart, close the density jet first, using energy
+through order $k+1$ for action order $k$. At zero ionic strength this admits
+a first salt action and a mixed salt–tangent action. Two salt directions
+return `IonicInsertion` from density closure.
+
 Cache/reuse thermodynamic work for the same resolved state;
 reuse must preserve all coefficient, T, density and implicit-site dependencies.
 
@@ -6571,11 +6580,15 @@ fits, charged support, grouped segments and nonpositive references disable
 the affected row. Carry the labelled subsets of ALG-ACTIONS through entropy,
 temperature-dependent geometry and mixing. Pressure actions first close the
 density on the selected branch. Keep the center when a perturbation leaves
-supported composition. The ASL v6 pressure selectors follow the last
+supported composition. The ASL v6 transport selectors follow the last
 response row in declaration order. The pure self selector remains unindexed.
 Binary selectors append the component index or the two increasing pair indices.
 Use the same normalized-weight first and
 mixed second actions as the response rows. Legacy declarations retain v5.
+The `bulk_relative_permittivity` selector follows all declared transport
+rows, immediately after the response rows when no transport is declared.
+Evaluate it independently of calorics and transport. A missing law or a
+state outside its domain refuses only this selector.
 
 A fresh row must match the current ordered EOS fingerprint. An Engine fit
 or active replacement rebinds the numeric EOS slots. On export the current
