@@ -730,6 +730,27 @@
       "packet_path": "data/packets/tihic2008/1",
       "packet_fingerprint": "d192c6e25387061efaa5263b09e3bffb34e7242780e35457abac31d63a32bc99",
       "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "feos-gross-vrabec-2006",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-gross-vrabec-2006/1",
+      "packet_fingerprint": "c6f4770727cad31efc82bd02fcb9da9f82f195d7dfea86672a4cd8cf7536592f",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "feos-gross-2005",
+      "packet_version": "1",
+      "packet_path": "data/packets/feos-gross-2005/1",
+      "packet_fingerprint": "053d449bb17414a167b66ad91ef5ea468d6579e9fd7c1a11942940985478a589",
+      "materialization": "byte-for-byte"
+    },
+    {
+      "packet_id": "phreeqc-halite",
+      "packet_version": "1",
+      "packet_path": "data/packets/phreeqc-halite/1",
+      "packet_fingerprint": "0b85789d6cdc4db4badb43c27c0407aac70955f85d844d25eba31a77558722fc",
+      "materialization": "byte-for-byte"
     }
   ]
 }

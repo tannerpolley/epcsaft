@@ -14,9 +14,11 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `dielectric-response-records` | 1 | 1 | Density-dependent relative-permittivity relations (Schreckenberg, Rueben) for water, Na+ and Cl-; formulation records, not a complete parameter set. |
 | `doghieri-2024-polycarbonate` | 1 | 1 | Doghieri Table 1, nonassociating polycarbonate melt. Select one finite chain at 20, 200 or 2000 kg/mol to approach the infinite-chain limit. |
 | `el-guendouzi-2004-licl-nacl-observations` | 1 | 1 | El Guendouzi 2004 LiCl-NaCl observations read from Lassin 2015 Fig. 22; inverted legend reading retained, original table not checked. |
+| `feos-gross-2005` | 1 | 1 | Gross 2005 quadrupolar CO2, CS2, ethylene, acetylene, N2, Cl2 and benzene as distributed by FeOs; valid only with the quadrupole-quadrupole family, not as nonpolar PC-SAFT parameters. |
 | `feos-gross-sadowski-2001` | 1 | 1 | Gross and Sadowski 2001 Table 2 nonassociating pure fluids as distributed by FeOs; values equal gross-sadowski-2001. |
 | `feos-gross-sadowski-2002` | 1 | 1 | Gross and Sadowski 2002 Table 1 associating pure fluids (FeOs) with explicit Wolbach-Sandler rules; supply k_ij for a mixture. |
 | `feos-gross-sadowski-2002-binary` | 1 | 1 | Nine FeOs Gross–Sadowski 2002 constant binary dispersion interactions paired with the exact FeOs 2001/1 and 2002/1 pure records. |
+| `feos-gross-vrabec-2006` | 1 | 1 | Gross and Vrabec 2006 dipolar fluids as distributed by FeOs; valid only with the dipole-dipole family, not as nonpolar PC-SAFT parameters. |
 | `feos-rehner2023-hetero` | 1 | 1 | Rehner 2023 heterosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
 | `feos-rehner2023-homo` | 1 | 1 | Rehner 2023 homosegmented GC-PC-SAFT groups for explicit materialization with induced association and binary interactions. |
 | `feos-sauer2014-hetero` | 1 | 1 | Sauer 2014 heterosegmented GC-PC-SAFT groups for explicit materialization without a binary table. |
@@ -63,6 +65,7 @@ observations (for example `hamer-wu-1972-aqueous-alkali-halides`) for the intend
 | `phreeqc-calcium-sulfates` | 1 | 1 | Anhydrite CaSO₄ and gypsum CaSO₄·2H₂O dissolution on the common molality standard, with solvent-water activity for gypsum. |
 | `phreeqc-celestite` | 1 | 1 | Celestite SrSO₄ dissolution on the common molality standard using the pinned PHREEQC temperature law. Liquid parameters are separate. |
 | `phreeqc-gaylussite` | 1 | 1 | Gaylussite CaNa2(CO3)2:5H2O dissolution on the infinite-dilution molality standard at 298.15 K only. Includes 5 solvent waters per formula unit. |
+| `phreeqc-halite` | 1 | 1 | Halite NaCl dissolution on the common molality standard; pair with separately selected liquid parameters for single-salt or halite/sylvite SLE. |
 | `phreeqc-llnl-brucite` | 1 | 1 | Brucite dissolution from PHREEQC LLNL analytical rows at 273.15–373.15 K. |
 | `phreeqc-llnl-portlandite` | 1 | 1 | Portlandite dissolution from PHREEQC LLNL analytical rows at 273.15–373.15 K. |
 | `phreeqc-pirssonite` | 1 | 1 | Pirssonite Na2Ca(CO3)2:2H2O dissolution on the infinite-dilution molality standard at 298.15 K only. Includes 2 solvent waters per formula unit. |
@@ -110,11 +113,11 @@ Current packet versions whose parameter files hold the component.
 | `2-methyl-2-butanol` | `feos-gross-sadowski-2002/1` |
 | `2-methylhexane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `2-methylpentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
-| `2-pentanone` | `gross-vrabec-2006/1` |
+| `2-pentanone` | `feos-gross-vrabec-2006/1`, `gross-vrabec-2006/1` |
 | `2-propanol` | `feos-gross-sadowski-2002/1`, `feos-gross-sadowski-2002-binary/1` |
 | `2-propylamine` | `feos-gross-sadowski-2002/1` |
 | `3-methylpentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
-| `3-pentanone` | `gross-vrabec-2006/1` |
+| `3-pentanone` | `feos-gross-vrabec-2006/1`, `gross-vrabec-2006/1` |
 | `CO2` | `nasrifar-2010-mdea/1` |
 | `H2S` | `nasrifar-2010-mdea/1` |
 | `MDEA` | `nasrifar-2010-mdea/1` |
@@ -124,7 +127,8 @@ Current packet versions whose parameter files hold the component.
 | `acetate-anion` | `sodium-acetate-butanol-reacting-lle/1` |
 | `acetic acid` | `feos-gross-sadowski-2002/1` |
 | `acetic-acid` | `sodium-acetate-butanol-reacting-lle/1` |
-| `acetone` | `gross-vrabec-2006/1` |
+| `acetone` | `feos-gross-vrabec-2006/1`, `gross-vrabec-2006/1` |
+| `acetylene` | `feos-gross-2005/1` |
 | `aluminium-cation` | `zuber-2014-electrolyte-permittivity/1` |
 | `ammonium-cation` | `held-2012-alcohols/1`, `held-cameretti-sadowski-2008/4` |
 | `aniline` | `feos-gross-sadowski-2002/1` |
@@ -132,19 +136,19 @@ Current packet versions whose parameter files hold the component.
 | `any-cation` | `zuber-2014-electrolyte-permittivity/1` |
 | `argon` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `barium-cation` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
-| `benzene` | `feos-gross-sadowski-2001/1`, `feos-gross-sadowski-2002-binary/1`, `gross-2005/1`, `gross-sadowski-2001/4`, `hda-pc-saft/1` |
+| `benzene` | `feos-gross-2005/1`, `feos-gross-sadowski-2001/1`, `feos-gross-sadowski-2002-binary/1`, `gross-2005/1`, `gross-sadowski-2001/4`, `hda-pc-saft/1` |
 | `bicarbonate-anion` | `mea-co2-h2o-nine-species-estimation/5` |
 | `biphenyl` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `bromate-anion` | `held-cameretti-sadowski-2008/4` |
 | `bromide-anion` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
 | `bromobenzene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
-| `butanal` | `gross-vrabec-2006/1` |
+| `butanal` | `feos-gross-vrabec-2006/1`, `gross-vrabec-2006/1` |
 | `butane` | `feos-gross-sadowski-2001/1`, `feos-gross-sadowski-2002-binary/1`, `gross-sadowski-2001/4` |
-| `butanone` | `gross-vrabec-2006/1` |
+| `butanone` | `feos-gross-vrabec-2006/1`, `gross-vrabec-2006/1` |
 | `calcium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `carbamate-anion` | `mea-co2-h2o-nine-species-estimation/5` |
-| `carbon dioxide` | `feos-gross-sadowski-2001/1` |
-| `carbon disulfide` | `feos-gross-sadowski-2001/1` |
+| `carbon dioxide` | `feos-gross-2005/1`, `feos-gross-sadowski-2001/1` |
+| `carbon disulfide` | `feos-gross-2005/1`, `feos-gross-sadowski-2001/1` |
 | `carbon monoxide` | `feos-gross-sadowski-2001/1` |
 | `carbon-dioxide` | `gross-2005/1`, `gross-sadowski-2001/4`, `mea-co2-h2o-nine-species-estimation/5` |
 | `carbon-disulfide` | `gross-sadowski-2001/4` |
@@ -153,7 +157,9 @@ Current packet versions whose parameter files hold the component.
 | `cesium-cation` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
 | `chlorate-anion` | `held-cameretti-sadowski-2008/4` |
 | `chloride-anion` | `ascani-2022-case-study-2-electrolyte-lle/3`, `dielectric-response-records/1`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `khudaida-2026-figure-2-electrolyte-lle/7`, `zuber-2014-electrolyte-permittivity/1` |
-| `chlorine` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
+| `chlorine` | `feos-gross-2005/1`, `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
+| `chloro ethane` | `feos-gross-vrabec-2006/1` |
+| `chloro methane` | `feos-gross-vrabec-2006/1` |
 | `chlorobenzene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `chloroethane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `choline-cation` | `held-cameretti-sadowski-2008/4` |
@@ -165,21 +171,22 @@ Current packet versions whose parameter files hold the component.
 | `cyclopentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `cyclopentene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `decane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
-| `diethyl ether` | `feos-gross-sadowski-2001/1` |
+| `diethyl ether` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
 | `diethyl-ether` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `diethylethanolamine` | `crespo-2021-deea/3` |
 | `dihydrogen-phosphate-anion` | `held-cameretti-sadowski-2008/4` |
-| `dimethyl ether` | `feos-gross-sadowski-2001/1` |
+| `dimethyl ether` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
 | `dimethyl-ether` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `dimethyl-sulfoxide` | `gross-vrabec-2006/1` |
+| `dmso` | `feos-gross-vrabec-2006/1` |
 | `dodecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `eicosane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `emim-ntf2` | `bulow-2021-emim-ntf2/1` |
 | `ethane` | `feos-gross-sadowski-2001/1`, `gross-2001-methane-ethane/4`, `gross-sadowski-2001/4` |
 | `ethanol` | `feos-gross-sadowski-2002/1`, `feos-gross-sadowski-2002-binary/1`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `khudaida-2026-figure-2-electrolyte-lle/7` |
-| `ethyl ethanoate` | `feos-gross-sadowski-2001/1` |
-| `ethyl methanoate` | `feos-gross-sadowski-2001/1` |
-| `ethyl propanoate` | `feos-gross-sadowski-2001/1` |
+| `ethyl ethanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
+| `ethyl methanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
+| `ethyl propanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
 | `ethyl-ethanoate` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `ethyl-methanoate` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `ethyl-propanoate` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
@@ -187,9 +194,10 @@ Current packet versions whose parameter files hold the component.
 | `ethylbenzene` | `feos-gross-sadowski-2001/1`, `feos-gross-sadowski-2002-binary/1`, `gross-sadowski-2001/4` |
 | `ethylcyclohexane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `ethylcyclopentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
-| `ethylene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
+| `ethylene` | `feos-gross-2005/1`, `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `felodipine` | `luebbert-2017-felodipine/1` |
 | `fluoride-anion` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
+| `hcl` | `feos-gross-vrabec-2006/1` |
 | `heptadecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `heptane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `hexadecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
@@ -217,11 +225,12 @@ Current packet versions whose parameter files hold the component.
 | `magnesium-cation` | `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
 | `methane` | `feos-gross-sadowski-2001/1`, `gross-2001-methane-ethane/4`, `gross-sadowski-2001/4`, `hda-pc-saft/1`, `nasrifar-2010-mdea/1` |
 | `methanol` | `feos-gross-sadowski-2002/1`, `feos-gross-sadowski-2002-binary/1`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1` |
-| `methyl butanoate` | `feos-gross-sadowski-2001/1` |
+| `methyl butanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
 | `methyl chloride` | `feos-gross-sadowski-2001/1` |
-| `methyl methanoate` | `feos-gross-sadowski-2001/1` |
-| `methyl n-propyl ether` | `feos-gross-sadowski-2001/1` |
-| `methyl propanoate` | `feos-gross-sadowski-2001/1` |
+| `methyl ethyl ether` | `feos-gross-vrabec-2006/1` |
+| `methyl methanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
+| `methyl n-propyl ether` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
+| `methyl propanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
 | `methyl-butanoate` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `methyl-chloride` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `methyl-ethyl-ether` | `gross-vrabec-2006/1` |
@@ -232,7 +241,7 @@ Current packet versions whose parameter files hold the component.
 | `methylcyclohexane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `methylcyclopentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `monoethanolamine` | `mea-co2-h2o-nine-species-estimation/5` |
-| `n-butyl ethanoate` | `feos-gross-sadowski-2001/1` |
+| `n-butyl ethanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
 | `n-butyl-ethanoate` | `gross-sadowski-2001/4`, `gross-vrabec-2006/1` |
 | `n-butylbenzene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `n-propyl-benzene` | `gross-sadowski-2001/4` |
@@ -242,7 +251,7 @@ Current packet versions whose parameter files hold the component.
 | `n-propylbenzene` | `feos-gross-sadowski-2001/1` |
 | `neopentane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `nitrate-anion` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
-| `nitrogen` | `feos-gross-sadowski-2001/1`, `gross-2005/1`, `gross-sadowski-2001/4` |
+| `nitrogen` | `feos-gross-2005/1`, `feos-gross-sadowski-2001/1`, `gross-2005/1`, `gross-sadowski-2001/4` |
 | `nonadecane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `nonane` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `o-xylene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
@@ -256,11 +265,11 @@ Current packet versions whose parameter files hold the component.
 | `polycarbonate-200kg-mol` | `doghieri-2024-polycarbonate/1` |
 | `polycarbonate-20kg-mol` | `doghieri-2024-polycarbonate/1` |
 | `potassium-cation` | `ascani-2022-case-study-2-electrolyte-lle/3`, `figiel-2025-aqueous-iodides/3`, `figiel-2025-chloride-activity-refit/2`, `figiel-2025-chloride-mixture-refit/5`, `figiel-2025-reference-electrolytes/4`, `figiel-2025-validation-parameters/3`, `figiel-yu-held-2025/4`, `held-2012-alcohols/1`, `held-2014-chloride-activity-refit/2`, `held-2014-chloride-mixture-refit/1`, `held-2014-nacl-temperature-refit/1`, `held-2014-strategy2/2`, `held-cameretti-sadowski-2008/4`, `iron-iii-chloride-fixed-geometry/1`, `zuber-2014-electrolyte-permittivity/1` |
-| `propanal` | `gross-vrabec-2006/1` |
+| `propanal` | `feos-gross-vrabec-2006/1`, `gross-vrabec-2006/1` |
 | `propane` | `feos-gross-sadowski-2001/1`, `gross-2001-propane/4`, `gross-sadowski-2001/4` |
-| `propyl ethanoate` | `feos-gross-sadowski-2001/1` |
-| `propyl methanoate` | `feos-gross-sadowski-2001/1` |
-| `propyl propanoate` | `feos-gross-sadowski-2001/1` |
+| `propyl ethanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
+| `propyl methanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
+| `propyl propanoate` | `feos-gross-sadowski-2001/1`, `feos-gross-vrabec-2006/1` |
 | `propylene` | `feos-gross-sadowski-2001/1`, `gross-sadowski-2001/4` |
 | `protonated-monoethanolamine` | `mea-co2-h2o-nine-species-estimation/5` |
 | `rubidium-cation` | `held-cameretti-sadowski-2008/4`, `zuber-2014-electrolyte-permittivity/1` |
