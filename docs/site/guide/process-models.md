@@ -104,6 +104,10 @@ right side, both zero-based. With $N_s$ declared solids, let $b=2+C+N_s$.
 | `isothermal_compressibility` | $b+5$ | 1/Pa |
 | `isobaric_expansivity` | $b+6$ | 1/K |
 | `joule_thomson_coefficient` | $b+7$ | K/Pa |
+| `bulk_relative_permittivity` | $b+8+N_t$ | 1 |
+
+Here $N_t$ counts declared transport rows. Bulk relative permittivity
+requires a declared law valid at the selected state.
 
 For the first three rows pass `solvent=` with a neutral Engine component
 ID and select liquid with positive solvent mole fraction. The

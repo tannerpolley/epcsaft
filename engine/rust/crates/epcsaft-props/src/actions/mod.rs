@@ -57,6 +57,7 @@ pub enum PropertyObservable {
     SelfDiffusion,
     MaxwellStefanDiffusion,
     IndependentIonConductivity,
+    BulkRelativePermittivity,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PropertyActionStatus {
@@ -142,7 +143,8 @@ impl PropertyObservable {
             | ThermalConductivity
             | SelfDiffusion
             | MaxwellStefanDiffusion
-            | IndependentIonConductivity => 0,
+            | IndependentIonConductivity
+            | BulkRelativePermittivity => 0,
             TotalGibbs => 2,
             o if (o as usize) < 15 => o as usize % 5,
             _ => 3,
@@ -249,7 +251,7 @@ struct Path<'a> {
     association_residual: Cell<Option<f64>>,
     binary: crate::transport::binary::Prepared,
     references: RefCell<Vec<DiffusionReference>>,
-    transport_issue: Cell<Option<(Option<TransportIssue>, &'static str)>>,
+    row_issue: Cell<Option<(Option<TransportIssue>, &'static str)>>,
 }
 impl<'a> Path<'a> {
     fn new(
@@ -306,7 +308,7 @@ impl<'a> Path<'a> {
             association_residual: Default::default(),
             binary: Default::default(),
             references: Default::default(),
-            transport_issue: Default::default(),
+            row_issue: Default::default(),
         }
     }
     fn f(&self, axes: &[usize]) -> Value {
@@ -498,6 +500,32 @@ impl<'a> Path<'a> {
             return self.ideal(kind, false);
         }
 
+        if o == BulkRelativePermittivity {
+            use epcsaft_eos::dielectric::{self, DielectricError, DielectricUseMode};
+            let p = crate::parameters::lift(
+                self.model.parameters(),
+                self.model.active_parameters(),
+                &self.theta,
+            );
+            return dielectric::response(
+                self.t,
+                self.rho,
+                &self.x,
+                &p,
+                DielectricUseMode::State,
+                &mut Default::default(),
+            )
+            .map(|r| r.epsilon)
+            .map_err(|e| {
+                let message = match e {
+                    DielectricError::Declaration(_) => "no permittivity form selected",
+                    DielectricError::BulkPermittivityDomain(_)
+                    | DielectricError::FluidDomain(_) => "outside the permittivity model domain",
+                };
+                self.row_issue.set(Some((None, message)));
+                energy::classify(e.into())
+            });
+        }
         self.support(i)?;
         let t = self.t;
         let rho = self.rho;
@@ -630,7 +658,10 @@ impl<'a> Path<'a> {
                 let form = self.form(o, i);
                 let order = if form == Some("binary_entropy") {
                     4 + usize::from(self.k >= 2)
-                } else if controlled || (o == IndependentIonConductivity && self.target.is_none()) {
+                } else if controlled
+                    || (matches!(o, IndependentIonConductivity | BulkRelativePermittivity)
+                        && self.target.is_none())
+                {
                     0
                 } else {
                     self.k + 1 + usize::from(o.kind() >= 3)
@@ -679,7 +710,7 @@ impl<'a> Path<'a> {
                     status = Nonfinite
                 }
                 let (transport_refusal, diagnostic) = self
-                    .transport_issue
+                    .row_issue
                     .take()
                     .map_or((None, None), |(issue, message)| (issue, Some(message)));
                 results.push(PropertyActionResult {

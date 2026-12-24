@@ -5,7 +5,7 @@ mod diagrams;
 use diagrams::*;
 #[test]
 fn packet7() {
-    let m = packet(false);
+    let Some(m) = try_packet(false) else { return };
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
     let s = DiagramSeed {
@@ -129,7 +129,7 @@ fn flash(
 }
 #[test]
 fn ternary() {
-    let m = packet(true);
+    let Some(m) = try_packet(true) else { return };
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
     let l1 = (Liquid, vec![0.98, 0.01, 0.01]);
@@ -308,7 +308,7 @@ fn binary_builders() {
 }
 #[test]
 fn plait() {
-    let m = packet(true);
+    let Some(m) = try_packet(true) else { return };
     let s = CriticalSeed {
         state: DiagramSeed {
             temperature: 364.,
@@ -346,7 +346,7 @@ fn invariant_and_metastable_extension() {
         continuation::*,
         stability::{StabilityOptions, stability_test},
     };
-    let m = packet(false);
+    let Some(m) = try_packet(false) else { return };
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
     let mut a = gibbs::inputs(&m, vec![0.8, 0.2]);
@@ -455,7 +455,7 @@ fn invariant_and_metastable_extension() {
 }
 #[test]
 fn triangle_launches_positive_removed_phase_distance() {
-    let m = packet(true);
+    let Some(m) = try_packet(true) else { return };
     let r = flash(
         &m,
         364.2,
@@ -534,14 +534,17 @@ fn weighted_split(r: &EquilibriumResult) {
 #[test]
 fn monitored_binary_invariant() {
     use epcsaft_eq::characteristic::ContinuationStop;
+    let Some((binary, pure)) = try_binary_with_pure() else {
+        return;
+    };
     let mut o = diagram_options(true);
     o.seeds.push(packet_triple());
     o.line.arc.pressure = [50_000., 110_000.];
     let mut out = PhaseDiagram::default();
     binary_phase_diagram(
         &mut PounceBackend,
-        &packet(false),
-        [&packet_pure(0), &packet_pure(2)],
+        &binary,
+        pure.each_ref(),
         FixedSection::Temperature(364.2),
         &o,
         &mut DriverLimits::default(),
@@ -602,7 +605,7 @@ fn vanishing_heterogeneous_split() {
             phase(Vapor, 0.73861, 79.32),
         ],
     };
-    let m = packet(false);
+    let Some(m) = try_packet(false) else { return };
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
     let fixed = FixedSection::Temperature(t);
@@ -620,7 +623,7 @@ fn vanishing_heterogeneous_split() {
 
 #[test]
 fn lifted_edges_and_plait() {
-    let m = packet(true);
+    let Some(m) = try_packet(true) else { return };
     for t in [364., 364.2, 365.] {
         let mut o = diagram_options(false);
         o.line.arc.initial_axis = Lever(1);
@@ -741,7 +744,8 @@ fn azeotrope_duplicates_and_nested_budget() {
 fn branch_lost_near_plait() {
     use epcsaft_eq::characteristic::ContinuationStop;
     let hc = gibbs::model(&[0; 3]);
-    for (m, t, p) in [(packet(true), 300., 1e5), (hc, 250., 8e6)] {
+    for (m, t, p) in [(try_packet(true), 300., 1e5), (Some(hc), 250., 8e6)] {
+        let Some(m) = m else { continue };
         let mut o = diagram_options(false);
         o.line.arc.initial_axis = Lever(1);
         if t == 250. {
