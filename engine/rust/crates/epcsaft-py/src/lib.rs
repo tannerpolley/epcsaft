@@ -260,6 +260,7 @@ mod interfacial;
 mod ionic_transport;
 mod model;
 mod parameters;
+mod polymer;
 mod records;
 mod reference;
 mod regression;
@@ -270,6 +271,7 @@ fn _core(module: &Bound<'_, PyModule>) -> PyResult<()> {
     errors::register(module)?;
     diagnostics::register(module)?;
     parameters::register(module)?;
+    polymer::register(module)?;
     domains::register(module)?;
     model::register(module)?;
     actions::register(module)?;

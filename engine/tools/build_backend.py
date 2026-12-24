@@ -215,27 +215,27 @@ def fingerprint(root, compiler, target):
     return record
 
 
-def install_editable(wheel, package, receipt):
+def install_editable(wheel, package, record):
     """Maturin wrote into a clean tree. Publish its files and retarget its .pth to the checkout."""
     core, = [p for p in package.glob("_core.*") if p.suffix in (".so", ".pyd")]
-    if receipt["inputs"] != {p.as_posix(): digest(ENGINE / p) for p in sources(ENGINE)}:
+    if record["inputs"] != {p.as_posix(): digest(ENGINE / p) for p in sources(ENGINE)}:
         raise ValueError("Engine inputs changed during the editable build")
-    receipt["images"] = {p.name: digest(p) for p in [core, package / ASL]}
+    record["images"] = {p.name: digest(p) for p in [core, package / ASL]}
     destination = ENGINE / PACKAGE
     with TemporaryDirectory(dir=destination.parent) as tmp:
         staged = Path(tmp)
         with ZipFile(wheel) as archive, ZipFile(staged / wheel.name, "w") as result:
             pth, = [n for n in archive.namelist() if n.endswith(".pth")]
-            record, = [n for n in archive.namelist() if n.endswith(".dist-info/RECORD")]
+            wheel_record, = [n for n in archive.namelist() if n.endswith(".dist-info/RECORD")]
             data = (str(destination.parent) + "\n").encode()
-            rows = list(csv.reader(io.StringIO(archive.read(record).decode())))
+            rows = list(csv.reader(io.StringIO(archive.read(wheel_record).decode())))
             for row in rows:
                 if row[0] == pth:
                     value = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
                     row[1:] = ["sha256=" + value, str(len(data))]
             buffer = io.StringIO()
             csv.writer(buffer, lineterminator="\n").writerows(rows)
-            replacements = {pth: data, record: buffer.getvalue().encode()}
+            replacements = {pth: data, wheel_record: buffer.getvalue().encode()}
             for entry in archive.infolist():
                 result.writestr(entry, replacements.get(entry.filename, archive.read(entry)))
         shutil.copyfile(staged / wheel.name, wheel)
@@ -257,7 +257,7 @@ def install_editable(wheel, package, receipt):
                 shutil.copy2(source, new)
             new.replace(path)
         stamp = staged / "_editable_build.json"
-        stamp.write_text(json.dumps(receipt, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+        stamp.write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", encoding="utf-8")
         stamp.replace(destination / stamp.name)
 
 
@@ -302,7 +302,7 @@ def build(wheel_directory, settings, metadata_directory, *, editable):
         if options.target_dir:
             os.environ["CARGO_TARGET_DIR"] = str(options.target_dir.resolve())
         stack.enter_context(target_lock())
-        receipt = fingerprint(ENGINE, compiler, target or host) if editable else None
+        record = fingerprint(ENGINE, compiler, target or host) if editable else None
         stage(root)
         package = root / PACKAGE
         packets("stage", package / "data")
@@ -328,7 +328,7 @@ def build(wheel_directory, settings, metadata_directory, *, editable):
             hook = maturin.build_editable if editable else maturin.build_wheel
             name = hook(str(output), {"maturin.build-args": [*other, *link]}, metadata)
             if editable:
-                install_editable(output / name, package, receipt)
+                install_editable(output / name, package, record)
             else:
                 verify_wheel(output / name, package, asl_sha256)
     return name

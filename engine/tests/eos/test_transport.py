@@ -228,6 +228,7 @@ def test_asl_live_columns(selector: int, family: F, evidence: Any) -> None:
     assert "epcsaft.asl.property.v6" in wire
     assert rows["joule_thomson_coefficient"] == 12
     assert rows["thermal_conductivity"] == 13 and rows["viscosity"] == 14
+    assert rows["bulk_relative_permittivity"] == 15
     q = np.array([320., 1e6, 0.5, 1.5, *model.active_parameter_values])
     v, g, hess = property_fgh(wire, q, selector, 2, "vapor")
     state = model.state(320., P=1e6, x=[0.25, 0.75], phase="vapor")

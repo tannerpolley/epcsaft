@@ -1,0 +1,70 @@
+schema_version = 2
+packet_id = "feos-gross-2005"
+packet_version = "1"
+title = "Gross 2005 PCP-SAFT quadrupolar parameters (FeOs distribution)"
+description = "Seven FeOs records (m, sigma, epsilon/k, quadrupole moment Q, n_Q = 1) for the quadrupole-quadrupole family: the six literature-Q sets of gross2005_literature.json and benzene, whose only set in the source has an adjusted Q, from gross2005_fit.json. They are valid only with that family; they are not nonpolar PC-SAFT parameters."
+license_or_use_basis = "MIT option of the FeOs MIT OR Apache-2.0 distribution, with verbatim notice in sources/LICENSE. The journal citation identifies the parameter lineage."
+attribution = "Copyright (c) 2021-2026 feos-org and Contributors. Numerical values retained from the pinned FeOs files."
+tolerance_rationale = "Source values require exact agreement at binary64 precision. The source JSON gives no fit bounds or coefficient uncertainties."
+
+[[sources]]
+source_id = "feos-gross-2005"
+citation = "Gross, J. An Equation-of-State Contribution for Polar Components: Quadrupolar Molecules. AIChE Journal 2005, 51, 2556-2568, Table A1."
+use_basis = "Coefficients from the FeOs MIT distribution, all seven rows corroborated by Gross 2005 Table A1."
+doi = "10.1002/aic.10502"
+url = "https://github.com/feos-org/feos/blob/af84e3f9da2fac2d102d449cd07cbbb48237617b/parameters/pcsaft/gross2005_literature.json"
+
+[[sources]]
+source_id = "feos-mit"
+citation = "FeOs contributors, feos-org/feos af84e3f9da2fac2d102d449cd07cbbb48237617b, license-mit."
+url = "https://github.com/feos-org/feos/blob/af84e3f9da2fac2d102d449cd07cbbb48237617b/license-mit"
+use_basis = "Verbatim upstream MIT license and copyright notice."
+
+[[domains]]
+domain_id = "feos-gross-2005"
+description = "Neutral, nonassociating PCP-SAFT with the Gross quadrupole-quadrupole term and no chain-length cap. FeOs supplies no per-species temperature bounds and no binary interaction coefficients. The source finds its mixing rule unsuitable for real mixtures with more than one quadrupolar component."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "8f06a520632108bcfa648064848182927feee5035193ca4836bd996426f93136"
+source_refs = ["feos-gross-2005"]
+domain_refs = ["feos-gross-2005"]
+units_basis = "Explicit units per coefficient: kg/mol, angstrom, kelvin and debye * angstrom; segment and quadrupole count are dimensionless."
+
+[[files]]
+path = "sources/gross2005_literature.json"
+role = "source"
+media_type = "application/json"
+sha256 = "5acc4394a3e3b66ded7d69d72b03ea5da0b9b8a3a3f81d5709c22b1687aad9cf"
+source_refs = ["feos-gross-2005"]
+domain_refs = ["feos-gross-2005"]
+units_basis = "Verbatim FeOs records: molarweight in g/mol, sigma in angstrom, epsilon_k in kelvin, q in debye * angstrom; m dimensionless."
+
+[[files]]
+path = "sources/gross2005_fit.json"
+role = "source"
+media_type = "application/json"
+sha256 = "0d3bbbb0272749205c0215815cc9f36a91ec422130f2b1d22c368527b8340f27"
+source_refs = ["feos-gross-2005"]
+domain_refs = ["feos-gross-2005"]
+units_basis = "Verbatim FeOs records: molarweight in g/mol, sigma in angstrom, epsilon_k in kelvin, q in debye * angstrom; m dimensionless."
+
+[[files]]
+path = "sources/LICENSE"
+role = "source"
+media_type = "text/plain"
+sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+source_refs = ["feos-mit"]
+domain_refs = ["feos-gross-2005"]
+units_basis = "Non-numeric license notice."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "7c7d58cc74ff4e98f14cba828b57e4b734ed4e8e431e1bdb320e703b748c8d6c"
+source_refs = ["feos-gross-2005", "feos-mit"]
+domain_refs = ["feos-gross-2005"]
+units_basis = "Non-numeric source versions, paths, hashes and transformations."

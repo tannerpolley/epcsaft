@@ -41,7 +41,7 @@ pub(super) fn unit(o: PropertyObservable) -> &'static str {
         SpeedOfSound => "m/s",
         JouleThomsonCoefficient => "K/Pa",
         TotalGibbs => "J/mol",
-        LogFugacityCoefficient | CompressibilityFactor => "1",
+        LogFugacityCoefficient | CompressibilityFactor | BulkRelativePermittivity => "1",
         Viscosity => "Pa*s",
         ThermalConductivity => "W/(m*K)",
         SelfDiffusion | MaxwellStefanDiffusion => "m^2/s",

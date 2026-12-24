@@ -35,7 +35,8 @@ named!(
     ThermalConductivity,
     SelfDiffusion,
     MaxwellStefanDiffusion,
-    IndependentIonConductivity
+    IndependentIonConductivity,
+    BulkRelativePermittivity
 );
 macro_rules! action_status {
     ($($v:ident),+) => {
@@ -367,7 +368,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "PropertyObservable",
-        "IdealEnthalpy IdealInternalEnergy IdealEntropy IdealIsobaricHeatCapacity IdealIsochoricHeatCapacity ResidualEnthalpy ResidualInternalEnergy ResidualEntropy ResidualIsobaricHeatCapacity ResidualIsochoricHeatCapacity TotalEnthalpy TotalInternalEnergy TotalEntropy TotalIsobaricHeatCapacity TotalIsochoricHeatCapacity LogFugacityCoefficient MolarVolumeTemperatureDerivative MolarVolumePressureDerivative Pressure CompressibilityFactor IsothermalCompressibility IsobaricExpansivity SpeedOfSound JouleThomsonCoefficient TotalGibbs Viscosity ThermalConductivity SelfDiffusion MaxwellStefanDiffusion IndependentIonConductivity",
+        "IdealEnthalpy IdealInternalEnergy IdealEntropy IdealIsobaricHeatCapacity IdealIsochoricHeatCapacity ResidualEnthalpy ResidualInternalEnergy ResidualEntropy ResidualIsobaricHeatCapacity ResidualIsochoricHeatCapacity TotalEnthalpy TotalInternalEnergy TotalEntropy TotalIsobaricHeatCapacity TotalIsochoricHeatCapacity LogFugacityCoefficient MolarVolumeTemperatureDerivative MolarVolumePressureDerivative Pressure CompressibilityFactor IsothermalCompressibility IsobaricExpansivity SpeedOfSound JouleThomsonCoefficient TotalGibbs Viscosity ThermalConductivity SelfDiffusion MaxwellStefanDiffusion IndependentIonConductivity BulkRelativePermittivity",
     )?;
     register_property_action_status(m)?;
     classes!(

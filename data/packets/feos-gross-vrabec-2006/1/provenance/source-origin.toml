@@ -1,0 +1,46 @@
+provenance_kind = "derived-record-provenance-v1"
+schema_version = 1
+transformations = [
+ "Convert each source decimal to binary64. Divide molarweight by 1000 for kg/mol. Other coefficients keep the source value and unit.",
+ "Declare zero charge for each neutral molecule.",
+ "Declare n_mu = 1 for every species (Gross and Vrabec 2006, p. 1197).",
+ "For hydrogen chloride replace the upstream ion-pair SMILES '[H+].[Cl-]' and empty InChI with those of the neutral molecule. The retained source file is unchanged.",
+]
+
+[[records]]
+retained_path = "parameters/parameters.json"
+sha256 = "462bf74acacccd6a72fc4e83c7b18d994602070c2b0e974e6422d2213d428de0"
+
+[[records]]
+retained_path = "sources/gross2006.json"
+sha256 = "fee426beb766169bf7592050e6057a6035dc07dd75e8c00e671640bb878ff3a7"
+
+[[records]]
+retained_path = "sources/LICENSE"
+sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+
+[[sources]]
+source_id = "gross2006"
+packet_id = "feos-gross-vrabec-2006"
+packet_version = "1"
+packet_member = "sources/gross2006.json"
+role = "pure parameters"
+sha256 = "fee426beb766169bf7592050e6057a6035dc07dd75e8c00e671640bb878ff3a7"
+origin_repository = "feos-org/feos"
+origin_commit = "af84e3f9da2fac2d102d449cd07cbbb48237617b"
+origin_tree = "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
+origin_path = "parameters/pcsaft/gross2006.json"
+origin_sha256 = "fee426beb766169bf7592050e6057a6035dc07dd75e8c00e671640bb878ff3a7"
+
+[[sources]]
+source_id = "feos-mit"
+packet_id = "feos-gross-vrabec-2006"
+packet_version = "1"
+packet_member = "sources/LICENSE"
+role = "license"
+sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+origin_repository = "feos-org/feos"
+origin_commit = "af84e3f9da2fac2d102d449cd07cbbb48237617b"
+origin_tree = "1e7fb4770d9055b96d010e0b3f3f2d0241269508"
+origin_path = "license-mit"
+origin_sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"

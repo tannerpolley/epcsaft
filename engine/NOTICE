@@ -244,20 +244,29 @@ identity, license and provenance. Installed copies are in epcsaft/data/packets.
   from the FeOs MIT distribution. The upstream copyright, permission and
   disclaimer are in sources/LICENSE. Gross and Sadowski are cited for the
   numerical values.
+* feos-gross-vrabec-2006/1 contains 24 dipolar fluids from FeOs, with
+  parameter lineage from Gross and Vrabec (2006). feos-gross-2005/1 contains
+  seven quadrupolar fluids from FeOs, with parameter lineage from Gross
+  (2005). Each packet retains the verbatim MIT notice in sources/LICENSE.
 * nasa-glenn-2002-ideal-gas/1 and /2 (17 and 1,269 ideal-gas records),
   and nasa-cea-condensed-thermochemistry/1 (834 condensed thermochemistry
   records): pinned NASA CEA machine-readable distributions under Apache-2.0.
   Each packet retains the upstream terms and attribution in
   sources/LICENSE.txt and sources/NOTICE.txt. The technical publication
   NASA/TP-2002-211556 is cited separately.
-* LicenseRef-USGS-PHREEQC covers the five phreeqc-* version 1 packets.
-  These are modified extracts of the U.S. Geological Survey PHREEQC
-  Version 3 public-domain pitzer.dat database (Parkhurst and Appelo).
-  On 2026-12-09 the epcsaft maintainers selected seven PHASES rows,
-  converted log10 K to ln K and converted molar volumes from cm³/mol to
-  m³/mol. Each packet includes the User Rights Notice in sources/NOTICE.txt
-  and identifies the original in packet.toml. Obtain the full distribution
-  at https://www.usgs.gov/software/phreeqc-version-3.
+* LicenseRef-USGS-PHREEQC covers 12 phreeqc-* version 1 packets for 14
+  minerals. The epcsaft maintainers modified PHASES extracts from the U.S.
+  Geological Survey PHREEQC Version 3 public-domain pitzer.dat database
+  (Parkhurst and Appelo), converting log10 K to ln K and expressing molar
+  volumes in m³/mol. The modifications covered five packets for seven
+  minerals on 2026-12-09, six packets for barite, brucite, celestite,
+  gaylussite, pirssonite and portlandite on 2026-12-17, and phreeqc-halite/1
+  on 2026-12-23. For crystallographic molar volumes, phreeqc-gaylussite/1
+  and phreeqc-pirssonite/1 cite Dickens and Brown (1969). The volume in
+  phreeqc-portlandite/1 comes from sit.dat and USGS Bulletin 2131.
+  Each packet includes the User Rights Notice in sources/NOTICE.txt and
+  identifies its source and modifications in packet.toml. Obtain the full
+  distribution at https://www.usgs.gov/software/phreeqc-version-3.
 * LicenseRef-IAPWS-2009 applies to the normal melting point and specific
   volume in iapws-2009-ice-ih/1 from Table 6 of IAPWS R10-06(2009),
   © 2009 International Association for the Properties of Water and Steam.
