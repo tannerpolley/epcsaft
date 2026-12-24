@@ -307,8 +307,6 @@ pub struct PhaseMargin {
     parent: Center,
     trial: Center,
     tau: f64,
-    /// History only. Final curvature is tested at the accepted trial.
-    pub first_factor_error: Option<MathError>,
     border: OnceLock<Result<Arc<Border>>>,
 }
 impl PhaseMargin {
@@ -439,7 +437,6 @@ impl PhaseMargin {
             parent,
             trial,
             tau,
-            first_factor_error: minimum.first_factor_error,
             border: OnceLock::new(),
         })
     }
@@ -523,8 +520,9 @@ impl Border {
             .diagnostics()
             .condition
             .expect("full-rank solve");
+        const FORWARD_FACTOR: f64 = 2.;
         let eta = self.eta_floor.max(sol.diagnostics.backward_error);
-        if 2. * condition * eta > EQUILIBRIUM_ACTION_FORWARD_ERROR.value {
+        if FORWARD_FACTOR * condition * eta > EQUILIBRIUM_ACTION_FORWARD_ERROR.value {
             return Err(MarginError::new(
                 IllConditioned,
                 MarginPhase::None,
