@@ -6,6 +6,7 @@ pub mod activities;
 pub mod boundary;
 pub mod boundary_event;
 pub mod characteristic;
+pub mod cloud_shadow;
 pub mod compile;
 pub mod continuation;
 pub mod critical;
