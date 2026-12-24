@@ -63,6 +63,9 @@ def test_pure_and_mixture_critical_modes() -> None:
         eq.critical_point(model, T_guess=480., P_guess=5e6, rho_guess=4700.)
     auto = eq.critical_point(model, T_guess=480., P_guess=5e6, rho_guess=4700., feed=[.5, .5])
     assert auto.success and auto.critical is not None, auto.message
+    assert auto.declaration is not None
+    assert eq.derivative(model, auto, "Temperature", ("feed_amounts_mol", 0)).action is not None
+    assert eq.stability_test(eq.compile_problem(model, auto.declaration), auto).parent_coordinates
     explicit = eq.critical_point(model, T_guess=480., P_guess=5e6, rho_guess=4700.,
                                  feed={"ethanol": .5, "butane": .5}, mode_guess=auto.critical.mode)
     for point in (auto, explicit):
@@ -120,6 +123,18 @@ def test_gross_binary_sections_reproduce_azeotrope_as_ordinary_bubble(t: float, 
     assert point.phase_mole_fractions(1) == pytest.approx(x, rel=REL, abs=ABS)
 
 
+def check_replay(model: Mixture, state: eq.EquilibriumResult) -> None:
+    declaration = state.declaration
+    assert declaration is not None
+    assert (declaration.temperature.value, declaration.pressure.value) == (state.temperature, state.pressure)
+    assert declaration.feed.values == state.solved_feed_mol
+    compiled = eq.compile_problem(model, declaration)
+    with pytest.warns(DomainWarning, match="temperature"):
+        replay = eq.solve_equilibrium(model, declaration, start=state, prepared=compiled)
+    assert replay.success, replay.message
+    assert replay.mole_fractions == pytest.approx(state.mole_fractions, rel=REL, abs=ABS)
+
+
 def test_packet7_sigma_terms_and_three_phase_invariant() -> None:
     seed = eq.DiagramSeed(364.2, 98214., [
         phase("liquid", .65, 23000.), phase("liquid", .975, 49000.), phase("vapor", .73, 33.)])
@@ -148,6 +163,8 @@ def test_packet7_sigma_terms_and_three_phase_invariant() -> None:
     for kind in (eq.SpecialPoint.ThreePhase, eq.SpecialPoint.Heteroazeotrope):
         point = next(a.result for a in section.points if a.kind == kind)
         assert point is not None and point.success
+        if kind == eq.SpecialPoint.ThreePhase:
+            check_replay(model, point)
         assert point.pressure == pytest.approx(triple.pressure, rel=REL)
         assert point.mole_fractions == pytest.approx(triple.mole_fractions, rel=REL, abs=ABS)
 
@@ -161,6 +178,12 @@ def test_ternary_tie_lines_from_discovery() -> None:
     with pytest.warns(DomainWarning, match="temperature"):
         section = eq.ternary_phase_diagram(model, T=364., P=1e5, options=options)
     check_ties(section, 3)
+    traces = [b.trace for b in section.branches if b.trace and b.trace.states]
+    assert traces
+    for trace in traces:
+        assert trace.domain_violations
+        assert {v.row for v in trace.domain_violations} == set(range(len(trace.states)))
+    check_replay(model, traces[-1].states[-1])
     assert section.searches[0].feed == options.feeds[0] and section.searches[0].work.attempts > 0
 
 
@@ -217,9 +240,18 @@ def test_free_binary_three_phase_line_and_endpoint(side: eq.EndpointSide) -> Non
         endpoint = eq.critical_endpoint(model, critical, ["liquid", "liquid"],
                                         adjacent=[eq.AdjacentTemperature(near.temperature)])
     assert isinstance(endpoint, eq.CriticalEndpointResult) and endpoint.result.success, endpoint.result.message
-    assert endpoint.result.declaration is not None and endpoint.result.attempts and endpoint.domain_violations
+    assert endpoint.result.declaration is None and endpoint.result.attempts and endpoint.domain_violations
     assert endpoint.pair == [eq.PhaseKind.Liquid] * 2 and endpoint.spectator == eq.PhaseKind.Vapor
     assert endpoint.side == side and endpoint.adjacent[0].kelvin == near.temperature
+
+
+def test_line_converts_bounds_even_with_natural_continuation_defaults() -> None:
+    quantity = pytest.importorskip("pint").get_application_registry().Quantity
+    options = eq.LineOptions(target=("temperature", 344.15))
+    options.arc.parameterization = "natural"
+    options.arc.pressure_bounds = (quantity(.1, "bar"), quantity(2., "bar"))
+    line = eq.azeotrope_line(gross(), azeotrope(343.15, 73378.), options=options)
+    assert line.success and line.states[-1].temperature == pytest.approx(344.15, rel=REL)
 
 
 def test_azeotrope_line_preserves_equal_composition() -> None:

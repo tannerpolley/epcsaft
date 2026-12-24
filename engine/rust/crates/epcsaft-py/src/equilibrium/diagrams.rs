@@ -358,16 +358,17 @@ fn fixed(T: Option<f64>, P: Option<f64>, allow_neither: bool) -> PyResult<FixedS
         )),
     }
 }
-#[pyfunction(signature=(model,seed,limits=None))]
+#[pyfunction(signature=(model,seed,limits=None,component_ids=Vec::new()))]
 fn mixture_critical_point(
     py: Python<'_>,
     model: &HelmholtzModel,
     seed: &Any<'_>,
     limits: Option<&Any<'_>>,
+    component_ids: Vec<String>,
 ) -> Output {
     let s = critical_seed(seed)?;
     let l = work_limits(limits)?;
-    let r = run(py, "mixture_critical_point", || {
+    let mut r = run(py, "mixture_critical_point", || {
         eq::mixture_critical_point(
             &mut PounceBackend,
             &model.inner,
@@ -375,11 +376,23 @@ fn mixture_critical_point(
             &mut DriverLimits::new(&l),
         )
     })?;
-    let value = wrap_state(py, &r, None)?;
+    let problem = declaration(py, &r.compiled, r.state.as_ref(), None)?;
+    // Stability requires exact parent identity, including species metadata.
+    // Bind the unchanged critical coordinates to the public model declaration.
+    if r.success {
+        let public = compiled(&Model::eos(model, component_ids)?, problem.bind(py))?;
+        if !solve::same_solved(&public, &r.compiled)
+            || public.layout().columns() != r.compiled.layout().columns()
+        {
+            return Err(ParameterError::new_err("incompatible critical declaration"));
+        }
+        r.compiled = public;
+    }
+    let value = solve::wrap(py, r.clone(), Some(problem))?;
     let mut domains = Domains::new(model);
     domains.state(&r, None)?;
     if !domains.rows.is_empty() {
-        value.setattr(py, "_domain_violations", domains.since(py, 0)?)?;
+        value.setattr(py, "_domain_violations", domains.since(py, (0, 0))?)?;
     }
     domains.finish(py, value)
 }
@@ -467,12 +480,13 @@ fn azeotrope_line(
     )
 }
 fn endpoint_view(py: Python<'_>, e: &eq::CriticalEndpoint, domains: &mut Domains<'_>) -> Output {
-    let from = domains.rows.len();
+    let from = domains.mark();
     domains.state(&e.result, None)?;
     output!(
         py,
         CriticalEndpointResult,
-        result = wrap_state(py, &e.result, None)?,
+        // The critical condition and spectator pin need three free coordinates.
+        result = solve::wrap(py, e.result.clone(), None)?,
         pair = e.pair.view(py)?,
         spectator = e.spectator.view(py)?,
         adjacent = e.adjacent.view(py)?,
@@ -580,7 +594,7 @@ fn discovery(py: Python<'_>, d: st::DiscoveryResult, domains: &mut Domains<'_>) 
     )
 }
 fn diagram_view(py: Python<'_>, d: eq::PhaseDiagram, domains: &mut Domains<'_>) -> Output {
-    let from = domains.rows.len();
+    let from = domains.mark();
     let pure = d
         .pure
         .into_iter()
@@ -853,7 +867,7 @@ fn global_view(py: Python<'_>, d: eq::GlobalDiagram, domains: &mut Domains<'_>) 
         failures = d.failures.view(py)?,
         exhausted = d.graph.exhausted.view(py)?,
         work = d.work.view(py)?,
-        domain_violations = domains.since(py, 0)?
+        domain_violations = domains.since(py, (0, 0))?
     )
 }
 #[pyfunction(signature=(model,*,temperatures=Vec::new(),options=None))]

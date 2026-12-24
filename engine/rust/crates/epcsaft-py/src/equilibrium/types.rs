@@ -997,6 +997,14 @@ pub(super) fn envelope(
     Ok(v.unbind())
 }
 
+pub(super) fn path_cell(c: &compile::CompiledSystem) -> bool {
+    c.layout().section_row().is_some()
+        || c.layout()
+            .columns()
+            .iter()
+            .any(|x| matches!(x, layout::Coordinate::Lever(_)))
+}
+
 /// Reconstruct the physical declaration, including topology changes. An affine
 /// path stores its feed and intensive coordinates on the point. Its target
 /// increments are private to the path compiler, so retain their endpoint basis.
@@ -1010,20 +1018,46 @@ pub(super) fn declaration(
     let a = c.inputs();
     let original = c.problem().map_or(a, DeclaredProblem::inputs);
     let spec = &original.specification;
-    let path = c.layout().section_row().is_some();
-    let live = at.filter(|_| path);
+    let live = at.filter(|_| path_cell(c));
+    // A released feed coordinate can close a phase pin on a locus. At fixed
+    // feed restore that degree of freedom with a live intensive instead.
+    let pins = c
+        .phases()
+        .iter()
+        .filter(|p| p.amount != q::AmountKind::Free)
+        .count();
+    let required = pins
+        + match c.condition() {
+            Some(layout::Condition::Critical { .. }) => 2,
+            Some(layout::Condition::Spinodal { .. } | layout::Condition::Envelope { .. }) => 1,
+            _ => 0,
+        };
+    let mut free_t = spec.temperature.is_free();
+    let mut free_p = spec.pressure.is_free();
+    if live.is_some() && required > usize::from(free_t) + usize::from(free_p) {
+        free_t |= free_p || required == 2;
+        free_p = true;
+    }
     let lever = live.and_then(|p| {
         c.layout()
             .column(layout::Coordinate::Lever(0))
             .map(|j| p.point[j])
     });
-    for (key, v, value) in [
-        ("temperature", spec.temperature, live.map(|p| p.temperature)),
-        ("pressure", spec.pressure, live.map(|p| p.pressure)),
+    for (key, free, value) in [
+        (
+            "temperature",
+            free_t,
+            live.map(|p| p.temperature).or(spec.temperature.seed()),
+        ),
+        (
+            "pressure",
+            free_p,
+            live.map(|p| p.pressure).or(spec.pressure.seed()),
+        ),
     ] {
         let x = d.getattr(key)?;
-        x.setattr("free", v.is_free())?;
-        x.setattr("value", value.or(v.seed()))?;
+        x.setattr("free", free)?;
+        x.setattr("value", value)?;
     }
     let f = d.getattr("feed")?;
     if let Some(p) = live {
@@ -1215,11 +1249,20 @@ impl<'a> Domains<'a> {
         self.row += 1;
         Ok(())
     }
-    pub fn since(&self, py: Python<'_>, from: usize) -> Output {
+    pub fn mark(&self) -> (usize, usize) {
+        (self.rows.len(), self.row)
+    }
+    pub fn since(&self, py: Python<'_>, (from, offset): (usize, usize)) -> Output {
         if self.rows.len() == from {
             Ok(py.None())
-        } else {
+        } else if offset == 0 {
             self.rows[from..].view(py)
+        } else {
+            let mut local = self.rows[from..].to_vec();
+            for violation in &mut local {
+                violation.row -= offset;
+            }
+            local.view(py)
         }
     }
     pub fn finish(self, py: Python<'_>, value: Object) -> Output {

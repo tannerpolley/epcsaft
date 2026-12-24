@@ -1609,7 +1609,7 @@ def critical_point(
     phase = PhaseSeed("liquid", composition, si(rho_guess, "mol/m**3", "rho_guess"))
     state = DiagramSeed(si(T_guess, "K", "T_guess"), si(P_guess, "Pa", "P_guess"), [phase])
     seed = CriticalSeed(state, () if mode_guess is None else _values(mode_guess, "", "mode_guess"))
-    return _call(model, _core.mixture_critical_point, seed, limits, report=True)
+    return _call(model, _core.mixture_critical_point, seed, limits, model.component_ids, report=True)
 
 
 def _seed_si(seed: DiagramSeed) -> DiagramSeed:
@@ -1631,8 +1631,6 @@ def _monitor(model: _Model, monitor: MonitorOptions | None) -> MonitorOptions | 
 
 
 def _arc(model: _Model, options: Continuation) -> Continuation:
-    if options.parameterization == "natural":
-        return options
     result = copy(options)
     result.temperature_bounds = _values(options.temperature_bounds, "K", "temperature_bounds")
     result.pressure_bounds = _values(options.pressure_bounds, "Pa", "pressure_bounds")

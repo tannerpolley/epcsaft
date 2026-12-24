@@ -1,4 +1,5 @@
 """Public continuation controls, E1 folds and phase-set changes (#473)."""
+from copy import copy
 from dataclasses import replace
 
 import pytest
@@ -26,10 +27,33 @@ def test_natural_path_excludes_event_controls() -> None:
     assert default.success and explicit.success
     assert default.path_values == explicit.path_values == [0., 1.]
     assert not default.monitor.scans and not any(a.trials for a in default.attempt_log)
+    controls = arc()
+    controls.sign, controls.max_refinements, controls.straddle = -1., 16, False
+    for key in ("temperature_bounds", "pressure_bounds", "initial_axis", "maximum_step", "resolution",
+                "sign", "max_refinements", "straddle"):
+        invalid = copy(options)
+        setattr(invalid, key, getattr(controls, key))
+        assert eq.continue_equilibrium(model, start, end, invalid).stop == eq.ContinuationStop.invalid_path
     options.event_policy = eq.EventPolicy.Stop
     assert eq.continue_equilibrium(model, start, end, options).stop == eq.ContinuationStop.invalid_path
     options.event_policy, options.monitor = None, eq.MonitorOptions()
     assert eq.continue_equilibrium(model, start, end, options).stop == eq.ContinuationStop.invalid_path
+
+
+def test_path_actions_require_physical_replay() -> None:
+    model = mixture()
+    path = eq.continue_equilibrium(model, bubble(180.), bubble(180.25), arc("temperature"))
+    state = path.states[-1]
+    assert state.declaration is not None
+    compiled = eq.compile_problem(model, state.declaration)
+    with pytest.raises(ParameterError, match="solve_equilibrium.*start=state"):
+        eq.derivative(model, state, "Pressure", "temperature_k")
+    with pytest.raises(ParameterError, match="solve_equilibrium.*start=state"):
+        eq.stability_test(compiled, state)
+    replay = eq.solve_equilibrium(model, state.declaration, start=state)
+    assert replay.success and replay.pressure == pytest.approx(state.pressure, rel=1e-10)
+    assert eq.derivative(model, replay, "Pressure", "temperature_k").action is not None
+    assert eq.stability_test(compiled, replay).parent_coordinates
 
 
 def test_unsupported_arc_requests_refused_before_tracing() -> None:

@@ -804,7 +804,7 @@ pub(super) fn segment_view(
     domains: &mut Domains<'_>,
     segment: bool,
 ) -> Output {
-    let from = domains.rows.len();
+    let from = domains.mark();
     if domains.model.bounds.is_some() {
         let path = &data.path;
         for r in path
@@ -833,7 +833,7 @@ pub(super) fn segment_view(
     } else {
         base.into_py_any(py)?
     };
-    if domains.rows.len() > from {
+    if domains.rows.len() > from.0 {
         value.setattr(py, "_domain_violations", domains.since(py, from)?)?;
     }
     Ok(value)
@@ -1286,7 +1286,16 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
             max_branches: get!(o, max_branches),
             max_subsets: get!(o, max_subsets),
         });
-    } else if parameterization == "natural" {
+    } else if parameterization == "natural"
+        && get!(o, sign, f64) == 1.
+        && get!(o, max_refinements, usize) == 32
+        && get!(o, straddle, bool)
+        && o.getattr("temperature_bounds")?.is_none()
+        && o.getattr("pressure_bounds")?.is_none()
+        && o.getattr("initial_axis")?.is_none()
+        && o.getattr("maximum_step")?.is_none()
+        && o.getattr("resolution")?.is_none()
+    {
         natural = Some(options(&o)?);
     }
     let (out, work) = run(py, "continue_equilibrium", || {
@@ -1314,7 +1323,9 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
             stopped(
                 &mut out,
                 &w,
-                invalid("expected natural or arclength; monitoring and events require arclength"),
+                invalid(
+                    "expected natural or arclength; arclength controls, monitoring and events require arclength",
+                ),
             );
         }
         Ok((out, w.budget_spent()))
