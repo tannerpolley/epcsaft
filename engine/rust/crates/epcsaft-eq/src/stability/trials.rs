@@ -2373,25 +2373,68 @@ pub(super) mod fold_tests {
         assert_eq!(report.trials[3].evidence, "budget_exhausted");
         assert!(!report.completed);
 
-        // Fast mode must not retain even when the negative [0.5, 0.5] seed is scheduled.
+        // Fast mode must not retain Case 17's negative [0.5, 0.5] seed when scheduled directly,
+        // whereas Full mode retains and verifies the exact same seed.
+        let mut p17 = gibbs::model(&[0, 0]).parameters().clone();
+        p17.segment_count = vec![2.0729, 5.6877];
+        p17.sigma_constant = vec![2.7852, 3.9143];
+        p17.dispersion_energy_over_k = vec![169.21, 249.78];
+        std::sync::Arc::make_mut(&mut p17.fixed).molar_mass_kg_per_mol = vec![0.04401, 0.184365];
+        let m17 = HelmholtzModel::new(p17, vec![]).unwrap();
+        let mut a17 = gibbs::inputs(&m17, vec![0.8, 0.2]);
+        a17.specification.temperature = Intensive::Fixed(120.);
+        a17.specification.pressure = Intensive::Fixed(200e6);
+        let r17 = solve_compiled(&gibbs::compile(
+            &m17,
+            DeclaredTopology::new(gibbs::phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+            a17,
+        ))
+        .unwrap();
+        let liquid = phase(Liquid, vec![0, 1], "L");
+        let seed = [(liquid.clone(), vec![0.5, 0.5])];
         let fast = run(
             &mut PounceBackend,
-            &r.compiled,
-            &r,
+            &r17.compiled,
+            &r17,
             &StabilityOptions {
                 mode: StabilitySearchMode::Fast,
+                trials: Some(vec![liquid.clone()]),
+                trial_budget: Some(1),
                 ..Default::default()
             },
             &mut DriverLimits::default(),
-            Some(&[(r.compiled.phases()[0].clone(), vec![0.5, 0.5])]),
+            Some(&seed),
             None,
         )
         .unwrap();
-        assert!(fast.trials.iter().any(|t| t.seed == "removed-phase"));
-        assert!(fast.trials.iter().all(|t| {
-            !t.resolved_descent
-                && !retained(t)
-                && !t.quantities.contains_key("retained_tpd_over_rt")
-        }));
+        assert_eq!(fast.trials.len(), 1);
+        assert_eq!(fast.trials[0].seed, "removed-phase");
+        assert!(!fast.trials[0].resolved_descent);
+        assert_eq!(fast.trials[0].evidence, "unresolved");
+        assert!(!retained(&fast.trials[0]));
+        assert!(
+            !fast.trials[0]
+                .quantities
+                .contains_key("retained_tpd_over_rt")
+        );
+
+        let full = run(
+            &mut PounceBackend,
+            &r17.compiled,
+            &r17,
+            &StabilityOptions {
+                mode: StabilitySearchMode::Full,
+                trials: Some(vec![liquid]),
+                trial_budget: Some(1),
+                ..Default::default()
+            },
+            &mut DriverLimits::default(),
+            Some(&seed),
+            None,
+        )
+        .unwrap();
+        assert_eq!(full.trials.len(), 1);
+        assert_eq!(full.trials[0].seed, "removed-phase");
+        assert!(full.trials[0].resolved_descent && retained(&full.trials[0]));
     }
 }
