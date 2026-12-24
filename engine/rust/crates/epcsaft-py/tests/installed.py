@@ -233,6 +233,8 @@ class Installed(unittest.TestCase):
         self.assertEqual(ref.solver_options, m.solver_options)
         activity = core.electrolyte_activity(m, 280, 5e6, x, (1, 2), (1, 1), 0.1, ref)
         self.assertAlmostEqual(activity.ionic_strength_mol_per_kg, 0.1)
+        self.assertIn("epcsaft.asl.phase_margin.v1", core.phase_margin_asl_record(
+            d, m, core.PhaseKind.Liquid, core.PhaseKind.Vapor, [0], [1.]))
         self.assertIn("epcsaft.asl.ionic_reference.v1", core.ionic_reference_asl_record(d, m, x, (1, 2), (1, 1)))
         with self.assertRaises(core.IonicReferenceBackground) as caught:
             core.infinite_dilution_reference(m, 280, 5e6, [0.8, 0.1, 0.1, 0], (1, 2), (1, 1))

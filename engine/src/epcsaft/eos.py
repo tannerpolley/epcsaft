@@ -112,6 +112,42 @@ def property_asl_record(model: Mixture, require_phase_identity: bool | None = No
 
 
 
+def phase_margin_asl_record(
+    model: Mixture, *, parent: str | _core.PhaseKind, trial: str | _core.PhaseKind,
+    composition: Mapping[str, float] | Sequence[float],
+) -> str:
+    """Declare one stationary trial on the frozen parent plane for ASL.
+
+    Supply liquid or vapor for each phase. A mapping declares the neutral
+    support with positive starting amounts. In a full component-order
+    sequence, zero omits a component. The margin concerns this support and
+    basin alone. Pass T (K), P (Pa), parent weights, active parameter values,
+    this record and selector "0" (margin) or "1" through "C" (trial fractions).
+    """
+    def kind(value: str | _core.PhaseKind) -> _core.PhaseKind:
+        if isinstance(value, _core.PhaseKind):
+            return value
+        if value in ("liquid", "vapor"):
+            return _core.PhaseKind.Liquid if value == "liquid" else _core.PhaseKind.Vapor
+        raise ParameterError("expected liquid or vapor for phase margin")
+
+    if not isinstance(model, Mixture):
+        raise TypeError("expected Mixture or Pure for phase margin")
+    ids = model.component_ids
+    if isinstance(composition, Mapping):
+        if unknown := set(composition).difference(ids):
+            raise ParameterError(f"unknown phase margin components {unknown}")
+        support = [i for i, name in enumerate(ids) if name in composition]
+        amounts = [composition[ids[i]] for i in support]
+    else:
+        if isinstance(composition, (str, bytes)) or len(composition) != len(ids):
+            raise ParameterError("expected a full component-order starting composition")
+        support = [i for i, amount in enumerate(composition) if amount != 0]
+        amounts = [composition[i] for i in support]
+    return _core.phase_margin_asl_record(_record_document(model.parameters), model._model, kind(parent),
+                                         kind(trial), support, amounts)
+
+
 def ionic_reference_asl_record(
     model: Mixture,
     *,

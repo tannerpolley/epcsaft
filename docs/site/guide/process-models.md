@@ -221,7 +221,10 @@ retains the local property-transport verification.
 
 Use `epcsaft.eos.phase_margin_asl_record(model, *, parent, trial, composition)`
 to declare the homogeneous parent, trial phase, trial support and starting
-composition in an `epcsaft.asl.phase_margin.v1` record. Bind
+composition in an `epcsaft.asl.phase_margin.v1` record. For a `Mixture`
+or `Pure`, set each phase to `"liquid"`, `"vapor"` or the corresponding
+`PhaseKind`. Supply positive starting amounts keyed by component ID, or
+a sequence in model order with zeros for omitted species. Bind
 `epcsaft_phase_margin` through IDAES `PropertyExternalFunction` for values,
 gradients and Hessians, or `epcsaft_phase_margin_first_order` through gradients.
 Pass real arguments in order (T in K, P in Pa, C parent weights, active

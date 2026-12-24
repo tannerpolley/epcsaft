@@ -310,18 +310,12 @@ pub struct PhaseMargin {
     border: OnceLock<Result<Arc<Border>>>,
 }
 impl PhaseMargin {
-    /// Positive starting amounts in the order of the declared neutral support.
-    #[allow(clippy::too_many_arguments)]
-    pub fn evaluate(
+    /// Validate a declaration before inspecting any pressure-chart inputs.
+    pub fn trial_seed(
         model: &HelmholtzModel,
-        t: f64,
-        p: f64,
-        x: &[f64],
-        parent: PhaseKind,
-        trial: PhaseKind,
         support: &[usize],
         start: &[f64],
-    ) -> Result<Self> {
+    ) -> Result<Vec<f64>> {
         let charges = &model.parameters().fixed.charge_number;
         let mut seed = vec![0.; charges.len()];
         if support.is_empty()
@@ -351,6 +345,22 @@ impl PhaseMargin {
                 "trial support contains ions",
             ));
         }
+        Ok(seed)
+    }
+
+    /// Positive starting amounts in the order of the declared neutral support.
+    #[allow(clippy::too_many_arguments)]
+    pub fn evaluate(
+        model: &HelmholtzModel,
+        t: f64,
+        p: f64,
+        x: &[f64],
+        parent: PhaseKind,
+        trial: PhaseKind,
+        support: &[usize],
+        start: &[f64],
+    ) -> Result<Self> {
+        let seed = Self::trial_seed(model, support, start)?;
         if !t.is_finite() || !p.is_finite() || t <= 0. || p <= 0. {
             return Err(MarginError::new(
                 InvalidInput,

@@ -10,7 +10,7 @@
 
 static int registrations;
 static AmplExports host;
-static rfunc callbacks[43];
+static rfunc callbacks[45];
 static const char *const names[] = {
     "epcsaft_equilibrium_phase_component_amount",
     "epcsaft_equilibrium_system_enthalpy",
@@ -55,12 +55,14 @@ static const char *const names[] = {
     "epcsaft_equilibrium_phase_volume_value",
     "epcsaft_equilibrium_confined_charge_value",
     "epcsaft_equilibrium_potential_difference_value",
+    "epcsaft_phase_margin",
+    "epcsaft_phase_margin_first_order",
 };
 static const int arities[] = {-5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -5, -3, -4, -4, -4, -4, -7, -7, -7, -7, -3, -3, 4,
-    -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4};
+    -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -4, -6, -6};
 
 static void record(const char *name, rfunc f, int flags, int nargs, void *info, AmplExports *ae) {
-    assert(registrations < 43 && name && f && ae == &host && !info);
+    assert(registrations < 45 && name && f && ae == &host && !info);
     assert(!strcmp(name, names[registrations]));
     assert(nargs == arities[registrations]);
     assert(flags == (FUNCADD_REAL_VALUED | FUNCADD_STRING_ARGS));
@@ -72,7 +74,7 @@ static void record(const char *name, rfunc f, int flags, int nargs, void *info, 
 #define FIELD(T, field) printf(#T " " #field " %zu\n", offsetof(T, field))
 
 int main(int argc, char **argv) {
-    assert(argc == 5);
+    assert(argc == 6);
     void *lib = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
         fprintf(stderr, "%s\n", dlerror());
@@ -85,7 +87,7 @@ int main(int argc, char **argv) {
     entry(&host);
     host.Addfunc = record;
     entry(&host);
-    assert(registrations == 43);
+    assert(registrations == 45);
     int map[] = {0, 1, 2, 3, 4, -1, -2, -3};
     int ion_map[] = {0, 1, -1, -2};
     const char *strings[] = {argv[2], "0", "0"};
@@ -110,6 +112,13 @@ int main(int argc, char **argv) {
         assert(g[1] == 9. && h[1] == 9. && h[2] == 9.);
         previous = v;
     }
+    // Water-only vapor over the same brine. Only T is live.
+    const char *trial[] = {argv[5], "0"};
+    arglist margin = {.n=7, .nr=5, .at=map, .ra=q, .sa=trial, .dig=dig, .derivs=g, .hes=h};
+    double tau = callbacks[43](&margin);
+    assert(isfinite(tau) && !margin.Errmsg && isfinite(g[0]) && isfinite(h[0]));
+    double dt = g[0];
+    assert(callbacks[44](&margin) == tau && !margin.Errmsg && g[0] == dt && isnan(h[0]));
     // Water/isobutanol fixture, with only the water feed live.
     int partition_map[] = {0, 1, 2, 3, 4, 5, -1, -2, -3};
     double controls[] = {298.15, 1e5, .7, .3, -.0071, 257.13};
@@ -136,7 +145,7 @@ int main(int argc, char **argv) {
     assert(entry);
     registrations = 0;
     entry(&host);
-    assert(registrations == 43);
+    assert(registrations == 45);
     assert(isfinite(callbacks[24](&args)) && !args.Errmsg);
     assert(dlclose(lib) == 0);
 
