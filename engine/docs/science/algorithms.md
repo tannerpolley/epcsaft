@@ -424,6 +424,46 @@ into dependent columns and sample/reference fitting actions; an unavailable
 fitting action rejects the observation before Jacobian consumption. Existing
 thermochemistry and component admission reasons retain their meanings.
 
+### Polymer scaling, distributions and explicit copolymers
+
+The native builder holds $s=m(M)/M$ constant and sets $m_i=s_{\rm SI}M_{i,\rm SI}$.
+For $s$ in mol/g and $M$ in g/mol, $s_{\rm SI}=1000s$ mol/kg and
+$M_{\rm SI}=M/1000$ kg/mol. Inputs in SI units need no conversion.
+
+Golub–Welsch quadrature uses the number measure. Squared first components
+of normalized eigenvectors give the conditional number fractions $x_i$.
+For the Schulz–Zimm gamma law, $k=1/(D-1)$ with $D=M_w/M_n>1$.
+Scaling the Jacobi matrix to unit mean avoids overflow from evaluating
+$\Gamma(k)$. For $k>1$ the solver diagonalizes $J'-I$ and restores the
+unit shift before multiplying by $M_n$. Continuous Schulz–Flory has $k=1$.
+
+For a log-normal law with median $M_0$ and log standard deviation $\sigma$,
+the number mean of $\ln M$ is $\ln M_0$ for number input and
+$\ln M_0-\sigma^2$ for weight input. Wesslau uses the weight median and
+$\sigma^2=\beta^2/2$ (Chee 1985, Eqs. 38–40).
+
+For associating chains, each node must contain at least one repeat.
+The builder rounds $r_i=\operatorname{round}(M_i/M_{\rm rep})\ge 1$ with
+half ties upward and checks the product of $r_i$ and each per-repeat site
+count for signed 32-bit overflow. It sums number fractions for equal $r_i$
+at mass $r_i M_{\rm rep}$. The expansion reports moments before rounding
+in `original` and after merging in `nodes`.
+
+Each pseudo-component receives a zero-based ID `<polymer_id>__p<index>`
+and copies the parent's partner pairs and association edges. Distinct nodes
+of the same polymer have explicit $k_{ij}=0$ and, when declared, $l_{ij}=0$.
+A parent edge between A and B gives both $A_i$–$B_j$ and $B_i$–$A_j$.
+The builder rejects a nonzero dipole or quadrupole moment on the expanded polymer. Partner polar records are copied unchanged. Check `Mixture.outside_domains` on the
+template before expansion. The expanded document omits template packet
+validity bounds and citations.
+
+For an explicit copolymer, segment fractions $z_\alpha$ give
+$m_\alpha=m z_\alpha$. Each unordered bond fraction $B_{\alpha\beta}$
+appears once and gives $b_{\alpha\beta}=(m-1)B_{\alpha\beta}$ bonds.
+A chain with $m=1$ has no bonds. The builder removes inactive rows
+without renormalizing the remaining fractions. ADR 0016 permits at most
+one associating row per parent.
+
 ### Same-sign ion mixing
 
 For EqID `vapor_safe_ion_mixing`, accumulate each pair once and its sparse
