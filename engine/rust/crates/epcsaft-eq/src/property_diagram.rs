@@ -376,13 +376,13 @@ impl PropertyCurve {
         } else {
             let c = release_intensive(&seed.compiled, col)?;
             let y = path_start(&c, &seed.compiled, &at.point)?;
-            let arc = ArclengthRequest {
-                initial_axis: col,
-                sign: 1.,
-                straddle: beta == 0.,
-                target: (beta == 0.).then_some((col, value)),
-                ..r.arc.clone()
-            };
+            let mut arc = r.arc.clone();
+            arc.straddle = beta == 0.;
+            if arc.straddle {
+                arc.initial_axis = col;
+                arc.sign = 1.;
+                arc.target = Some((col, value));
+            }
             trace_arclength_into(b, &c, &y, &arc, w, path)
         };
         // Publication must survive a stop, including a driver defect.

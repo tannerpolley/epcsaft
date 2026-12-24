@@ -492,18 +492,22 @@ fn mixture_closure_turns_and_caloric_flashes() {
 #[test]
 fn mixture_quality_and_mass() {
     let m = fluid(2, 1000.);
-    let mut r = request(
-        2,
-        vec![Quality(0.25), Quality(0.75), Quality(0.32615467903877754)],
-    );
+    let mut r = request(2, vec![Quality(0.25), Quality(0.75)]);
+    r.arc.initial_axis = Coordinate::Pressure;
+    r.arc.sign = 1.;
     r.start = Pressure(1e6);
     r.guess = Some(180.);
     let d = run(&m, &r, &mut DriverLimits::default());
     for (c, beta) in d.lines.iter().zip([0.25, 0.75]) {
-        let p = point(c);
         assert_eq!(c.status, LineStatus::Partial);
         assert!(c.critical.is_none() && c.failure.is_some());
-        assert!(c.points.len() > 1);
+        if beta == 0.75 {
+            assert_eq!(c.path.stop, ContinuationStop::BranchLost);
+            assert_eq!(c.path.cause, Some(ContinuationStop::BranchLost));
+        }
+        assert!(c.points.len() > 2);
+        let p = c.points[1].as_ref().unwrap();
+        assert!(p.pressure > 1e6);
         assert_eq!(p.feed_phase, None);
         close(p.vapor_mole_fraction(), beta);
         let mut a = inputs(&m, r.feed.clone());
@@ -548,8 +552,24 @@ fn mixture_quality_and_mass() {
         );
         close(bulk(&missing, Enthalpy), bulk(p, Enthalpy));
     }
+}
+
+#[test]
+fn mixture_quality_pressure_target() {
+    let m = fluid(2, 1000.);
     // Gate rows 2–9 of 2001-gross/results/clapeyron-neutral-ph-rows.csv.
-    let p = point(&d.lines[2]);
+    let mut r = request(2, vec![Quality(0.32615467903877754)]);
+    r.guess = Some(180.);
+    r.arc.initial_axis = Coordinate::Pressure;
+    r.start = Pressure(1.2e6);
+    r.arc.sign = -1.;
+    r.arc.target = Some((Coordinate::Pressure, 1e6));
+    let d = run(&m, &r, &mut DriverLimits::default());
+    let c = &d.lines[0];
+    complete(c);
+    assert_eq!(c.path.stop, ContinuationStop::ReachedTarget);
+    assert!(c.points.len() > 1);
+    let p = c.points.last().unwrap().as_ref().unwrap();
     let h = bulk(p, Enthalpy);
     eprintln!(
         "quality T={} h={} delta={:e}",
