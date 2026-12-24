@@ -101,12 +101,16 @@ pub(super) fn model(z: &[i32]) -> HelmholtzModel {
         add("charge_number", q.into(), "elementary-charge");
         add(
             "segment_count",
-            if ions { 1.5 } else { [1., 1.6069][i] },
+            if ions { 1.5 } else { [1., 1.6069, 2.002][i] },
             "dimensionless",
         );
         add(
             "sigma_constant",
-            if ions { 3.1 } else { [3.7039, 3.5206][i] },
+            if ions {
+                3.1
+            } else {
+                [3.7039, 3.5206, 3.6184][i]
+            },
             "angstrom",
         );
         add(
@@ -114,7 +118,7 @@ pub(super) fn model(z: &[i32]) -> HelmholtzModel {
             if ions {
                 if i == 3 { 320. } else { 340. }
             } else {
-                [150.03, 191.42][i]
+                [150.03, 191.42, 208.11][i]
             },
             "kelvin",
         );

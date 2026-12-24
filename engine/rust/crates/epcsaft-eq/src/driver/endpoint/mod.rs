@@ -1,6 +1,9 @@
+mod mode;
 mod redistribution;
 use super::*;
 use epcsaft_props::density::{DensityRequest, DensitySide, DensityStart};
+pub(crate) use mode::orient_result;
+pub use mode::{NullMode, admit_null_mode};
 use polish::Point;
 pub use redistribution::Redistribution;
 
@@ -118,6 +121,14 @@ fn branches(
         start.anchors.is_empty() || start.anchors.len() == at.phases.len(),
         "anchor count",
     )?;
+    if let Some(floor) = c.path.as_ref().and_then(|path| path.composition_floor) {
+        require(
+            at.feed
+                .iter()
+                .all(|x| x / at.feed_total >= floor - c.inputs().policy.tolerances.row),
+            "composition outside simplex section",
+        )?;
+    }
     for (i, f) in at.phases.iter().enumerate() {
         let kind = c.phases()[i].kind;
         let policy = &c.inputs().policy;
@@ -149,6 +160,10 @@ fn branches(
         let rho = sum / f.volume;
         let h = &f.derivative;
         let slope = sum + f.volume.powi(2) * h.hessian[h.gradient.len() + 1];
+        if mode::zero_slope_chart(c) {
+            continue;
+        }
+        let null_phase = mode::is_null_phase(c, i);
         if !positive(slope) {
             r.unstable = slope < 0.;
             return Err(refusal(("mechanical slope / RT", i, slope / sum)));
@@ -193,6 +208,7 @@ fn branches(
             && root.density_side() == DensitySide::BetweenLoops;
         if anchor.is_none()
             && !homogeneous
+            && !null_phase
             && let Some(detail) = root.density_loop.density_reference_refusal(
                 root.branch,
                 root.molar_density,
@@ -223,6 +239,7 @@ fn branches(
                 .any(|p| p.amount == AmountKind::Pinned(0.)))
             && c.inputs().reactions.is_empty()
             && c.inputs().species.iter().all(|s| s.charge == 0)
+            && !null_phase
             && x.iter().copied().all(positive)
         {
             let spectrum =
@@ -914,82 +931,4 @@ pub(super) fn qualify(
     }
     r.success = true;
     Ok(())
-}
-
-/// Evidence for a critical or diffusive spinodal candidate. The augmented
-/// evaluator supplies its exact Jacobian and rows in the compiled chart.
-#[derive(Clone, Debug)]
-pub enum NullMode {
-    Critical(crate::critical::CriticalRecord),
-    Spinodal(Box<crate::spinodal::SpinodalRecord>),
-}
-impl NullMode {
-    pub fn accepted(&self, density: f64) -> bool {
-        match self {
-            Self::Critical(r) => r.accepted(),
-            Self::Spinodal(r) => r.accepted(density),
-        }
-    }
-}
-pub fn admit_null_mode(
-    c: &CompiledSystem,
-    at: &PhasePoint,
-    augmented: &Matrix,
-    raw: &[f64],
-    search: Option<crate::spinodal::SpinodalSearch>,
-) -> Result<NullMode> {
-    use crate::{
-        critical::{CriticalRecord, HelmholtzModeRecord},
-        layout::Condition,
-        spinodal::{HelmholtzSpectrum, SpinodalRecord},
-    };
-    let n = c.layout().unknown_count();
-    require(
-        augmented.rows() == n
-            && augmented.cols() == n
-            && raw.len() == n
-            && at.point.len() == n
-            && at.phases.len() == 1,
-        "augmented endpoint dimensions",
-    )?;
-    let offset = c
-        .layout()
-        .column(Coordinate::Mode(0))
-        .ok_or_else(|| refusal("no null mode"))?;
-    let f = &at.phases[0];
-    let live;
-    let feed = if c.path.is_some() {
-        live = at
-            .feed
-            .iter()
-            .map(|x| x / at.feed_total)
-            .collect::<Vec<_>>();
-        &live[..]
-    } else {
-        c.feed_composition()
-    };
-    let spectrum =
-        HelmholtzSpectrum::from_hessian(&f.derivative, &f.composition, feed, None, controls())
-            .map_err(refusal)?;
-    let diagnostics = HelmholtzModeRecord::evaluate(
-        &spectrum,
-        &at.point[offset..offset + c.rank()],
-        augmented,
-        controls(),
-    )
-    .map_err(refusal)?;
-    match c.condition() {
-        Some(Condition::Critical { .. }) => Ok(NullMode::Critical(CriticalRecord {
-            diagnostics,
-            cubic: raw[c
-                .layout()
-                .row_index(RowKind::CriticalCubic, c.rank() + 1)
-                .ok_or_else(|| refusal("missing critical cubic"))?],
-        })),
-        Some(Condition::Spinodal { .. }) => Ok(NullMode::Spinodal(Box::new(SpinodalRecord::new(
-            diagnostics,
-            search.ok_or_else(|| refusal("missing spinodal bracket"))?,
-        )))),
-        _ => Err(refusal("expected critical or spinodal declaration")),
-    }
 }

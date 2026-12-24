@@ -12,11 +12,12 @@ from typing import Any, NamedTuple, cast
 from . import _core
 from .eos import GAS_CONSTANT_J_PER_MOL_K, Mixture, Pure
 from .equilibrium import Amounts, Discover, NeutralReference, Phase, Reaction, Solid
+from .interfacial import planar_interface as _planar_interface
 from .packet_lookup import _selected_packet_identifiers
 from .parameters import Parameters, document_mapping
 from .state_point import (
     STATE_INPUT_PAIRS, STATE_PROPERTY_DERIVATIVES, StatePoint, StatePointError, _DERIVATIVE_NAMES, _FIELDS,
-    _CALORICS, _MOLAR_CALORIC_TOTALS, _MOLAR_TARGETS, _NAMES, _NO_OBSERVABLE, _PHASE_INPUTS, _REASONS, _aggregation, _as_vector,
+    _CALORICS, _MOLAR_CALORIC_TOTALS, _MOLAR_TARGETS, _NAMES, _NO_OBSERVABLE, _PHASE_INPUTS, _Phase, _REASONS, _aggregation, _as_vector,
     _chemistry_fields, _identifier, _property_derivative_spec, _property_refusal, admit_state_input_pair,
 )
 
@@ -150,8 +151,15 @@ _SINGLE_PHASE_PROPS.update({
     for suffix in (("",) if prop == "gibbsEnergy" else ("", *_AXES))
     for name in (prop + ".Mass" + suffix,)
 })
+_TRANSPORT = {"viscosity": _core.PropertyObservable.Viscosity,
+              "thermalConductivity": _core.PropertyObservable.ThermalConductivity}
+_SINGLE_PHASE_PROPS.update({
+    name.casefold(): (name, None) for prop in _TRANSPORT for suffix in ("", *_AXES, ".Dmoles")
+    for name in (prop + suffix,)
+})
 _PAIR_PROPS = {name.casefold(): name for prop in ("kvalue", "logKvalue") for axis in ("", *_AXES)
                for name in (prop + axis,)}
+_PAIR_PROPS["surfacetension"] = "surfaceTension"
 _IDEAL = {"idealGasHeatCapacity": "ideal_isobaric_heat_capacity", "idealGasEnthalpy": "ideal_enthalpy",
           "idealGasEntropy": "ideal_entropy"}
 _SATURATION = ("vaporPressure", "liquidDensity", "liquidVolume", "volumeOfLiquid", "heatOfVaporization")
@@ -279,6 +287,7 @@ class MaterialObject:
     def __init__(self, package: PropertyPackage) -> None:
         self._package = package
         self._values: dict[tuple[_Owner, str], tuple[str | None, _Values]] = {}
+        self._coexistence: dict[str, _Phase] = {}
         self._present: dict[str, CapePhaseStatus] = {}
 
     def __getattr__(self, name: str) -> Any:
@@ -286,7 +295,14 @@ class MaterialObject:
             return getattr(self._package, name)
         raise AttributeError(name)
 
+    def _invalidate_coexistence(self) -> None:
+        self._coexistence.clear()
+        for key in tuple(self._values):
+            if key[1] == "surfacetension":
+                del self._values[key]
+
     def ClearAllProps(self) -> None:
+        self._coexistence.clear()
         self._values.clear()
         self._present.clear()
 
@@ -302,6 +318,10 @@ class MaterialObject:
             raise ECapeFailedInitialisation("CopyFromMaterial: incompatible material configuration")
         self._values = source._values.copy()
         self._present = source._present.copy()
+        if source._package is self._package:
+            self._coexistence = source._coexistence.copy()
+        else:
+            self._invalidate_coexistence()
 
     def GetPresentPhases(self) -> tuple[tuple[str, ...] | None, tuple[CapePhaseStatus, ...] | None]:
         return (tuple(self._present), tuple(self._present.values())) if self._present else (None, None)
@@ -321,6 +341,8 @@ class MaterialObject:
             key: value for key, value in self._values.items() if all(label in present for label in self._labels(key[0]))
         }
         self._present = present
+        if any(present.get(label) != CapePhaseStatus.Cape_AtEquilibrium for label in self._coexistence):
+            self._invalidate_coexistence()
 
     def GetOverallProp(self, property: str | None, basis: str | None) -> _Values:
         return self._get("GetOverallProp", None, property, basis)
@@ -409,6 +431,7 @@ class MaterialObject:
             and prop in _STATE_INPUTS
             and self._present[owner] == CapePhaseStatus.Cape_AtEquilibrium
         ):
+            self._invalidate_coexistence()
             self._present[owner] = CapePhaseStatus.Cape_UnknownPhaseStatus
 
 
@@ -596,9 +619,47 @@ class PropertyPackage:
             raise ECapeLimitedImpl(f"{method}: unsupported property") from error
         labels = tuple(phase.name for phase in phases)
         with _material_errors(method, ECapeFailedInitialisation):
-            present, _ = material.GetPresentPhases()
+            present, statuses = material.GetPresentPhases()
         if not {label.casefold() for label in labels} <= {label.casefold() for label in present or ()}:
             raise ECapeFailedInitialisation(f"{method}: missing phase")
+        outputs: dict[str, _Values] = {}
+        if "surfaceTension" in names:
+            if self._chemistry or any(self._model.parameters.charge_numbers):
+                raise ECapeThrmPropertyNotAvailable(f"{method}: neutral nonreacting phases required")
+            if not isinstance(material, MaterialObject) or material._package is not self:
+                raise ECapeFailedInitialisation(f"{method}: expected this package's equilibrium material")
+            status = dict(zip(present or (), statuses or ()))
+            indices = []
+            for label in labels:
+                view = material._coexistence.get(label)
+                with _material_errors(method, ECapeFailedInitialisation):
+                    endpoint = material.GetTPFraction(label)
+                if (view is None or view._model is not self._model or view._index is None
+                        or status.get(label) != CapePhaseStatus.Cape_AtEquilibrium
+                        or endpoint != (view.temperature, view.pressure, view.fraction)):
+                    raise ECapeFailedInitialisation(f"{method}: missing or stale equilibrium for {label}")
+                indices.append(view._index)
+            first_view = material._coexistence[labels[0]]
+            assert first_view._result is not None
+            try:
+                interface = _planar_interface(self._model, first_view._result, compiled=first_view._compiled,
+                                              phases=(indices[0], indices[1]), profile=False)
+            except ValueError as error:
+                # Native DGT distinguishes inadmissible inputs from unresolved numerical solves.
+                if str(error).startswith(("planar interface: Unresolved", "planar interface: Linear", "planar interface: Eos")):
+                    raise ECapeSolvingError(f"{method}: {error}") from error
+                raise ECapeThrmPropertyNotAvailable(f"{method}: {error}") from error
+            except RuntimeError as error:
+                raise ECapeSolvingError(f"{method}: {error}") from error
+            outputs["surfaceTension"] = (interface.sigma,)
+        ratios_requested = tuple(name for name in names if name != "surfaceTension")
+        if ratios_requested:
+            outputs.update(self._ratios(method, material, phases, ratios_requested))
+        with _material_errors(method):
+            for name in names:
+                material.SetTwoPhaseProp(name, labels, None, outputs[name])
+
+    def _ratios(self, method: str, material: Any, phases: tuple[Phase, ...], names: tuple[str, ...]) -> dict[str, _Values]:
         axes = ("", *(axis for axis in _AXES if any(name.endswith(axis) for name in names)))
         first, second = (self._material_phase(method, material, phase, [_LN_PHI + axis for axis in axes]) for phase in phases)
         delta = {axis: tuple(b - a for a, b in zip(left, right, strict=True))
@@ -607,7 +668,7 @@ class PropertyPackage:
             ratios = tuple(map(exp, delta[""])) if any(name.startswith("kvalue") for name in names) else ()
         except OverflowError as error:
             raise ECapeThrmPropertyNotAvailable(f"{method}: kvalue overflow") from error
-        outputs = []
+        outputs = {}
         for name in names:
             prop, dot, axis = name.partition(".")
             values = delta[dot + axis]
@@ -615,10 +676,8 @@ class PropertyPackage:
                 values = tuple(k * d for k, d in zip(ratios, values, strict=True)) if dot else ratios
             if not all(map(isfinite, values)):
                 raise ECapeThrmPropertyNotAvailable(f"{method}: {name} unavailable")
-            outputs.append(values)
-        with _material_errors(method):
-            for name, values in zip(names, outputs, strict=True):
-                material.SetTwoPhaseProp(name, labels, None, values)
+            outputs[name] = values
+        return outputs
 
     def _require_material(self, method: str) -> Any:
         if self._material is None:
@@ -644,7 +703,10 @@ class PropertyPackage:
             for name in properties:
                 value: Any
                 base, mass, axis = name.partition(".Mass")
-                if mass and axis:
+                prop, _, derivative = name.partition(".")
+                if prop in _TRANSPORT:
+                    value = _transport(view, prop, derivative)
+                elif mass and axis:
                     derivative = view[("volume" if base == "density" else base) + axis]
                     if base == "density":
                         value = (None if derivative is None or state.molar_mass is None else
@@ -711,6 +773,8 @@ class PropertyPackage:
                 name, "not offered as a single-phase property"
             )
             raise ECapeLimitedImpl(f"{method}: {prop}: {reason}")
+        if any(name.split(".")[0] in _TRANSPORT for name, _ in properties) and any(self._model.parameters.charge_numbers):
+            raise ECapeThrmPropertyNotAvailable(f"{method}: charged transport unavailable")
         values = self._material_phase(method, material, phase, (name for name, _ in properties))
         with _material_errors(method):
             for (name, basis), value in zip(properties, values, strict=True):
@@ -920,6 +984,32 @@ class PropertyPackage:
             for write in extensions:
                 material.SetSinglePhaseProp(*write)
             material.SetPresentPhases(labels, (CapePhaseStatus.Cape_AtEquilibrium,) * len(labels))
+
+        if isinstance(material, MaterialObject) and material._package is self:
+            # Each solved view holds its result, compiled system, phase index and original endpoint.
+            material._coexistence = matched if (
+                len(matched) >= 2 and not solids and not self._chemistry and not any(self._model.parameters.charge_numbers)
+            ) else {}
+
+
+def _transport(view: _Phase, prop: str, derivative: str) -> Any:
+    x = view.fraction
+    direction = _core.PressureActionDirection
+    try:
+        if not derivative:
+            return view[prop]
+        if derivative == "Dmoles":
+            # At one total mole, adding dn_i moves x along e_i - x.
+            directions = [direction(composition=[float(i == j) - xj for j, xj in enumerate(x)]) for i in range(len(x))]
+        else:
+            directions = [direction(float(derivative == "Dtemperature"), float(derivative == "Dpressure"), [0.] * len(x))]
+        rows = [view._pressure_actions(_TRANSPORT[prop], [d])[0] for d in directions]
+    except ValueError as error:
+        raise ECapeThrmPropertyNotAvailable(f"CalcSinglePhaseProp: {error}") from error
+    for row in rows:
+        if row.action is None:
+            raise ECapeThrmPropertyNotAvailable(f"CalcSinglePhaseProp: {prop}.{derivative}: {row.diagnostic}")
+    return tuple(row.action for row in rows)
 
 
 def _as_fluid(phase: _PhaseDeclaration, method: str) -> Phase:

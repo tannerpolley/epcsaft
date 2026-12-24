@@ -1050,7 +1050,12 @@ pub(crate) fn inventory_audit(c: &CompiledSystem, at: &PhasePoint) -> f64 {
             .sum();
         largest = largest.max(z.abs());
     }
-    for i in 0..c.rank() {
+    let first = if matches!(c.condition(), Some(Condition::Azeotrope)) {
+        c.rank() - 1
+    } else {
+        0
+    };
+    for i in first..c.rank() {
         let b = c.b().row(i);
         let fluids: f64 = at
             .phases

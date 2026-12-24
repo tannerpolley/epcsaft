@@ -47,3 +47,8 @@ pub use boundary_event::{
     ContactBracket, EventPolicy, EventSide, EventStatus, Minimum, MonitorEvidence, MonitorOptions,
     PathEvent, SegmentRequest, SegmentResult, Transition, trace_segments, trace_segments_into,
 };
+
+pub mod phase_diagram;
+pub use phase_diagram::*;
+pub mod critical_loci;
+pub use critical_loci::*;

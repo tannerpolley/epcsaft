@@ -1,0 +1,971 @@
+use AmountKind::Free;
+use epcsaft_eq::problem::PhaseKind::Vapor;
+use epcsaft_eq::{compile::*, declared::*};
+use epcsaft_eq::{
+    driver::*, layout::Coordinate::*, nlp::PounceBackend, problem::PhaseKind::Liquid, *,
+};
+use epcsaft_props::HelmholtzModel;
+#[allow(dead_code)]
+#[path = "common/diagrams.rs"]
+mod diagrams;
+use diagrams::*;
+#[test]
+fn c2() {
+    let m = gross(&[0, 2]);
+    let b = &mut PounceBackend;
+    let w = &mut DriverLimits::default();
+    for (x, t, p, d) in [
+        (
+            0.25,
+            441.1774713501257,
+            4950700.279670203,
+            4356.910133652628,
+        ),
+        (
+            0.5,
+            468.3269228816098,
+            6263253.226963902,
+            5209.6343102081355,
+        ),
+        (
+            0.75,
+            500.37028614670476,
+            7532121.211634256,
+            5613.138856880682,
+        ),
+    ] {
+        let s = CriticalSeed {
+            state: DiagramSeed {
+                temperature: 480.,
+                pressure: 5e6,
+                phases: vec![phase(Liquid, x, 4700.)],
+            },
+            mode: vec![],
+        };
+        let r = mixture_critical_point(b, &m, &s, w).unwrap();
+        assert!(r.success, "{:?} {:?}", r.failure, r.raw_residuals);
+        let fixed = DiagramSeed::from_result(&r).unwrap();
+        for (a, b) in [
+            (fixed.temperature, t),
+            (fixed.pressure, p),
+            (fixed.phases[0].density, d),
+        ] {
+            assert!((a / b - 1.).abs() < 1e-8);
+        }
+        let seed = CriticalSeed {
+            state: fixed.clone(),
+            mode: vec![],
+        };
+        let rr = critical_section(
+            b,
+            &m,
+            &seed,
+            FixedSection::Temperature(fixed.temperature),
+            1e-5,
+            w,
+        )
+        .unwrap();
+        assert!(rr.success, "{:?}", rr.failure);
+        let q = DiagramSeed::from_result(&rr).unwrap();
+        same(q.pressure, fixed.pressure);
+        same(q.phases[0].composition[0], x);
+        if x == 0.5 {
+            let mut out = SegmentResult::default();
+            critical_line(b, &m, &seed, &opts(Lever(0), 0.01), w, &mut out).unwrap();
+            assert!(
+                out.path.success(),
+                "{:?} {:?}",
+                out.path.stop,
+                out.path.failure
+            );
+            assert!(out.path.states.len() > 1);
+            let mut last = None::<Vec<f64>>;
+            for state in &out.path.states {
+                let Some(NullMode::Critical(record)) = &state.null_mode else {
+                    panic!("missing critical admission")
+                };
+                let u = &record.diagnostics.mode;
+                if let Some(old) = last {
+                    assert!(old.iter().zip(u).map(|(a, b)| a * b).sum::<f64>() > 0.);
+                }
+                last = Some(u.clone());
+                let at = DiagramSeed::from_result(state).unwrap();
+                let check = mixture_critical_point(
+                    b,
+                    &m,
+                    &CriticalSeed {
+                        state: at.clone(),
+                        mode: u.iter().map(|v| -v).collect(),
+                    },
+                    w,
+                )
+                .unwrap();
+                assert!(check.success, "{:?}", check.failure);
+                let repeated = DiagramSeed::from_result(&check).unwrap();
+                same(at.temperature, repeated.temperature);
+                same(at.pressure, repeated.pressure);
+                same(at.phases[0].density, repeated.phases[0].density);
+            }
+        }
+    }
+}
+#[test]
+fn both_endpoints() {
+    use epcsaft_eq::problem::PhaseKind::Vapor;
+    let b = &mut PounceBackend;
+    let w = &mut DriverLimits::default();
+    // The lower-side falsifier uses a manufactured reciprocal-temperature
+    // interaction on the packet model. It is not a packet-7 prediction.
+    for (m, side, t, p, x1, x2, d1, d2, target, xc, tc, pc, dc) in [
+        (
+            try_packet(false),
+            EndpointSide::Upper,
+            415.642,
+            511340.,
+            0.87383,
+            0.8832,
+            33672.,
+            34583.,
+            415.68,
+            0.8785825,
+            415.39,
+            1850000.,
+            34174.,
+        ),
+        (
+            try_lower(),
+            EndpointSide::Lower,
+            416.165,
+            519029.,
+            0.87082,
+            0.88609,
+            33370.,
+            34854.,
+            416.13,
+            0.878615,
+            416.2,
+            1527000.,
+            34142.,
+        ),
+    ] {
+        let Some(m) = m else { continue };
+        let llv = DiagramSeed {
+            temperature: t,
+            pressure: p,
+            phases: vec![
+                phase(Liquid, x1, d1),
+                phase(Liquid, x2, d2),
+                phase(Vapor, 0.7523, 157.),
+            ],
+        };
+        let mut line = opts(Temperature, target);
+        line.arc.sign = (target - t).signum();
+        let mut out = SegmentResult::default();
+        three_phase_line(b, &m, &llv, FixedSection::Neither, &line, w, &mut out).unwrap();
+        assert!(
+            out.path.success(),
+            "{:?} {:?}",
+            out.path.stop,
+            out.path.failure
+        );
+        let near = out.path.states.last().unwrap();
+        let neighbor = AdjacentTemperature::from_result(near).unwrap();
+        let seed =
+            CriticalSeed::from_pair(&DiagramSeed::from_result(near).unwrap(), [0, 1]).unwrap();
+        let a =
+            critical_endpoint(b, &m, &seed, [Liquid, Liquid], &[neighbor], line.floor, w).unwrap();
+        assert!(
+            a.result.success,
+            "{:?} {:?}",
+            a.result.failure, a.result.raw_residuals
+        );
+        assert_eq!(a.side, side);
+        // Exchange component coordinates and approach the neighbor in
+        // reverse arclength orientation. Endpoint labels use temperature.
+        let Some(rev) = (if side == EndpointSide::Upper {
+            try_packet_order(false, true)
+        } else {
+            try_lower_order(true)
+        }) else {
+            continue;
+        };
+        let mut back = DiagramSeed::from_result(near).unwrap();
+        for f in &mut back.phases {
+            f.composition.reverse();
+        }
+        let mut backward = opts(Temperature, t);
+        backward.arc.sign = -line.arc.sign;
+        let mut trace = SegmentResult::default();
+        three_phase_line(
+            b,
+            &rev,
+            &back,
+            FixedSection::Neither,
+            &backward,
+            w,
+            &mut trace,
+        )
+        .unwrap();
+        assert!(trace.path.success(), "{:?}", trace.path.failure);
+        let other = trace.path.states.last().unwrap();
+        let reversed = critical_endpoint(
+            b,
+            &rev,
+            &CriticalSeed::from_pair(&DiagramSeed::from_result(other).unwrap(), [1, 0]).unwrap(),
+            [Liquid; 2],
+            &[AdjacentTemperature::from_result(other).unwrap()],
+            line.floor,
+            w,
+        )
+        .unwrap();
+        assert!(reversed.result.success, "{:?}", reversed.result.failure);
+        assert_eq!(
+            (reversed.side, reversed.pair, reversed.spectator),
+            (side, a.pair, a.spectator)
+        );
+        let bwd = DiagramSeed::from_result(&reversed.result).unwrap();
+        let fwd = DiagramSeed::from_result(&a.result).unwrap();
+        same(bwd.pressure, fwd.pressure);
+        same(bwd.temperature, fwd.temperature);
+        for (p, q) in bwd.phases.iter().zip(&fwd.phases) {
+            same(p.composition[1], q.composition[0]);
+            same(p.density, q.density);
+        }
+        let mut cl = SegmentResult::default();
+        let start = CriticalSeed {
+            state: DiagramSeed {
+                temperature: tc,
+                pressure: pc,
+                phases: vec![phase(Liquid, xc, dc)],
+            },
+            mode: vec![],
+        };
+        let mut path = opts(Lever(0), -0.000002);
+        let mut vapor = gibbs::phase(Vapor, Free, &[0, 1]);
+        vapor.composition_guess = vec![0.75, 0.25];
+        path.monitor = Some(MonitorOptions {
+            cadence: 1,
+            searches: 100,
+            trials: 100,
+            phases: Some(vec![vapor]),
+        });
+        path.arc.sign = -1.;
+        critical_line(b, &m, &start, &path, w, &mut cl).unwrap();
+        assert!(cl.path.arc.bracket.is_some());
+        let (_, minimum) = cl
+            .monitor
+            .minima
+            .iter()
+            .find(|(_, m)| m.distance < -m.error)
+            .unwrap_or_else(|| {
+                panic!(
+                    "{:?} {:?} {:?} {:?}",
+                    cl.path.stop,
+                    cl.path.failure,
+                    cl.monitor
+                        .minima
+                        .iter()
+                        .map(|(_, m)| m.distance)
+                        .collect::<Vec<_>>(),
+                    cl.monitor
+                        .scans
+                        .iter()
+                        .map(|s| &s.report.message)
+                        .collect::<Vec<_>>()
+                )
+            });
+        assert!(cl.monitor.minima.iter().any(|(_, m)| m.distance > m.error));
+        let mut state = DiagramSeed::from_result(cl.path.states.last().unwrap()).unwrap();
+        state.phases.push(PhaseSeed {
+            kind: minimum.trial.phase.kind,
+            composition: minimum.trial.composition.clone(),
+            density: minimum.trial.quantities["molar_density_mol_m3"],
+        });
+        let c = critical_endpoint(
+            b,
+            &m,
+            &CriticalSeed {
+                state,
+                mode: vec![],
+            },
+            [Liquid, Vapor], // Incoming pure-line label, not the endpoint pair.
+            &[neighbor],
+            line.floor,
+            w,
+        )
+        .unwrap();
+        assert!(
+            c.result.success,
+            "{:?} {:?}",
+            c.result.failure, c.result.raw_residuals
+        );
+        assert_eq!((c.side, c.pair, c.spectator), (side, a.pair, Vapor));
+        let from_line = DiagramSeed::from_result(&c.result).unwrap();
+        let from_three = DiagramSeed::from_result(&a.result).unwrap();
+        let mut critical = from_three.clone();
+        critical.phases.truncate(1);
+        let independent = mixture_critical_point(
+            b,
+            &m,
+            &CriticalSeed {
+                state: critical,
+                mode: vec![],
+            },
+            w,
+        )
+        .unwrap();
+        assert!(independent.success, "{:?}", independent.failure);
+        let check = DiagramSeed::from_result(&independent).unwrap();
+        same(check.temperature, from_three.temperature);
+        same(check.pressure, from_three.pressure);
+        // A conventional bubble calculation fixes the critical composition
+        // and T. Its vapor has zero inventory and its own density root.
+        let mut a = gibbs::inputs(&m, from_three.phases[0].composition.clone());
+        a.specification.temperature = Intensive::Fixed(from_three.temperature);
+        a.specification.pressure = Intensive::Free(Some(from_three.pressure));
+        let mut v = gibbs::phase(Vapor, AmountKind::Pinned(0.), &[0, 1]);
+        v.composition_guess = from_three.phases[1].composition.clone();
+        let bubble = gibbs::compile(
+            &m,
+            DeclaredTopology::new(gibbs::phase(Liquid, Free, &[0, 1]), vec![v]).unwrap(),
+            a,
+        );
+        let other = solve_compiled(&bubble).unwrap();
+        assert!(other.success, "{:?}", other.failure);
+        let flash = DiagramSeed::from_result(&other).unwrap();
+        same(flash.pressure, from_three.pressure);
+        same(
+            flash.phases[1].composition[0],
+            from_three.phases[1].composition[0],
+        );
+        same(from_line.temperature, from_three.temperature);
+        same(from_line.pressure, from_three.pressure);
+        for (p, q) in from_line.phases.iter().zip(&from_three.phases) {
+            same(p.density, q.density);
+            same(p.composition[0], q.composition[0]);
+        }
+    }
+}
+
+#[test]
+fn retained_branch_rejections_and_rank() {
+    use epcsaft_eq::{declared::Section, problem::PhaseKind::Vapor};
+    let Some(m) = try_packet(false) else { return };
+    let b = &mut PounceBackend;
+    let w = &mut DriverLimits::default();
+    let mut seed = CriticalSeed {
+        state: DiagramSeed {
+            temperature: 415.69,
+            pressure: 512036.,
+            phases: vec![phase(Liquid, 0.87858, 34126.), phase(Vapor, 0.7523, 155.79)],
+        },
+        mode: vec![],
+    };
+    let ep = critical_endpoint(b, &m, &seed, [Liquid; 2], &[], 1e-5, w)
+        .unwrap()
+        .result;
+    assert!(ep.success);
+    let exact = DiagramSeed::from_result(&ep).unwrap();
+    for wrong in 0..2 {
+        let mut start = ep.warm_start();
+        start.anchors = exact.phases.iter().map(|f| f.density).collect();
+        start.anchors[wrong] *= 1.1;
+        let failed = solve_policy(&ep.compiled, &start, b, w, None, false, false).unwrap();
+        assert!(!failed.success && failed.converged && failed.null_mode.is_none());
+        assert!(
+            format!("{:?}", failed.failure)
+                .to_lowercase()
+                .contains("density")
+        );
+    }
+    seed.state = exact;
+    seed.state.phases[1].kind = Liquid;
+    let wrong = critical_endpoint(b, &m, &seed, [Liquid; 2], &[], 1e-5, w)
+        .unwrap()
+        .result;
+    assert!(!wrong.success && wrong.converged && wrong.null_mode.is_none());
+    assert!(
+        format!("{:?}", wrong.failure).contains("density"),
+        "{:?}",
+        wrong.failure
+    );
+    seed.state.phases.truncate(1);
+    let mut line = SegmentResult::default();
+    critical_line(b, &m, &seed, &opts(Lever(0), 0.0001), w, &mut line).unwrap();
+    let r = &line.path.states[0];
+    let mut s = Section {
+        origin: r.coordinates().to_vec(),
+        normal: vec![0.; r.coordinates().len()],
+    };
+    for i in 0..2 {
+        let j = r.compiled.layout().column(Mode(i)).unwrap();
+        s.normal[j] = s.origin[j];
+    }
+    let deficient = r.compiled.with_section(s.clone()).unwrap();
+    let failed = solve_policy(
+        &deficient,
+        &StartPoint::coordinates(s.origin),
+        b,
+        w,
+        None,
+        false,
+        false,
+    )
+    .unwrap();
+    assert!(!failed.success && failed.failure.is_some());
+    assert!(
+        matches!(failed.null_mode,Some(NullMode::Critical(ref r)) if r.diagnostics.rank<r.diagnostics.dimension)
+    );
+}
+
+#[test]
+fn critical_derivative_ladders() {
+    use epcsaft_eq::{problem::SolvedStateObservableKind, rows::*, sensitivity::*};
+    let m = gross(&[0, 2]);
+    let solve = |x| {
+        mixture_critical_point(
+            &mut PounceBackend,
+            &m,
+            &CriticalSeed {
+                state: DiagramSeed {
+                    temperature: 468.,
+                    pressure: 6263000.,
+                    phases: vec![phase(Liquid, x, 5210.)],
+                },
+                mode: vec![],
+            },
+            &mut DriverLimits::default(),
+        )
+        .unwrap()
+    };
+    let center = solve(0.5);
+    let d = SolvedStateActionDirection {
+        feed_amounts_mol: vec![1., -1.],
+        ..Default::default()
+    };
+    let o = [
+        SolvedStateObservable::new(SolvedStateObservableKind::Temperature),
+        SolvedStateObservable::new(SolvedStateObservableKind::Pressure),
+    ];
+    let second = solved_state_actions(&center.action_state(), &o, &[d.clone(), d.clone()]).unwrap();
+    let h = f64::EPSILON.powf(0.2);
+    let samples = [-2., -1., 1., 2.].map(|v| {
+        solved_state_actions(
+            &solve(0.5 + h * v).action_state(),
+            &o,
+            std::slice::from_ref(&d),
+        )
+        .unwrap()
+    });
+    for (i, r) in second.results.iter().enumerate() {
+        let [a, b, c, e] = samples.each_ref().map(|v| v.results[i].action.unwrap());
+        let approx = (8. * (c - b) - (e - a)) / (12. * h);
+        let exact = r.action.unwrap();
+        assert!((approx / exact - 1.).abs() < 1e-8);
+    }
+    let seed = CriticalSeed {
+        state: DiagramSeed::from_result(&center).unwrap(),
+        mode: vec![],
+    };
+    // Release composition at fixed temperature. Check d²P/dT²
+    // against the independent first actions at neighboring sections.
+    let section = |t| {
+        critical_section(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            FixedSection::Temperature(t),
+            1e-5,
+            &mut DriverLimits::default(),
+        )
+        .unwrap()
+    };
+    let dt = SolvedStateActionDirection {
+        temperature_k: 1.,
+        ..Default::default()
+    };
+    let t = seed.state.temperature;
+    let pressure = &o[1..];
+    let q = solved_state_actions(
+        &section(t).action_state(),
+        pressure,
+        &[dt.clone(), dt.clone()],
+    )
+    .unwrap();
+    let step = t * h / 2.;
+    let [a, b, c, d] = [-2., -1., 1., 2.].map(|v| {
+        solved_state_actions(
+            &section(t + step * v).action_state(),
+            pressure,
+            std::slice::from_ref(&dt),
+        )
+        .unwrap()
+        .results[0]
+            .action
+            .unwrap()
+    });
+    let approx = (8. * (c - b) - (d - a)) / (12. * step);
+    assert!((approx / q.results[0].action.unwrap() - 1.).abs() < 1e-8);
+    let c = critical_cell(&m, &seed, FixedSection::Neither, 1e-5, Some(Lever(0))).unwrap();
+    let mut y = epcsaft_eq::boundary::boundary_start(&c)
+        .unwrap()
+        .coordinates;
+    y[c.layout().column(Lever(0)).unwrap()] = 0.03;
+    y[c.layout().column(Mode(0)).unwrap()] += 0.025;
+    let at = prepare_point(&c, &y, Default::default()).unwrap();
+    let n = y.len();
+    let lambda = (1..=n).map(|i| i as f64 / n as f64).collect::<Vec<_>>();
+    let jac = jacobian_at(&c, &at, false).unwrap();
+    let hess = hessian_at(&c, &at, &lambda).unwrap();
+    for j in 0..n {
+        let step = h * y[j].abs().max(1.);
+        let samples = [-2., -1., 1., 2.].map(|s| {
+            let mut z = y.clone();
+            z[j] += step * s;
+            let p = prepare_point(&c, &z, Default::default()).unwrap();
+            let mut rows = evaluate_at(&c, &p).unwrap().values;
+            let jac = jacobian_at(&c, &p, false).unwrap();
+            rows.extend((0..n).map(|i| {
+                lambda
+                    .iter()
+                    .enumerate()
+                    .map(|(k, w)| w * jac[k * n + i])
+                    .sum::<f64>()
+            }));
+            rows
+        });
+        for (k, exact) in [jac.as_slice(), hess.as_slice()].iter().enumerate() {
+            for i in 0..n {
+                let [a, b, c, d] = samples.each_ref().map(|s| s[k * n + i]);
+                let approx = (8. * (c - b) - (d - a)) / (12. * step);
+                assert!(
+                    (approx - exact[i * n + j]).abs() <= 1e-8 * exact[i * n + j].abs().max(1.),
+                    "{k} {i} {j} {approx} {}",
+                    exact[i * n + j]
+                );
+            }
+        }
+    }
+}
+#[test]
+fn censored_topology() {
+    use Node::*;
+    use epcsaft_eq::{continuation::ArcLimit, problem::PhaseKind::Vapor};
+    let edge = |from, to| Edge {
+        from,
+        to,
+        connection: Connection::Critical([Liquid, Vapor]),
+        trace: 0,
+    };
+    let mut g = Connectivity {
+        edges: vec![edge(Pure(1), Bound(Pressure))],
+        ..Default::default()
+    };
+    assert_eq!(g.classify().compatible.len(), 6);
+    assert!(g.classify().unique.is_none());
+    g.edges.push(edge(Pure(0), Endpoint(0)));
+    g.sides.push(EndpointSide::Upper);
+    assert!(g.classify().compatible.contains(&ScottType::III));
+    assert!(g.classify().unique.is_none());
+    g.edges[0] = edge(Pure(1), Endpoint(1));
+    g.edges.push(Edge {
+        from: ThreePhase(0),
+        to: Bound(Temperature),
+        connection: Connection::ThreePhase,
+        trace: 2,
+    });
+    g.sides.push(EndpointSide::Lower);
+    assert_eq!(g.classify().compatible, [ScottType::IV, ScottType::V]);
+    assert!(g.classify().unique.is_none());
+    g.edges.pop();
+    for i in 0..2 {
+        g.edges.push(Edge {
+            from: ThreePhase(0),
+            to: Endpoint(i),
+            connection: Connection::ThreePhase,
+            trace: i + 2,
+        });
+    }
+    assert_eq!(g.classify().unique, Some(ScottType::V));
+    let o = DiagramOptions {
+        line: opts(Lever(0), 0.5),
+        feeds: vec![],
+        seeds: vec![],
+        discovery: Default::default(),
+        max_searches: 0,
+        max_branches: 10,
+    };
+    let mut out = GlobalDiagram::default();
+    global_phase_diagram(
+        &mut PounceBackend,
+        &gross(&[0, 1]),
+        [&gross(&[0]), &gross(&[1])],
+        &[],
+        &o,
+        &mut DriverLimits::default(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out.graph.exhausted, Some(ArcLimit::Searches));
+    assert_eq!(out.work, Work::default());
+    assert!(out.classification().undetermined && out.classification().unique.is_none());
+}
+
+#[allow(dead_code)]
+#[path = "common/gibbs.rs"]
+mod gibbs;
+
+#[test]
+fn unstable_roots_do_not_recover_at_null_admission() {
+    use epcsaft_eq::problem::PhaseKind::Vapor;
+    use epcsaft_props::HelmholtzModel;
+    // Symmetric demixing mode. The antisymmetric cubic vanishes identically
+    // at x=1/2, including when a mechanical slope has the wrong sign.
+    for (k, d, e, t, cause, index) in [
+        (0.4, 5500., 20000., 130., "mechanical slope / RT", 0),
+        (0.3, 14395., 14360., 148.91, "mechanical slope / RT", 1),
+        (0.8, 5500., 20000., 130., "local phase instability", 1),
+    ] {
+        let mut p = gibbs::model(&[0, 0]).parameters().clone();
+        p.segment_count[1] = p.segment_count[0];
+        p.sigma_constant[1] = p.sigma_constant[0];
+        p.dispersion_energy_over_k[1] = p.dispersion_energy_over_k[0];
+        p.k_ij[1] = k;
+        p.k_ij[2] = k;
+        let m = HelmholtzModel::new(p, vec![]).unwrap();
+        let seed = CriticalSeed {
+            state: DiagramSeed {
+                temperature: t,
+                pressure: 2e6,
+                phases: vec![
+                    phase(if d < e { Vapor } else { Liquid }, 0.5, d),
+                    phase(if d < e { Liquid } else { Vapor }, 0.5, e),
+                ],
+            },
+            mode: vec![1., -1.],
+        };
+        let r = critical_endpoint(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            [Liquid, Vapor],
+            &[],
+            1e-5,
+            &mut DriverLimits::default(),
+        )
+        .unwrap()
+        .result;
+        assert!(
+            r.converged && !r.success && r.null_mode.is_none(),
+            "{:?}",
+            r.failure
+        );
+        if index == 0 {
+            let mut state = DiagramSeed::from_result(&r).unwrap();
+            state.phases.truncate(1);
+            let single = mixture_critical_point(
+                &mut PounceBackend,
+                &m,
+                &CriticalSeed {
+                    state,
+                    mode: seed.mode.clone(),
+                },
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(
+                single.converged && !single.success && single.null_mode.is_none(),
+                "{:?}",
+                single.failure
+            );
+            assert!(format!("{:?}", single.failure).contains("mechanical slope / RT"));
+        }
+        let msg = format!("{:?}", r.failure);
+        assert!(
+            msg.contains(cause) && msg.contains(&format!(", {index}, -")),
+            "{msg}"
+        );
+    }
+}
+#[test]
+fn admissible_phase_zero_spectrum_and_side() {
+    use epcsaft_eq::problem::PhaseKind::Vapor;
+    use epcsaft_props::density::*;
+    for (m, x, t, p, d) in [
+        (try_packet(false), 0.88, 410., 20000000., 34000.),
+        (Some(gross(&[0, 2])), 0.5, 468., 6263000., 5200.),
+    ] {
+        let Some(m) = m else { continue };
+        let seed = CriticalSeed {
+            state: DiagramSeed {
+                temperature: t,
+                pressure: p,
+                phases: vec![phase(Vapor, x, d)],
+            },
+            mode: vec![],
+        };
+        let r = mixture_critical_point(&mut PounceBackend, &m, &seed, &mut DriverLimits::default())
+            .unwrap();
+        assert!(
+            r.success && matches!(r.null_mode, Some(NullMode::Critical(_))),
+            "{:?}",
+            r.failure
+        );
+        let at = r.state.as_ref().unwrap();
+        let f = &at.phases[0];
+        if x == 0.5 {
+            let sp = spinodal::HelmholtzSpectrum::from_hessian(
+                &f.derivative,
+                &f.composition,
+                &at.feed,
+                None,
+                math::JacobiControls {
+                    tolerance: f64::EPSILON,
+                    max_sweeps: 100,
+                },
+            )
+            .unwrap();
+            assert!(
+                sp.eigenvalues[0] < -sp.band
+                    && sp.eigenvalues[0].abs() < r.compiled.inputs().policy.tolerances.row
+            );
+        } else {
+            let branch = DensityBranch::Vapor;
+            let root = m
+                .density_root(
+                    at.temperature,
+                    f.pressure,
+                    &f.composition,
+                    DensityRequest {
+                        branch,
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert!(
+                root.density_loop
+                    .density_reference_refusal(root.branch, root.molar_density, branch)
+                    .is_some()
+            );
+        }
+    }
+}
+#[test]
+fn pure_critical_lifts_refine_before_connecting() {
+    let mut line = opts(Lever(0), 0.1);
+    line.arc.target = None;
+    line.arc.options.max_steps = 2;
+    let o = DiagramOptions {
+        line,
+        seeds: vec![],
+        feeds: vec![],
+        discovery: Default::default(),
+        max_searches: 3,
+        max_branches: 3,
+    };
+    let mut out = GlobalDiagram::default();
+    global_phase_diagram(
+        &mut PounceBackend,
+        &gross(&[0, 2]),
+        [&gross(&[0]), &gross(&[2])],
+        &[],
+        &o,
+        &mut DriverLimits::default(),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(out.lifts.len(), 6);
+    assert!(out.pure_connections.iter().all(Option::is_some));
+    assert!(out.lines[0].path.states.len() > 1);
+    assert!(out.classification().undetermined);
+}
+
+fn global(
+    m: &HelmholtzModel,
+    pure: [&HelmholtzModel; 2],
+    temps: &[f64],
+    o: &DiagramOptions,
+) -> GlobalDiagram {
+    let mut out = GlobalDiagram::default();
+    global_phase_diagram(
+        &mut PounceBackend,
+        m,
+        pure,
+        temps,
+        o,
+        &mut DriverLimits::default(),
+        &mut out,
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn global_endpoints() {
+    use epcsaft_eq::characteristic::ContinuationStop;
+    let Some((binary, pure)) = try_binary_with_pure() else {
+        return;
+    };
+    let pure = pure.each_ref();
+    for monitored in [false, true] {
+        let mut o = diagram_options(monitored);
+        if let Some(m) = &mut o.line.monitor {
+            m.cadence = 10;
+        }
+        o.line.arc.temperature[0] = 364.2;
+        o.seeds.push(packet_triple());
+        let out = global(&binary, pure, &[], &o);
+        let mut lines = out
+            .graph
+            .edges
+            .iter()
+            .filter(|e| e.from == Node::ThreePhase(0));
+        let exit = lines.next().unwrap();
+        assert_eq!(exit.to, Node::Bound(Temperature));
+        assert_eq!(
+            out.lines[exit.trace].path.stop,
+            ContinuationStop::LeftDomain
+        );
+        assert_eq!(out.lines[exit.trace].path.states.len(), 1);
+        let up = lines.next().unwrap();
+        assert_eq!(up.to, Node::Endpoint(0));
+        assert_eq!(!out.lines[up.trace].monitor.scans.is_empty(), monitored);
+        assert_eq!(out.graph.sides, [EndpointSide::Upper]);
+        let ep = &out.endpoints[out.endpoint_nodes[0]];
+        assert!(ep.result.success && ep.pair == [Liquid; 2]);
+        assert_eq!(out.graph.exhausted, None);
+    }
+    let mut o = diagram_options(false);
+    o.line.arc.temperature[0] = 416.;
+    o.seeds.push(DiagramSeed {
+        temperature: 416.165,
+        pressure: 519029.,
+        phases: vec![
+            phase(Liquid, 0.87082, 33370.),
+            phase(Liquid, 0.88609, 34854.),
+            phase(Vapor, 0.7523, 157.),
+        ],
+    });
+    let Some(lower) = try_lower() else { return };
+    let out = global(&lower, pure, &[416.165], &o);
+    assert_eq!(out.graph.sides, [EndpointSide::Lower, EndpointSide::Upper]);
+    let ep = &out.endpoints[out.endpoint_nodes[0]];
+    assert!(ep.result.success && ep.pair == [Liquid; 2] && ep.spectator == Vapor);
+    assert!(ep.adjacent[0].kelvin > ep.result.state.as_ref().unwrap().temperature);
+    assert!(
+        out.graph
+            .edges
+            .iter()
+            .any(|e| e.from == Node::ThreePhase(0) && e.to == Node::Endpoint(0))
+    );
+}
+
+fn chains(models: &[(f64, f64, f64)], k: f64) -> HelmholtzModel {
+    let mut p = gibbs::model(&vec![0; models.len()]).parameters().clone();
+    for (i, &(m, sigma, epsilon)) in models.iter().enumerate() {
+        p.segment_count[i] = m;
+        p.sigma_constant[i] = sigma;
+        p.dispersion_energy_over_k[i] = epsilon;
+    }
+    if models.len() == 2 {
+        p.k_ij[1] = k;
+        p.k_ij[2] = k;
+    }
+    HelmholtzModel::new(p, vec![]).unwrap()
+}
+
+#[test]
+fn monitored_pure_connections() {
+    let methane = (1., 3.7039, 150.03);
+    let ethane = (1.6069, 3.5206, 191.42);
+    let mut o = diagram_options(true);
+    o.line.arc.temperature = [150., 500.];
+    let out = global(
+        &chains(&[methane, ethane], 0.),
+        [&chains(&[methane], 0.), &chains(&[ethane], 0.)],
+        &[],
+        &o,
+    );
+    for i in 0..2 {
+        let e = &out.graph.edges[i];
+        assert_eq!((e.from, e.to), (Node::Pure(i), Node::Pure(1 - i)));
+        let l = &out.lines[e.trace];
+        assert!(l.path.states.len() > 2 && l.status.is_none());
+        assert!(l.monitor.scans.len() >= l.path.states.len());
+        assert!(
+            l.path
+                .states
+                .iter()
+                .all(|r| matches!(&r.null_mode,Some(NullMode::Critical(c)) if c.accepted()))
+        );
+    }
+    assert!(out.classification().undetermined);
+    // Refuse the initial trial while the first state is still at a floor.
+    // Its location alone must not manufacture a successful bound exit.
+    o.line.monitor.as_mut().unwrap().phases = Some(vec![]);
+    o.max_branches = 2;
+    let stalled = global(
+        &chains(&[methane, ethane], 0.),
+        [&chains(&[methane], 0.), &chains(&[ethane], 0.)],
+        &[],
+        &o,
+    );
+    assert_eq!(stalled.graph.edges[0].to, Node::Unlocated);
+    assert_eq!(stalled.lines[0].status, Some(EventStatus::UnresolvedTrial));
+    assert!(
+        stalled
+            .failures
+            .iter()
+            .any(|e| format!("{e:?}").contains("empty trial family"))
+    );
+}
+
+#[test]
+fn censored_low_temperature_sections() {
+    // Nonpolar CO2/octane-like counterexample, without association or QQ.
+    let a = (2.0729, 2.7852, 169.21);
+    let b = (3.8176, 3.8373, 242.78);
+    for t in [200., 240.] {
+        let mut o = diagram_options(false);
+        o.line.arc.temperature = [t, 700.];
+        let out = global(
+            &chains(&[a, b], 0.12),
+            [&chains(&[a], 0.), &chains(&[b], 0.)],
+            &[],
+            &o,
+        );
+        assert!(
+            out.graph
+                .edges
+                .iter()
+                .any(|e| matches!((e.from, e.to), (Node::Pure(0), Node::Pure(1))))
+        );
+        assert!(!out.sections.is_empty());
+        let c = out.classification();
+        assert!(c.undetermined && c.unique.is_none());
+        assert!(c.compatible.contains(&ScottType::II) && c.compatible.contains(&ScottType::VI));
+    }
+}
+
+#[test]
+fn censored_methane_ethane() {
+    let a = (1., 3.7039, 150.03);
+    let b = (1.6069, 3.5206, 191.42);
+    for p in [5e6, 6e6] {
+        let mut o = diagram_options(false);
+        o.line.arc.temperature = [250., 500.];
+        o.line.arc.pressure[1] = p;
+        let out = global(
+            &chains(&[a, b], 0.),
+            [&chains(&[a], 0.), &chains(&[b], 0.)],
+            &[],
+            &o,
+        );
+        let c = out.classification();
+        let d = out.sections[0].searches[0].result.as_ref().unwrap();
+        let r = d.candidate.as_ref().unwrap();
+        assert!(d.completed() && r.success && r.compiled.phases().len() == 2);
+        assert!(r.compiled.phases().iter().all(|p| p.kind == Liquid));
+        assert!(c.undetermined && c.unique.is_none() && c.compatible.contains(&ScottType::I));
+    }
+}
