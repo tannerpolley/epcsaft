@@ -1223,8 +1223,9 @@ class PropertyObservable:
     MaxwellStefanDiffusion: PropertyObservable
     """Binary Maxwell–Stefan diffusion coefficient, m^2/s."""
     IndependentIonConductivity: PropertyObservable
-    BulkRelativePermittivity: PropertyObservable
     """Independent-ion conductivity estimate, S/m. Actions hold diffusivities fixed."""
+    BulkRelativePermittivity: PropertyObservable
+    """Bulk relative permittivity of the declared law, dimensionless."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
