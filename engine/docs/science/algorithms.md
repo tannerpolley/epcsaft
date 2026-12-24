@@ -2941,10 +2941,11 @@ budget. The check appends a report to `rounds` without adding, removing or
 retrying phases. An unfinished check gives `incomplete`, retaining any partial
 round trials and diagnostics. A completed check with a resolved witness or a
 negative tangent plane at an admitted endpoint with unresolved finite
-descent gives `descent_after_split`, even on a single phase. An unverified
-retained iterate after failed optimization leaves the trial `unresolved`
-and listed in `undecided()`. Checked `flash()` refuses that undecided check. Both failures set
+descent gives `descent_after_split`, even on a single phase. Both failures set
 `success=false`, clear public state arrays and retain `record.candidate`.
+An unverified retained iterate after failed optimization leaves the trial
+`unresolved` and listed in `undecided()`; checked `flash()` refuses that
+undecided check.
 A completed check without either indication of descent removes
 `post-flash stability` from `unsearched` and reports `admitted_two_phase` for
 a split or `no_admitted_split` for a single phase. Full discovery may reach a

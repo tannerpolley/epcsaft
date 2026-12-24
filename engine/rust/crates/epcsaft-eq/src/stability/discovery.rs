@@ -416,14 +416,7 @@ fn fixed_round(
                 coincident(&r.trials[i], t) && r.trials[i].phase.support == t.phase.support
             }) {
                 // Prefer an ordinary endpoint, then the matching density branch.
-                let on_branch = |trial: &StabilityTrial| {
-                    matches!(
-                        (trial.phase.kind, trial.quantities.get("density_side")),
-                        (PhaseKind::Liquid, Some(&1.)) | (PhaseKind::Vapor, Some(&-1.))
-                    )
-                };
-                let old = &r.trials[ids[index]];
-                if (retained(t), !on_branch(t)) < (retained(old), !on_branch(old)) {
+                if prefer_witness(t, &r.trials[ids[index]]) {
                     ids[index] = j;
                 }
             } else {
@@ -960,4 +953,29 @@ pub(crate) fn vanished_phase_stability_from(
     };
     report.record_parents(&ctrl.record.declarations);
     Ok((report, None))
+}
+
+fn prefer_witness(candidate: &StabilityTrial, existing: &StabilityTrial) -> bool {
+    let on_branch = |trial: &StabilityTrial| {
+        matches!(
+            (trial.phase.kind, trial.quantities.get("density_side")),
+            (PhaseKind::Liquid, Some(&1.)) | (PhaseKind::Vapor, Some(&-1.))
+        )
+    };
+    (retained(candidate), !on_branch(candidate)) < (retained(existing), !on_branch(existing))
+}
+
+#[test]
+fn deduplication_prefers_ordinary_witness_over_retained() {
+    let mut retained_liquid = blank(phase(PhaseKind::Liquid, vec![0, 1], "L"), "s".into());
+    retained_liquid
+        .quantities
+        .insert("retained_iterate".into(), 1.);
+    retained_liquid.quantities.insert("density_side".into(), 1.);
+    let mut ordinary_off_branch = blank(phase(PhaseKind::Liquid, vec![0, 1], "L"), "s".into());
+    ordinary_off_branch
+        .quantities
+        .insert("density_side".into(), -1.);
+    assert!(prefer_witness(&ordinary_off_branch, &retained_liquid));
+    assert!(!prefer_witness(&retained_liquid, &ordinary_off_branch));
 }

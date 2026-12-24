@@ -1765,8 +1765,8 @@ impl Search<'_, '_> {
                     t.evidence = "unresolved".into();
                 }
                 if !t.quantities.contains_key("tpd_over_rt")
-                    && let Some(point) = retained.take()
                     && !self.work.exhausted()
+                    && let Some(point) = retained.take()
                 {
                     self.check_retained(r, &mut t, point)?;
                 }
@@ -2372,5 +2372,26 @@ pub(super) mod fold_tests {
         report.record_trial(t, StabilitySearchMode::Full);
         assert_eq!(report.trials[3].evidence, "budget_exhausted");
         assert!(!report.completed);
+
+        // Fast mode must not retain even when the negative [0.5, 0.5] seed is scheduled.
+        let fast = run(
+            &mut PounceBackend,
+            &r.compiled,
+            &r,
+            &StabilityOptions {
+                mode: StabilitySearchMode::Fast,
+                ..Default::default()
+            },
+            &mut DriverLimits::default(),
+            Some(&[(r.compiled.phases()[0].clone(), vec![0.5, 0.5])]),
+            None,
+        )
+        .unwrap();
+        assert!(fast.trials.iter().any(|t| t.seed == "removed-phase"));
+        assert!(fast.trials.iter().all(|t| {
+            !t.resolved_descent
+                && !retained(t)
+                && !t.quantities.contains_key("retained_tpd_over_rt")
+        }));
     }
 }
