@@ -655,8 +655,10 @@ Neither changes `stability_test`, `DiscoveryMode` or `flash`.
 - `stability_test_global(compiled, central, options=None, *, restarts, iterations, evaluations)`
   accepts Full options. Inspect `full` for ordinary trials and witnesses,
   `additional_witnesses` for new resolved descents and `restarts`, `iterations`,
-  `evaluations`, `unresolved` and `exhausted` for extra search work. This
-  finite search cannot certify stability.
+  `evaluations`, `unresolved` and `exhausted` for extra search work. A restart
+  that fails to converge still counts in `unresolved` even when a verified
+  retained iterate enters `additional_witnesses`. This finite search cannot
+  certify stability.
 - `stability_test_certified(model, temperature, pressure, composition, density, *, boxes, candidates=())`
   specifies one exact parent independently of a flash. Supply K, Pa, positive
   mole fractions in component order and a molar density hint in mol/m³.

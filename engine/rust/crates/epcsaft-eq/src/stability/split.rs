@@ -599,3 +599,30 @@ fn relaxed(
     }
     Ok(())
 }
+
+#[test]
+fn half_withdrawal_cannot_verify_a_finite_split() {
+    let r = fold_tests::parent();
+    let mut report = StabilityReport::default();
+    let a = Parent::new(&r.compiled, &r, &mut report).unwrap();
+    let point = fold_tests::point(&a);
+    let mut trial = blank(a.c.phases()[0].clone(), "test".into());
+    trial.composition = point.x;
+    trial.donor = Some(0);
+    trial.quantities = energy(
+        a.model,
+        a.at.temperature,
+        a.at.pressure,
+        &trial.composition,
+        point.density.recip(),
+        &report.standard_over_rt,
+    )
+    .unwrap()
+    .0;
+    let take = trial.composition.iter().map(|v| 0.5 * v).collect();
+    let mut check = Values::from([("admitted".into(), 0.)]);
+    let error = finite(&a, &report, &trial, &[take], 0.1, 0., &mut check).unwrap_err();
+    assert!(format!("{error:?}").contains("finite split inventory defect"));
+    assert_eq!(check["admitted"], 0.);
+    assert!(check["moiety_error_mol"] > policy::ADDITION_MATERIAL_BALANCE.value * a.at.feed_total);
+}

@@ -219,6 +219,12 @@ pub fn discover_quality(
     discover_from(backend, &c, None, options, work)
 }
 
+fn addition_order(a: &StabilityTrial, b: &StabilityTrial) -> std::cmp::Ordering {
+    retained(a).cmp(&retained(b)).then_with(|| {
+        a.quantities["donor_slope_over_rt"].total_cmp(&b.quantities["donor_slope_over_rt"])
+    })
+}
+
 fn lower(s: &EquilibriumResult, parent: &EquilibriumResult, margin: f64) -> bool {
     s.success
         && s.residual_norm <= parent.compiled.inputs().policy.tolerances.row
@@ -409,15 +415,15 @@ fn fixed_round(
             if let Some(index) = ids.iter().position(|&i| {
                 coincident(&r.trials[i], t) && r.trials[i].phase.support == t.phase.support
             }) {
-                // When both seed families converge to the same minimum,
-                // start the addition from its own density branch.
+                // Prefer an ordinary endpoint, then the matching density branch.
                 let on_branch = |trial: &StabilityTrial| {
                     matches!(
                         (trial.phase.kind, trial.quantities.get("density_side")),
                         (PhaseKind::Liquid, Some(&1.)) | (PhaseKind::Vapor, Some(&-1.))
                     )
                 };
-                if !on_branch(&r.trials[ids[index]]) && on_branch(t) {
+                let old = &r.trials[ids[index]];
+                if (retained(t), !on_branch(t)) < (retained(old), !on_branch(old)) {
                     ids[index] = j;
                 }
             } else {
@@ -499,10 +505,7 @@ fn fixed_round(
             ctrl.record.rounds.push(r);
             return Ok(ctrl.record.finish(Some(best), &message));
         }
-        ids.sort_by(|&i, &j| {
-            r.trials[i].quantities["donor_slope_over_rt"]
-                .total_cmp(&r.trials[j].quantities["donor_slope_over_rt"])
-        });
+        ids.sort_by(|&i, &j| addition_order(&r.trials[i], &r.trials[j]));
         let margin = addition::margin(&r);
         let mut next = None;
         let mut attempted = vec![];

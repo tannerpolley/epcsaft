@@ -379,3 +379,11 @@ continuation and fitting retain their procedures and work counts. A positive
 margin certifies neither other trials nor global stability. Cold starts make
 each point reproducible, but the stationary composition can jump between
 basins as the inputs vary. Derivatives apply within one regular basin.
+
+## Addendum on retained feasible trial iterates (2026-12-24, #735)
+
+The owner approved this amendment on 2026-12-24 ([decision](https://github.com/tannerpolley/epcsaft/issues/473#issuecomment-8040430393)). In Full and Global searches, a neutral nonreacting trial keeps its accepted Michelsen iterate, including the start, with the lowest negative tangent-plane distance. If the trial then ends without an admitted endpoint, for example at a density fold or the packing limit, that point passes the ordinary trial admission and the conserved finite-split test. Only a verified Gibbs decrease beyond its estimated error is reported as numerical evidence of descent (D9/D10). A negative tangent-plane distance alone is not reported as a witness without a verified conserving split.
+
+The trial keeps the optimizer's termination and is reported as not converged. The retained point is not a stationary point, a minimum or a deflation pole. If verification fails, the trial stays unresolved and cannot support a no-witness conclusion. An admitted endpoint takes precedence, including the #49 end-point rule; when an admitted endpoint follows a negative Michelsen iterate, the endpoint stands (even under a no-witness result) and the discarded iterate's tangent-plane distance is recorded for diagnosis. A phase split still requires an admitted equilibrium solution of lower Gibbs energy.
+
+Fast, fitting, supplied, grid, reservoir and path-following trials and the #726 margin are unchanged. Ionic and reacting trials keep the shared driver alone. No tolerance, budget, start or solver is added. A search without a witness still certifies nothing.
