@@ -76,12 +76,23 @@ def test_pure_and_mixture_critical_modes() -> None:
         assert abs(point.critical.eigenvalues[0]) <= point.critical.zero_band
 
 
+def check_line_replay(model: Mixture, state: eq.EquilibriumResult) -> None:
+    assert state.declaration is not None
+    replay = eq.solve_equilibrium(model, state.declaration, start=state)
+    assert replay.success, replay.message
+    assert (replay.temperature, replay.pressure) == pytest.approx(
+        (state.temperature, state.pressure), rel=REL, abs=ABS)
+
+
 def test_critical_line_releases_composition() -> None:
+    model = cross_model("C2")
     seed = eq.CriticalSeed(eq.DiagramSeed(468.327, 6263253., [phase("liquid", .5, 5209.63)]))
-    line = eq.critical_line(cross_model("C2"), seed, options=eq.LineOptions(target=("lever:0", .01)))
+    line = eq.critical_line(model, seed, options=eq.LineOptions(target=("lever:0", .4)))
     check_line(line, 1)
     assert all(s.critical is not None for s in line.states)
-    assert line.states[-1].mole_fractions != line.states[0].mole_fractions
+    assert line.states[-1].phase_mole_fractions(0)[0] == pytest.approx(.9)
+    for state in line.states:
+        check_line_replay(model, state)
 
 
 def check_ties(section: eq.PhaseDiagramResult, n: int) -> None:
@@ -255,10 +266,12 @@ def test_line_converts_bounds_even_with_natural_continuation_defaults() -> None:
 
 
 def test_azeotrope_line_preserves_equal_composition() -> None:
-    line = eq.azeotrope_line(gross(), azeotrope(343.15, 73378.), options=eq.LineOptions(target=("temperature", 344.15)))
+    model = gross()
+    line = eq.azeotrope_line(model, azeotrope(343.15, 73378.), options=eq.LineOptions(target=("temperature", 344.15)))
     check_line(line, 2)
     for state in line.states:
         assert state.phase_mole_fractions(0) == pytest.approx(state.phase_mole_fractions(1), rel=REL, abs=ABS)
+        check_line_replay(model, state)
 
 
 def test_bounded_global_diagram_connects_pure_critical_points() -> None:

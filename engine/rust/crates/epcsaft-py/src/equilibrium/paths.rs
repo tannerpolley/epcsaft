@@ -1289,6 +1289,8 @@ fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
     } else if parameterization == "natural"
         && get!(o, sign, f64) == 1.
         && get!(o, max_refinements, usize) == 32
+        && get!(o, max_branches, usize) == 8
+        && get!(o, max_subsets, usize) == 16
         && get!(o, straddle, bool)
         && o.getattr("temperature_bounds")?.is_none()
         && o.getattr("pressure_bounds")?.is_none()

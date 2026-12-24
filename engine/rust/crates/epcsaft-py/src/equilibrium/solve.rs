@@ -378,6 +378,13 @@ fn previous_start(
                 y[j] = (coefficient * density(phase)).ln();
             }
         }
+        for (j, &coord) in c.layout().columns().iter().enumerate() {
+            if matches!(coord, layout::Coordinate::Mode(_))
+                && let Some(k) = r.compiled.layout().column(coord)
+            {
+                y[j] = r.coordinates()[k];
+            }
+        }
         for (coord, value) in [
             (layout::Coordinate::Temperature, a.temperature),
             (layout::Coordinate::Pressure, a.pressure),

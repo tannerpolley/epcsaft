@@ -29,8 +29,9 @@ def test_natural_path_excludes_event_controls() -> None:
     assert not default.monitor.scans and not any(a.trials for a in default.attempt_log)
     controls = arc()
     controls.sign, controls.max_refinements, controls.straddle = -1., 16, False
+    controls.max_branches, controls.max_subsets = 2, 4
     for key in ("temperature_bounds", "pressure_bounds", "initial_axis", "maximum_step", "resolution",
-                "sign", "max_refinements", "straddle"):
+                "sign", "max_refinements", "straddle", "max_branches", "max_subsets"):
         invalid = copy(options)
         setattr(invalid, key, getattr(controls, key))
         assert eq.continue_equilibrium(model, start, end, invalid).stop == eq.ContinuationStop.invalid_path
@@ -131,13 +132,20 @@ def test_monitored_dew_reconstructs_incipient_and_restart_phases(policy: eq.Even
     options.event_policy = policy
     options.monitor = eq.MonitorOptions(cadence=5, searches=1000, trials=1000,
                                         phases=[eq.Phase("L", kind="liquid")])
-    path = eq.continue_equilibrium(mixture(), start, replace(start, P=1e6), options)
+    model = mixture()
+    path = eq.continue_equilibrium(model, start, replace(start, P=1e6), options)
     assert path.monitor.scans and path.monitor.minima and any(a.trials for a in path.attempt_log)
     event, = path.events
     assert event.transition == eq.Transition.FluidAppears
     assert len(event.before.declaration.phases) == 1 and len(event.after.declaration.phases) == 2
     located = (path.states if event.located.kind == "accepted" else path.auxiliary)[event.located.index]
     assert located.declaration is not None and located.amounts[event.ordinal] == 0.
+    assert located.pressure == pytest.approx(439950., abs=1.)
+    assert located.declaration.pressure.free and located.declaration.pressure.value == located.pressure
+    eq.compile_problem(model, located.declaration)
+    replay = eq.solve_equilibrium(model, located.declaration, start=located)
+    assert replay.success and replay.pressure == pytest.approx(located.pressure, rel=1e-10, abs=1e-12)
+    assert eq.derivative(model, replay, "Pressure", "temperature_k").action is not None
     liquid = located.declaration.phases[event.ordinal]
     assert liquid.kind == eq.PhaseKind.Liquid and liquid.amount.kind == _core.AmountKind.Pinned
     if policy == eq.EventPolicy.Cross:

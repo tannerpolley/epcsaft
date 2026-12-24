@@ -998,11 +998,17 @@ pub(super) fn envelope(
 }
 
 pub(super) fn path_cell(c: &compile::CompiledSystem) -> bool {
+    let spec = &c
+        .problem()
+        .map_or(c.inputs(), DeclaredProblem::inputs)
+        .specification;
     c.layout().section_row().is_some()
-        || c.layout()
-            .columns()
-            .iter()
-            .any(|x| matches!(x, layout::Coordinate::Lever(_)))
+        || c.layout().columns().iter().any(|x| match x {
+            layout::Coordinate::Lever(_) => true,
+            layout::Coordinate::Temperature => !spec.temperature.is_free(),
+            layout::Coordinate::Pressure => !spec.pressure.is_free(),
+            _ => false,
+        })
 }
 
 /// Reconstruct the physical declaration, including topology changes. An affine
@@ -1034,9 +1040,14 @@ pub(super) fn declaration(
         };
     let mut free_t = spec.temperature.is_free();
     let mut free_p = spec.pressure.is_free();
-    if live.is_some() && required > usize::from(free_t) + usize::from(free_p) {
-        free_t |= free_p || required == 2;
-        free_p = true;
+    if live.is_some() && matches!(c.condition(), Some(layout::Condition::Azeotrope)) && free_p {
+        free_t = false;
+    } else if live.is_some() && required > usize::from(free_t) + usize::from(free_p) {
+        free_t |= free_p
+            || required == 2
+            || c.layout().column(layout::Coordinate::Temperature).is_some()
+                && c.layout().column(layout::Coordinate::Pressure).is_none();
+        free_p |= !free_t || required == 2;
     }
     let lever = live.and_then(|p| {
         c.layout()
