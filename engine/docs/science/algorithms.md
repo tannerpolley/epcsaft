@@ -974,9 +974,11 @@ $F=P(\rho)-P^*$, the effective limit is
 $L(\rho)=\min(\tau_d\rho RT,\tau_pP^*)$ in Pa. The requested reduced tolerance
 and the reported reduced residual keep their original units.
 
-If the residual and local binary64 assembly and association uncertainty consume
-the pressure budget, polish the connected stable crossing in the existing wider
-scalar. Evaluate $P=RT(\rho-\Phi^r_V)$ and its exact density derivatives
+If the residual and local binary64 uncertainty consume the pressure budget,
+polish the connected stable crossing in the existing wider scalar. Both lanes
+estimate assembly roundoff on $RT(|\rho|+\sum_k |\Phi^r_{k,V}|)$ before
+cancellation among residual contributions, then add site uncertainty.
+Evaluate $P=RT(\rho-\Phi^r_V)$ and its exact density derivatives
 through the composition-fixed affine volume lane. Classify the actual binary64
 endpoints. With $E_i$ the wider assembly rounding, public pressure rounding and
 propagated association uncertainty, a proved density floor requires adjacent
@@ -986,13 +988,13 @@ and the local slope and curvature must also agree within the decision margin.
 Report the endpoint with the smaller measured pressure discrepancy and retain
 the signed witness. Uncertainty that could change the decision leaves it unresolved.
 
-Fixed-pressure and direct-density State publication choose precision at the
-exported density using the same target-free check. Use the wider volume lane
-when the binary64 assembly and association warning for each of the two
-independent pressure evaluations, search and State, plus half the local density
-step in pressure, $|P_\rho|\,\operatorname{ulp}(\rho)/2$, reaches
-$\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves room
-for rounding a root to the nearest public density. The fixed-pressure solve
+At the exported density, the target-free `pressure_publication_replay` check
+uses $u=\max(u_P,\gamma_{16}\rho|P_\rho|+u_{\rm site})$, with term-wise
+$u_P$ for search and direct-density actions (`actions/mod.rs`) and aggregate
+net $u_P$ for `state_at_pressure` and `state(T, rho)` (`state.rs`).
+Use the wider volume lane when $2u+|P_\rho|\,\operatorname{ulp}(\rho)/2$
+reaches $\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves
+room for rounding a root to the nearest public density. The fixed-pressure solve
 also checks closure against the prescribed pressure. Compute $Z=P/(\rho RT)$
 from the published pressure and use that $Z$ for direct-density fugacity.
 Fixed-pressure fugacity retains its specified pressure basis. The analytic
