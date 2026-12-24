@@ -16,6 +16,7 @@ use epcsaft_core::numerical_policy as p;
 pub(crate) mod arclength;
 mod locate;
 pub use arclength::*;
+pub(crate) use locate::LocateError;
 pub use locate::TurningPoint;
 #[derive(Default)]
 pub struct ContinuationResult {
@@ -33,6 +34,13 @@ pub struct ContinuationResult {
     pub critical_seeds: Vec<[f64; 3]>,
     pub arc: ArcEvidence,
 }
+fn optimizer_stop(status: Status) -> Stop {
+    match status {
+        Status::InfeasibleProblemDetected => Stop::Infeasible,
+        Status::InvalidNumberDetected => Stop::Nonfinite,
+        _ => Stop::Stalled,
+    }
+}
 impl ContinuationResult {
     pub fn success(&self) -> bool {
         matches!(self.stop, Stop::ReachedTarget | Stop::CriticalEndpoint)
@@ -46,13 +54,13 @@ impl ContinuationResult {
         let stop = match r {
             Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
             Err(e) => {
-                let budget = matches!(e, DeclaredError::Budget(_));
+                let stop = match &e {
+                    DeclaredError::Budget(_) => Stop::BudgetExhausted,
+                    DeclaredError::NumericalStop(o) => optimizer_stop(o.status),
+                    _ => Stop::Stalled,
+                };
                 self.failure = Some(e);
-                if budget {
-                    Stop::BudgetExhausted
-                } else {
-                    Stop::LeftDomain
-                }
+                stop
             }
             Ok(mut r) => {
                 if let Some(e @ DeclaredError::DriverDefect(_)) = r.failure.clone() {
@@ -60,6 +68,18 @@ impl ContinuationResult {
                 }
                 let s = if matches!(r.failure, Some(DeclaredError::Budget(_))) {
                     Stop::BudgetExhausted
+                } else if r
+                    .generic_rank
+                    .is_some_and(|rank| rank < r.compiled.layout().unknown_count())
+                    || r.null_mode.as_ref().is_some_and(|mode| {
+                        let d = match mode {
+                            NullMode::Critical(record) => &record.diagnostics,
+                            NullMode::Spinodal(record) => &record.diagnostics,
+                        };
+                        d.rank < d.dimension
+                    })
+                {
+                    Stop::SingularJacobian
                 } else if !r.clamped_species.is_empty() {
                     Stop::SpeciesConstraint
                 } else {
@@ -67,11 +87,10 @@ impl ContinuationResult {
                         TopologyEvent::Coalescence(..) => Stop::PhasesCoalesced,
                         TopologyEvent::PhaseDisappearance(_) => Stop::PhaseDisappeared,
                         _ if r.converged => Stop::BranchLost,
-                        _ => match r.optimizer_outcome.as_ref().map(|v| v.status) {
-                            Some(Status::InfeasibleProblemDetected) => Stop::Infeasible,
-                            Some(Status::InvalidNumberDetected) => Stop::Nonfinite,
-                            _ => Stop::Stalled,
-                        },
+                        _ => r
+                            .optimizer_outcome
+                            .as_ref()
+                            .map_or(Stop::Stalled, |v| optimizer_stop(v.status)),
                     }
                 };
                 self.failure = r.failure.clone();

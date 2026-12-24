@@ -85,6 +85,20 @@ fn hermite([a, b]: &[Side; 2]) -> f64 {
     };
     a.x + u * (m + u * (v + w * u))
 }
+/// A missed ordinary extremum can be retraced from its near side. All
+/// other failures stop the trace, including a determinant warning.
+#[derive(Debug)]
+pub(crate) enum LocateError {
+    Retry(DeclaredError),
+    Terminal(DeclaredError),
+}
+impl From<DeclaredError> for LocateError {
+    fn from(e: DeclaredError) -> Self {
+        Self::Terminal(e)
+    }
+}
+type LocateResult = std::result::Result<(), LocateError>;
+
 impl Run<'_> {
     /// Withdraw the last section from the admitted prefix while retaining
     /// every reference to its corrected state in the evidence ledger.
@@ -115,7 +129,14 @@ impl Run<'_> {
         id
     }
 
+    /// Callers that cannot retry must still stop at the original failure.
     pub(crate) fn events(&mut self) -> Result<()> {
+        self.try_events().map_err(|e| match e {
+            LocateError::Retry(e) | LocateError::Terminal(e) => e,
+        })
+    }
+
+    pub(crate) fn try_events(&mut self) -> LocateResult {
         let k = self.out.states.len() - 1;
         let left = &self.out.arc.tangents[k - 1];
         let right = &self.out.arc.tangents[k];
@@ -141,15 +162,24 @@ impl Run<'_> {
             // The far side of a suspected branch point is evidence only.
             // Never return a prefix implying an implicit branch choice.
             self.demote_last();
+            self.out.arc.unlocated = self.out.arc.branch_point.is_none();
             return outcome;
         }
+        let turns = self.out.arc.turns.len();
         for j in axes {
-            self.locate(k, Some(j), &b)?;
+            if let Err(e) = self.locate(k, Some(j), &b) {
+                if matches!(e, LocateError::Retry(_)) {
+                    // All turns on this provisional step will be checked again.
+                    self.out.arc.turns.truncate(turns);
+                    self.demote_last();
+                }
+                return Err(e);
+            }
         }
         Ok(())
     }
 
-    fn locate(&mut self, k: usize, axis: Option<usize>, b: &[f64]) -> Result<()> {
+    fn locate(&mut self, k: usize, axis: Option<usize>, b: &[f64]) -> LocateResult {
         let j = axis.unwrap_or(0);
         let origin = point(&self.out.states[k - 1]).point.clone();
         let side = |id, t: ArcTangent, at: &PhasePoint| Side {
@@ -188,15 +218,26 @@ impl Run<'_> {
             let q = a.s + h;
             let next = self.correct(&cell, &start, Operation::Locate, q);
             if !next.as_ref().is_ok_and(admitted) {
+                if let Ok(r) = &next
+                    && matches!(r.failure, Some(DeclaredError::Budget(_)))
+                    && !self.w.exhausted()
+                    && let Some(attempt) = r.attempts.last()
+                    && attempt.limit != WorkLimit::None
+                {
+                    self.out.arc.exhausted = Some(ArcLimit::Driver(attempt.limit));
+                }
                 let stop = self.reject(q, next)?;
-                if stop == Stop::BudgetExhausted {
-                    return Err(DeclaredError::Budget(None));
+                let failure = self.out.failure.clone().unwrap_or_else(|| refused(stop));
+                if axis.is_none()
+                    || matches!(failure, DeclaredError::Budget(_))
+                    || matches!(
+                        stop,
+                        Stop::SingularJacobian | Stop::PhaseDisappeared | Stop::SpeciesConstraint
+                    )
+                {
+                    return Err(failure.into());
                 }
-                if let Some(e @ DeclaredError::Budget(_)) = &self.out.failure {
-                    self.out.arc.unlocated = true;
-                    return Err(e.clone());
-                }
-                return Err(refused(("locator rejected", stop)));
+                return Err(LocateError::Retry(failure));
             }
             let r = next?;
             let id = Record::Auxiliary(self.out.arc.auxiliary.len());
@@ -235,13 +276,12 @@ impl Run<'_> {
             }
         }
         let width = sides[1].s - sides[0].s;
-        if axis.is_none() {
-            self.out.arc.unlocated = true;
-            return Err(refused("unlocated determinant reversal"));
-        }
-        if width > self.o.resolution && best.slope != 0. {
+        if width > self.o.resolution && (axis.is_none() || best.slope != 0.) {
             self.out.arc.exhausted = Some(ArcLimit::Refinements);
-            return Err(DeclaredError::Budget(None));
+            return Err(DeclaredError::Budget(None).into());
+        }
+        if axis.is_none() {
+            return Err(refused("unlocated determinant reversal").into());
         }
         let before = self.w.budget_spent();
         self.charge(true)?;
@@ -262,15 +302,15 @@ impl Run<'_> {
             &vec![0.; rows::control_width(c)],
         )?;
         if let Some((_, e)) = s.unavailable {
-            return Err(e);
+            return Err(e.into());
         }
         let mut rhs: Vec<_> = s.rows[2].iter().map(|v| -2. * v).collect();
         rhs.remove(c.layout().section_row().unwrap());
         rhs.push(0.);
         let mut matrix = best.t.jac.clone();
         matrix.extend(b);
-        let factor = factor_linear(matrix, n)?;
-        let derivative = factor.solve(&rhs).map_err(refused)?;
+        let factor = self.jacobian(factor_linear(matrix, n))?;
+        let derivative = self.jacobian(factor.solve(&rhs).map_err(refused))?;
         let info = factor.diagnostics();
         let magnitude = derivative
             .value
@@ -330,8 +370,7 @@ mod tests {
         include!("../../tests/common/gibbs.rs");
     }
 
-    #[test]
-    fn unresolved_crossing_demotes_far_side() {
+    fn bubble_step() -> (ArclengthRequest, ContinuationResult) {
         let m = fixture::model(&[0, 0]);
         let mut inputs = fixture::inputs(&m, vec![0.5, 0.5]);
         inputs.specification.temperature = Intensive::Free(Some(120.));
@@ -359,15 +398,58 @@ mod tests {
             target: None,
             straddle: false,
         };
+        let mut out = trace_arclength(
+            &mut PounceBackend,
+            &c,
+            &start,
+            &o,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        assert_eq!(out.states.len(), 2);
+        out.arc.exhausted = None;
+        (o, out)
+    }
+
+    #[test]
+    fn corrector_error_without_a_state_is_not_a_domain_exit() {
+        let mut out = ContinuationResult::default();
+        let error = refused(crate::math::MathError::IterationLimit);
+        assert_eq!(out.reject(0.01, Err(error.clone())).unwrap(), Stop::Stalled);
+        assert_eq!(out.failure, Some(error));
+        assert!(out.rejected.is_empty());
+    }
+
+    #[test]
+    fn singular_border_stops_at_the_failed_tangent() {
+        let (o, out) = bubble_step();
         let mut run = Run {
             b: &mut PounceBackend,
             w: &mut DriverLimits::default(),
             o: &o,
-            out: Default::default(),
+            out,
         };
-        run.out = trace_arclength(run.b, &c, &start, &o, run.w).unwrap();
-        assert_eq!(run.out.states.len(), 2);
-        run.out.arc.exhausted = None;
+        let mut old = run.out.arc.tangents[0].clone();
+        old.direction.fill(0.);
+        let state = run.out.states[1].clone();
+        let err = run.tangent(&state, Some(&old)).unwrap_err();
+        assert_eq!(run.failure_stop(&err), Stop::SingularJacobian);
+        assert_eq!(run.out.arc.kernel.len(), 1);
+        assert_eq!(
+            run.out.arc.log.last().unwrap().rank,
+            Some(old.direction.len() - 1)
+        );
+    }
+
+    #[test]
+    fn unresolved_crossing_demotes_far_side() {
+        let (o, out) = bubble_step();
+        let mut run = Run {
+            b: &mut PounceBackend,
+            w: &mut DriverLimits::default(),
+            o: &o,
+            out,
+        };
         // On the solved branch replace F0 by g(s) F0, with g=1 through
         // the midpoint and g=-1 at the far end. At g=0 the first row
         // vanishes, as in yz=0. One bisection cannot reach that crossing.
@@ -379,8 +461,11 @@ mod tests {
         for x in &mut right.jac[..n] {
             *x = -*x;
         }
-        assert!(run.events().is_err());
+        let err = run.events().unwrap_err();
+        assert!(matches!(err, DeclaredError::Budget(_)));
+        assert_eq!(run.failure_stop(&err), Stop::BudgetExhausted);
         let out = run.out;
+        assert_eq!(out.arc.exhausted, Some(ArcLimit::Refinements));
         assert!(out.arc.unlocated);
         assert!(out.arc.turns.is_empty() && out.arc.branch_point.is_none());
         assert_eq!(out.states.len(), 1);

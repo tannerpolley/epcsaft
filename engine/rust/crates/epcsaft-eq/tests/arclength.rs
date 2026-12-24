@@ -2,14 +2,17 @@
 use AmountKind::{Free, Pinned};
 use PhaseKind::{Liquid, Vapor};
 use epcsaft_eq::{
+    CriticalSeed, DiagramSeed, LineOptions, PhaseSeed, SegmentResult,
     boundary::boundary_start,
     boundary_event::{EventPolicy, SegmentRequest, trace_segments},
     characteristic::{ContinuationOptions, ContinuationStop},
     compile::*,
     continuation::*,
+    critical_line,
     declared::*,
     driver::*,
     layout::{Coordinate::*, RowKind},
+    mixture_critical_point,
     nlp::PounceBackend,
     rows::*,
 };
@@ -452,8 +455,12 @@ fn critical_rows_precede_section() {
     assert_ne!(jac[cubic * n + j], 0.);
 }
 
-struct FailSecond(usize, bool);
-impl epcsaft_eq::nlp::NlpBackend for FailSecond {
+struct FailAt {
+    call: usize,
+    target: usize,
+    defect: bool,
+}
+impl epcsaft_eq::nlp::NlpBackend for FailAt {
     fn solve(
         &mut self,
         p: std::rc::Rc<std::cell::RefCell<dyn epcsaft_eq::nlp::NlpProblem>>,
@@ -461,9 +468,9 @@ impl epcsaft_eq::nlp::NlpBackend for FailSecond {
         o: &epcsaft_eq::nlp::Options,
     ) -> Result<epcsaft_eq::nlp::SolveOutcome, epcsaft_eq::nlp::DriverDefect> {
         use epcsaft_eq::nlp::*;
-        self.0 += 1;
-        if self.0 == 2 {
-            if self.1 {
+        self.call += 1;
+        if self.call == self.target {
+            if self.defect {
                 return Err(DriverDefect {
                     cause: Cause::MissingSlack(2),
                     evidence: Box::default(),
@@ -475,7 +482,7 @@ impl epcsaft_eq::nlp::NlpBackend for FailSecond {
                 evidence: Default::default(),
             });
         }
-        if self.0 == 3 {
+        if self.call == self.target + 1 {
             assert!(s.warm.is_none());
         }
         PounceBackend.solve(p, s, o)
@@ -486,7 +493,18 @@ fn retry_keeps_failed_attempt() {
     let (c, start) = envelope(true);
     let mut w = DriverLimits::default();
     w.remaining.attempts = 3;
-    let path = trace_arclength(&mut FailSecond(0, false), &c, &start, &options(), &mut w).unwrap();
+    let path = trace_arclength(
+        &mut FailAt {
+            call: 0,
+            target: 2,
+            defect: false,
+        },
+        &c,
+        &start,
+        &options(),
+        &mut w,
+    )
+    .unwrap();
     assert_eq!(
         path.arc.exhausted,
         Some(ArcLimit::Driver(WorkLimit::Attempts)),
@@ -1007,7 +1025,11 @@ fn driver_defect_preserves_prefix() {
     let mut out = ContinuationResult::default();
     let mut w = DriverLimits::default();
     let fault = trace_arclength_into(
-        &mut FailSecond(0, true),
+        &mut FailAt {
+            call: 0,
+            target: 2,
+            defect: true,
+        },
         &c,
         &start,
         &options(),
@@ -1198,4 +1220,179 @@ fn singular_initial_axis_uses_the_physical_kernel() {
     assert!(t.direction[j].abs() <= t.uncertainty[j]);
     assert_eq!(t.rank, n - 1);
     assert_eq!(r.arc.exhausted, Some(ArcLimit::Steps));
+}
+
+fn e1_seed() -> CriticalSeed {
+    CriticalSeed {
+        state: DiagramSeed {
+            temperature: 308.89208246848193,
+            pressure: 5166853.656648522,
+            phases: vec![PhaseSeed {
+                kind: Liquid,
+                composition: vec![0.0009757023533758291, 0.9990242976466241],
+                density: 6393.636273363455,
+            }],
+        },
+        mode: vec![0.011572105931677616, 0.9999330409403957],
+    }
+}
+fn e1_options(step: f64) -> LineOptions {
+    let mut arc = options();
+    arc.initial_axis = Lever(0);
+    arc.options.initial_step = step;
+    arc.maximum_step = step;
+    arc.options.max_steps = 400;
+    arc.temperature = [80., 800.];
+    arc.pressure = [1e3, 2e8];
+    arc.target = Some((Lever(0), 0.9971151051354699));
+    arc.straddle = false;
+    LineOptions {
+        arc,
+        floor: 1e-9,
+        monitor: None,
+    }
+}
+// The 3B validation driver leaves the temperature metric at its default
+// [80, 800] K. The lever target is a displacement from the ethane-rich seed.
+#[test]
+fn reverse_binary_critical_pressure_turn() {
+    let m = model(&[0, 0]);
+    let seed = e1_seed();
+    let mut target = seed.clone();
+    target.state.temperature = 191.81525816833005;
+    target.state.pressure = 4699346.348679782;
+    target.state.phases[0].density = 9255.227280390984;
+    let x = 0.9980908074888457;
+    target.state.phases[0].composition = vec![x, 1. - x];
+    target.mode.clear();
+    let fixed = mixture_critical_point(
+        &mut PounceBackend,
+        &m,
+        &target,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(fixed.success && fixed.residual_norm <= 1e-10);
+    let fixed = DiagramSeed::from_result(&fixed).unwrap();
+    let [coarse, fine] = [0.15, 0.075].map(|step| {
+        let mut out = SegmentResult::default();
+        critical_line(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            &e1_options(step),
+            &mut DriverLimits::default(),
+            &mut out,
+        )
+        .unwrap();
+        let path = out.path;
+        assert_eq!(
+            path.stop,
+            ContinuationStop::ReachedTarget,
+            "{:?}",
+            path.failure
+        );
+        assert!(path.states.iter().all(|r| r.residual_norm <= 1e-10));
+        assert_eq!(path.states[0].attempts[0].kind, AttemptKind::Cold);
+        assert_eq!(path.states[1].attempts[0].kind, AttemptKind::Warm);
+        let [turn] = path.arc.turns.as_slice() else {
+            panic!("one pressure maximum expected")
+        };
+        assert_eq!(turn.coordinate, Pressure);
+        assert!(turn.simple && turn.second_derivative < 0.);
+        assert!(path.result(turn.best).residual_norm <= 1e-10);
+        let last = DiagramSeed::from_result(path.states.last().unwrap()).unwrap();
+        assert!((last.phases[0].composition[0] - x).abs() <= 1e-10);
+        let values = |s: &DiagramSeed| [s.temperature, s.pressure, s.phases[0].density];
+        for (v, reference) in values(&last).into_iter().zip(values(&fixed)) {
+            assert!((v / reference - 1.).abs() <= 1e-10);
+        }
+        (turn.extremum, values(&last))
+    });
+    assert!((coarse.0 / fine.0 - 1.).abs() <= 1e-10);
+    for (a, b) in coarse.1.into_iter().zip(fine.1) {
+        assert!((a / b - 1.).abs() <= 1e-10);
+    }
+}
+
+#[test]
+fn locator_miss_retries_the_parent_and_preserves_evidence() {
+    let (c, seed) = envelope(true);
+    // Locate the first midpoint independently of the number of preceding steps.
+    let o = ArclengthRequest {
+        max_refinements: 1,
+        ..options()
+    };
+    let mut w = DriverLimits::default();
+    let reference = trace_arclength(&mut PounceBackend, &c, &seed, &o, &mut w).unwrap();
+    assert_eq!(reference.arc.exhausted, Some(ArcLimit::Refinements));
+    let target = w.budget_spent().attempts;
+    for (retries, minimum, stop) in [
+        (0, 1e-6, ContinuationStop::BudgetExhausted),
+        (10, 0.05, ContinuationStop::StepTooSmall),
+        (10, 1e-6, ContinuationStop::ReachedTarget),
+    ] {
+        let mut o = options();
+        o.options.max_retries_per_step = retries;
+        o.options.minimum_step = minimum;
+        let mut w = DriverLimits::default();
+        let path = trace_arclength(
+            &mut FailAt {
+                call: 0,
+                target,
+                defect: false,
+            },
+            &c,
+            &seed,
+            &o,
+            &mut w,
+        )
+        .unwrap();
+        assert_eq!(path.stop, stop, "{:?}", path.failure);
+        let log = &path.arc.log;
+        let i = log
+            .iter()
+            .position(|a| a.operation == Operation::Locate)
+            .unwrap();
+        let miss = &log[i];
+        assert!(
+            matches!(&miss.failure,Some(DeclaredError::NumericalStop(e)) if e.stop==Some(epcsaft_eq::nlp::Stop::Cancelled))
+        );
+        assert_eq!(miss.work.attempts, 1);
+        assert_eq!(miss.result, Some(Record::Rejected(0)));
+        assert!(path.rejected[0].dual.is_none());
+        assert_eq!(
+            w.budget_spent().attempts,
+            log.iter().map(|a| a.work.attempts).sum::<usize>()
+        );
+        assert_eq!(
+            w.budget_spent().iterations,
+            log.iter().map(|a| a.work.iterations).sum::<usize>()
+        );
+        let parent = log[..i]
+            .iter()
+            .rfind(|a| a.operation == Operation::Step)
+            .unwrap();
+        let far = parent.result.unwrap();
+        assert!(matches!(far, Record::Auxiliary(_)) && path.result(far).success);
+        if path.success() {
+            assert_eq!(path.retries, 1);
+            assert_eq!(log[i + 1].operation, Operation::Step);
+            let left = reference.path_values[reference.path_values.len() - 2];
+            close(log[i + 1].coordinate, left.midpoint(parent.coordinate));
+            assert_eq!(path.arc.turns.len(), 2);
+        } else {
+            assert_eq!(path.failure, miss.failure);
+            assert_eq!(path.retries, 0);
+            assert_eq!(
+                path.arc.exhausted,
+                (retries == 0).then_some(ArcLimit::Retries)
+            );
+            assert_eq!(
+                path.arc.bracket,
+                Some([Record::Accepted(path.states.len() - 1), far])
+            );
+            assert_eq!(path.states.len(), path.arc.tangents.len());
+        }
+    }
 }
