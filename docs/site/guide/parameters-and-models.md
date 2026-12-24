@@ -103,10 +103,12 @@ as unknown; the [limits](../limits.md) explain this distinction.
 
 ## Installed and downloaded packets
 
-Wheels and Conda packages include `feos-gross-sadowski-2001/1` for
+Builds from this source tree bundle 21 packets. These include
+`feos-gross-sadowski-2001/1` for
 nonassociating fluids, `feos-gross-sadowski-2002/1` for associating fluids,
 and `feos-gross-sadowski-2002-binary/1` for nine binary interaction pairs.
-They also include `nasa-glenn-2002-ideal-gas/1` and
+Select `feos-gross-vrabec-2006/1` for 24 dipolar fluids or `feos-gross-2005/1`
+for seven quadrupolar fluids. The bundle also includes `nasa-glenn-2002-ideal-gas/1` and
 `nasa-glenn-2002-ideal-gas/2` for ideal-gas calorics, and
 `nasa-cea-condensed-thermochemistry/1` for condensed thermochemistry.
 Use `epcsaft.installed_packet_root()` for the installed packet directory.
@@ -120,7 +122,8 @@ A misspelled component name raises `ParameterError` that points to the valid nam
 ('ethanol',)
 ```
 
-The same directory contains six solid packets. Each stores its records in
+The same directory contains 13 solid packets covering 14 minerals in 12
+PHREEQC packets and Ice Ih. Each stores its records in
 `parameters/parameters.json`. Select the packet version and solid ID explicitly
 when declaring a solid. The PHREEQC records use the infinite-dilution molality
 standard and require separate aqueous parameters. The Ice Ih law uses pure
@@ -128,9 +131,16 @@ liquid water as its reference and applies at 272.15–273.16 K and 100–101.325
 
 | Packet | Solid IDs |
 | --- | --- |
+| `phreeqc-barite/1` | `barite` |
 | `phreeqc-bischofite/1` | `bischofite` |
+| `phreeqc-brucite/1` | `brucite` |
 | `phreeqc-calcite/1` | `calcite` |
 | `phreeqc-calcium-sulfates/1` | `anhydrite`, `gypsum` |
+| `phreeqc-celestite/1` | `celestite` |
+| `phreeqc-gaylussite/1` | `gaylussite` |
+| `phreeqc-halite/1` | `halite` |
+| `phreeqc-pirssonite/1` | `pirssonite` |
+| `phreeqc-portlandite/1` | `portlandite` |
 | `phreeqc-sodium-sulfates/1` | `mirabilite`, `thenardite` |
 | `phreeqc-sylvite/1` | `sylvite` |
 | `iapws-2009-ice-ih/1` | `ice-ih` |
@@ -139,7 +149,7 @@ The PHREEQC extracts retain the USGS User Rights Notice and describe the
 changes in each manifest. The Ice Ih manifest credits the International
 Association for the Properties of Water and Steam and identifies the separate
 heat of fusion and molar mass sources. The bundle excludes the Held electrolyte
-parameters and the halite packet.
+parameters. The halite and sylvite records alone cannot model aqueous NaCl/KCl.
 
 Use `epcsaft.find_packets("XLYOFNOQVPJJNP-UHFFFAOYSA-N")` to list
 the installed water parameterizations. For a checkout or extracted source

@@ -1,5 +1,6 @@
 """Qualify the reviewed data and explicit native solves in an Engine installation."""
 
+import json
 import sys
 from dataclasses import replace
 from math import isclose, log
@@ -80,6 +81,63 @@ def check_binary(root):
         assert all(isclose(x, y, rel_tol=SOLVED) for x, y in zip(actual, expected, strict=True))
 
 
+def check_polar(root):
+    # teqp DD and Clapeyron QQ values at fixed T (K) and molar density (mol/m^3).
+    for packet, name, temperature, density, expected, tolerance in (
+        ("feos-gross-vrabec-2006/1", "acetone", 300.0, 13300.0, -1.0058669706645276, 1e-12),
+        ("feos-gross-2005/1", "carbon dioxide", 250.0, 22000.0, -0.8865873419161613, 1e-10),
+        ("feos-gross-2005/1", "benzene", 400.0, 9000.0, -0.12881001685751126, 1e-10),
+    ):
+        polar = epcsaft.Pure(epcsaft.Parameters.from_packets(root, [(packet, [name])]))
+        document = json.loads((root / packet / "parameters/parameters.json").read_bytes())
+        document["model_families"] = [f for f in document["model_families"] if f["kind"] != "polar"]
+        for component in document["components"]:
+            component["coefficients"] = [
+                c for c in component["coefficients"] if c["family"] not in
+                ("dipole_moment", "dipole_count", "quadrupole_moment", "quadrupole_count")
+            ]
+        nonpolar = epcsaft.Pure(epcsaft.Parameters.from_mapping(document, components=[name]))
+        contribution = (polar.state(temperature, rho=density).residual_helmholtz
+                        - nonpolar.state(temperature, rho=density).residual_helmholtz)
+        print(f"{name}: polar residual Helmholtz={contribution}, difference={contribution - expected:.3g}")
+        assert isclose(contribution, expected, rel_tol=tolerance)
+
+
+def check_solids(root):
+    for packet, name, expected in (
+        ("phreeqc-halite/1", "halite", 3.641780362351270),
+        ("phreeqc-sylvite/1", "sylvite", 2.075427101925861),
+        ("iapws-2009-ice-ih/1", "ice-ih", 0.0),
+    ):
+        document = json.loads((root / packet / "parameters/parameters.json").read_bytes())
+        assert (document["schema"], document["schema_version"]) == ("pure-solid-caloric-records", 2)
+        record, = document["solids"]
+        assert record["solid_id"] == name
+        source = record["dissolution"]
+        assert source["form"] == "reaction_constant_ln_polynomial"
+        if name == "ice-ih":
+            assert record["formula"] == {"water": 1}
+            assert source["source_basis"] == "pure-liquid-mole-fraction"
+            basis = eq.ReferenceSourceBasis.RawMoleFractionInfiniteDilution
+        else:
+            assert source["source_basis"] == "molality-infinite-dilution"
+            assert source["T_ref_K"] == 298.15
+            basis = eq.ReferenceSourceBasis.CommonMolalityInfiniteDilution
+        lower, upper = source["valid_K"]
+        p_min, p_max = source.get("valid_Pa", (None, None))
+        law = eq.ReactionLogPolynomial(**source["coefficients"], reference_temperature=source["T_ref_K"],
+                                       temperature_min=lower, temperature_max=upper,
+                                       standard_state_id=source["source_basis"])
+        solid = eq.Solid(name, formula=record["formula"], correlation=law,
+                         reference=eq.ReactionReference(basis, source["reference_pressure_Pa"]),
+                         molar_volume_m3_per_mol=record["molar_volume_m3_per_mol"],
+                         pressure_min_pa=p_min, pressure_max_pa=p_max)
+        t = law.reference_temperature
+        ln_k = law.a + law.b / t + law.d * t + law.e / t**2 + law.f * t**2
+        print(f"{solid.name} at {t} K: ln K={ln_k}")
+        assert isclose(ln_k, expected, rel_tol=1e-12, abs_tol=1e-12 if name == "ice-ih" else 0.0)
+
+
 def check_installed():
     root = epcsaft.installed_packet_root()
     verify_staged(root.parent)
@@ -88,6 +146,17 @@ def check_installed():
         ("feos-gross-sadowski-2002/1", "ethanol", True),
         ("feos-gross-sadowski-2002-binary/1", "ethanol", True),
     ], matches.message
+    for query, expected in (
+        ("C=C", {("feos-gross-sadowski-2001/1", "ethylene"), ("feos-gross-2005/1", "ethylene")}),
+        ("Cl", {("feos-gross-vrabec-2006/1", "hcl")}),
+        ("acetylene", {("feos-gross-2005/1", "acetylene")}),
+        ("C#C", {("feos-gross-2005/1", "acetylene")}),
+    ):
+        assert {(r.packet, r.component_id) for r in epcsaft.find_packets(query)} == expected, query
+    calorics = epcsaft.ThermochemistryPacket(root / "nasa-glenn-2002-ideal-gas/2/parameters/nasa9-records.json")
+    assert len(calorics.species_ids) == 1269
+    check_polar(root)
+    check_solids(root)
     check_pure(root)
     check_binary(root)
 

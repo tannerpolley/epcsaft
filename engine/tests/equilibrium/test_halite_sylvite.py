@@ -134,6 +134,21 @@ def invariant() -> tuple[Problem, EquilibriumResult]:
     return request, solve_equilibrium(mixture(TERNARY), request)
 
 
+@pytest.mark.parametrize("temperature", [288.15, 298.15, 323.15])
+def test_phreeqc_invariant(evidence: Any, temperature: float) -> None:
+    model = mixture(TERNARY)
+    halite = solid_from_packet("phreeqc-halite", 1, "halite")
+    assert halite.correlation is not None
+    request = replace(problem(temperature, *INVARIANT_FEED), solids=[halite, SYLVITE])
+    label = f"halite-sylvite/phreeqc/{temperature}"
+    result = solve(model, request, evidence, label)
+    for index, (name, cation, law) in enumerate((
+        ("halite", SODIUM, halite.correlation), ("sylvite", POTASSIUM, SYLVITE_LAW),
+    )):
+        present(evidence, f"{label}/{name}", result, index)
+        saturation(evidence, f"{label}/{name}", model, result, temperature, cation, law)
+
+
 def test_halite_sylvite_invariant(evidence: Any, invariant: tuple[Problem, EquilibriumResult]) -> None:
     _, reference = invariant
     assert reference.success, reference.message

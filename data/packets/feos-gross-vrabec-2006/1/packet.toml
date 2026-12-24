@@ -1,0 +1,61 @@
+schema_version = 2
+packet_id = "feos-gross-vrabec-2006"
+packet_version = "1"
+title = "Gross–Vrabec 2006 PCP-SAFT dipolar parameters (FeOs distribution)"
+description = "All 24 FeOs gross2006.json records (m, sigma, epsilon/k, dipole moment, n_mu = 1) for the dipole-dipole family. They are valid only with that family; they are not nonpolar PC-SAFT parameters."
+license_or_use_basis = "MIT option of the FeOs MIT OR Apache-2.0 distribution, with verbatim notice in sources/LICENSE. The journal citation identifies the parameter lineage."
+attribution = "Copyright (c) 2021-2026 feos-org and Contributors. Numerical values retained from the pinned FeOs file."
+tolerance_rationale = "Source values require exact agreement at binary64 precision. The source JSON gives no fit bounds or coefficient uncertainties."
+
+[[sources]]
+source_id = "feos-gross-vrabec-2006"
+citation = "Gross, J.; Vrabec, J. An Equation-of-State Contribution for Polar Components: Dipolar Molecules. AIChE Journal 2006, 52, 1194-1204, Table 2."
+use_basis = "Coefficients from the FeOs MIT distribution, all 24 rows corroborated by gross-vrabec-2006/1 (Table 2)."
+doi = "10.1002/aic.10683"
+url = "https://github.com/feos-org/feos/blob/af84e3f9da2fac2d102d449cd07cbbb48237617b/parameters/pcsaft/gross2006.json"
+
+[[sources]]
+source_id = "feos-mit"
+citation = "FeOs contributors, feos-org/feos af84e3f9da2fac2d102d449cd07cbbb48237617b, license-mit."
+url = "https://github.com/feos-org/feos/blob/af84e3f9da2fac2d102d449cd07cbbb48237617b/license-mit"
+use_basis = "Verbatim upstream MIT license and copyright notice."
+
+[[domains]]
+domain_id = "feos-gross-vrabec-2006"
+description = "Neutral, nonassociating PCP-SAFT with the Gross–Vrabec dipole-dipole term. FeOs supplies no per-species temperature bounds and no binary interaction coefficients."
+
+[[files]]
+path = "parameters/parameters.json"
+role = "parameters"
+media_type = "application/json"
+sha256 = "462bf74acacccd6a72fc4e83c7b18d994602070c2b0e974e6422d2213d428de0"
+source_refs = ["feos-gross-vrabec-2006"]
+domain_refs = ["feos-gross-vrabec-2006"]
+units_basis = "Explicit units per coefficient: kg/mol, angstrom, kelvin and debye; segment and dipole count are dimensionless."
+
+[[files]]
+path = "sources/gross2006.json"
+role = "source"
+media_type = "application/json"
+sha256 = "fee426beb766169bf7592050e6057a6035dc07dd75e8c00e671640bb878ff3a7"
+source_refs = ["feos-gross-vrabec-2006"]
+domain_refs = ["feos-gross-vrabec-2006"]
+units_basis = "Verbatim FeOs records: molarweight in g/mol, sigma in angstrom, epsilon_k in kelvin, mu in debye; m dimensionless."
+
+[[files]]
+path = "sources/LICENSE"
+role = "source"
+media_type = "text/plain"
+sha256 = "4fc76d4f79791d0e933faacb3da62e7d237a61a98a77e1e854302dbe4d5225a3"
+source_refs = ["feos-mit"]
+domain_refs = ["feos-gross-vrabec-2006"]
+units_basis = "Non-numeric license notice."
+
+[[files]]
+path = "provenance/source-origin.toml"
+role = "provenance"
+media_type = "application/toml"
+sha256 = "ff4ca2191b41ef96fe7594949f596e20caf4e2f134afdca9e53c163440f0dee2"
+source_refs = ["feos-gross-vrabec-2006", "feos-mit"]
+domain_refs = ["feos-gross-vrabec-2006"]
+units_basis = "Non-numeric source versions, paths, hashes and transformations."

@@ -3,6 +3,7 @@
 pub mod asl_record;
 mod document;
 mod domains;
+pub mod polymer;
 mod properties;
 pub use crate::parameters::properties::property_coordinates;
 pub use document::{

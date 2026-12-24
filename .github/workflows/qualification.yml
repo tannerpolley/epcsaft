@@ -133,10 +133,12 @@ jobs:
       - name: Qualify the wheel with the PSE wrapper
         working-directory: source
         run: |
-          uv venv --python 3.13 build/pse-smoke
-          uv pip install --no-sources --python build/pse-smoke/bin/python build/environment-wheel/epcsaft-*.whl \
-            pytest 'epcsaft-pse @ https://files.pythonhosted.org/packages/d6/f8/1b5dd910f637152198114bfba4989f4ff23caf70816de16a6eab3828ccd3/epcsaft_pse-0.3.0-py3-none-any.whl#sha256=4a71cc4868ad40de49810f12f53edcbb560e5be7bf8d409baa64b65892a39b7c'
-          uv pip check --python build/pse-smoke/bin/python
+          wheels=(build/environment-wheel/epcsaft-*.whl)
+          test "${#wheels[@]}" -eq 1 && test -f "${wheels[0]}" || exit 1
+          python3 tools/qualify_pse_smoke.py --venv build/pse-smoke \
+            --engine-wheel "${wheels[0]}" \
+            --pse-url https://files.pythonhosted.org/packages/d6/f8/1b5dd910f637152198114bfba4989f4ff23caf70816de16a6eab3828ccd3/epcsaft_pse-0.3.0-py3-none-any.whl \
+            --pse-sha256 4a71cc4868ad40de49810f12f53edcbb560e5be7bf8d409baa64b65892a39b7c
           build/pse-smoke/bin/python -c 'import epcsaft_pse'
           env -C engine ../build/pse-smoke/bin/python -m pytest -q \
             tests/test_release_compatibility.py::test_pse_wrapper_with_candidate_wheel \
