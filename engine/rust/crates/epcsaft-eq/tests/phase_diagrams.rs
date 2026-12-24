@@ -695,6 +695,11 @@ fn azeotrope_duplicates_and_nested_budget() {
         out
     };
     let out = build(&mut DriverLimits::default());
+    assert!(
+        out.branches
+            .iter()
+            .all(|b| b.trace.path.critical_points.is_empty())
+    );
     assert_eq!(out.branches[2].duplicate_of, Some(0));
     assert_eq!(out.branches[3].duplicate_of, Some(1));
     let a = out
@@ -792,5 +797,266 @@ fn branch_lost_near_plait() {
         let state = r.state.as_ref().unwrap();
         same(state.temperature, t);
         same(state.pressure, p);
+    }
+}
+
+#[test]
+fn monitored_packet_ties_retain_fixed_tp_prefix() {
+    use continuation::ArcLimit;
+    let Some(m) = try_packet(true) else { return };
+    // Keep the metastable liquid-only extensions above 0.025 ethanol
+    // out of the 364 K stable tie comparison.
+    for (t, x) in [(364., 0.02), (364.2, 0.009)] {
+        let [off, on] = [false, true].map(|monitored| {
+            let mut o = diagram_options(monitored);
+            o.feeds.push(vec![0.8, x, 0.2 - x]);
+            o.line.arc.initial_axis = Lever(1);
+            o.line.arc.temperature = [80., 800.];
+            o.line.arc.maximum_step = 0.05;
+            o.line.arc.options.max_steps = 6;
+            let mut out = PhaseDiagram::default();
+            ternary_phase_diagram(
+                &mut PounceBackend,
+                &m,
+                t,
+                1e5,
+                &o,
+                &mut DriverLimits::default(),
+                &mut out,
+            )
+            .unwrap();
+            assert_eq!(out.exhausted, Some(ArcLimit::Steps));
+            assert!(out.failures.is_empty());
+            out
+        });
+        let a = &off.branches[0].trace;
+        let b = &on.branches[0].trace;
+        assert!(a.monitor.scans.is_empty() && !b.monitor.scans.is_empty());
+        assert_eq!(a.path.states.len(), b.path.states.len());
+        assert!(b.path.states.len() > 1 && b.status.is_none());
+        for (r, s) in a.path.states.iter().zip(&b.path.states) {
+            let tie = DiagramSeed::from_result(s).unwrap();
+            same(tie.temperature, t);
+            same(tie.pressure, 1e5);
+            let other = DiagramSeed::from_result(r).unwrap();
+            for i in 0..3 {
+                let midpoint = |d: &DiagramSeed| {
+                    (d.phases[0].composition[i] + d.phases[1].composition[i]) / 2.
+                };
+                same(midpoint(&tie), midpoint(&other));
+            }
+        }
+    }
+}
+
+fn section(
+    m: &HelmholtzModel,
+    pure: [&HelmholtzModel; 2],
+    t: f64,
+    step: f64,
+    monitor: bool,
+) -> PhaseDiagram {
+    let mut o = diagram_options(monitor);
+    o.max_branches = 2;
+    o.max_searches = 1;
+    o.line.arc.options.max_steps = 500;
+    o.line.arc.temperature = [80., 800.];
+    o.line.arc.maximum_step = step;
+    let mut out = PhaseDiagram::default();
+    binary_phase_diagram(
+        &mut PounceBackend,
+        m,
+        pure,
+        FixedSection::Temperature(t),
+        &o,
+        &mut DriverLimits::default(),
+        &mut out,
+    )
+    .unwrap();
+    out
+}
+
+#[test]
+fn unseeded_a1_gap_requires_matched_appearance() {
+    let m = gross(&[0, 1]);
+    let pure = [&gross(&[0]), &gross(&[1])];
+    let off = section(&m, pure, 343.15, 0.1, false);
+    let on = section(&m, pure, 343.15, 0.1, true);
+    assert!(
+        off.branches.iter().all(|b| b.trace.monitor.scans.is_empty()
+            && b.trace.path.arc.log.iter().all(|a| a.trials == 0))
+    );
+    assert!(
+        !off.points
+            .iter()
+            .any(|p| p.kind == SpecialPoint::ThreePhase)
+    );
+    assert!(
+        off.branches
+            .iter()
+            .chain(&on.branches)
+            .all(|b| b.trace.path.critical_points.is_empty())
+    );
+    let mut gap =
+        off.branches
+            .iter()
+            .map(|b| {
+                let p = &b.trace.path;
+                assert!(p.rejected.iter().any(|r| r.unstable
+                    && format!("{:?}", r.failure).contains("local phase instability")));
+                DiagramSeed::from_result(p.states.last().unwrap()).unwrap()
+            })
+            .collect::<Vec<_>>();
+    gap.sort_by(|a, b| a.phases[0].composition[0].total_cmp(&b.phases[0].composition[0]));
+    assert!(gap[0].phases[0].composition[0] < 0.13 && gap[1].phases[0].composition[0] > 0.24);
+    // The initial metastable tie has a negative minimum but no positive
+    // side. A scan of historical minima would falsely report a triple.
+    let mut o = diagram_options(true);
+    o.max_branches = 1;
+    o.seeds.push(gap.remove(0));
+    let mut unpaired = PhaseDiagram::default();
+    binary_phase_diagram(
+        &mut PounceBackend,
+        &m,
+        pure,
+        FixedSection::Temperature(343.15),
+        &o,
+        &mut DriverLimits::default(),
+        &mut unpaired,
+    )
+    .unwrap();
+    let trace = &unpaired.branches[0].trace;
+    assert_eq!(trace.status, Some(EventStatus::UnresolvedTrial));
+    assert!(
+        trace
+            .monitor
+            .minima
+            .iter()
+            .any(|(_, m)| m.distance < -m.error)
+    );
+    assert!(
+        !unpaired
+            .points
+            .iter()
+            .any(|p| p.kind == SpecialPoint::ThreePhase)
+    );
+    let triples: Vec<_> = on
+        .points
+        .iter()
+        .filter(|p| p.kind == SpecialPoint::ThreePhase)
+        .collect();
+    assert_eq!(triples.len(), 1);
+    let crossing = on
+        .branches
+        .iter()
+        .map(|b| &b.trace)
+        .find(|b| b.status == Some(EventStatus::CriticalCandidate))
+        .unwrap();
+    let [left, right] = crossing.path.arc.bracket.unwrap();
+    let seed = &triples[0].seed;
+    same(
+        seed.pressure,
+        crossing.path.result(left).state.as_ref().unwrap().pressure,
+    );
+    assert!(crossing.monitor.minima.iter().any(|(q, m)| *q == left
+        && m.distance > m.error
+        && crossing.monitor.minima.iter().any(|(r, n)| *r == right
+            && n.lineage == m.lineage
+            && n.distance < -n.error
+            && seed.phases[2].composition == n.trial.composition)));
+    let r = triples[0].result.as_ref().unwrap();
+    assert!(r.success);
+    let mut q = DiagramSeed::from_result(r).unwrap();
+    q.phases
+        .sort_by(|a, b| a.composition[0].total_cmp(&b.composition[0]));
+    assert_eq!((q.pressure * 1e4).round(), 682756752.);
+    for (p, x) in q.phases.iter().zip([113988., 278183., 558561.]) {
+        assert_eq!((p.composition[0] * 1e6).round(), x);
+    }
+}
+
+#[test]
+fn e1_approach_closes_on_independent_critical_line() {
+    let m = gibbs::model(&[0, 0]);
+    let methane = gibbs::model(&[0]);
+    let mut p = methane.parameters().clone();
+    p.segment_count[0] = 1.6069;
+    p.sigma_constant[0] = 3.5206;
+    p.dispersion_energy_over_k[0] = 191.42;
+    let ethane = HelmholtzModel::new(p, vec![]).unwrap();
+    let seed = CriticalSeed {
+        state: DiagramSeed {
+            temperature: 308.89208246848193,
+            pressure: 5166853.656648522,
+            phases: vec![phase(Liquid, 0.0009757023533758291, 6393.636273363455)],
+        },
+        mode: vec![],
+    };
+    for t in [220., 260.] {
+        let out = section(&m, [&methane, &ethane], t, 0.22, false);
+        let path = &out.branches[0].trace.path;
+        assert!(
+            path.rejected
+                .iter()
+                .any(|r| r.compiled.phases().len() == 2 && r.unstable)
+        );
+        assert_eq!(path.stop, characteristic::ContinuationStop::BranchLost);
+        assert!(path.arc.log.iter().any(|a|a.result==Some(continuation::Record::Critical(0)) && a.work.attempts>0));
+        if t == 220. {
+            let last = path.states.last().unwrap();
+            assert!(last.success);
+            let raw = last.state.as_ref().unwrap();
+            let before = last.warm_start();
+            let seed = DiagramSeed::from_result(last).unwrap();
+            assert!(raw.phases.iter().any(|f| {
+                let err = (f.composition.iter().sum::<f64>() - 1.).abs();
+                err > 1e-12 && err <= 1e-10
+            }));
+            for (f, p) in raw.phases.iter().zip(&seed.phases) {
+                let sum = f.composition.iter().sum::<f64>();
+                assert_eq!(p.density, sum / f.volume);
+                assert!((p.composition.iter().sum::<f64>() - 1.).abs() <= f64::EPSILON);
+                for (x, y) in f.composition.iter().zip(&p.composition) {
+                    assert_eq!(*y, x / sum);
+                }
+            }
+            assert_eq!(before.coordinates, last.coordinates());
+            assert_eq!(before.warm, last.warm_start().warm);
+            coexistence_cell(
+                &m,
+                &seed,
+                FixedSection::Temperature(t),
+                1e-5,
+                Some(Lever(0)),
+            )
+            .unwrap();
+        }
+        let [r] = path.critical_points.as_slice() else {
+            panic!("missing closure at {t}")
+        };
+        assert!(
+            r.success
+                && matches!(&r.null_mode,Some(NullMode::Critical(c)) if c.accepted() && c.cubic.abs()<=1e-10)
+        );
+        let mut o = diagram_options(false).line;
+        o.arc.temperature = [80., 800.];
+        o.arc.target = Some((Temperature, t));
+        let mut line = SegmentResult::default();
+        critical_line(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            &o,
+            &mut DriverLimits::default(),
+            &mut line,
+        )
+        .unwrap();
+        assert!(line.path.success(), "{:?}", line.path.failure);
+        let a = DiagramSeed::from_result(r).unwrap();
+        let q = DiagramSeed::from_result(line.path.states.last().unwrap()).unwrap();
+        same(a.temperature, t);
+        same(a.pressure, q.pressure);
+        same(a.phases[0].density, q.phases[0].density);
+        same(a.phases[0].composition[0], q.phases[0].composition[0]);
     }
 }

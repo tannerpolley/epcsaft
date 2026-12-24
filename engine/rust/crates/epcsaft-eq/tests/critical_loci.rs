@@ -787,16 +787,14 @@ fn global(
     o: &DiagramOptions,
 ) -> GlobalDiagram {
     let mut out = GlobalDiagram::default();
-    global_phase_diagram(
-        &mut PounceBackend,
-        m,
-        pure,
-        temps,
-        o,
-        &mut DriverLimits::default(),
-        &mut out,
-    )
-    .unwrap();
+    let mut work = DriverLimits::default();
+    global_phase_diagram(&mut PounceBackend, m, pure, temps, o, &mut work, &mut out).unwrap();
+    assert_eq!(out.work, work.budget_spent());
+    assert!(
+        out.lines.len() + out.sections.iter().map(|s| s.branches.len()).sum::<usize>()
+            <= o.max_branches
+    );
+    assert!(out.sections.iter().map(|s| s.searches.len()).sum::<usize>() <= o.max_searches);
     out
 }
 
@@ -814,7 +812,13 @@ fn global_endpoints() {
         }
         o.line.arc.temperature[0] = 364.2;
         o.seeds.push(packet_triple());
-        let out = global(&binary, pure, &[], &o);
+        let later: &[f64] = if monitored {
+            o.max_searches = 1;
+            &[365., 370.]
+        } else {
+            &[]
+        };
+        let out = global(&binary, pure, later, &o);
         let mut lines = out
             .graph
             .edges
@@ -833,7 +837,24 @@ fn global_endpoints() {
         assert_eq!(out.graph.sides, [EndpointSide::Upper]);
         let ep = &out.endpoints[out.endpoint_nodes[0]];
         assert!(ep.result.success && ep.pair == [Liquid; 2]);
-        assert_eq!(out.graph.exhausted, None);
+        assert_eq!(
+            out.graph.exhausted,
+            monitored.then_some(continuation::ArcLimit::Searches)
+        );
+        assert_eq!(out.sections.len(), 1);
+        assert!(
+            out.sections[0]
+                .branches
+                .iter()
+                .all(|b| b.incident.is_none())
+        );
+        assert!(
+            out.sections[0]
+                .points
+                .iter()
+                .all(|p| p.kind != SpecialPoint::Heteroazeotrope)
+        );
+        assert!(out.classification().undetermined);
     }
     let mut o = diagram_options(false);
     o.line.arc.temperature[0] = 416.;
@@ -968,4 +989,211 @@ fn censored_methane_ethane() {
         assert!(r.compiled.phases().iter().all(|p| p.kind == Liquid));
         assert!(c.undetermined && c.unique.is_none() && c.compatible.contains(&ScottType::I));
     }
+}
+
+const CO2: (f64, f64, f64) = (2.0729, 2.7852, 169.21);
+const TRIDECANE: (f64, f64, f64) = (5.6877, 3.9143, 249.78);
+#[test]
+fn monitored_heavy_critical_interceptions() {
+    for (a, b, t) in [
+        ((1., 3.7039, 150.03), (3.0576, 3.7983, 236.77), 189.92948),
+        (CO2, TRIDECANE, 312.655014),
+    ] {
+        let mut o = diagram_options(true);
+        o.line.monitor.as_mut().unwrap().cadence = 10;
+        o.line.arc.temperature = [100., 1000.];
+        o.line.arc.pressure = [1., 2e8];
+        o.max_branches = 2;
+        let out = global(
+            &chains(&[a, b], 0.),
+            [&chains(&[a], 0.), &chains(&[b], 0.)],
+            &[],
+            &o,
+        );
+        assert_eq!(out.graph.exhausted, Some(continuation::ArcLimit::Branches));
+        assert!(out.classification().undetermined);
+        for line in &out.lines {
+            assert!(
+                line.monitor
+                    .minima
+                    .iter()
+                    .all(|(q, m)| !matches!(q, continuation::Record::Accepted(_))
+                        || m.distance >= -m.error)
+            );
+        }
+        let light = &out.lines[0];
+        assert!(
+            light
+                .monitor
+                .minima
+                .iter()
+                .any(|(_, m)| m.distance < -m.error)
+        );
+        assert_eq!(out.graph.edges[0].to, Node::Unlocated);
+        let heavy = &out.lines[1];
+        assert!(!heavy.path.states.is_empty());
+        if a == CO2 && heavy.status == Some(EventStatus::UnresolvedTrial) {
+            assert!(
+                heavy
+                    .monitor
+                    .minima
+                    .iter()
+                    .any(|(_, m)| m.distance < -m.error)
+            );
+            assert_eq!(out.graph.edges[1].to, Node::Unlocated);
+            assert!(out.endpoints.is_empty());
+        } else {
+            assert_eq!(heavy.status, Some(EventStatus::CriticalCandidate));
+            assert_eq!(out.graph.edges[1].to, Node::Endpoint(0));
+            let [ep] = out.endpoints.as_slice() else {
+                panic!("expected one matched interception")
+            };
+            let [left, right] = heavy.path.arc.bracket.unwrap();
+            assert!(heavy.monitor.minima.iter().any(|(q, m)| {
+                *q == left
+                    && m.distance > m.error
+                    && heavy.monitor.minima.iter().any(|(r, n)| {
+                        *r == right && n.lineage == m.lineage && n.distance < -n.error
+                    })
+            }));
+            assert!(
+                ep.result.success
+                    && matches!(&ep.result.null_mode,Some(NullMode::Critical(c)) if c.accepted() && c.diagnostics.rank==14)
+            );
+            assert_eq!(
+                (ep.spectator, ep.pair, ep.side),
+                (Vapor, [Liquid; 2], EndpointSide::Unresolved)
+            );
+            assert!((ep.result.state.as_ref().unwrap().temperature - t).abs() < 5e-6);
+        }
+    }
+}
+
+#[test]
+fn co2_tridecane_sole_root_spectator_is_lighter_than_the_liquids() {
+    // Independent 600 mol/m³ split extrapolation from the #473 comparison.
+    let m = chains(&[CO2, TRIDECANE], 0.);
+    let seed = CriticalSeed {
+        state: DiagramSeed {
+            temperature: 312.67028750589515,
+            pressure: 8402653.337168183,
+            phases: vec![
+                phase(Liquid, 0.9956632541464446, 14069.899375743029),
+                phase(Liquid, 0.9996028143420017, 10245.609363423227),
+            ],
+        },
+        mode: vec![0.8463253828396512, 0.5326662617073826],
+    };
+    let ep = critical_endpoint(
+        &mut PounceBackend,
+        &m,
+        &seed,
+        [Liquid, Vapor],
+        &[AdjacentTemperature {
+            kelvin: 312.7,
+            error: 0.,
+        }],
+        1e-5,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(ep.result.success, "{:?}", ep.result.failure);
+    assert_eq!(
+        (ep.side, ep.spectator, ep.pair),
+        (EndpointSide::Lower, Vapor, [Liquid; 2])
+    );
+    let q = DiagramSeed::from_result(&ep.result).unwrap();
+    same(q.temperature, 312.6550138198952);
+    same(q.pressure, 8399774.77695539);
+    same(q.phases[0].density, 14093.949575057643);
+    same(q.phases[1].density, 10204.699167590694);
+    assert!(q.phases[1].composition[0] > q.phases[0].composition[0]);
+}
+
+#[test]
+fn collapsed_co2_tridecane_liquids_do_not_define_a_triple() {
+    // Replay the collapsed state of the 312.776799 K correction, not
+    // the distinct input seed that a better initializer should recover.
+    let m = chains(&[CO2, TRIDECANE], 0.);
+    let seed = DiagramSeed {
+        temperature: 312.7767992600545,
+        pressure: 494860520.4537068,
+        phases: [Liquid, Liquid, Vapor]
+            .map(|kind| phase(kind, 0.54565951649988, 9330.3246671422))
+            .into(),
+    };
+    let r = three_phase_point(
+        &mut PounceBackend,
+        &m,
+        &seed,
+        FixedSection::Temperature(seed.temperature),
+        1e-5,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(!r.success && r.converged, "{:?}", r.failure);
+    assert_eq!(r.topology_event, TopologyEvent::Coalescence(0, 1));
+}
+
+#[test]
+fn global_incident_lines_precede_later_sections() {
+    let a = (1., 3.7039, 150.03);
+    let b = (3.0576, 3.7983, 236.77);
+    let mut o = diagram_options(true);
+    o.line.monitor.as_mut().unwrap().cadence = 10;
+    o.line.arc.temperature = [100., 1000.];
+    o.line.arc.pressure = [1., 2e8];
+    o.max_searches = 2;
+    let t = 190.08027010041536;
+    o.seeds.push(DiagramSeed {
+        temperature: t,
+        pressure: 4407634.02517882,
+        phases: vec![
+            phase(Liquid, 0.9472136948616812, 18022.79368872312),
+            phase(Liquid, 0.9726812325757138, 17209.37936996681),
+            phase(Vapor, 0.9998937377293204, 6090.982330948736),
+        ],
+    });
+    let out = global(
+        &chains(&[a, b], 0.),
+        [&chains(&[a], 0.), &chains(&[b], 0.)],
+        &[t, 191., 192.],
+        &o,
+    );
+    // At 190.08 K the next exploratory binary branch spends all 1000
+    // steps. The downward VLLE edge must already share the heavy endpoint.
+    assert!(out.classification().undetermined);
+    assert_eq!(out.sections.len(), 2);
+    assert_eq!(out.graph.edges[1].to, Node::Endpoint(0));
+    let incident: Vec<_> = out
+        .graph
+        .edges
+        .iter()
+        .filter(|e| e.from == Node::ThreePhase(0))
+        .collect();
+    assert_eq!(
+        incident.len(),
+        2,
+        "{:?} {:?} {:?}",
+        out.graph.edges,
+        out.graph.exhausted,
+        out.failures
+    );
+    assert_eq!(
+        incident[0].to,
+        Node::Endpoint(0),
+        "{:?} {:?} {:?}",
+        out.graph.edges,
+        out.graph.exhausted,
+        out.failures
+    );
+    let ep = &out.endpoints[out.endpoint_nodes[0]];
+    assert_eq!(ep.side, EndpointSide::Lower);
+    assert_eq!(out.graph.sides[0], ep.side);
+    assert!(
+        ep.adjacent
+            .iter()
+            .any(|a| a.kelvin > ep.result.state.as_ref().unwrap().temperature)
+    );
+    assert!(out.graph.exhausted.is_some());
 }
