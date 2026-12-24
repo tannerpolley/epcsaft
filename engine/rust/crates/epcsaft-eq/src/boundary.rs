@@ -239,7 +239,7 @@ pub(crate) fn feed_partition(
     let z = c.feed_composition();
     let t = c.seed_temperature();
     let mut p = c.seed_pressure();
-    let mut state = |x: &[f64], branch| {
+    let mut state = |x: &[f64], branch, i: usize, stage: &str| {
         let s = m
             .state_at_pressure(
                 t,
@@ -252,21 +252,21 @@ pub(crate) fn feed_partition(
                 Default::default(),
             )
             .inspect_err(|e| retain_density_failure(first, e))
-            .map_err(refused)?;
+            .map_err(|e| seed_density_refusal(stage, &c.phases()[i], e))?;
         if first.is_none() {
             *first = s.first_numerical_failure.clone();
         }
         Ok(s)
     };
-    let gas = state(z, DensityBranch::Vapor)?;
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
+    let gas = state(z, DensityBranch::Vapor, v, "parent feed")?;
     let pure = z.len() == 1;
     if pure {
         p = loop_pressure(m, t, z, &gas).unwrap_or(p);
         y[c.layout().column(Coordinate::Pressure).unwrap()] = p;
         return partition_densities(c, y, p, first);
     }
-    let l = state(z, DensityBranch::Liquid)?;
+    let l = state(z, DensityBranch::Liquid, 1 - v, "parent feed")?;
     let k = (0..z.len())
         .map(|i| {
             if z[i] == 0. {
@@ -290,11 +290,16 @@ pub(crate) fn feed_partition(
     if let Some(j) = c.layout().column(Coordinate::Pressure) {
         if c.phases()[v].amount == AmountKind::Pinned(0.) {
             let x = partition_composition(c, y, v);
-            let vapor = state(&x, DensityBranch::Vapor)?;
+            let vapor = state(&x, DensityBranch::Vapor, v, "partitioned phase seed")?;
             // The one-pass pressure update uses the partitioned donor, which
             // differs from the feed when the feed root was not liquid-side.
             let donor = partition_composition(c, y, 1 - v);
-            let liquid = state(&donor, DensityBranch::Liquid)?;
+            let liquid = state(
+                &donor,
+                DensityBranch::Liquid,
+                1 - v,
+                "partitioned phase seed",
+            )?;
             let mut sum = 0.;
             for &i in &c.phases()[1 - v].support {
                 sum += donor[i] * (log_phi(&liquid, i)? - log_phi(&vapor, i)?).exp();
@@ -409,6 +414,17 @@ fn partition_composition(c: &CompiledSystem, y: &[f64], i: usize) -> Vec<f64> {
     x
 }
 
+pub(crate) fn seed_density_refusal(
+    stage: &str,
+    phase: &PhaseSpec,
+    e: impl std::fmt::Debug,
+) -> DeclaredError {
+    DeclaredError::RefusedOperation {
+        operation: RefusedOperation::SolvedStateAction,
+        detail: format!("{stage} ({:?} phase {:?}): {e:?}", phase.kind, phase.name),
+    }
+}
+
 fn partition_densities(
     c: &CompiledSystem,
     y: &mut [f64],
@@ -435,7 +451,7 @@ fn partition_densities(
                 },
             )
             .inspect_err(|e| retain_density_failure(first, e))
-            .map_err(refused)?;
+            .map_err(|e| seed_density_refusal("partitioned phase seed", &c.phases()[i], e))?;
         if first.is_none() {
             *first = root.first_numerical_failure;
         }
