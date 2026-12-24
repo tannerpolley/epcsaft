@@ -373,7 +373,18 @@ pub(super) fn seed_with_limits(
                         },
                     )
                     .inspect_err(|e| retain_density_failure(first, e))
-                    .map_err(refusal)?;
+                    .map_err(|e| {
+                        let stage = if present.is_none()
+                            && spec.composition_guess.is_empty()
+                            && (p != 0 || c.inputs().prescribed_liquid_composition.is_none())
+                            && ratios.is_none()
+                        {
+                            "parent feed"
+                        } else {
+                            "initial seed"
+                        };
+                        crate::boundary::seed_density_refusal(stage, spec, e)
+                    })?;
                 if first.is_none() {
                     *first = root.first_numerical_failure;
                 }
