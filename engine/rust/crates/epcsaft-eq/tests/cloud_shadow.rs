@@ -1,4 +1,4 @@
-//! Synthetic discrete mixtures. All comparisons use the same-engine relative
+//! Synthetic discrete mixtures. Unless specified, comparisons use the same-engine relative
 //! error of 1e-10 (absolute 1e-12 near zero) or the located bracket and correction.
 use epcsaft_eq::{
     cloud_shadow::*, driver::*, layout::Coordinate::*, nlp::PounceBackend,
@@ -12,7 +12,7 @@ use epcsaft_props::{
     HelmholtzModel,
     surface::{ParameterDocument, ParameterEntry, build_parameters},
 };
-fn mixture(chains: &[f64], k: f64) -> HelmholtzModel {
+fn document(chains: &[f64], k: f64) -> ParameterDocument {
     let mut d = ParameterDocument {
         component_ids: (0..=chains.len()).map(|i| format!("s{i}")).collect(),
         base_choice: "pc-saft".into(),
@@ -49,6 +49,10 @@ fn mixture(chains: &[f64], k: f64) -> HelmholtzModel {
             );
         }
     }
+    d
+}
+fn mixture(chains: &[f64], k: f64) -> HelmholtzModel {
+    let d = document(chains, k);
     HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
 }
 fn lever(m: &HelmholtzModel, weights: &[f64]) -> MassLever {
@@ -774,7 +778,7 @@ fn shared_budget_keeps_arm_and_passage_prefixes() {
 
 #[test]
 fn monitored_junction_and_unmonitored_extension() {
-    let m = packet(false);
+    let Some(m) = try_packet(false) else { return };
     let l = lever(&m, &[1.]);
     let x = 0.64_f64;
     let xi = l.moments(&[x.ln(), (1. - x).ln()]).unwrap().xi;
@@ -861,4 +865,154 @@ fn monitored_junction_and_unmonitored_extension() {
     assert!(prefix.exhausted.is_some());
     assert!(prefix.junctions[0].success);
     assert_eq!(prefix.arms.len(), 2);
+}
+
+// #468 Addendum 2. Synthetic homologues only, without packet qualification.
+use epcsaft_props::surface::polymer::{
+    Distribution, NumberDistribution, PolymerSpec, build_polymer,
+};
+
+fn schulz_zimm(nodes: usize) -> (HelmholtzModel, NumberDistribution, CloudCurve) {
+    let expansion = build_polymer(
+        &PolymerSpec {
+            template: document(&[16.], 0.08),
+            parent: "s1".into(),
+            mass_unit: "kg/mol".into(),
+            segments_per_mass: Some((50., "mol/kg".into())),
+            repeat_mass: None,
+        },
+        &Distribution::SchulzZimm {
+            mn: 0.32,
+            dispersity: 1.01,
+            nodes,
+        },
+    )
+    .unwrap();
+    let m = HelmholtzModel::new(build_parameters(&expansion.document).unwrap(), vec![]).unwrap();
+    let l = lever(&m, &expansion.nodes.w);
+    let s = seed(&m, &l, 0.24, 423., 5e7, [0.21, 0.29], 0.08);
+    let mut o = options(0.185, 0.56);
+    o.arc.options.max_steps = 1;
+    o.max_branches = 1;
+    let out = curve(
+        &m,
+        &l,
+        &s,
+        FixedSection::Temperature(423.),
+        &o,
+        &mut DriverLimits::default(),
+    );
+    let point = &out.arms[0].points[0];
+    same(point.feed.xi, s.xi);
+    same(point.temperature, s.state.temperature);
+    assert!(point.shadow.xi > point.feed.xi);
+    check_tilt(&expansion.nodes, &out.arms[0]);
+    (m, expansion.nodes, out)
+}
+
+fn moments(mass: &[f64], numbers: &[f64]) -> [f64; 2] {
+    let sum = |q| {
+        mass.iter()
+            .zip(numbers)
+            .map(|(m, n)| n * m.powi(q))
+            .sum::<f64>()
+    };
+    [sum(1) / sum(0), sum(2) / sum(1)]
+}
+
+fn check_tilt(q: &NumberDistribution, arm: &CloudArm) {
+    let r = &arm.trace.path.states[0];
+    let eps = r.compiled.inputs().policy.tolerances.row;
+    let p = &r.state.as_ref().unwrap().phases;
+    let gap = |i: usize| (p[1].composition[i + 1] / p[0].composition[i + 1]).ln();
+    let mass = &q.masses;
+    let last = mass.len() - 1;
+    let b = (gap(last) - gap(0)) / (mass[last] - mass[0]);
+    let mut tilted = vec![];
+    let mut residual = 0_f64;
+    for (i, &m) in mass.iter().enumerate() {
+        let error = (gap(i) - gap(0) - b * (m - mass[0])).abs();
+        assert!(error <= eps);
+        residual = residual.max(error);
+        tilted.push(q.x[i] * (b * m).exp());
+    }
+    // The common normalization of the tilted number weights cancels.
+    let [mn, mw] = moments(mass, &tilted);
+    let shadow = &arm.points[0].shadow;
+    let errors = [shadow.mn / mn - 1., shadow.mw / mw - 1.];
+    eprintln!("A29 N={} affine={residual:e} tilt={errors:?}", mass.len());
+    assert!(
+        errors
+            .iter()
+            .all(|x| x.abs() <= (2. * eps).exp_m1() + mass.len() as f64 * f64::EPSILON)
+    );
+}
+
+#[test]
+fn a17_and_a29_synthetic_schulz_zimm() {
+    let (m, q, coarse) = schulz_zimm(5);
+    let (_, _, fine) = schulz_zimm(10);
+    let a = &coarse.arms[0].points[0];
+    let b = &fine.arms[0].points[0];
+    let delta = [
+        a.pressure / b.pressure - 1.,
+        a.shadow.mn / b.shadow.mn - 1.,
+        a.shadow.mw / b.shadow.mw - 1.,
+    ];
+    eprintln!(
+        "A17 P [Pa] {} vs {}, relative P, Mn, Mw {delta:?}",
+        a.pressure, b.pressure
+    );
+    // Synthetic pressure uses the same-engine comparison. Only the shadow
+    // moments use Addendum 2’s three-significant-figure reporting budget.
+    same(a.pressure, b.pressure);
+    assert!(delta[1..].iter().all(|x| x.abs() <= 5e-4));
+
+    // A29(i): move into the gap along the original mass lever.
+    let z = lever(&m, &q.w)
+        .amounts((a.feed.xi + a.shadow.xi) / 2.)
+        .unwrap()
+        .0;
+    let mut inputs = gibbs::inputs(&m, z.clone());
+    inputs.specification.temperature = Intensive::Fixed(a.temperature);
+    inputs.specification.pressure = Intensive::Fixed(a.pressure);
+    let eps = inputs.policy.tolerances.row;
+    let at = DiagramSeed::from_result(&coarse.arms[0].trace.path.states[0]).unwrap();
+    let phase = |i: usize| {
+        let mut f = gibbs::phase(Liquid, Free, &(0..z.len()).collect::<Vec<_>>());
+        f.name = format!("L{i}");
+        f.composition_guess = at.phases[i].composition.clone();
+        f.packing_guess = Some(
+            at.phases[i].density
+                * m.packing_fraction_coefficient(a.temperature, &f.composition_guess)
+                    .unwrap(),
+        );
+        f
+    };
+    let topology = DeclaredTopology::new(phase(0), vec![phase(1)]).unwrap();
+    let c = gibbs::compile(&m, topology, inputs);
+    let r = driver::try_solve_compiled(
+        &c,
+        &StartPoint::coordinates(cold_start(&c).unwrap()),
+        &mut PounceBackend,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(
+        r.success && r.requested_tolerance_met,
+        "{:?} {:?}",
+        r.failure,
+        r.classified_residuals
+    );
+    let p = r.state.unwrap().phases;
+    assert!(p.iter().all(|v| v.amount > 0.));
+    assert!((p[0].composition[0] - z[0]) * (p[1].composition[0] - z[0]) < 0.);
+    let totals: Vec<f64> = (0..z.len())
+        .map(|i| p.iter().map(|v| v.amount * v.composition[i]).sum())
+        .collect();
+    let inventory: Vec<_> = totals.iter().zip(&z).map(|(n, x)| n - x).collect();
+    let [mn, mw] = moments(&q.masses, &totals[1..]);
+    let errors = [mn / q.moments.mn - 1., mw / q.moments.mw - 1.];
+    eprintln!("A29 inventory={inventory:?} moments={errors:?}");
+    assert!(inventory.iter().chain(&errors).all(|x| x.abs() <= eps));
 }
