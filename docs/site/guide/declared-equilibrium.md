@@ -255,13 +255,19 @@ With `parameterization="arclength"`, set `event_policy` to `EventPolicy.Stop`
 to stop at a located phase change or `EventPolicy.Cross` to cross after a
 qualified restart. Natural mode returns `invalid_path` for `event_policy`
 or other arclength-only controls (`temperature_bounds`, `pressure_bounds`,
-`initial_axis`, `maximum_step`, `resolution` and `sign`).
+`initial_axis`, `maximum_step`, `resolution`, `max_refinements`, `sign`,
+`straddle`, `max_branches` and `max_subsets`).
 
 For paths that support monitoring, request a [monitor](stability-and-discovery.md#monitor-a-path)
 to detect an absent fluid. Set `work_limits` for the whole trace, including
 retries and event corrections. Read each state's reconstructed declaration
 for its active phases, controls and pins. After a crossing the original
-declaration may describe a different phase set. Inspect attempts, rejected
+declaration may describe a different phase set. Arclength path and locus states
+keep their path or locus cell, so `derivative` and `stability_test` require
+re-solving on the physical declaration first via
+`solve_equilibrium(model, state.declaration, start=state)` (for a coupled
+`critical_endpoint`, `result.declaration` is `None` because no fixed-feed
+physical declaration represents it). Inspect attempts, rejected
 and auxiliary corrections, tangent and turning-point evidence, event brackets,
 one-sided actions, work totals and the stopping cause before using the prefix.
 
@@ -354,8 +360,11 @@ temperature and its uncertainty (K).
 
 Use `LineOptions` for individual traces and `DiagramOptions` for diagram
 seeds, line settings and search budgets. To detect three-phase onsets along
-traced branches or obtain a unique global `PhaseDiagramType`, set
+traced branches, set
 `options=DiagramOptions(line=LineOptions(monitor=MonitorOptions()))`.
+Monitoring is also necessary for global classification, though not sufficient:
+a pure-to-pure critical connection without a lower endpoint remains censored at
+the low-temperature limit, so types I–III stay undetermined rather than unique.
 By default, only discovery or supplied seeds can identify three-phase
 states, and the global type remains undetermined.
 
