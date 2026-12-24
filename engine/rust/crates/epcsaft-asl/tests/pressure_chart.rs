@@ -553,3 +553,86 @@ fn pressure_center_counts() {
     assert_eq!(call.read(2, 2), v);
     assert_eq!(call.h, h);
 }
+
+#[test]
+fn permittivity_projected_weight_and_parameter_derivatives() {
+    let mut r = aqueous(false);
+    r.model.calorics = None;
+    r.model.active_parameters.push(ActiveParameter {
+        family: ParameterFamily::IonSuppressionCoefficient as usize,
+        indices: vec![1],
+    });
+    let mut call = Call::new(
+        r.encode().unwrap(),
+        vec![298.15, 1e5, 9., 0.5, 0.5, 7.01],
+        0,
+    );
+    call.refused(9, 2, "MissingThermochemistry");
+    // After charge projection epsilon = 78.09 W / D, where W is total
+    // weight and D = W + (C + 7.01)(w+ + w-)/2.
+    let d = 17.01;
+    let value = 78.09 * 10. / d;
+    close(call.read(13, 2), value);
+    let dw = [0., 0., 1., 1., 1., 0.];
+    let dd = [0., 0., 1., 8.01, 8.01, 0.5];
+    let g = std::array::from_fn::<_, 6, _>(|i| (78.09 * dw[i] - value * dd[i]) / d);
+    for j in 0..6 {
+        close(call.g[j], g[j]);
+        for i in 0..=j {
+            let mixed = if j == 5 && (3..=4).contains(&i) {
+                0.5
+            } else {
+                0.
+            };
+            close(
+                call.h[j * (j + 1) / 2 + i],
+                -(g[i] * dd[j] + g[j] * dd[i] + value * mixed) / d,
+            );
+        }
+    }
+}
+
+#[test]
+fn permittivity_legacy_and_isolated_refusals() {
+    let mut legacy = Call::new(
+        include_str!("../../../../tests/fixtures/asl/property.v5.txt").into(),
+        vec![298.15, 1e5, 9., 0.5, 0.5],
+        0,
+    );
+    close(legacy.read(13, 0), 78.09);
+    let mut neutral = Call::new(binary().encode().unwrap(), vec![300., 1e5, 2., 3.], 1);
+    neutral.refused(12, 0, "no permittivity form selected");
+    check_compressibility_identity(neutral.read(7, 0), neutral.read(0, 0));
+
+    // Insert a neutral component outside the normalized dielectric solvent set.
+    let mut r = fixture();
+    r.model.calorics = None;
+    let doc = &mut r.model.document;
+    doc.component_ids.insert(1, "methanol".into());
+    doc.permittivity_choice = "solvent-mole-weighting".into();
+    for entry in &mut doc.entries {
+        if entry.identity.starts_with("component/sodium-")
+            || entry.identity.starts_with("component/chloride-")
+            || entry.field == "k_ij"
+        {
+            for index in &mut entry.index {
+                if *index > 0 {
+                    *index += 1;
+                }
+            }
+        }
+    }
+    add(doc, "permittivity_solvent", &[0], 1., "dimensionless");
+    add(doc, "permittivity_normalization", &[], 1., "dimensionless");
+    add(doc, "charge_number", &[1], 0., "elementary-charge");
+    add(doc, "molar_mass", &[1], 32.04, "gram / mole");
+    add(doc, "segment_count", &[1], 1.5255, "dimensionless");
+    add(doc, "sigma_constant", &[1], 3.23, "angstrom");
+    add(doc, "dispersion_energy_over_k", &[1], 188.9, "kelvin");
+    for pair in [[1, 0], [2, 1], [3, 1]] {
+        add(doc, "k_ij", &pair, 0., "dimensionless");
+    }
+    let mut dry = Call::new(r.encode().unwrap(), vec![298.15, 5e7, 0., 1., 0., 0.], 0);
+    dry.refused(14, 0, "outside the permittivity model domain");
+    assert!(dry.read(0, 0) > 0.);
+}

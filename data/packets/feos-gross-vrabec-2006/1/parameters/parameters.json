@@ -1,0 +1,2507 @@
+{
+ "schema": "epcsaft.parameters",
+ "schema_version": 1,
+ "document_id": "feos-gross-vrabec-2006",
+ "document_version": 1,
+ "purpose": "external-document",
+ "sources": [
+  {
+   "source_id": "feos-gross-vrabec-2006",
+   "citation": "Gross, J.; Vrabec, J. An Equation-of-State Contribution for Polar Components: Dipolar Molecules. AIChE Journal 2006, 52, 1194-1204, Table 2.",
+   "doi": "10.1002/aic.10683",
+   "use_basis": "Coefficients from the FeOs MIT distribution, all 24 rows corroborated by gross-vrabec-2006/1 (Table 2)."
+  }
+ ],
+ "domains": [
+  {
+   "domain_id": "feos-gross-vrabec-2006",
+   "kind": "source-parametrization"
+  }
+ ],
+ "components": [
+  {
+   "component_id": "acetone",
+   "identifier": {
+    "cas": "67-64-1",
+    "name": "acetone",
+    "iupac_name": "propan-2-one",
+    "smiles": "CC(C)=O",
+    "inchi": "InChI=1/C3H6O/c1-3(2)4/h1-2H3",
+    "formula": "C3H6O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.05808,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[0].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[0].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/acetone/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.7447,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[0].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/acetone/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.2742,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[0].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/acetone/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 232.99,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[0].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/acetone/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.88,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[0].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/acetone/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[0].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "butanone",
+   "identifier": {
+    "cas": "78-93-3",
+    "name": "butanone",
+    "iupac_name": "butan-2-one",
+    "smiles": "CCC(C)=O",
+    "inchi": "InChI=1/C4H8O/c1-3-4(2)5/h3H2,1-2H3",
+    "formula": "C4H8O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.072107,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[1].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[1].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/butanone/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.9835,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[1].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanone/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4239,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[1].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanone/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 244.99,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[1].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanone/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.78,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[1].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanone/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[1].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "2-pentanone",
+   "identifier": {
+    "cas": "107-87-9",
+    "name": "2-pentanone",
+    "iupac_name": "pentan-2-one",
+    "smiles": "CCCC(C)=O",
+    "inchi": "InChI=1/C5H10O/c1-3-4-5(2)6/h3-4H2,1-2H3",
+    "formula": "C5H10O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.086134,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[2].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[2].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/2-pentanone/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.3537,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[2].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/2-pentanone/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4942,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[2].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/2-pentanone/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 246.66,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[2].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/2-pentanone/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.7,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[2].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/2-pentanone/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[2].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "3-pentanone",
+   "identifier": {
+    "cas": "96-22-0",
+    "name": "3-pentanone",
+    "iupac_name": "pentan-3-one",
+    "smiles": "CCC(=O)CC",
+    "inchi": "InChI=1/C5H10O/c1-3-5(6)4-2/h3-4H2,1-2H3",
+    "formula": "C5H10O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.086134,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[3].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[3].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/3-pentanone/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.2786,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[3].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/3-pentanone/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.5159,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[3].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/3-pentanone/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 248.69,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[3].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/3-pentanone/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.82,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[3].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/3-pentanone/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[3].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "propanal",
+   "identifier": {
+    "cas": "123-38-6",
+    "name": "propanal",
+    "iupac_name": "propanal",
+    "smiles": "CCC=O",
+    "inchi": "InChI=1/C3H6O/c1-2-3-4/h3H,2H2,1H3",
+    "formula": "C3H6O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.05808,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[4].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[4].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/propanal/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.6001,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[4].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propanal/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.2872,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[4].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propanal/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 235.21,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[4].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propanal/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.72,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[4].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propanal/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[4].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "butanal",
+   "identifier": {
+    "cas": "123-72-8",
+    "name": "butanal",
+    "iupac_name": "butanal",
+    "smiles": "CCCC=O",
+    "inchi": "InChI=1/C4H8O/c1-2-3-4-5/h4H,2-3H2,1H3",
+    "formula": "C4H8O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.072107,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[5].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[5].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/butanal/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.8825,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[5].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanal/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4698,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[5].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanal/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 247.09,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[5].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanal/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.72,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[5].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/butanal/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[5].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "methyl methanoate",
+   "identifier": {
+    "cas": "107-31-3",
+    "name": "methyl methanoate",
+    "iupac_name": "methyl formate",
+    "smiles": "COC=O",
+    "inchi": "InChI=1/C2H4O2/c1-4-2-3/h2H,1H3",
+    "formula": "C2H4O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.060053,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[6].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[6].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/methyl methanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.6225,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[6].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl methanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.1095,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[6].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl methanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 239.05,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[6].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl methanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.77,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[6].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl methanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[6].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "ethyl methanoate",
+   "identifier": {
+    "cas": "109-94-4",
+    "name": "ethyl methanoate",
+    "iupac_name": "ethyl formate",
+    "smiles": "CCOC=O",
+    "inchi": "InChI=1/C3H6O2/c1-2-5-3-4/h3H,2H2,1H3",
+    "formula": "C3H6O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.074079,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[7].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[7].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/ethyl methanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.8338,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[7].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl methanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.3316,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[7].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl methanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 244.5,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[7].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl methanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.93,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[7].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl methanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[7].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "propyl methanoate",
+   "identifier": {
+    "cas": "110-74-7",
+    "name": "propyl methanoate",
+    "iupac_name": "propyl formate",
+    "smiles": "CCCOC=O",
+    "inchi": "InChI=1/C4H8O2/c1-2-3-6-4-5/h4H,2-3H2,1H3",
+    "formula": "C4H8O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.088106,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[8].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[8].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/propyl methanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.1723,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[8].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl methanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4296,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[8].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl methanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 245.64,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[8].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl methanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.89,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[8].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl methanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[8].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "ethyl ethanoate",
+   "identifier": {
+    "cas": "141-78-6",
+    "name": "ethyl ethanoate",
+    "iupac_name": "ethyl acetate",
+    "smiles": "CCOC(C)=O",
+    "inchi": "InChI=1/C4H8O2/c1-3-6-4(2)5/h3H2,1-2H3",
+    "formula": "C4H8O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.088106,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[9].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[9].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/ethyl ethanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.506,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[9].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl ethanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.3177,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[9].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl ethanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 230.24,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[9].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl ethanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.78,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[9].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl ethanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[9].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "propyl ethanoate",
+   "identifier": {
+    "cas": "109-60-4",
+    "name": "propyl ethanoate",
+    "iupac_name": "propyl acetate",
+    "smiles": "CCCOC(C)=O",
+    "inchi": "InChI=1/C5H10O2/c1-3-4-7-5(2)6/h3-4H2,1-2H3",
+    "formula": "C5H10O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.10213,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[10].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[10].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/propyl ethanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.7658,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[10].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl ethanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4289,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[10].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl ethanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 235.42,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[10].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl ethanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.78,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[10].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl ethanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[10].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "n-butyl ethanoate",
+   "identifier": {
+    "cas": "123-86-4",
+    "name": "n-butyl ethanoate",
+    "iupac_name": "butyl acetate",
+    "smiles": "CCCCOC(C)=O",
+    "inchi": "InChI=1/C6H12O2/c1-3-4-5-8-6(2)7/h3-5H2,1-2H3",
+    "formula": "C6H12O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.11616,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[11].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[11].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/n-butyl ethanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.9629,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[11].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/n-butyl ethanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.5482,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[11].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/n-butyl ethanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 242.27,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[11].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/n-butyl ethanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.87,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[11].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/n-butyl ethanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[11].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "methyl propanoate",
+   "identifier": {
+    "cas": "554-12-1",
+    "name": "methyl propanoate",
+    "iupac_name": "methyl propanoate",
+    "smiles": "CCC(=O)OC",
+    "inchi": "InChI=1/C4H8O2/c1-3-4(5)6-2/h3H2,1-2H3",
+    "formula": "C4H8O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.088106,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[12].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[12].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/methyl propanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.4442,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[12].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl propanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.3255,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[12].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl propanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 234.26,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[12].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl propanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.85,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[12].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl propanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[12].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "ethyl propanoate",
+   "identifier": {
+    "cas": "105-37-3",
+    "name": "ethyl propanoate",
+    "iupac_name": "ethyl propanoate",
+    "smiles": "CCOC(=O)CC",
+    "inchi": "InChI=1/C5H10O2/c1-3-5(6)7-4-2/h3-4H2,1-2H3",
+    "formula": "C5H10O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.102133,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[13].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[13].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/ethyl propanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.7954,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[13].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl propanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4169,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[13].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl propanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 233.09,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[13].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl propanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.74,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[13].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/ethyl propanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[13].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "propyl propanoate",
+   "identifier": {
+    "cas": "106-36-5",
+    "name": "propyl propanoate",
+    "iupac_name": "propyl propanoate",
+    "smiles": "CCCOC(=O)CC",
+    "inchi": "InChI=1/C6H12O2/c1-3-5-8-6(7)4-2/h3-5H2,1-2H3",
+    "formula": "C6H12O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.11616,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[14].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[14].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/propyl propanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 4.0993,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[14].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl propanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4921,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[14].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl propanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 235.38,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[14].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl propanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.8,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[14].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/propyl propanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[14].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "methyl butanoate",
+   "identifier": {
+    "cas": "623-42-7",
+    "name": "methyl butanoate",
+    "iupac_name": "methyl butanoate",
+    "smiles": "CCCC(=O)OC",
+    "inchi": "InChI=1/C5H10O2/c1-3-4-5(6)7-2/h3-4H2,1-2H3",
+    "formula": "C5H10O2"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.102133,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[15].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[15].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/methyl butanoate/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.642,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[15].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl butanoate/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4535,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[15].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl butanoate/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 240.02,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[15].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl butanoate/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.03,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[15].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl butanoate/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[15].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "dimethyl ether",
+   "identifier": {
+    "cas": "115-10-6",
+    "name": "dimethyl ether",
+    "iupac_name": "methoxymethane",
+    "smiles": "COC",
+    "inchi": "InChI=1/C2H6O/c1-3-2/h1-2H3",
+    "formula": "C2H6O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.046069,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[16].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[16].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/dimethyl ether/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.2634,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[16].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dimethyl ether/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.2723,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[16].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dimethyl ether/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 210.29,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[16].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dimethyl ether/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.3,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[16].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dimethyl ether/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[16].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "methyl ethyl ether",
+   "identifier": {
+    "cas": "540-67-0",
+    "name": "methyl ethyl ether",
+    "iupac_name": "methoxyethane",
+    "smiles": "CCOC",
+    "inchi": "InChI=1/C3H8O/c1-3-4-2/h3H2,1-2H3",
+    "formula": "C3H8O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.060096,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[17].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[17].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/methyl ethyl ether/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.6425,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[17].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl ethyl ether/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.3794,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[17].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl ethyl ether/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 215.79,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[17].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl ethyl ether/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.17,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[17].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl ethyl ether/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[17].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "methyl n-propyl ether",
+   "identifier": {
+    "cas": "557-17-5",
+    "name": "methyl n-propyl ether",
+    "iupac_name": "1-methoxypropane",
+    "smiles": "CCCOC",
+    "inchi": "InChI=1/C4H10O/c1-3-4-5-2/h3-4H2,1-2H3",
+    "formula": "C4H10O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.074123,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[18].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[18].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/methyl n-propyl ether/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.0004,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[18].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl n-propyl ether/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4602,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[18].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl n-propyl ether/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 222.67,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[18].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl n-propyl ether/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.107,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[18].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/methyl n-propyl ether/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[18].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "diethyl ether",
+   "identifier": {
+    "cas": "60-29-7",
+    "name": "diethyl ether",
+    "iupac_name": "ethoxyethane",
+    "smiles": "CCOCC",
+    "inchi": "InChI=1/C4H10O/c1-3-5-4-2/h3-4H2,1-2H3",
+    "formula": "C4H10O"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.074123,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[19].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[19].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/diethyl ether/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.9726,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[19].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/diethyl ether/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.5127,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[19].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/diethyl ether/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 219.53,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[19].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/diethyl ether/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.15,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[19].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/diethyl ether/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[19].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "dmso",
+   "identifier": {
+    "cas": "67-68-5",
+    "name": "dmso",
+    "iupac_name": "methylsulfinylmethane",
+    "smiles": "C[S](C)=O",
+    "inchi": "InChI=1/C2H6OS/c1-4(2)3/h1-2H3",
+    "formula": "C2H6OS"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.07813,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[20].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[20].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/dmso/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 3.0243,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[20].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dmso/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.2427,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[20].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dmso/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 309.36,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[20].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dmso/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 3.96,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[20].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/dmso/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[20].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "hcl",
+   "identifier": {
+    "cas": "7647-01-0",
+    "name": "hcl",
+    "iupac_name": "hydrogen chloride",
+    "smiles": "Cl",
+    "inchi": "InChI=1/ClH/h1H",
+    "formula": "ClH"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.036461,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[21].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[21].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/hcl/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 1.5194,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[21].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/hcl/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 2.9794,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[21].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/hcl/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 203.32,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[21].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/hcl/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.109,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[21].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/hcl/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[21].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "chloro methane",
+   "identifier": {
+    "cas": "74-87-3",
+    "name": "chloro methane",
+    "iupac_name": "chloromethane",
+    "smiles": "CCl",
+    "inchi": "InChI=1/CH3Cl/c1-2/h1H3",
+    "formula": "CH3Cl"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.050488,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[22].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[22].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/chloro methane/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 1.807,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[22].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro methane/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.3034,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[22].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro methane/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 229.97,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[22].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro methane/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 1.896,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[22].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro methane/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[22].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  },
+  {
+   "component_id": "chloro ethane",
+   "identifier": {
+    "cas": "75-00-3",
+    "name": "chloro ethane",
+    "iupac_name": "chloroethane",
+    "smiles": "CCCl",
+    "inchi": "InChI=1/C2H5Cl/c1-2-3/h2H2,1H3",
+    "formula": "C2H5Cl"
+   },
+   "fixed": {
+    "molar_mass": {
+     "value": {
+      "magnitude": 0.064514,
+      "unit": "kg / mol"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[23].molarweight",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    "charge_number": {
+     "value": {
+      "magnitude": 0.0,
+      "unit": "elementary-charge"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[23].identifier",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   },
+   "coefficients": [
+    {
+     "identity": "component/chloro ethane/segment_count",
+     "family": "segment_count",
+     "value": {
+      "magnitude": 2.2207,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[23].m",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro ethane/segment_diameter",
+     "family": "segment_diameter",
+     "value": {
+      "magnitude": 3.4335,
+      "unit": "angstrom"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[23].sigma",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro ethane/dispersion_energy_over_k",
+     "family": "dispersion_energy_over_k",
+     "value": {
+      "magnitude": 237.03,
+      "unit": "kelvin"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[23].epsilon_k",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro ethane/dipole_moment",
+     "family": "dipole_moment",
+     "value": {
+      "magnitude": 2.05,
+      "unit": "debye"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[23].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    },
+    {
+     "identity": "component/chloro ethane/dipole_count",
+     "family": "dipole_count",
+     "value": {
+      "magnitude": 1.0,
+      "unit": "dimensionless"
+     },
+     "provenance": {
+      "source_id": "feos-gross-vrabec-2006",
+      "locator": "parameters/pcsaft/gross2006.json[23].mu",
+      "domain_id": "feos-gross-vrabec-2006"
+     }
+    }
+   ]
+  }
+ ],
+ "pairs": [],
+ "model_families": [
+  {
+   "family_id": "model/base",
+   "kind": "base",
+   "choice": "pc-saft"
+  },
+  {
+   "family_id": "model/association",
+   "kind": "association",
+   "choice": "none"
+  },
+  {
+   "family_id": "model/electrolyte",
+   "kind": "electrolyte",
+   "choice": "none"
+  },
+  {
+   "family_id": "model/permittivity",
+   "kind": "permittivity",
+   "choice": "none"
+  },
+  {
+   "family_id": "model/polar",
+   "kind": "polar",
+   "choice": "dipole-dipole"
+  }
+ ],
+ "model_coefficients": [],
+ "correlations": [],
+ "topology": {
+  "presets": [],
+  "sites": [],
+  "edges": [],
+  "no_cross_association": []
+ }
+}

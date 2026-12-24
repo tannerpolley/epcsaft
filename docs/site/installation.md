@@ -41,11 +41,13 @@ Current builds include the Python interface, PyO3 extension, standalone Rust
 ASL adapter and third-party notices. The Engine uses `pounce-rs` 0.20.0
 (EPL-2.0) for nonlinear optimization. Published release `0.2.2` includes the FeOs Gross–Sadowski 2001 and
 2002 packets in Conda packages only (wheels do not carry the packet tree).
-Builds from this source tree include the FeOs Gross–Sadowski 2001 and 2002
-pure-component packets, the 2002 binary interaction packet, both NASA Glenn
+Builds from this source tree include 21 packets. They cover the FeOs Gross–Sadowski 2001 and 2002
+pure-component packets, the 2002 binary interaction packet, dipolar fluids in
+`feos-gross-vrabec-2006/1`, quadrupolar fluids in `feos-gross-2005/1`, both NASA Glenn
 ideal-gas packet versions, the NASA CEA condensed thermochemistry packet,
-five USGS PHREEQC packets for seven minerals, and the IAPWS-based Ice Ih
-packet. The solid records require an explicit choice of liquid model.
+12 USGS PHREEQC packets for 14 minerals including `phreeqc-halite/1`, and
+`iapws-2009-ice-ih/1`. The 13 solid packets require an explicit choice of
+liquid model. Held electrolyte parameters are excluded.
 The same selection ships in wheels, Conda packages, and the Python source
 distribution. For other available EOS packets, download the matching source archive
 and pass its `data/packets` directory to

@@ -304,6 +304,7 @@ def test_binary_callback(key: str, evidence: Any) -> None:
     assert "epcsaft.asl.property.v6" in wire and rows["joule_thomson_coefficient"] == 12
     selector = rows[key]
     assert selector in (13, 14, 15)
+    assert rows["bulk_relative_permittivity"] == 16
     q = np.array([360., 2e6, 0.7, 1.3, *model.active_parameter_values])
     v, g, hessian = property_fgh(wire, q, selector, 2)
     state = model.state(360., P=2e6, x=[0.35, 0.65], phase="liquid")

@@ -1,6 +1,7 @@
 """Acceptance cases for chemical identifier lookup in the parameter packets."""
 
 import json
+from importlib import resources
 from pathlib import Path
 from shutil import copytree
 
@@ -201,9 +202,47 @@ def test_literal_smiles(lookup_root: Path) -> None:
         (row.packet, row.component_id, row.loadable) for row in matches
     }
     assert not any(row.component_id == "ethanol" for row in epcsaft.find_packets("OCC", ROOT))
-    assert [row.component_id for row in epcsaft.find_packets("C=C")] == ["ethylene"]
+    assert {(r.packet, r.component_id) for r in epcsaft.find_packets("C=C")} == {
+        ("feos-gross-sadowski-2001/1", "ethylene"), ("feos-gross-2005/1", "ethylene"),
+    }
     assert not epcsaft.find_packets("c=c")
     assert not epcsaft.find_packets("C = C")
+
+
+@pytest.mark.parametrize(("query", "packet", "component"), [
+    ("Cl", "feos-gross-vrabec-2006/1", "hcl"),
+    ("HCl", "feos-gross-vrabec-2006/1", "hcl"),
+    ("acetylene", "feos-gross-2005/1", "acetylene"),
+    ("C#C", "feos-gross-2005/1", "acetylene"),
+])
+def test_installed_polar_identifiers(query: str, packet: str, component: str) -> None:
+    assert [(r.packet, r.component_id) for r in epcsaft.find_packets(query)] == [(packet, component)]
+
+
+def test_chloride_is_not_hydrogen_chloride() -> None:
+    assert not epcsaft.find_packets("Cl-")
+
+
+def test_missing_root_and_index(tmp_path: Path) -> None:
+    root = tmp_path / "packets"
+    with pytest.raises(FileNotFoundError, match="No packet directory"):
+        epcsaft.find_packets("acetylene", root)
+    ref = "feos-gross-2005/1"
+    copytree(epcsaft.installed_packet_root() / ref, root / ref)
+    matches = epcsaft.find_packets("acetylene", root)
+    assert "The packet index is absent" in matches.message
+    assert [(r.packet, r.component_id) for r in matches] == [(ref, "acetylene")]
+
+
+def test_virtual_packet_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    class VirtualDirectory:
+        def joinpath(self, name: str) -> object:
+            return tmp_path / name if name == "packet-index.json" else self
+
+    monkeypatch.setattr(resources, "files", lambda package: VirtualDirectory())
+    assert epcsaft.installed_packet_root() == tmp_path / "packets"
+    monkeypatch.setattr(VirtualDirectory, "joinpath", lambda self, name: self)
+    assert epcsaft.installed_packet_root() == Path(packet_lookup.__file__).resolve().parent / "data/packets"
 
 
 def test_canonical_smiles() -> None:
@@ -213,7 +252,9 @@ def test_canonical_smiles() -> None:
         ("feos-gross-sadowski-2002/1", "ethanol", True),
         ("feos-gross-sadowski-2002-binary/1", "ethanol", True),
     ]
-    assert [row.component_id for row in epcsaft.find_packets("COC", structure=True)] == ["dimethyl ether"]
+    assert {(r.packet, r.component_id) for r in epcsaft.find_packets("COC", structure=True)} == {
+        ("feos-gross-sadowski-2001/1", "dimethyl ether"), ("feos-gross-vrabec-2006/1", "dimethyl ether"),
+    }
     assert not epcsaft.find_packets("[13CH3]CO", structure=True)
     assert not epcsaft.find_packets("CCO.[Na+]", structure=True)
     for query in ("", "C1CC", "OCC ethanol", "C(C)(C)(C)(C)C"):

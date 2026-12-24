@@ -1,9 +1,17 @@
 {
   "metadata_sha256": {
-    "packet-index.json": "db8f0c50157585f0e90d95b51b791bc47c357b292562c1d0ab22b8e3889349f3",
-    "packet-locks.json": "7dbabe43d0f6a4d03d7898836ed19e3cba888d4f9bbb3963195924ae8890ee32"
+    "packet-index.json": "137110c58882493f78ce08cfd1c593ed2b6c37989150df75c836eb1c77260766",
+    "packet-locks.json": "6b03aa449893ef91404c328ddd345ef675278d60da75c16b18ba5ee7aea2a4f7"
   },
   "packets": {
+    "feos-gross-2005/1": {
+      "packet_fingerprint": "053d449bb17414a167b66ad91ef5ea468d6579e9fd7c1a11942940985478a589",
+      "license": "MIT",
+      "rights_basis": "Pinned FeOs numerical distribution under the MIT option of the FeOs distribution. The verbatim upstream license and copyright notice are retained. Gross (2005) is cited for parameter lineage.",
+      "notices": [
+        "sources/LICENSE"
+      ]
+    },
     "feos-gross-sadowski-2001/1": {
       "packet_fingerprint": "75f8c9327337043642db49d785ccf7dd68714909a810cf4fd2bc3aad1487bcb3",
       "license": "MIT",
@@ -26,6 +34,14 @@
       "rights_basis": "Pinned FeOs numerical distribution under MIT. Gross and Sadowski are cited for the numerical values without reproducing article content. See the feos-distribution source in packet.toml.",
       "notices": [
         "packet.toml"
+      ]
+    },
+    "feos-gross-vrabec-2006/1": {
+      "packet_fingerprint": "c6f4770727cad31efc82bd02fcb9da9f82f195d7dfea86672a4cd8cf7536592f",
+      "license": "MIT",
+      "rights_basis": "Pinned FeOs numerical distribution under the MIT option of the FeOs distribution. The verbatim upstream license and copyright notice are retained. Gross and Vrabec (2006) are cited for parameter lineage.",
+      "notices": [
+        "sources/LICENSE"
       ]
     },
     "iapws-2009-ice-ih/1": {
@@ -121,6 +137,15 @@
       "packet_fingerprint": "868be32c95b7967557c5af8d92fd23d4ca8cc524753a58e7b8e82f1181eb8d1b",
       "license": "LicenseRef-USGS-PHREEQC",
       "rights_basis": "Modified public-domain USGS PHREEQC Version 3 pitzer.dat extract with dated modifications and verbatim User Rights Notice. Dickens and Brown (1969) are cited only for crystallographic molar volume. No article content is redistributed.",
+      "notices": [
+        "packet.toml",
+        "sources/NOTICE.txt"
+      ]
+    },
+    "phreeqc-halite/1": {
+      "packet_fingerprint": "0b85789d6cdc4db4badb43c27c0407aac70955f85d844d25eba31a77558722fc",
+      "license": "LicenseRef-USGS-PHREEQC",
+      "rights_basis": "Modified extract of the public-domain USGS PHREEQC Version 3 pitzer.dat. The User Rights Notice and the dated modification and source details in packet.toml accompany the extract. Appelo (2015) is cited only.",
       "notices": [
         "packet.toml",
         "sources/NOTICE.txt"

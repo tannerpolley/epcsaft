@@ -11,7 +11,7 @@ impl Path<'_> {
     ) -> Value {
         let issue = |cause: crate::transport::Issue| {
             let (status, message) = cause.describe();
-            self.transport_issue.set(Some((Some(cause), message)));
+            self.row_issue.set(Some((Some(cause), message)));
             status
         };
         if o == IndependentIonConductivity {
@@ -50,7 +50,7 @@ impl Path<'_> {
             let [t_min, t_max, p_min, p_max] = row.bounds;
             let t = self.t.center();
             if t_min.is_some_and(|v| t < v) || t_max.is_some_and(|v| t > v) {
-                self.transport_issue
+                self.row_issue
                     .set(Some((None, "temperature outside transport domain")));
             } else if (p_min.is_some() || p_max.is_some())
                 && self
@@ -61,7 +61,7 @@ impl Path<'_> {
                             || p_max.is_some_and(|v| a.center() > v)
                     })
             {
-                self.transport_issue
+                self.row_issue
                     .set(Some((None, "pressure outside transport domain")));
             }
         };
