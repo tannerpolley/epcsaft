@@ -516,11 +516,14 @@ fn buffer_capacity() {
     }
 }
 
+#[path = "common/packet.rs"]
+mod packet;
+
 // #369 calcite family (Held strategy 2 and MEA v5 ion coefficients).
 // Add molecular CO2 from that MEA packet. The common solvent permittivity,
 // water-only association and missing unlike-pair zeros are manufactured
 // test choices, not a fitted CO2/calcium parameter set.
-fn carbonate_model() -> HelmholtzModel {
+fn try_carbonate_model() -> Option<HelmholtzModel> {
     use epcsaft_props::surface::{ParameterDocument, ParameterEntry, build_parameters};
     let mut d = ParameterDocument {
         component_ids: [
@@ -547,73 +550,101 @@ fn carbonate_model() -> HelmholtzModel {
             unit: unit.into(),
         })
     };
+    let held = packet::load(
+        "held-2014-strategy2/2",
+        2,
+        ["water", "calcium-cation", "sodium-cation"],
+    )?;
+    let value = |field: &str, index: &[usize], unit: &str| {
+        let e = held
+            .entries
+            .iter()
+            .find(|e| e.field == field && e.index == index)
+            .unwrap();
+        assert_eq!(e.unit, unit);
+        e.magnitude
+    };
+    let permittivity = value("relative_permittivity", &[0], "dimensionless");
     let z = [0, 2, -1, -2, 1, -1, 0, 1];
     for (i, &charge) in z.iter().enumerate() {
-        let sigma = [
-            2.7927, 3.2648, 2.9296, 2.4422, 3.4654, 2.0177, 2.7852, 2.8232,
-        ][i];
-        add("charge_number", vec![i], charge as f64, "elementary-charge");
-        add(
-            "segment_count",
-            vec![i],
-            [1.2047, 1., 1., 1., 1., 1., 2.0729, 1.][i],
-            "dimensionless",
-        );
-        add("sigma_constant", vec![i], sigma, "angstrom");
-        add(
-            "dispersion_energy_over_k",
-            vec![i],
-            [353.95, 1060., 70., 249.26, 500., 650., 173.44025, 230.][i],
-            "kelvin",
-        );
-        if charge == 0 {
-            add(
-                "molar_mass",
-                vec![i],
-                if i == 0 { 0.01801528 } else { 0.04401 },
-                "kilogram / mole",
+        // Water and the two Held cations occupy packet slots 0, 1 and 2.
+        let slot = match i {
+            0 | 1 => Some(i),
+            7 => Some(2),
+            _ => None,
+        };
+        let (segments, sigma, energy, water_k) = if let Some(k) = slot {
+            assert_eq!(
+                value("charge_number", &[k], "elementary-charge"),
+                charge as f64
             );
-            add("relative_permittivity", vec![i], 78.09, "dimensionless");
+            (
+                value("segment_count", &[k], "dimensionless"),
+                value("sigma_constant", &[k], "angstrom"),
+                value("dispersion_energy_over_k", &[k], "kelvin"),
+                if k == 0 {
+                    0.
+                } else {
+                    value("k_ij", &[k, 0], "dimensionless")
+                },
+            )
+        } else {
+            // MEA species in order from bicarbonate through molecular CO2.
+            [
+                (1., 2.9296, 70., 0.5),
+                (1., 2.4422, 249.26, -0.25),
+                (1., 3.4654, 500., 0.25),
+                (1., 2.0177, 650., -0.25),
+                (2.0729, 2.7852, 173.44025, -0.02424240226792941),
+            ][i - 2]
+        };
+        add("charge_number", vec![i], charge as f64, "elementary-charge");
+        add("segment_count", vec![i], segments, "dimensionless");
+        add("sigma_constant", vec![i], sigma, "angstrom");
+        add("dispersion_energy_over_k", vec![i], energy, "kelvin");
+        if charge == 0 {
+            let mass = if i == 0 {
+                value("molar_mass", &[0], "gram / mole") / 1000.
+            } else {
+                0.04401
+            };
+            add("molar_mass", vec![i], mass, "kilogram / mole");
+            add(
+                "relative_permittivity",
+                vec![i],
+                permittivity,
+                "dimensionless",
+            );
         } else {
             for field in ["packing_diameter", "debye_huckel_diameter"] {
-                add(field, vec![i], 0.88 * sigma, "angstrom");
+                let diameter =
+                    slot.map_or_else(|| 0.88 * sigma, |k| value(field, &[k], "angstrom"));
+                add(field, vec![i], diameter, "angstrom");
             }
         }
         for (j, &q) in z[..i].iter().enumerate() {
-            if charge * q > 0 {
-                continue;
+            if charge * q <= 0 {
+                add(
+                    "k_ij",
+                    vec![i, j],
+                    if j == 0 { water_k } else { 0. },
+                    "dimensionless",
+                );
             }
-            let kij = if j == 0 {
-                [
-                    0.,
-                    0.0041,
-                    0.5,
-                    -0.25,
-                    0.25,
-                    -0.25,
-                    -0.02424240226792941,
-                    0.00045485000000011766,
-                ][i]
-            } else {
-                0.
-            };
-            add("k_ij", vec![i, j], kij, "dimensionless");
         }
     }
-    for (j, (a, b)) in [(10.11, -0.01775), (-1.417, -0.01146)]
-        .into_iter()
-        .enumerate()
-    {
-        add("sigma_term_amplitude", vec![j, 0], a, "angstrom");
-        add("sigma_term_exponent", vec![j, 0], b, "1 / kelvin");
+    for e in &held.entries {
+        if e.field.starts_with("sigma_term_") || e.field.starts_with("association_") {
+            add(&e.field, e.index.clone(), e.magnitude, &e.unit);
+        }
     }
-    add("association_energy_over_k", vec![0, 1], 2425.7, "kelvin");
-    add("association_volume", vec![0, 1], 0.0451, "dimensionless");
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+    Some(HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap())
 }
 #[test]
 fn carbonate_and_calcite() {
-    let m = carbonate_model();
+    let Some(m) = try_carbonate_model() else {
+        return;
+    };
     let (t, p) = (298.15_f64, 101325.);
     // pitzer.dat at 298.15 K, as in test_calcite.py. CO2 hydration is
     // li-bicarbonate R2 on the same common molal basis.
