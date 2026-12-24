@@ -46,7 +46,7 @@ pub fn c4() -> HelmholtzModel {
 }
 
 #[rustfmt::skip]
-pub fn khudaida() -> HelmholtzModel {
+pub fn khudaida_document() -> ParameterDocument {
     let mut d = ParameterDocument {
         component_ids: ["water", "ethanol", "isobutanol", "sodium-cation", "chloride-anion"].map(String::from).to_vec(),
         site_ids: ["ethanol/a", "ethanol/b", "isobutanol/a", "isobutanol/b", "water/a", "water/b"].map(String::from).to_vec(),
@@ -135,5 +135,8 @@ pub fn khudaida() -> HelmholtzModel {
     add("wolbach-sandler", "association_combining_rule", &[3, 4, 2, 3, 4, 5], 0.0, "dimensionless");
     add("association/water/a/water/b/energy_over_k", "association_energy_over_k", &[4, 5], 2425.7, "kelvin");
     add("association/water/a/water/b/volume", "association_volume", &[4, 5], 0.04509, "dimensionless");
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+    d
+}
+pub fn khudaida() -> HelmholtzModel {
+    HelmholtzModel::new(build_parameters(&khudaida_document()).unwrap(), vec![]).unwrap()
 }
