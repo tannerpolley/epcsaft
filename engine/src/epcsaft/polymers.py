@@ -15,16 +15,33 @@ from .parameters import Parameters, _Entries, _record_document
 
 
 class Single(NamedTuple):
+    """One monodisperse molar mass in the caller's declared mass unit."""
+
     mass: float
 
 
 class SchulzZimm(NamedTuple):
+    """Continuous Schulz–Zimm (gamma) number distribution.
+
+    ``mn`` is the number-average molar mass in the caller's mass unit.
+    ``dispersity`` is ``D = M_w / M_n > 1``, with shape ``k = 1 / (D - 1)``.
+    Set ``nodes`` >= 1. With one node only ``sum_x`` and ``mn`` match
+    the analytic moments, since ``mw = mz = mn``.
+    """
+
     mn: float
     dispersity: float
     nodes: int
 
 
 class SchulzFlory(NamedTuple):
+    """Continuous Schulz–Flory number distribution with k = 1 and D = 2.
+
+    Supply number-average molar mass ``mn`` in the caller's mass unit and
+    ``nodes`` >= 1. Quadrature rejects the discrete geometric law requested
+    through ``GeometricSchulzFlory``.
+    """
+
     mn: float
     nodes: int
 
@@ -34,6 +51,13 @@ class GeometricSchulzFlory(NamedTuple):
 
 
 class LogNormal(NamedTuple):
+    """Log-normal distribution with ``nodes`` >= 1 and log-space standard deviation ``sigma``.
+
+    ``median`` is M_0 in the caller's mass unit for the specified ``form``.
+    The mean log mass under the number measure is ``mu_N = ln M_0`` for
+    ``"number"`` and ``mu_N = ln M_0 - sigma^2`` for ``"weight"``.
+    """
+
     median: float
     form: Literal["number", "weight"]
     sigma: float
@@ -41,6 +65,14 @@ class LogNormal(NamedTuple):
 
 
 class Wesslau(NamedTuple):
+    """Weight-measure log-normal distribution with ``nodes`` >= 1.
+
+    ``median`` is the weight median M_0 in the caller's mass unit. The width
+    ``beta`` gives ``sigma^2 = beta^2 / 2`` (Chee 1985, Eqs. 38–40) and
+    ``mu_N = ln M_0 - sigma^2`` under the number measure. The averages are
+    ``M_n = M_0 exp(-beta^2 / 4)`` and ``M_w = M_0 exp(+beta^2 / 4)``.
+    """
+
     median: float
     beta: float
     nodes: int
@@ -50,6 +82,13 @@ Distribution = Single | SchulzZimm | SchulzFlory | GeometricSchulzFlory | LogNor
 
 
 class Moments(NamedTuple):
+    """Moments of the discrete node distribution.
+
+    ``sum_x`` is the dimensionless sum of node number fractions. ``mn``,
+    ``mw`` and ``mz`` are the number-, weight- and z-average molar masses
+    in the caller's declared mass unit.
+    """
+
     sum_x: float
     mn: float
     mw: float
@@ -57,6 +96,18 @@ class Moments(NamedTuple):
 
 
 class Spectrum(NamedTuple):
+    """Diagnostics for the dimensionless Jacobi matrix J, using Frobenius norms.
+
+    ``relative_residual`` is the dimensionless eigenpair residual
+    ``||J V - V Lambda|| / ||J||`` (zero for zero J). ``orthogonality`` is
+    the dimensionless eigenvector error ``||V^T V - I||``. ``min_gap`` is
+    the minimum spacing of adjacent dimensionless eigenvalues, or ``None``
+    for one node. ``smallest_mass`` is the smallest node mass and
+    ``mass_error`` its error scale propagated from the eigenpair residual,
+    both in the caller's declared mass unit. ``tail_sensitivity`` measures
+    dimensionless tail-weight sensitivity (zero for one node).
+    """
+
     relative_residual: float
     orthogonality: float
     min_gap: float | None
@@ -66,6 +117,14 @@ class Spectrum(NamedTuple):
 
 
 class NumberDistribution(NamedTuple):
+    """Discrete polymer distribution and its ``moments``.
+
+    ``masses`` are molar masses in the caller's declared mass unit. ``x`` and
+    ``w`` are dimensionless number and weight fractions conditional on the
+    polymer. ``spectrum`` gives eigensolve diagnostics, or ``None`` for
+    ``Single`` and for support formed by rounding and merging nodes.
+    """
+
     masses: list[float]
     x: list[float]
     w: list[float]
@@ -74,6 +133,12 @@ class NumberDistribution(NamedTuple):
 
 
 class PolymerExpansion(NamedTuple):
+    """Expanded ``document`` for ``Parameters.from_mapping`` and both distributions.
+
+    ``original`` is the number distribution before repeat rounding and merging.
+    ``nodes`` is the resulting number distribution used in the document.
+    """
+
     document: dict[str, Any]
     original: NumberDistribution
     nodes: NumberDistribution
@@ -85,7 +150,7 @@ def _support(result: _core._PolymerSupport) -> NumberDistribution:
 
 
 def quadrature(distribution: Distribution) -> NumberDistribution:
-    """Return the native number-measure nodes in the input mass unit."""
+    """Return number-measure nodes in the input mass unit and conditional fractions."""
     return _support(_core.polymer_quadrature(type(distribution).__name__, distribution._asdict()))
 
 
@@ -95,9 +160,15 @@ def build_polymer(template: Parameters, parent: str, distribution: Distribution,
                   repeat_mass: float | None = None) -> PolymerExpansion:
     """Replace the template parent's mass and segment count at each node.
 
-    Supply m/M as a magnitude and unit (mol/g or mol/kg). The template
-    declares fixed segment parameters, explicit edges and partner records.
-    Pass the returned document to Parameters.from_mapping.
+    Supply ``segments_per_mass`` as m/M in mol/g or mol/kg. Use ``mass_unit``
+    (g/mol or kg/mol) for the distribution and ``repeat_mass``. Associating
+    parents require a repeat mass and per-repeat site counts. Repeat counts
+    round half ties upward and equal counts merge into one node.
+
+    Check ``Mixture.outside_domains`` on the template before expansion.
+    The mapping for ``Parameters.from_mapping`` carries neither template
+    packet validity bounds nor citations. Those bounds therefore cannot
+    trigger ``DomainWarning`` on the expanded mixture.
     """
     d, original, nodes = _core.build_polymer(
         _record_document(template), parent, mass_unit, segments_per_mass, repeat_mass,
@@ -114,6 +185,8 @@ def build_copolymer(parent: str, molar_mass_kg_per_mol: float, m: float, *,
                     edges: Sequence[tuple[str, str, float, float]] = ()) -> dict[str, Any]:
     """Build one grouped parent for Parameters.from_mapping.
 
+    Supply molar mass in kg/mol and dimensionless segment count ``m``.
+    Only ``associating_row`` may carry sites. A chain with m = 1 has no bonds.
     Rows give ID, segment fraction, diameter in Å and energy over k in K.
     Bonds give two row IDs in declaration order and the unordered pair
     fraction. Sites give ID and multiplicity. Explicit edges give two
