@@ -424,6 +424,46 @@ into dependent columns and sample/reference fitting actions; an unavailable
 fitting action rejects the observation before Jacobian consumption. Existing
 thermochemistry and component admission reasons retain their meanings.
 
+### Polymer scaling, distributions and explicit copolymers
+
+The native builder holds $s=m(M)/M$ constant and sets $m_i=s_{\rm SI}M_{i,\rm SI}$.
+For $s$ in mol/g and $M$ in g/mol, $s_{\rm SI}=1000s$ mol/kg and
+$M_{\rm SI}=M/1000$ kg/mol. Inputs in SI units need no conversion.
+
+Golub–Welsch quadrature uses the number measure. Squared first components
+of normalized eigenvectors give the conditional number fractions $x_i$.
+For the Schulz–Zimm gamma law, $k=1/(D-1)$ with $D=M_w/M_n>1$.
+Scaling the Jacobi matrix to unit mean avoids overflow from evaluating
+$\Gamma(k)$. For $k>1$ the solver diagonalizes $J'-I$ and restores the
+unit shift before multiplying by $M_n$. Continuous Schulz–Flory has $k=1$.
+
+For a log-normal law with median $M_0$ and log standard deviation $\sigma$,
+the number mean of $\ln M$ is $\ln M_0$ for number input and
+$\ln M_0-\sigma^2$ for weight input. Wesslau uses the weight median and
+$\sigma^2=\beta^2/2$ (Chee 1985, Eqs. 38–40).
+
+For associating chains, each node must contain at least one repeat.
+The builder rounds $r_i=\operatorname{round}(M_i/M_{\rm rep})\ge 1$ with
+half ties upward and checks the product of $r_i$ and each per-repeat site
+count for signed 32-bit overflow. It sums number fractions for equal $r_i$
+at mass $r_i M_{\rm rep}$. The expansion reports moments before rounding
+in `original` and after merging in `nodes`.
+
+Each pseudo-component receives a zero-based ID `<polymer_id>__p<index>`
+and copies the parent's partner pairs and association edges. Distinct nodes
+of the same polymer have explicit $k_{ij}=0$ and, when declared, $l_{ij}=0$.
+A parent edge between A and B gives both $A_i$–$B_j$ and $B_i$–$A_j$.
+The builder rejects a nonzero dipole or quadrupole moment on the expanded polymer. Partner polar records are copied unchanged. Check `Mixture.outside_domains` on the
+template before expansion. The expanded document omits template packet
+validity bounds and citations.
+
+For an explicit copolymer, segment fractions $z_\alpha$ give
+$m_\alpha=m z_\alpha$. Each unordered bond fraction $B_{\alpha\beta}$
+appears once and gives $b_{\alpha\beta}=(m-1)B_{\alpha\beta}$ bonds.
+A chain with $m=1$ has no bonds. The builder removes inactive rows
+without renormalizing the remaining fractions. ADR 0016 permits at most
+one associating row per parent.
+
 ### Same-sign ion mixing
 
 For EqID `vapor_safe_ion_mixing`, accumulate each pair once and its sparse
@@ -3757,6 +3797,15 @@ values or a specific failure reason, with rank/conditioning and linear residual
 where relevant. A named phase's bulk relative permittivity admits first
 actions. Evaluate the declared law along the solved temperature, molar
 density and mole fractions with the direct active-parameter direction.
+On the density and pressure charts, `BulkRelativePermittivity` is a
+dimensionless scalar. Evaluate the declared law directly on the temperature,
+density, composition and active-parameter jets. The density chart needs no
+energy derivatives and remains regular for salt insertion at zero ionic
+strength. On the pressure chart, close the density jet first, using energy
+through order $k+1$ for action order $k$. At zero ionic strength this admits
+a first salt action and a mixed salt–tangent action. Two salt directions
+return `IonicInsertion` from density closure.
+
 Cache/reuse thermodynamic work for the same resolved state;
 reuse must preserve all coefficient, T, density and implicit-site dependencies.
 
@@ -6753,11 +6802,15 @@ fits, charged support, grouped segments and nonpositive references disable
 the affected row. Carry the labelled subsets of ALG-ACTIONS through entropy,
 temperature-dependent geometry and mixing. Pressure actions first close the
 density on the selected branch. Keep the center when a perturbation leaves
-supported composition. The ASL v6 pressure selectors follow the last
+supported composition. The ASL v6 transport selectors follow the last
 response row in declaration order. The pure self selector remains unindexed.
 Binary selectors append the component index or the two increasing pair indices.
 Use the same normalized-weight first and
 mixed second actions as the response rows. Legacy declarations retain v5.
+The `bulk_relative_permittivity` selector follows all declared transport
+rows, immediately after the response rows when no transport is declared.
+Evaluate it independently of calorics and transport. A missing law or a
+state outside its domain refuses only this selector.
 
 A fresh row must match the current ordered EOS fingerprint. An Engine fit
 or active replacement rebinds the numeric EOS slots. On export the current

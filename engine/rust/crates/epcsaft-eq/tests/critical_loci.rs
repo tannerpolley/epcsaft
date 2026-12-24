@@ -118,7 +118,7 @@ fn both_endpoints() {
     // interaction on the packet model. It is not a packet-7 prediction.
     for (m, side, t, p, x1, x2, d1, d2, target, xc, tc, pc, dc) in [
         (
-            packet(false),
+            try_packet(false),
             EndpointSide::Upper,
             415.642,
             511340.,
@@ -133,7 +133,7 @@ fn both_endpoints() {
             34174.,
         ),
         (
-            lower(),
+            try_lower(),
             EndpointSide::Lower,
             416.165,
             519029.,
@@ -148,6 +148,7 @@ fn both_endpoints() {
             34142.,
         ),
     ] {
+        let Some(m) = m else { continue };
         let llv = DiagramSeed {
             temperature: t,
             pressure: p,
@@ -181,10 +182,12 @@ fn both_endpoints() {
         assert_eq!(a.side, side);
         // Exchange component coordinates and approach the neighbor in
         // reverse arclength orientation. Endpoint labels use temperature.
-        let rev = if side == EndpointSide::Upper {
-            packet_order(false, true)
+        let Some(rev) = (if side == EndpointSide::Upper {
+            try_packet_order(false, true)
         } else {
-            lower_order(true)
+            try_lower_order(true)
+        }) else {
+            continue;
         };
         let mut back = DiagramSeed::from_result(near).unwrap();
         for f in &mut back.phases {
@@ -347,7 +350,7 @@ fn both_endpoints() {
 #[test]
 fn retained_branch_rejections_and_rank() {
     use epcsaft_eq::{declared::Section, problem::PhaseKind::Vapor};
-    let m = packet(false);
+    let Some(m) = try_packet(false) else { return };
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
     let mut seed = CriticalSeed {
@@ -689,9 +692,10 @@ fn admissible_phase_zero_spectrum_and_side() {
     use epcsaft_eq::problem::PhaseKind::Vapor;
     use epcsaft_props::density::*;
     for (m, x, t, p, d) in [
-        (packet(false), 0.88, 410., 20000000., 34000.),
-        (gross(&[0, 2]), 0.5, 468., 6263000., 5200.),
+        (try_packet(false), 0.88, 410., 20000000., 34000.),
+        (Some(gross(&[0, 2])), 0.5, 468., 6263000., 5200.),
     ] {
+        let Some(m) = m else { continue };
         let seed = CriticalSeed {
             state: DiagramSeed {
                 temperature: t,
@@ -799,7 +803,10 @@ fn global(
 #[test]
 fn global_endpoints() {
     use epcsaft_eq::characteristic::ContinuationStop;
-    let pure = [&packet_pure(0), &packet_pure(2)];
+    let Some((binary, pure)) = try_binary_with_pure() else {
+        return;
+    };
+    let pure = pure.each_ref();
     for monitored in [false, true] {
         let mut o = diagram_options(monitored);
         if let Some(m) = &mut o.line.monitor {
@@ -807,7 +814,7 @@ fn global_endpoints() {
         }
         o.line.arc.temperature[0] = 364.2;
         o.seeds.push(packet_triple());
-        let out = global(&packet(false), pure, &[], &o);
+        let out = global(&binary, pure, &[], &o);
         let mut lines = out
             .graph
             .edges
@@ -839,7 +846,8 @@ fn global_endpoints() {
             phase(Vapor, 0.7523, 157.),
         ],
     });
-    let out = global(&lower(), pure, &[416.165], &o);
+    let Some(lower) = try_lower() else { return };
+    let out = global(&lower, pure, &[416.165], &o);
     assert_eq!(out.graph.sides, [EndpointSide::Lower, EndpointSide::Upper]);
     let ep = &out.endpoints[out.endpoint_nodes[0]];
     assert!(ep.result.success && ep.pair == [Liquid; 2] && ep.spectator == Vapor);

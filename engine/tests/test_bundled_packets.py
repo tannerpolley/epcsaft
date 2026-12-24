@@ -1,6 +1,7 @@
 """Checks for installed packet admission and fail-closed package staging."""
 
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -31,12 +32,14 @@ def test_installed_packet_calculations(tmp_path: Path) -> None:
         epcsaft.Parameters.from_packets(root, [("feos-gross-sadowski-2002/1", ["benzene"])])
 
 
-def test_staged_packet_notices(tmp_path: Path) -> None:
+def test_staged_packet_notices(tmp_path: Path, stager: ModuleType) -> None:
     stage = tmp_path / "data"
     licenses = tmp_path / "licenses"
     subprocess.run([sys.executable, "-B", STAGER, "stage", stage], check=True)
     subprocess.run([sys.executable, "-B", STAGER, "verify", stage, "--licenses", licenses], check=True)
-    for ref, notices in (
+    expected = (
+        ("feos-gross-2005/1", ("sources/LICENSE",)),
+        ("feos-gross-vrabec-2006/1", ("sources/LICENSE",)),
         ("feos-gross-sadowski-2001/1", ("packet.toml",)),
         ("feos-gross-sadowski-2002/1", ("packet.toml",)),
         ("feos-gross-sadowski-2002-binary/1", ("sources/LICENSE",)),
@@ -44,15 +47,35 @@ def test_staged_packet_notices(tmp_path: Path) -> None:
         ("nasa-cea-condensed-thermochemistry/1", ("sources/LICENSE.txt", "sources/NOTICE.txt")),
         ("nasa-glenn-2002-ideal-gas/1", ("sources/LICENSE.txt", "sources/NOTICE.txt")),
         ("nasa-glenn-2002-ideal-gas/2", ("sources/LICENSE.txt", "sources/NOTICE.txt")),
-        ("phreeqc-bischofite/1", ("packet.toml", "sources/NOTICE.txt")),
-        ("phreeqc-calcite/1", ("packet.toml", "sources/NOTICE.txt")),
-        ("phreeqc-calcium-sulfates/1", ("packet.toml", "sources/NOTICE.txt")),
-        ("phreeqc-sodium-sulfates/1", ("packet.toml", "sources/NOTICE.txt")),
-        ("phreeqc-sylvite/1", ("packet.toml", "sources/NOTICE.txt")),
-    ):
+        *((f"phreeqc-{name}/1", ("packet.toml", "sources/NOTICE.txt")) for name in (
+            "barite", "bischofite", "brucite", "calcite", "calcium-sulfates", "celestite",
+            "gaylussite", "halite", "pirssonite", "portlandite", "sodium-sulfates", "sylvite",
+        )),
+    )
+    assert {ref for ref, _ in expected} == set(stager.selection())
+    for ref, notices in expected:
         for notice in notices:
             relative = Path(ref) / notice
             assert (licenses / relative).read_bytes() == (stage / "packets" / relative).read_bytes()
+
+
+@pytest.mark.parametrize("t", [273.15, 288.15, 298.15, 323.15, 348.15, 373.15])
+def test_halite_analytical_law(t: float) -> None:
+    from tests.native_inputs import solid_from_packet
+
+    law = solid_from_packet("phreeqc-halite", 1, "halite").correlation
+    assert law is not None
+    # PHREEQC pitzer.dat, Halite -analytical_expression in log10 K.
+    a, b, c, d, e, f = 159.605, 8.4294e-2, -3975.6, -66.857, 0.0, -4.9364e-5
+    ln10 = math.log(10.0)
+    terms = (a, b * t, c / t, d * math.log10(t), e / t**2, f * t**2)
+    reference = ln10 * sum(terms)
+    derivative = ln10 * (b - c / t**2 + d / (t * ln10) - 2 * e / t**3 + 2 * f * t)
+    ln_k = law.a + law.b / t + law.c * math.log(t / law.reference_temperature) + law.d * t + law.e / t**2 + law.f * t**2
+    slope = -law.b / t**2 + law.c / t + law.d - 2 * law.e / t**3 + 2 * law.f * t
+    # The large source terms cancel. Scale the roundoff bound before cancellation.
+    assert abs(ln_k - reference) <= 5e-15 * ln10 * sum(map(abs, terms))
+    assert abs(slope - derivative) <= 5e-15
 
 
 @pytest.fixture

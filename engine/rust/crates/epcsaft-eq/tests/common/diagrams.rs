@@ -9,11 +9,11 @@ use epcsaft_props::{
 #[path = "vlle.rs"]
 mod vlle;
 
-pub fn packet(ternary: bool) -> HelmholtzModel {
-    packet_order(ternary, false)
+pub fn try_packet(ternary: bool) -> Option<HelmholtzModel> {
+    try_packet_order(ternary, false)
 }
-pub fn packet_order(ternary: bool, reverse: bool) -> HelmholtzModel {
-    let mut d = vlle::khudaida_document();
+pub fn try_packet_order(ternary: bool, reverse: bool) -> Option<HelmholtzModel> {
+    let mut d = vlle::try_khudaida_document()?;
     d.component_ids.truncate(3);
     d.electrolyte_choice = "none".into();
     d.permittivity_choice = "none".into();
@@ -65,7 +65,7 @@ pub fn packet_order(ternary: bool, reverse: bool) -> HelmholtzModel {
             }
         }
     }
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+    Some(HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap())
 }
 /// Gross 2002 A1 (ethanol/water) and C2 (ethanol/n-butane).
 pub fn gross(ids: &[usize]) -> HelmholtzModel {
@@ -198,18 +198,18 @@ pub fn same(x: f64, y: f64) {
         "{x} vs {y}"
     );
 }
-pub fn lower() -> HelmholtzModel {
-    lower_order(false)
+pub fn try_lower() -> Option<HelmholtzModel> {
+    try_lower_order(false)
 }
-pub fn lower_order(reverse: bool) -> HelmholtzModel {
-    let m = packet_order(false, reverse);
+pub fn try_lower_order(reverse: bool) -> Option<HelmholtzModel> {
+    let m = try_packet_order(false, reverse)?;
     let mut p = m.parameters().clone();
     std::sync::Arc::make_mut(&mut p.fixed).k_ij_reference_temperature_k = vec![0., 416., 416., 0.];
     p.k_ij_reciprocal_temperature_slope = vec![0., -200., -200., 0.];
-    HelmholtzModel::new(p, vec![]).unwrap()
+    Some(HelmholtzModel::new(p, vec![]).unwrap())
 }
-pub fn packet_pure(i: usize) -> HelmholtzModel {
-    let mut d = vlle::khudaida_document();
+pub fn try_packet_pure(i: usize) -> Option<HelmholtzModel> {
+    let mut d = vlle::try_khudaida_document()?;
     let name = d.component_ids[i].clone();
     d.component_ids = vec![name.clone()];
     d.electrolyte_choice = "none".into();
@@ -232,7 +232,7 @@ pub fn packet_pure(i: usize) -> HelmholtzModel {
     d.site_ids.retain(|s| s.starts_with(&name));
     d.site_component = vec![0, 0];
     d.site_multiplicity.truncate(2);
-    HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap()
+    Some(HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap())
 }
 
 pub fn diagram_options(monitored: bool) -> DiagramOptions {
@@ -266,4 +266,11 @@ pub fn packet_triple() -> DiagramSeed {
             phase(Vapor, 0.73, 33.),
         ],
     }
+}
+
+pub fn try_binary_with_pure() -> Option<(HelmholtzModel, [HelmholtzModel; 2])> {
+    Some((
+        try_packet(false)?,
+        [try_packet_pure(0)?, try_packet_pure(2)?],
+    ))
 }

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 import math
 from typing import Any
 
@@ -219,14 +220,27 @@ def test_joint_carbonate_calcite(feed: float, present: bool) -> None:
     from tests.equilibrium import test_calcite as ca
     from tests.equilibrium.pitzer import REFERENCE as calcite_reference
     from tests.native_inputs import HALITE_T as temp
+    from tests.packets import parameters_json
 
     # Native F10 carbonate fixture. Held + MEA v5 ions and molecular CO2,
     # water-only association and manufactured zero missing unlike interactions.
     z = [0, 2, -1, -2, 1, -1, 0, 1]
-    sigma = [2.7927, 3.2648, 2.9296, 2.4422, 3.4654, 2.0177, 2.7852, 2.8232]
-    water_k = [0., .0041, .5, -.25, .25, -.25, -.02424240226792941, .00045485000000011766]
-    species = [(18.01528 if i == 0 else 44.01, count, sigma[i], eps) for i, (count, eps) in enumerate(zip(
-        [1.2047, 1., 1., 1., 1., 1., 2.0729, 1.], [353.95, 1060., 70., 249.26, 500., 650., 173.44025, 230.], strict=True))]
+    held = json.loads(parameters_json("held-2014-strategy2", 2).read_text())
+    # Revision 2 stores the water interactions evaluated at its single temperature.
+    domain = next(d for d in held["domains"] if d["kind"] == "reported-conditions")
+    assert domain["temperature_min"]["magnitude"] == temp == domain["temperature_max"]["magnitude"]
+    values = {item["identity"]: float(item["value"]["magnitude"])
+              for record in (*held["components"], *held["pairs"]) for item in record["coefficients"]}
+    calcium, sodium = (f"component/{ion}" for ion in (ca.CALCIUM, ca.SODIUM))
+    sigma = [2.7927, values[f"{calcium}/segment_diameter"], 2.9296, 2.4422, 3.4654, 2.0177, 2.7852,
+             values[f"{sodium}/segment_diameter"]]
+    water_k = [0., values[f"pair/{ca.CALCIUM}/water/k_ij"], .5, -.25, .25, -.25, -.02424240226792941,
+               values[f"pair/{ca.SODIUM}/water/k_ij"]]
+    counts = [1.2047, values[f"{calcium}/segment_count"], 1., 1., 1., 1., 2.0729, values[f"{sodium}/segment_count"]]
+    energies = [353.95, values[f"{calcium}/dispersion_energy_over_k"], 70., 249.26, 500., 650., 173.44025,
+                values[f"{sodium}/dispersion_energy_over_k"]]
+    species = [(18.01528 if i == 0 else 44.01, count, sigma[i], eps)
+               for i, (count, eps) in enumerate(zip(counts, energies, strict=True))]
     extra: list[tuple[str, tuple[int, ...], float, str]] = [
         ("sigma_term_amplitude", (0, 0), 10.11, "angstrom"), ("sigma_term_exponent", (0, 0), -.01775, "1 / kelvin"),
         ("sigma_term_amplitude", (1, 0), -1.417, "angstrom"), ("sigma_term_exponent", (1, 0), -.01146, "1 / kelvin")]

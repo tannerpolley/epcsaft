@@ -16,12 +16,17 @@ from zipfile import ZipFile
 
 from check_wheel_sources import source_hashes, verify
 from wheel_compliance import ABIS, PLATFORMS, identity
-from wheel_native import rust_wheel
+from wheel_native import engine_members, rust_wheel
 
 builder = import_module("build-source-set")
 sha = builder.sha
 PYTHONS = {abi: f"{abi[2]}.{abi[3:]}" for abi in ABIS}
-CONDA = ("linux-64", "win-64", "osx-arm64", "osx-64")
+CONDA = {
+    "linux-64": "manylinux_2_28_x86_64",
+    "win-64": "win_amd64",
+    "osx-arm64": "macosx_arm64",
+    "osx-64": "macosx_x86_64",
+}
 
 
 def require_names(paths, expected):
@@ -98,7 +103,7 @@ def assemble(inputs, version, commit, digest, tag):
 def conda_packages(inputs, version, commit, digest):
     require_names(inputs.glob("conda-packages-*"), {f"conda-packages-{p}" for p in CONDA})
     records = []
-    for platform in CONDA:
+    for platform, target in CONDA.items():
         folder = inputs / f"conda-packages-{platform}"
         rows = json.loads((folder / "packages.json").read_text())
         if sorted(row["python"] for row in rows) != sorted(PYTHONS.values()):
@@ -114,8 +119,16 @@ def conda_packages(inputs, version, commit, digest):
                 version, platform, commit, digest, sha(folder / name)
             ):
                 raise ValueError(f"package identity or digest mismatch: {name}")
+            images = row.get("images")
+            if not isinstance(images, dict) or not images or any(
+                not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+                for value in images.values()
+            ):
+                raise ValueError(f"missing or invalid image SHA-256 evidence: {name}")
+            engine_members(list(images), target, f"cp{abi}", rust=True)
             checksums.append(f"{row['sha256']}  {name}\n")
-            records.append({k: row[k] for k in ("platform", "python", "filename", "sha256")})
+            record = {k: row[k] for k in ("platform", "python", "filename", "sha256")}
+            records.append(record | {"images": dict(sorted(images.items()))})
         if (folder / "SHA256SUMS").read_bytes() != "".join(checksums).encode("ascii"):
             raise ValueError(f"package SHA256SUMS mismatch: {platform}")
     return records

@@ -1225,6 +1225,8 @@ class PropertyObservable:
     """Binary Maxwell–Stefan diffusion coefficient, m^2/s."""
     IndependentIonConductivity: PropertyObservable
     """Independent-ion conductivity estimate, S/m. Actions hold diffusivities fixed."""
+    BulkRelativePermittivity: PropertyObservable
+    """Bulk relative permittivity of the declared law, dimensionless."""
 
 class PropertyActionStatus:
     """Availability or refusal cause for a homogeneous-state property action.
@@ -8882,3 +8884,22 @@ def three_phase_line(model: HelmholtzModel, seed: DiagramSeed, *, T: float | Non
 def azeotrope_line(model: HelmholtzModel, seed: DiagramSeed, *, options: LineOptions | None = None) -> SegmentResult: ...
 def critical_endpoint(model: HelmholtzModel, seed: CriticalSeed, pair: Sequence[PhaseKind | str], *, adjacent: Sequence[AdjacentTemperature] = ..., floor: float | None = None, limits: EquilibriumWorkLimits | None = None) -> CriticalEndpointResult: ...
 def global_phase_diagram(model: HelmholtzModel, *, temperatures: Sequence[float] = ..., options: DiagramOptions | None = None) -> GlobalDiagramResult: ...
+
+_PolymerSupport: TypeAlias = tuple[list[float], list[float], list[float], tuple[float, float, float, float],
+                                  tuple[float, float, float | None, float, float, float] | None]
+
+def polymer_quadrature(kind: str, fields: dict[str, Any]) -> _PolymerSupport:
+    """Return mass nodes, number and weight fractions, moments and spectral diagnostics."""
+    ...
+
+def build_polymer(template: ParameterDocument, parent: str, mass_unit: str,
+                  segments_per_mass: tuple[float, str] | None, repeat_mass: float | None,
+                  kind: str, fields: dict[str, Any]) -> tuple[ParameterDocument, _PolymerSupport, _PolymerSupport]:
+    """Materialize a polymer and return both original and achieved supports."""
+    ...
+
+def build_copolymer(parent: ParameterDocument, m: float, rows: Sequence[tuple[str, float, float, float]],
+                    bonds: Sequence[tuple[str, str, float]], associating_row: str | None
+                    ) -> tuple[ParameterDocument, list[str]]:
+    """Return the grouped document and active row identifiers."""
+    ...

@@ -238,3 +238,8 @@ def test_moved_equilibrium_keeps_coalescence_cause(binary: Mixture) -> None:
     assert isinstance(refused, eq.EquilibriumResult)
     assert refused.topology_event == eq.TopologyEvent.PhasesCoalesced
     assert mapping.value(mapping.point) == (state.amounts[0],)
+
+
+def test_permittivity_axis(salt: Mixture) -> None:
+    mapping = ad.density(salt, 298.15, 55000., x=[0.96, 0.02, 0.02], observables=[O.BulkRelativePermittivity])
+    assert mapping.outputs == (("BulkRelativePermittivity", "1"),)

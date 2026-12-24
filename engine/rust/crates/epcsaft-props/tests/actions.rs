@@ -567,3 +567,177 @@ fn binary_heat_capacity_and_energy_action_orders() {
         }
     }
 }
+
+#[test]
+fn permittivity_actions_follow_the_declared_series() {
+    use PermittivityForm::*;
+    let x = [0.96, 0.02, 0.02];
+    let dx = vec![-0.02, 0.01, 0.01];
+    let fractions = x
+        .iter()
+        .zip(&dx)
+        .map(|(&a, &b)| vec![a, b])
+        .collect::<Vec<_>>();
+    for form in [
+        SolventMoleWeighting,
+        FullSpeciesMoleWeighting,
+        SolventVolumeWeighting,
+        SolventVolumeWeightingIonSuppression,
+        ComponentMixing,
+        IonSuppression,
+        DensityTemperature,
+        DensityTemperatureArithmetic,
+        DensityTemperatureIonSuppression,
+        DensityTemperatureSusceptibilitySuppression,
+        DipolarPerturbation,
+        LocalFieldDensity,
+        LocalFieldDensityIonSuppression,
+    ] {
+        let base = model(&[0, 1, -1], |p| {
+            let f = Arc::make_mut(&mut p.fixed);
+            f.permittivity_form = form.into();
+            let pairs = |v| vec![0., v, v, v, 0., 0., v, 0., 0.];
+            if local_field_permittivity(f.permittivity_form) {
+                f.relative_permittivity.fill(0.);
+                p.ion_suppression_coefficient.fill(0.);
+                f.local_field_cross_even = vec![0.; 9];
+                f.local_field_cross_odd = vec![0.; 9];
+                f.charging_shell_loading_volume = vec![0.; 9];
+                f.charging_shell_thickness = vec![0.; 9];
+                f.local_field_b = vec![0.; 3];
+                f.local_field_d = vec![0.; 3];
+                f.local_field_e = vec![0.; 3];
+                f.local_field_reference_temperature = vec![0.; 3];
+                f.local_field_suppression_volume =
+                    pairs(if form == LocalFieldDensityIonSuppression {
+                        8e-5
+                    } else {
+                        0.
+                    });
+                f.local_field_order = vec![0, 1, 2];
+                f.local_field_orientation_law = vec![
+                    OrientationLaw::WaterReference,
+                    OrientationLaw::None,
+                    OrientationLaw::None,
+                ];
+                f.local_field_dipole = vec![6.138e-30, 0., 0.];
+                f.local_field_polarizability = vec![1.636e-40, 0., 0.];
+                f.local_field_reducing_volume = vec![0.; 3];
+            } else if solvent_weighted_permittivity(f.permittivity_form) {
+                f.permittivity_solvent = vec![1, 0, 0];
+                f.permittivity_solvent_normalized = form != SolventMoleWeighting;
+                f.solvent_molar_volume_m3_per_mol = vec![1.8e-5, 0., 0.];
+                if form == SolventVolumeWeightingIonSuppression {
+                    f.ion_solvent_suppression_coefficient = pairs(1.);
+                }
+            } else if density_temperature_permittivity(f.permittivity_form) {
+                p.dielectric_volume_m3_per_mol = vec![0.001, 0., 0.];
+                p.dielectric_temperature_k = vec![900., 0., 0.];
+            } else if form == DipolarPerturbation {
+                f.dipole_scaling_dipole_unit2 = vec![2., 0., 0.];
+                f.polarizability_scaling_angstrom3 = vec![1., 0., 0.];
+                f.correlation_integral_parameter = vec![0.5, 0., 0.];
+            } else if matches!(form, ComponentMixing | FullSpeciesMoleWeighting) {
+                f.relative_permittivity = vec![78., 8., 12.];
+            }
+        });
+        let coordinate = ActiveParameter {
+            family: if form == DensityTemperature {
+                ParameterFamily::DielectricTemperature
+            } else {
+                ParameterFamily::DispersionEnergyOverK
+            },
+            indices: vec![0],
+        };
+        let m = HelmholtzModel::new(base.parameters().clone(), vec![coordinate.clone()]).unwrap();
+        let parameter = vec![ParameterActionDirection {
+            coordinate,
+            value: 2.,
+        }];
+        let obs = [BulkRelativePermittivity];
+        let check = |row: &PropertyActionResult, rho, drho, order| {
+            let expected = m
+                .bulk_relative_permittivity_series(&[310., 3.], &[rho, drho], &fractions, &[2.])
+                .unwrap();
+            near(row.value.unwrap(), expected[0], 1e-12);
+            near(row.action.unwrap(), expected[1], 1e-12);
+            assert_eq!(row.energy_order, order);
+        };
+        let d = DensityActionDirection {
+            temperature: 3.,
+            molar_density: 20.,
+            composition: dx.clone(),
+            parameter: parameter.clone(),
+        };
+        let batch = m.density_actions(310., 10000., &x, &obs, &[d]).unwrap();
+        check(&batch.results[0], 10000., 20., 0);
+        if matches!(form, DensityTemperature | LocalFieldDensity) {
+            let d = PressureActionDirection {
+                temperature: 3.,
+                pressure: 1e6,
+                composition: dx.clone(),
+                parameter,
+            };
+            let batch = m
+                .pressure_actions(310., 5e7, &x, Liquid, &obs, &[d])
+                .unwrap();
+            check(
+                &batch.results[0],
+                batch.molar_density.unwrap(),
+                batch.density_action[0],
+                2,
+            );
+        }
+    }
+}
+
+#[test]
+fn permittivity_at_zero_salt_only_inherits_pressure_closure_restrictions() {
+    let m = model(&[0, 1, -1], |_| {});
+    let x = [1., 0., 0.];
+    let obs = [BulkRelativePermittivity];
+    let dx = vec![-2., 1., 1.];
+    for order in 1..=2 {
+        let density = m
+            .density_actions(
+                310.,
+                1000.,
+                &x,
+                &obs,
+                &vec![
+                    DensityActionDirection {
+                        composition: dx.clone(),
+                        ..Default::default()
+                    };
+                    order
+                ],
+            )
+            .unwrap();
+        near(
+            density.results[0].action.unwrap(),
+            if order == 1 { -265.2 } else { 1803.36 },
+            1e-12,
+        );
+        let pressure = m
+            .pressure_actions(
+                310.,
+                1e5,
+                &x,
+                Vapor,
+                &obs,
+                &vec![
+                    PressureActionDirection {
+                        composition: dx.clone(),
+                        ..Default::default()
+                    };
+                    order
+                ],
+            )
+            .unwrap();
+        if order == 1 {
+            near(pressure.results[0].action.unwrap(), -265.2, 1e-12);
+        } else {
+            assert_eq!(pressure.results[0].status, IonicInsertion);
+        }
+    }
+}
