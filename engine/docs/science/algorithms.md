@@ -6626,6 +6626,31 @@ against the endpoint temperature plus or minus the larger of its absolute
 correction and temperature times row tolerance. Resolved neighbors below
 only imply UCEP, above only LCEP. Both or neither leave the side unresolved.
 
+### Fixed-feed property diagrams
+
+Use one connected liquid–vapor branch for both P–h and T–s. Require a
+positive neutral feed, one fixed intensive and ideal thermal records for
+all species before spending solver work. Require completed Full discovery
+at zero molar vapor fraction and a liquid–vapor pair. For a pure pressure
+start without a temperature estimate, seed with inverse saturation.
+
+Trace the pure envelope to its separate critical endpoint. For mixtures,
+release the fixed intensive, trace in the positive direction through one
+critical passage and require a return to the start section on the dew
+side. Read the free phase opposite the zero pin as the feed phase on
+both sides. Keep turns separately from accepted states.
+
+Evaluate homogeneous nodes in one native state batch per line. Solve pure
+saturation ties directly. Apply EqID `coexistence_quality` at noncritical
+pure nodes for fixed quality or a molar lever target. Skip unspanned
+targets and mark missing caloric reads as partial. For mixture quality,
+repeat Full discovery at the requested pin and trace toward the specified
+section without critical switching. Branch loss leaves a partial trace.
+
+Charge one work budget across the dome and ordered lines. Read every
+accepted state even after exhaustion, retaining failed slots and their
+causes. Start no further lines once the budget is exhausted.
+
 ### Phase diagrams and connectivity
 
 `binary_phase_diagram` fixes T for Pxy or P for Txy. Correct positive

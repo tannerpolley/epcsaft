@@ -348,6 +348,43 @@ Inspect the returned critical eigenvalues, zero band and residuals. A
 critical-equation candidate cannot certify global stability. See the runnable
 [critical and continuation recipe](../examples/critical-and-continuation.ipynb).
 
+## Pressure–enthalpy and temperature–entropy diagrams
+
+For a pure methane model with ideal thermal data, trace from 150 K and
+read both projections from the same points.
+
+```python
+from epcsaft import equilibrium as eq
+
+diagram = eq.property_diagram(
+    methane, T=150., isolines=[eq.Quality(0.4), eq.Saturation(T=160.)]
+)
+quality = diagram.lines[0]
+if quality.status == eq.LineStatus.Complete:
+    ph = [(p.bulk(eq.PropertyQuantity.Enthalpy), p.pressure) for p in quality.points]
+    ts = [(p.bulk(eq.PropertyQuantity.Entropy), p.temperature) for p in quality.points]
+```
+
+Fix one of T (K) or P (Pa) and give the other as an optional guess.
+For a mixture supply a positive feed. On the dome use
+`p.phases[p.feed_phase]` to follow the feed from bubble to dew and
+`p.phase(eq.PhaseKind.Vapor)` to inspect the vapor. The critical point
+is separate. Use `eq.property_point(result)` for a solved flash or path state.
+
+`Homogeneous` accepts temperature nodes and either pressure or molar
+density (one value or one per node) with a density branch. `Lever`
+takes a pure molar target in m³/mol, J/mol or J/(mol K). `Quality`
+takes a vapor mole fraction strictly between zero and one. For a mixture
+set the initial axis, direction and bounds on `PropertyDiagramOptions.arc`
+and give a target such as `("pressure", 1e6)` for the quality line.
+Bulk calorics default to the declared reference. Use `mass=True` for
+per-kg properties and `vapor_mass_fraction()` for mass quality.
+
+Check each curve's status. Match a missing point to `point_failures` at
+the same index. A partial trace keeps its accepted prefix and path
+diagnostics. The dome and lines share the work limits, so an exhausted
+budget can leave later lines unstarted.
+
 ## Phase diagrams and critical loci
 
 These functions live in `epcsaft.equilibrium`. Supply neutral, nonreacting

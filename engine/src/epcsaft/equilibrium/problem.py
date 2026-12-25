@@ -1367,6 +1367,11 @@ DiagramSeed = _core.DiagramSeed
 CriticalSeed = _core.CriticalSeed
 LineOptions = _core.LineOptions
 DiagramOptions = _core.DiagramOptions
+Homogeneous = _core.Homogeneous
+Saturation = _core.Saturation
+Lever = _core.Lever
+Quality = _core.Quality
+PropertyDiagramOptions = _core.PropertyDiagramOptions
 MonitorOptions = _core.MonitorOptions
 AdjacentTemperature = _core.AdjacentTemperature
 
@@ -1704,6 +1709,70 @@ def _line(model: _Model, options: LineOptions | None) -> LineOptions | None:
         axis, value = options.target
         result.target = axis, si(value, {"temperature": "K", "pressure": "Pa"}.get(axis, ""), "target")
     return result
+
+
+def _isoline(line: Homogeneous | Saturation | Lever | Quality) -> Homogeneous | Saturation | Lever | Quality:
+    if isinstance(line, Homogeneous):
+        return Homogeneous(temperature=_values(line.temperature, "K", "temperature"),
+                           pressure=_values(line.pressure, "Pa", "pressure"),
+                           molar_density=_values(line.molar_density, "mol/m**3", "molar_density"),
+                           branch=line.branch)
+    if isinstance(line, Saturation):
+        return Saturation(T=si(line.T, "K", "T"), P=si(line.P, "Pa", "P"))
+    if isinstance(line, Lever):
+        units = {_core.PropertyQuantity.MolarVolume: "m**3/mol", _core.PropertyQuantity.Enthalpy: "J/mol",
+                 _core.PropertyQuantity.Entropy: "J/(mol*K)"}
+        return Lever(line.quantity, si(line.value, units[line.quantity], "value"))
+    if isinstance(line, Quality):
+        return Quality(si(line.beta, "", "beta"))
+    raise TypeError("expected Homogeneous, Saturation, Lever or Quality")
+
+
+def property_diagram(
+    model: Mixture, *, feed: Feed | Mapping[str, float] | Sequence[float] | None = None,
+    T: float | None = None, P: float | None = None, guess: float | None = None,
+    isolines: Sequence[Homogeneous | Saturation | Lever | Quality] = (),
+    options: PropertyDiagramOptions | None = None,
+) -> _core.PropertyDiagram:
+    """Trace a fixed-feed liquid–vapor dome and ordered property lines.
+
+    Fix T (K) or P (Pa). The optional guess supplies the other intensive.
+    Pure fluids default to one mole. Mixtures require a positive composition.
+    Inspect each curve's status and point failures before projecting P–h or T–s.
+    """
+    from ..eos import Mixture, Pure
+
+    if (T is None) == (P is None):
+        raise _core.ParameterError("fix exactly one of T or P")
+    if isinstance(model, Pure) and feed is None:
+        feed = [1.]
+    if not isinstance(model, Mixture) or feed is None:
+        raise _core.ParameterError("property_diagram requires a Pure model or a Mixture with feed")
+    if isinstance(feed, Mapping):
+        feed = MoleFractions(feed)
+    composition = feed_composition(model, feed) if isinstance(feed, Feed) else _values(feed, "", "feed")
+    controls = copy(options) if options is not None else PropertyDiagramOptions()
+    controls.arc = _arc(model, controls.arc)
+    if controls.target is not None:
+        axis, value = controls.target
+        if axis not in ("temperature", "pressure"):
+            raise _core.ParameterError("property target must specify temperature or pressure")
+        controls.target = axis, si(value, "K" if axis == "temperature" else "Pa", "target")
+    if controls.discovery is not None and controls.discovery.mode != _core.DiscoveryMode.Full:
+        raise _core.ParameterError("Full stability search required")
+    try:
+        return _call(model, _core.property_diagram, composition, si(T, "K", "T"), si(P, "Pa", "P"),
+                     si(guess, "Pa" if T is not None else "K", "guess"), [_isoline(line) for line in isolines],
+                     controls, report=True)
+    except _core.EosError as exc:
+        # Native section declarations can use ordinal species IDs (s0, s1, …).
+        exc.add_note(", ".join(f"species {i} = {name}" for i, name in enumerate(model.component_ids)))
+        raise
+
+
+def property_point(result: _core.EquilibriumResult) -> _core.PropertyPoint:
+    """Read phase and bulk properties directly from a native equilibrium result."""
+    return _core.property_point(result)
 
 
 def _diagram(model: _Model, options: DiagramOptions | None, count: int) -> DiagramOptions | None:
