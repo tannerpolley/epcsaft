@@ -716,3 +716,53 @@ ReferenceUnavailable = _record("ReferenceUnavailable", "bracket status cause")
 PureSolidPath = _record("PureSolidPath", "path points end domain_violations")
 PureSolidPath.work = property(lambda self: self.path.work)
 PureSolidPath.states = property(lambda self: self.path.states)
+
+
+@_data(kw_only=True)
+class Homogeneous:
+    """Temperature nodes with pressure or molar density, optionally broadcast."""
+    temperature: list
+    pressure: list | None = None
+    molar_density: list | None = None
+    branch: DensityBranch = DensityBranch.Unspecified
+
+
+@_data(kw_only=True)
+class Saturation:
+    """Pure saturation tie at fixed temperature or pressure."""
+    T: float | None = None
+    P: float | None = None
+
+
+@_data()
+class Lever:
+    """Pure two-phase line at a fixed molar property value."""
+    quantity: PropertyQuantity
+    value: float
+
+
+@_data()
+class Quality:
+    """Fixed molar vapor fraction strictly between zero and one."""
+    beta: float
+
+
+def _property_controls():
+    arc = _line_controls()
+    arc.max_steps = 600
+    return arc
+
+
+@_data(kw_only=True)
+class PropertyDiagramOptions:
+    """Arclength, fixed-quality target, Full discovery and shared work limits."""
+    arc: ContinuationOptions = _field(default_factory=_property_controls)
+    target: tuple[str, float] | None = None
+    discovery: StabilityOptions | None = None
+    work_limits: EquilibriumWorkLimits | None = None
+
+
+PropertyPhase = _record("PropertyPhase", "kind fraction state composition")
+PropertyCurve = _record("PropertyCurve", "points point_failures path critical critical_failure status failure exhausted "
+                                         "work domain_violations")
+PropertyDiagram = _record("PropertyDiagram", "dome lines work domain_violations")

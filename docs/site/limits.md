@@ -191,6 +191,23 @@ establishes arbitrary ionic/reacting thermal process derivatives or physical
 process validation. Application acceptance requires its own source-backed
 inputs and independent evidence for the intended operating domain.
 
+## Fixed-feed property diagrams
+
+The dome follows one connected liquid–vapor branch of a neutral,
+nonreacting fluid with positive feed fractions. Full discovery checks
+the start. Later points carry no global stability guarantee against
+other liquids. Homogeneous rows describe the requested density branch.
+Pure lever lines end at admitted nodes without interpolating crossings.
+For mixture saturation or bulk-property constraints use
+`continue_equilibrium` or `trace_segments` and read each result with
+`property_point`. This readback accepts only fluid results without declared solids.
+
+Missing ideal thermal records prevent a diagram from starting. Outside a
+record's temperature interval, phase compositions, volume, temperature
+and pressure remain available. Enthalpy and entropy refuse extrapolation
+and affected lever nodes are omitted with a partial status. Missing molar
+masses prevent mass conversions only.
+
 ## Phase diagrams and critical candidates
 
 Finite stability and discovery searches establish evidence only for their

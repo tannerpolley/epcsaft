@@ -3235,6 +3235,23 @@ $$
 h^r=RT\left[-Ta_T+(Z-1)\right].
 $$
 
+## `coexistence_quality`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Molar amount and extensive property balances for a liquid–vapor pair, total_enthalpy, total_entropy, homogeneous_mass_basis.
+- Description: With vapor mole fraction $\beta=n_V/(n_L+n_V)$ and phase molar properties $q_i$ at their own compositions, form bulk molar volume, enthalpy or entropy before converting to mass units.
+- Change note: Invert the lever only for pure, noncritical ties with distinct property values. At an interior quality, vapor mass and mole fractions agree only for equal phase molar masses.
+
+$$
+\begin{aligned}
+q &= (1-\beta)q_L+\beta q_V,\qquad q\in\{v,h,s\},\\
+\beta &= \frac{q^*-q_L}{q_V-q_L},\qquad q_V\ne q_L,\quad 0\le\beta\le1,\\
+M &= (1-\beta)M_L+\beta M_V,\qquad
+\hat q=\frac{q}{M},\qquad w_V=\frac{\beta M_V}{M}.
+\end{aligned}
+$$
+
 ## `coexistence_enthalpy_gap`
 
 - Section: Thermodynamic properties

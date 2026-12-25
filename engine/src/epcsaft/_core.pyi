@@ -9006,3 +9006,99 @@ def melting_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tu
                  options: LineOptions) -> PureSolidPath: ...
 def sublimation_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tuple[float, float],
                      options: LineOptions) -> PureSolidPath: ...
+
+class PropertyQuantity:
+    """Bulk property, averaged on a molar basis before any conversion to mass."""
+    MolarVolume: PropertyQuantity
+    Enthalpy: PropertyQuantity
+    Entropy: PropertyQuantity
+
+class LineStatus:
+    """Completion of an individual requested curve, including readback."""
+    NotStarted: LineStatus
+    Complete: LineStatus
+    Partial: LineStatus
+    Refused: LineStatus
+
+class Homogeneous:
+    """Temperature nodes (K) with pressure (Pa) or density (mol/m³) of length one or matching."""
+    temperature: Sequence[float]
+    pressure: Sequence[float] | None
+    molar_density: Sequence[float] | None
+    branch: DensityBranch
+    def __init__(self, *, temperature: Sequence[float], pressure: Sequence[float] | None = None,
+                 molar_density: Sequence[float] | None = None, branch: DensityBranch = DensityBranch.Unspecified) -> None: ...
+
+class Saturation:
+    """Pure saturation tie at exactly one of T (K) or P (Pa)."""
+    T: float | None
+    P: float | None
+    def __init__(self, *, T: float | None = None, P: float | None = None) -> None: ...
+
+class Lever:
+    """Pure lever target in m³/mol, J/mol or J/(mol K), on the declared basis."""
+    quantity: PropertyQuantity
+    value: float
+    def __init__(self, quantity: PropertyQuantity, value: float) -> None: ...
+
+class Quality:
+    """Molar vapor fraction strictly between zero and one."""
+    beta: float
+    def __init__(self, beta: float) -> None: ...
+
+class PropertyDiagramOptions:
+    """Controls for the dome and lines. Target applies to mixture quality traces."""
+    arc: ContinuationOptions
+    target: tuple[str, float] | None
+    discovery: StabilityOptions | None
+    work_limits: EquilibriumWorkLimits | None
+    def __init__(self, *, arc: ContinuationOptions = ..., target: tuple[str, float] | None = None,
+                 discovery: StabilityOptions | None = None, work_limits: EquilibriumWorkLimits | None = None) -> None: ...
+
+class PropertyPhase:
+    """Phase label when known, mole fraction of the feed, state and species mole fractions."""
+    kind: PhaseKind | None
+    fraction: float
+    state: State
+    composition: list[float]
+
+class PropertyPoint:
+    """Native readback at a common temperature (K) and pressure (Pa)."""
+    temperature: float
+    pressure: float
+    phases: list[PropertyPhase]
+    feed_phase: int | None
+    """Index of the free phase when every other phase has a zero pin."""
+    def phase(self, kind: PhaseKind) -> PropertyPhase: ...
+    def molar_mass(self) -> float:
+        """Return kg/mol for the bulk mixture."""
+    def bulk(self, quantity: PropertyQuantity, *, basis: CaloricBasis = CaloricBasis.Declared,
+             mass: bool = False) -> float:
+        """Return volume, enthalpy or entropy per mole or per kg in SI units."""
+    def vapor_mole_fraction(self) -> float: ...
+    def vapor_mass_fraction(self) -> float: ...
+
+class PropertyCurve:
+    """Ordered rows with aligned failure messages and a separate critical point."""
+    points: list[PropertyPoint | None]
+    point_failures: list[str | None]
+    path: SegmentResult
+    critical: PropertyPoint | None
+    critical_failure: str | None
+    status: LineStatus
+    failure: str | None
+    exhausted: WorkLimit | None
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+class PropertyDiagram:
+    """One liquid–vapor dome, isolines in declaration order and aggregate work."""
+    dome: PropertyCurve
+    lines: list[PropertyCurve]
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+def property_point(result: EquilibriumResult) -> PropertyPoint: ...
+def property_diagram(model: HelmholtzModel, feed: Sequence[float], t: float | None, p: float | None,
+                     guess: float | None, isolines: Sequence[Homogeneous | Saturation | Lever | Quality],
+                     options: PropertyDiagramOptions) -> PropertyDiagram: ...
