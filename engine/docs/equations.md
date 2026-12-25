@@ -4434,6 +4434,36 @@ $$
 g_s(T,P)=\sum_i\nu_{s,i}\,g_i(T)+RT\ln K_s^{\rho}(T,P^\circ)+V_s\,(P-P^\circ).
 $$
 
+## `fusion_log_k_law`
+
+- Section: Equilibrium pure stoichiometric solids
+- Status: Exact derivation
+- Source: Prausnitz, Lichtenthaler and de Azevedo, Molecular Thermodynamics of Fluid-Phase Equilibria, 3rd ed. (1999), §11.2, Eqs. 11-5–11-13, pp. 663–665.
+- Description: Dissolution of one mole of pure solid into pure liquid at melting pressure $P_m$. The molar heat capacity difference $\Delta c_p=c_{p,L}-c_{p,s}$ is constant at $P_m$. The melting enthalpy $\Delta h_m$ is positive.
+- Change note: The natural-log polynomial uses $T_m$ as reference and $d=e=f=0$. Require $T_m$ within the declared interval and positive heat of fusion at both ends.
+
+$$
+L(T)=\ln K_s=a+b/T+c\ln(T/T_m),\quad
+a=\frac{\Delta h_m}{RT_m}-\frac{\Delta c_p}{R},\quad
+b=\frac{\Delta c_p T_m-\Delta h_m}{R},\quad c=\frac{\Delta c_p}{R},\\
+L(T_m)=0,\qquad RT^2 L'(T)=\Delta h_m+\Delta c_p(T-T_m).
+$$
+
+## `implied_solid_calorics`
+
+- Section: Equilibrium pure stoichiometric solids
+- Status: Exact derivation
+- Source: Gibbs–Helmholtz derivative of `solid_standard_gibbs` at fixed pressure for a pure liquid reference at $P_m$, followed by the Clapeyron equation.
+- Description: At constant solid molar volume $V_s$, the pressure correction contributes to enthalpy alone. Ideal-gas enthalpies cancel between the fluid $F$ and reference liquid at the same temperature. Differences are fluid minus solid per mole.
+- Change note: On coexistence, equal Gibbs energies give $\Delta s=\Delta h/T$. The derivative applies to any admitted dissolution polynomial and supplies no independent crystal record for `solid_standard_calorics`.
+
+$$
+h_s=h_L(T,P_m)-RT^2 L'(T)+V_s(P-P_m),\quad
+s_s=s_L(T,P_m)-RL(T)-RTL'(T),\\
+\Delta h=h_F^{\rm res}(T,P)-h_L^{\rm res}(T,P_m)+RT^2 L'(T)-V_s(P-P_m),\\
+\Delta v=v_F-V_s,\qquad \frac{dP}{dT}=\frac{\Delta h}{T\Delta v}.
+$$
+
 ## `solid_standard_calorics`
 
 - Section: Equilibrium pure stoichiometric solids

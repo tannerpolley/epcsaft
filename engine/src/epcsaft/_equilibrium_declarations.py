@@ -709,3 +709,10 @@ Classification = _record("Classification", "compatible unique undetermined")
 CriticalLift = _record("CriticalLift", "component fraction result failure")
 
 GlobalDiagramResult = _record("GlobalDiagramResult", "pure pure_failures lifts pure_connections endpoint_nodes sections lines endpoints graph classification failures exhausted work domain_violations")
+
+PhaseClosure = _record("PhaseClosure", "density closure status")
+LocusPoint = _record("LocusPoint", "transition stability closure")
+ReferenceUnavailable = _record("ReferenceUnavailable", "bracket status cause")
+PureSolidPath = _record("PureSolidPath", "path points end domain_violations")
+PureSolidPath.work = property(lambda self: self.path.work)
+PureSolidPath.states = property(lambda self: self.path.states)

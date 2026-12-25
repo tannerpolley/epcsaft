@@ -59,6 +59,9 @@ from .problem import (
     AdjacentTemperature,
     binary_phase_diagram,
     ternary_phase_diagram,
+    triple_point,
+    melting_line,
+    sublimation_line,
     critical_line,
     three_phase_line,
     azeotrope_line,
@@ -115,6 +118,14 @@ CharacteristicTrace = _core.CharacteristicTrace
 PhaseKind = _core.PhaseKind
 EventPolicy = _core.EventPolicy
 EventStatus = _core.EventStatus
+TriplePoint = _core.TriplePoint
+PureSolidPath = _core.PureSolidPath
+SolidTransition = _core.SolidTransition
+PhaseClosure = _core.PhaseClosure
+LocusPoint = _core.LocusPoint
+LocusStability = _core.LocusStability
+ClosureStatus = _core.ClosureStatus
+ReferenceUnavailable = _core.ReferenceUnavailable
 Transition = _core.Transition
 SpecialPoint = _core.SpecialPoint
 EndpointSide = _core.EndpointSide
@@ -339,6 +350,17 @@ __all__ = (
     "AdjacentTemperature",
     "binary_phase_diagram",
     "ternary_phase_diagram",
+    "TriplePoint",
+    "PureSolidPath",
+    "SolidTransition",
+    "PhaseClosure",
+    "LocusPoint",
+    "LocusStability",
+    "ClosureStatus",
+    "ReferenceUnavailable",
+    "triple_point",
+    "melting_line",
+    "sublimation_line",
     "critical_line",
     "three_phase_line",
     "azeotrope_line",
