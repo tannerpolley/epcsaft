@@ -468,14 +468,43 @@ impl Run<'_> {
     ) -> Result<EquilibriumResult> {
         self.check()?;
         let before = self.w.budget_spent();
+        // A critical section changes only the border of the previous cell.
+        // A zero multiplier on that row is invariant under its rotation.
+        let predicted;
+        let start = if matches!(op, Operation::Step | Operation::Bound | Operation::Target)
+            && matches!(c.condition(), Some(Condition::Critical { .. }))
+            && let Some(prev) = self.out.states.last()
+            && admitted(prev)
+            && compatible(&prev.compiled, c)
+            && let (Some(old), Some(new)) = (&prev.compiled.path, &c.path)
+            && old.levers == new.levers
+            && let Some(d) = prev.warm_start().warm
+            && d.z_l.len() == c.layout().optimizer_size()
+            && d.z_u.len() == d.z_l.len()
+            && d.lambda.len() == c.layout().constraint_rows().count()
+            && c.layout()
+                .section_row()
+                .is_some_and(|j| d.lambda.get(j) == Some(&0.))
+        {
+            predicted = StartPoint {
+                warm: Some(d),
+                ..start.clone()
+            };
+            &predicted
+        } else {
+            start
+        };
         let mut result = correct(self.b, c, start, self.w);
         if let Ok(r) = &mut result
             && r.success
             && r.null_mode.is_some()
             && let Some(last) = self.out.states.last()
             && let Some(j) = last.compiled.layout().column(Coordinate::Mode(0))
+            && let Err(e) =
+                crate::driver::orient_result(r, Some(&last.coordinates()[j..j + c.rank()]))
         {
-            crate::driver::orient_result(r, Some(&last.coordinates()[j..j + c.rank()]))?;
+            r.success = false;
+            r.failure = Some(e);
         }
         self.out.attempts += 1;
         let log = self.log(op, q, start.coordinates.clone(), before);
@@ -528,6 +557,10 @@ impl Run<'_> {
         }
         Ok(stop)
     }
+    // Only the bordered solve or its rank analysis can establish this cause.
+    pub(super) fn jacobian<T>(&mut self, result: Result<T>) -> Result<T> {
+        result.inspect_err(|_| self.out.cause = Some(Stop::SingularJacobian))
+    }
     pub fn tangent(
         &mut self,
         r: &EquilibriumResult,
@@ -569,13 +602,13 @@ impl Run<'_> {
         let mut square = jac.clone();
         square.extend_from_slice(&normal);
         self.out.arc.log.last_mut().unwrap().factorizations = 1;
-        let mut factor = factor_linear(square, n)?;
+        let mut factor = self.jacobian(factor_linear(square, n))?;
         self.out.arc.log.last_mut().unwrap().condition = factor.diagnostics().condition;
         let mut v = match factor.solve(&rhs).map_err(refused) {
             Ok(v) => v.value,
             Err(e) => {
                 self.out.arc.log.last_mut().unwrap().factorizations += 1;
-                let mut basis = kernel(&jac, n)?;
+                let mut basis = self.jacobian(kernel(&jac, n))?;
                 self.out.arc.log.last_mut().unwrap().rank = Some(n - basis.len());
                 if basis.len() != 1 || old.is_some() || factor.diagnostics().rank == n {
                     if basis.len() == 2
@@ -585,6 +618,7 @@ impl Run<'_> {
                         self.out.arc.branch_point = id;
                     }
                     self.out.arc.kernel = basis;
+                    self.out.cause = Some(Stop::SingularJacobian);
                     return Err(e);
                 }
                 let v = basis.remove(0);
@@ -605,9 +639,9 @@ impl Run<'_> {
                 matrix.resize(n * n, 0.);
                 matrix[(n - 1) * n + i] = self.o.sign;
                 self.out.arc.log.last_mut().unwrap().factorizations += 1;
-                factor = factor_linear(matrix, n)?;
+                factor = self.jacobian(factor_linear(matrix, n))?;
                 self.out.arc.log.last_mut().unwrap().condition = factor.diagnostics().condition;
-                factor.solve(&rhs).map_err(refused)?.value
+                self.jacobian(factor.solve(&rhs).map_err(refused))?.value
             }
         };
         let length = v
@@ -765,6 +799,34 @@ impl Run<'_> {
             Some(Record::Critical(self.out.critical_points.len()));
         self.out.critical_points.push(critical);
         Ok(ok)
+    }
+    pub(super) fn failure_stop(&self, e: &DeclaredError) -> Stop {
+        if matches!(e, DeclaredError::Budget(_))
+            && (self.w.exhausted() || self.out.arc.exhausted.is_some())
+        {
+            Stop::BudgetExhausted
+        } else if self.out.cause == Some(Stop::SingularJacobian) {
+            Stop::SingularJacobian
+        } else {
+            Stop::Stalled
+        }
+    }
+    fn retry(&mut self, retry: usize, h: f64, step: &mut f64) -> Option<Stop> {
+        if self.w.exhausted() {
+            self.out.arc.exhausted = Some(ArcLimit::Driver(self.w.work_limit()));
+            return Some(Stop::BudgetExhausted);
+        }
+        if retry == self.o.options.max_retries_per_step {
+            self.out.arc.exhausted = Some(ArcLimit::Retries);
+            return Some(Stop::BudgetExhausted);
+        }
+        *step = h / 2.;
+        if *step < self.o.options.minimum_step {
+            return Some(Stop::StepTooSmall);
+        }
+        self.out.arc.bracket = None;
+        self.out.retries += 1;
+        None
     }
     fn trace(&mut self, c: &CompiledSystem, start: &StartPoint) -> Result<Stop> {
         let o = self.o;
@@ -930,7 +992,16 @@ impl Run<'_> {
                                 return Ok(Stop::Stalled);
                             }
                         } else {
-                            self.events()?;
+                            match self.try_events() {
+                                Ok(()) => {}
+                                Err(LocateError::Retry(_)) => {
+                                    if let Some(stop) = self.retry(retry, h, &mut step) {
+                                        return Ok(stop);
+                                    }
+                                    continue;
+                                }
+                                Err(LocateError::Terminal(e)) => return Err(e),
+                            }
                         }
                         if hit.is_some() {
                             self.out.arc.bracket = None;
@@ -968,21 +1039,17 @@ impl Run<'_> {
                 }
                 if matches!(
                     stop,
-                    Stop::BudgetExhausted | Stop::PhaseDisappeared | Stop::SpeciesConstraint
+                    Stop::BudgetExhausted
+                        | Stop::SingularJacobian
+                        | Stop::PhaseDisappeared
+                        | Stop::SpeciesConstraint
                 ) || straddle
                 {
                     return Ok(stop);
                 }
-                if retry == options.max_retries_per_step {
-                    self.out.arc.exhausted = Some(ArcLimit::Retries);
-                    return Ok(Stop::BudgetExhausted);
+                if let Some(stop) = self.retry(retry, h, &mut step) {
+                    return Ok(stop);
                 }
-                step = h / 2.;
-                if step < options.minimum_step {
-                    return Ok(Stop::StepTooSmall);
-                }
-                self.out.arc.bracket = None;
-                self.out.retries += 1;
             }
         }
         self.out.arc.exhausted = Some(ArcLimit::Steps);
@@ -1024,18 +1091,14 @@ pub fn trace_arclength_into(
             return Err(e);
         }
         Err(e) => {
-            let budget = matches!(e, DeclaredError::Budget(_));
-            if !budget && let Some(log) = run.out.arc.log.last_mut() {
-                log.failure = Some(e.clone());
+            let stop = run.failure_stop(&e);
+            if !matches!(e, DeclaredError::Budget(_))
+                && let Some(log) = run.out.arc.log.last_mut()
+            {
+                log.failure.get_or_insert_with(|| e.clone());
             }
             run.out.failure = Some(e);
-            if !budget {
-                Stop::SingularJacobian
-            } else if run.w.exhausted() || run.out.arc.exhausted.is_some() {
-                Stop::BudgetExhausted
-            } else {
-                Stop::Stalled
-            }
+            stop
         }
     };
     if run.out.stop == Stop::BudgetExhausted && run.out.arc.exhausted.is_none() && run.w.exhausted()
