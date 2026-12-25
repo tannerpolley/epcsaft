@@ -254,7 +254,7 @@ impl Property {
             } else {
                 let composition = point
                     .composition
-                    .get_or_init(|| Composition::new(&point, &q[2..solid]))
+                    .get_or_init(|| Composition::new(&point.model, &q[2..solid]))
                     .as_ref()
                     .map_err(Clone::clone)?;
                 let axes = composition.axes(&point.model, r);
@@ -367,21 +367,20 @@ impl Point {
 
 // Project raw weights into the charge-null plane, then normalize. Keep the
 // unscaled tangent axes so tiny amounts never enter the native action as 1/s.
-struct Composition {
-    x: Vec<f64>,
+pub(crate) struct Composition {
+    pub(crate) x: Vec<f64>,
     sum: f64,
     z: Vec<f64>,
     zz: f64,
     sigma: Vec<f64>,
 }
-struct Axes {
-    index: Vec<usize>,
-    directions: Vec<Axis>,
+pub(crate) struct Axes {
+    pub(crate) index: Vec<usize>,
+    pub(crate) directions: Vec<Axis>,
 }
 impl Composition {
-    fn new(point: &Point, w: &[f64]) -> Result<Self, String> {
-        let z: Vec<_> = point
-            .model
+    pub(crate) fn new(model: &HelmholtzModel, w: &[f64]) -> Result<Self, String> {
+        let z: Vec<_> = model
             .parameters()
             .fixed
             .charge_number
@@ -394,7 +393,7 @@ impl Composition {
         if zz > 0. {
             let total = w.iter().sum::<f64>();
             let x: Vec<_> = w.iter().map(|v| v / total).collect();
-            point.model.validate_electroneutrality(&x).map_err(|e| {
+            model.validate_electroneutrality(&x).map_err(|e| {
                 use epcsaft_core::{
                     Failure, convergence::optional_number,
                     numerical_policy::COMPOSITION_SUM_TOLERANCE,
@@ -437,7 +436,7 @@ impl Composition {
             sigma,
         })
     }
-    fn axes(&self, model: &HelmholtzModel, r: &Request<'_>) -> Axes {
+    pub(crate) fn axes(&self, model: &HelmholtzModel, r: &Request<'_>) -> Axes {
         let n = self.x.len();
         let mut axes = Axes {
             index: vec![],
@@ -476,7 +475,7 @@ impl Composition {
         }
         axes
     }
-    fn store(&self, row: &mut Row, i: usize, j: Option<usize>, action: f64) {
+    pub(crate) fn store(&self, row: &mut Row, i: usize, j: Option<usize>, action: f64) {
         let weight = |k| (2..2 + self.x.len()).contains(&k);
         let scale = |k| if weight(k) { self.sum } else { 1. };
         if let Some(j) = j {

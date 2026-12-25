@@ -203,7 +203,8 @@ callbacks!(
     Property,
     Caloric,
     Saturation,
-    Ionic
+    Ionic,
+    PhaseMargin
 );
 
 unsafe fn evaluate(
@@ -222,6 +223,9 @@ unsafe fn evaluate(
             let arity = match family {
                 Family::Property | Family::Caloric => {
                     "property callback requires real arguments and three strings"
+                }
+                Family::PhaseMargin => {
+                    "phase margin requires T, P, weights, parameters, record and selector"
                 }
                 Family::Ionic => "ionic reference callback requires T, P, record and ion selector",
                 Family::Saturation => "expected a fixed intensive, parameters, record and mode",

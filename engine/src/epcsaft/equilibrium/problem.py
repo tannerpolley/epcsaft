@@ -10,6 +10,7 @@ thermodynamic equations until compiled or evaluated by the native driver.
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
+from copy import copy
 from dataclasses import KW_ONLY, dataclass, field
 from typing import TYPE_CHECKING, Any, Literal, Protocol, Self
 
@@ -1305,6 +1306,13 @@ def jacobian_table(compiled: _core.CompiledSystem, point: Sequence[float]) -> di
 
 
 Continuation = _core.ContinuationOptions
+PhaseSeed = _core.PhaseSeed
+DiagramSeed = _core.DiagramSeed
+CriticalSeed = _core.CriticalSeed
+LineOptions = _core.LineOptions
+DiagramOptions = _core.DiagramOptions
+MonitorOptions = _core.MonitorOptions
+AdjacentTemperature = _core.AdjacentTemperature
 
 
 def trace_characteristic(
@@ -1412,7 +1420,8 @@ def continue_equilibrium(
     """
     request = _set_fields(
         _core.ContinuationRequest(), start_problem=start._native(model), target_problem=target._native(model),
-        start_result=start_result, parameter_targets=() if parameter_targets is None else parameter_targets, options=options,
+        start_result=start_result, parameter_targets=() if parameter_targets is None else parameter_targets,
+        options=_arc(model, options),
     )
     return _call(model, _core.continue_equilibrium, request, report=True)
 
@@ -1572,19 +1581,137 @@ def tp_flash(model: _Model, *, T: float, P: float, feed: Feed) -> _core.Equilibr
     return solve_equilibrium(model, problem)
 
 
-def critical_point(model: _Model, *, T_guess: float, P_guess: float, rho_guess: float) -> _core.EquilibriumResult:
-    """Solve a pure critical-equation candidate with explicit K, Pa, mol/m³ guesses.
+def critical_point(
+    model: _Model, *, T_guess: float, P_guess: float, rho_guess: float,
+    feed: Feed | Mapping[str, float] | Sequence[float] | None = None,
+    mode_guess: Sequence[float] | None = None, limits: _core.EquilibriumWorkLimits | None = None,
+) -> _core.EquilibriumResult:
+    """Solve the critical equations in K, Pa and mol/m³ at a fixed composition.
 
-    Requires a Pure model. Returns native critical diagnostics and residuals;
-    a critical candidate is not a global stability certificate.
+    For a mixture, supply a Feed or mole fractions in component order. An
+    omitted mode selects the lowest scaled eigenvector. A critical candidate
+    alone does not certify global stability.
     """
-    from ..eos import Pure
+    from ..eos import Mixture, Pure
 
-    if not isinstance(model, Pure):
-        raise _core.ParameterError("critical_point requires a Pure model with exactly one component")
-    declaration = _core.CriticalDeclaration()
-    declaration.density_guess_mol_per_m3 = si(rho_guess, "mol/m**3", "rho_guess")
-    problem = Problem(T=Free(T_guess), P=Free(P_guess),
-                      feed=Amounts({model.component_ids[0]: 1.0}),
-                      phases=[Phase("F", kind="liquid")], critical=declaration)
-    return solve_equilibrium(model, problem)
+    if isinstance(model, Pure) and feed is None and mode_guess is None:
+        declaration = _core.CriticalDeclaration()
+        declaration.density_guess_mol_per_m3 = si(rho_guess, "mol/m**3", "rho_guess")
+        problem = Problem(T=Free(T_guess), P=Free(P_guess),
+                          feed=Amounts({model.component_ids[0]: 1.0}),
+                          phases=[Phase("F", kind="liquid")], critical=declaration)
+        return solve_equilibrium(model, problem)
+    if not isinstance(model, Mixture) or isinstance(model, Pure) or feed is None:
+        raise _core.ParameterError("critical_point requires a Pure model or a Mixture with feed")
+    if isinstance(feed, Mapping):
+        feed = MoleFractions(feed)
+    composition = feed_composition(model, feed) if isinstance(feed, Feed) else _values(feed, "", "feed")
+    phase = PhaseSeed("liquid", composition, si(rho_guess, "mol/m**3", "rho_guess"))
+    state = DiagramSeed(si(T_guess, "K", "T_guess"), si(P_guess, "Pa", "P_guess"), [phase])
+    seed = CriticalSeed(state, () if mode_guess is None else _values(mode_guess, "", "mode_guess"))
+    return _call(model, _core.mixture_critical_point, seed, limits, model.component_ids, report=True)
+
+
+def _seed_si(seed: DiagramSeed) -> DiagramSeed:
+    return DiagramSeed(si(seed.temperature, "K", "temperature"), si(seed.pressure, "Pa", "pressure"),
+                       [PhaseSeed(p.kind, _values(p.composition, "", "composition"),
+                                  si(p.density, "mol/m**3", "density")) for p in seed.phases])
+
+
+def _critical_si(seed: CriticalSeed) -> CriticalSeed:
+    return CriticalSeed(_seed_si(seed.state), _values(seed.mode, "", "mode"))
+
+
+def _monitor(model: _Model, monitor: MonitorOptions | None) -> MonitorOptions | None:
+    if monitor is None or monitor.phases is None:
+        return monitor
+    return MonitorOptions(cadence=monitor.cadence, searches=monitor.searches, trials=monitor.trials,
+                          phases=[_native_phase(p, model.component_ids) if isinstance(p, Phase) else p
+                                  for p in monitor.phases])
+
+
+def _arc(model: _Model, options: Continuation) -> Continuation:
+    result = copy(options)
+    result.temperature_bounds = _values(options.temperature_bounds, "K", "temperature_bounds")
+    result.pressure_bounds = _values(options.pressure_bounds, "Pa", "pressure_bounds")
+    result.monitor = _monitor(model, options.monitor)
+    return result
+
+
+def _line(model: _Model, options: LineOptions | None) -> LineOptions | None:
+    if options is None:
+        return None
+    result = copy(options)
+    result.arc = _arc(model, options.arc)
+    result.monitor = _monitor(model, options.monitor)
+    if options.target is not None:
+        axis, value = options.target
+        result.target = axis, si(value, {"temperature": "K", "pressure": "Pa"}.get(axis, ""), "target")
+    return result
+
+
+def _diagram(model: _Model, options: DiagramOptions | None, count: int) -> DiagramOptions | None:
+    if len(model.component_ids) != count:
+        raise _core.ParameterError(f"phase diagram requires exactly {count} components")
+    if options is None:
+        return None
+    line = _line(model, options.line)
+    assert line is not None
+    return DiagramOptions(line=line, seeds=[_seed_si(s) for s in options.seeds],
+                          feeds=_values(options.feeds, "", "feeds"), discovery=options.discovery,
+                          max_searches=options.max_searches, max_branches=options.max_branches,
+                          work_limits=options.work_limits)
+
+
+def binary_phase_diagram(model: _Model, *, T: float | None = None, P: float | None = None,
+                         options: DiagramOptions | None = None) -> _core.PhaseDiagramResult:
+    """Trace a binary Pxy section at fixed T (K) or a Txy section at fixed P (Pa)."""
+    if (T is None) == (P is None):
+        raise _core.ParameterError("binary_phase_diagram requires exactly one of T or P")
+    return _call(model, _core.binary_phase_diagram, T=si(T, "K", "T"), P=si(P, "Pa", "P"),
+                 options=_diagram(model, options, 2), report=True)
+
+
+def ternary_phase_diagram(model: _Model, *, T: float, P: float,
+                          options: DiagramOptions | None = None) -> _core.PhaseDiagramResult:
+    """Trace ternary coexistence tie lines at fixed temperature (K) and pressure (Pa)."""
+    return _call(model, _core.ternary_phase_diagram, T=si(T, "K", "T"), P=si(P, "Pa", "P"),
+                 options=_diagram(model, options, 3), report=True)
+
+
+def critical_line(model: _Model, seed: CriticalSeed, *, options: LineOptions | None = None) -> _core.SegmentResult:
+    """Continue a binary critical candidate along its composition locus."""
+    return _call(model, _core.critical_line, _critical_si(seed), options=_line(model, options), report=True)
+
+
+def three_phase_line(model: _Model, seed: DiagramSeed, *, T: float | None = None, P: float | None = None,
+                     options: LineOptions | None = None) -> _core.SegmentResult:
+    """Trace three-phase coexistence with both intensives free or one fixed in K or Pa."""
+    if T is not None and P is not None:
+        raise _core.ParameterError("three_phase_line allows at most one fixed intensive")
+    return _call(model, _core.three_phase_line, _seed_si(seed), T=si(T, "K", "T"), P=si(P, "Pa", "P"),
+                 options=_line(model, options), report=True)
+
+
+def azeotrope_line(model: _Model, seed: DiagramSeed, *, options: LineOptions | None = None) -> _core.SegmentResult:
+    """Trace the binary homogeneous azeotrope from a two-phase seed."""
+    return _call(model, _core.azeotrope_line, _seed_si(seed), options=_line(model, options), report=True)
+
+
+def critical_endpoint(
+    model: _Model, seed: CriticalSeed, pair: Sequence[_core.PhaseKind | str], *,
+    adjacent: Sequence[AdjacentTemperature] = (), floor: float | None = None,
+    limits: _core.EquilibriumWorkLimits | None = None,
+) -> _core.CriticalEndpointResult:
+    """Solve the critical pair with its spectator and classify adjacent three-phase temperatures."""
+    neighbors = [AdjacentTemperature(si(a.kelvin, "K", "kelvin"), si(a.error, "K", "error", increment=True))
+                 for a in adjacent]
+    return _call(model, _core.critical_endpoint, _critical_si(seed), pair, adjacent=neighbors,
+                 floor=si(floor, "", "floor"), limits=limits, report=True)
+
+
+def global_phase_diagram(model: _Model, *, temperatures: Sequence[float] = (),
+                         options: DiagramOptions | None = None) -> _core.GlobalDiagramResult:
+    """Return observed binary connections and compatible diagram types over bounded sections."""
+    return _call(model, _core.global_phase_diagram, temperatures=_values(temperatures, "K", "temperatures"),
+                 options=_diagram(model, options, 2), report=True)

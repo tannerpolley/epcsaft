@@ -14,7 +14,7 @@ compares a declared split with discovery and inspects finite trials. See the
 pressure with the actual standards frozen. Trial supports, starting points
 and work limits determine which possibilities are examined. The driver
 performs no implicit trial searches during ordinary declared solves,
-continuation, parameter fitting or ASL evaluation.
+unmonitored continuation, parameter fitting or ASL evaluation.
 
 Tangent-plane distance measures reduced molar energy above the candidate's
 conserved supporting plane. Inspect trial feasibility, density availability,
@@ -131,3 +131,19 @@ finite search without a resolved Gibbs decrease cannot certify stability.
 Optional local refinement and finite withdrawals can supply witnesses without
 changing raw grid coverage. Ordinary stability tests, phase discovery, fits
 and flashes leave this diagnostic unused.
+
+## Monitor a path
+
+Unmonitored continuation runs zero stability trials. It can follow an
+existing phase to disappearance. To detect fluid appearance, pass an
+explicit `monitor` to arclength continuation. Choose trial phases, a Full
+search cadence and search and trial budgets. Between scans the driver
+follows each distinct stationary minimum by composition and density.
+Two liquid minima can share the same support.
+
+A tracked positive minimum that returns successfully to its parent without
+descent triggers a Full rescan. A newly negative minimum can move the
+bracket back into earlier sections. Check the retained scans, lineage,
+withdrawn states and corrected boundary before interpreting the event.
+An ambiguous match, unresolved trial or exhausted search leaves the change
+undecided. A finite scan can miss disconnected branches.
