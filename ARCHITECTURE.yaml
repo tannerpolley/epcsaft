@@ -129,7 +129,7 @@ rust: {
     "epcsaft-asl": ["epcsaft-core", "epcsaft-props", "epcsaft-eq"]
   },
   "fit_eq_allowlist": ["declared", "nlp"],
-  "fit_eq_forbidden": ["phase_discovery", "find_phases", "stability_test", "stability_search", "phase_diagram", "critical_loci"],
+  "fit_eq_forbidden": ["phase_discovery", "find_phases", "stability_test", "stability_search", "phase_diagram", "property_diagram", "critical_loci"],
   "surface_module": "epcsaft-props/src/surface/",
   "forbid_unsafe_crates": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-eq", "epcsaft-fit", "epcsaft-py", "epcsaft-architecture"],
   "no_foreign_crates": ["epcsaft-core", "epcsaft-eos", "epcsaft-props", "epcsaft-eq", "epcsaft-fit"]
