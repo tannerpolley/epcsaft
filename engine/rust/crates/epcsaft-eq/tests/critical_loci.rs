@@ -1032,7 +1032,18 @@ fn monitored_heavy_critical_interceptions() {
         assert_eq!(out.graph.edges[0].to, Node::Unlocated);
         let heavy = &out.lines[1];
         assert!(!heavy.path.states.is_empty());
-        if a == CO2 && heavy.status == Some(EventStatus::UnresolvedTrial) {
+        if a == CO2 {
+            assert_eq!(heavy.status, Some(EventStatus::UnresolvedTrial));
+            assert_eq!(out.classification().unique, None);
+            let last = &heavy.monitor.scans.last().unwrap().report;
+            assert!(
+                last.trials.iter().any(|trial| {
+                    trial.message.contains("unresolved minimizing trial")
+                        && trial.quantities.get("tangent_plane_iterations") == Some(&200.)
+                }),
+                "{:?}",
+                last.trials
+            );
             assert!(
                 heavy
                     .monitor
@@ -1103,6 +1114,8 @@ fn co2_tridecane_sole_root_spectator_is_lighter_than_the_liquids() {
         (EndpointSide::Lower, Vapor, [Liquid; 2])
     );
     let q = DiagramSeed::from_result(&ep.result).unwrap();
+    let phases = &ep.result.state.as_ref().unwrap().phases;
+    assert!(phases[1].eta < phases[0].eta);
     same(q.temperature, 312.6550138198952);
     same(q.pressure, 8399774.77695539);
     same(q.phases[0].density, 14093.949575057643);
@@ -1196,4 +1209,39 @@ fn global_incident_lines_precede_later_sections() {
             .any(|a| a.kelvin > ep.result.state.as_ref().unwrap().temperature)
     );
     assert!(out.graph.exhausted.is_some());
+}
+
+#[test]
+fn methane_dodecane_ucep() {
+    let m = chains(&[(1., 3.7039, 150.03), (5.306, 3.8959, 249.21)], 0.);
+    let seed = CriticalSeed {
+        state: DiagramSeed {
+            temperature: 191.,
+            pressure: 4.7e6,
+            phases: vec![phase(Liquid, 1. - 1e-7, 9228.), phase(Liquid, 0.48, 7872.)],
+        },
+        mode: vec![],
+    };
+    let ep = critical_endpoint(
+        &mut PounceBackend,
+        &m,
+        &seed,
+        [Liquid, Vapor],
+        &[AdjacentTemperature {
+            kelvin: 190.,
+            error: 0.,
+        }],
+        1e-12,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(ep.result.success, "{:?}", ep.result.failure);
+    let q = DiagramSeed::from_result(&ep.result).unwrap();
+    let phases = &ep.result.state.as_ref().unwrap().phases;
+    assert!(q.phases[1].density < q.phases[0].density);
+    assert!(phases[1].eta > phases[0].eta);
+    assert_eq!(
+        (ep.side, ep.spectator, ep.pair),
+        (EndpointSide::Upper, Liquid, [Liquid, Vapor])
+    );
 }

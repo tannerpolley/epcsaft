@@ -218,18 +218,22 @@ impl Run<'_> {
             let q = a.s + h;
             let next = self.correct(&cell, &start, Operation::Locate, q);
             if !next.as_ref().is_ok_and(admitted) {
-                if let Ok(r) = &next
-                    && matches!(r.failure, Some(DeclaredError::Budget(_)))
-                    && !self.w.exhausted()
-                    && let Some(attempt) = r.attempts.last()
-                    && attempt.limit != WorkLimit::None
-                {
-                    self.out.arc.exhausted = Some(ArcLimit::Driver(attempt.limit));
-                }
+                let limit = next
+                    .as_ref()
+                    .ok()
+                    .and_then(|r| r.attempts.last())
+                    .map_or(WorkLimit::None, |a| a.limit);
                 let stop = self.reject(q, next)?;
                 let failure = self.out.failure.clone().unwrap_or_else(|| refused(stop));
+                if matches!(failure, DeclaredError::Budget(_))
+                    && !matches!(limit, WorkLimit::None | WorkLimit::AttemptIterations)
+                {
+                    self.out.arc.exhausted = Some(ArcLimit::Driver(limit));
+                }
                 if axis.is_none()
-                    || matches!(failure, DeclaredError::Budget(_))
+                    || self.w.exhausted()
+                    || (limit != WorkLimit::AttemptIterations
+                        && matches!(failure, DeclaredError::Budget(_)))
                     || matches!(
                         stop,
                         Stop::SingularJacobian | Stop::PhaseDisappeared | Stop::SpeciesConstraint
@@ -246,13 +250,19 @@ impl Run<'_> {
             let tangent = self.tangent(&r, Some(&a.t))?;
             self.out.arc.log.last_mut().unwrap().result = Some(id);
             let trial = side(id, tangent, point(&r));
-            require(
+            if let Err(e) = require(
                 trial.s > a.s
                     && trial.s < sides[1].s
                     && dot(b, &trial.t.direction) > 0.
                     && !swapped(point(self.out.result(a.id)), point(&r)),
                 "lost locator projection",
-            )?;
+            ) {
+                return Err(if axis.is_some() && !self.w.exhausted() {
+                    LocateError::Retry(e)
+                } else {
+                    LocateError::Terminal(e)
+                });
+            }
             if trial.slope.abs() < best.slope.abs() {
                 best = trial.clone();
             }
@@ -439,6 +449,31 @@ mod tests {
             run.out.arc.log.last().unwrap().rank,
             Some(old.direction.len() - 1)
         );
+    }
+
+    #[test]
+    fn lost_axis_projection_can_retry() {
+        let (o, out) = bubble_step();
+        let mut run = Run {
+            b: &mut PounceBackend,
+            w: &mut DriverLimits::default(),
+            o: &o,
+            out,
+        };
+        // Reversing the fixed border leaves the midpoint section unchanged
+        // but loses the forward ordering required for bisection.
+        let b = border(&run.out.arc.tangents[0])
+            .into_iter()
+            .map(|v| -v)
+            .collect::<Vec<_>>();
+        let axis = run.out.states[0]
+            .compiled
+            .layout()
+            .column(Coordinate::Pressure);
+        assert!(
+            matches!(run.locate(1, axis, &b), Err(LocateError::Retry(DeclaredError::InvalidInput(s))) if s == "lost locator projection")
+        );
+        assert_eq!(run.out.arc.exhausted, None);
     }
 
     #[test]

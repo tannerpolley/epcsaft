@@ -458,7 +458,7 @@ fn critical_rows_precede_section() {
 struct FailAt {
     call: usize,
     target: usize,
-    defect: bool,
+    status: Option<epcsaft_eq::nlp::Status>,
 }
 impl epcsaft_eq::nlp::NlpBackend for FailAt {
     fn solve(
@@ -470,15 +470,15 @@ impl epcsaft_eq::nlp::NlpBackend for FailAt {
         use epcsaft_eq::nlp::*;
         self.call += 1;
         if self.call == self.target {
-            if self.defect {
+            let Some(status) = self.status else {
                 return Err(DriverDefect {
                     cause: Cause::MissingSlack(2),
                     evidence: Box::default(),
                 });
-            }
+            };
             return Ok(SolveOutcome {
-                status: Status::UserRequestedStop,
-                stop: Some(Stop::Cancelled),
+                status,
+                stop: (status == Status::UserRequestedStop).then_some(Stop::Cancelled),
                 evidence: Default::default(),
             });
         }
@@ -497,7 +497,7 @@ fn retry_keeps_failed_attempt() {
         &mut FailAt {
             call: 0,
             target: 2,
-            defect: false,
+            status: Some(epcsaft_eq::nlp::Status::UserRequestedStop),
         },
         &c,
         &start,
@@ -1028,7 +1028,7 @@ fn driver_defect_preserves_prefix() {
         &mut FailAt {
             call: 0,
             target: 2,
-            defect: true,
+            status: None,
         },
         &c,
         &start,
@@ -1327,10 +1327,22 @@ fn locator_miss_retries_the_parent_and_preserves_evidence() {
     let reference = trace_arclength(&mut PounceBackend, &c, &seed, &o, &mut w).unwrap();
     assert_eq!(reference.arc.exhausted, Some(ArcLimit::Refinements));
     let target = w.budget_spent().attempts;
-    for (retries, minimum, stop) in [
-        (0, 1e-6, ContinuationStop::BudgetExhausted),
-        (10, 0.05, ContinuationStop::StepTooSmall),
-        (10, 1e-6, ContinuationStop::ReachedTarget),
+    use epcsaft_eq::nlp::Status::*;
+    for (retries, minimum, stop, status) in [
+        (
+            0,
+            1e-6,
+            ContinuationStop::BudgetExhausted,
+            UserRequestedStop,
+        ),
+        (10, 0.05, ContinuationStop::StepTooSmall, UserRequestedStop),
+        (10, 1e-6, ContinuationStop::ReachedTarget, UserRequestedStop),
+        (
+            10,
+            1e-6,
+            ContinuationStop::ReachedTarget,
+            MaximumIterationsExceeded,
+        ),
     ] {
         let mut o = options();
         o.options.max_retries_per_step = retries;
@@ -1340,7 +1352,7 @@ fn locator_miss_retries_the_parent_and_preserves_evidence() {
             &mut FailAt {
                 call: 0,
                 target,
-                defect: false,
+                status: Some(status),
             },
             &c,
             &seed,
@@ -1355,9 +1367,17 @@ fn locator_miss_retries_the_parent_and_preserves_evidence() {
             .position(|a| a.operation == Operation::Locate)
             .unwrap();
         let miss = &log[i];
-        assert!(
-            matches!(&miss.failure,Some(DeclaredError::NumericalStop(e)) if e.stop==Some(epcsaft_eq::nlp::Stop::Cancelled))
-        );
+        if status == MaximumIterationsExceeded {
+            assert_eq!(
+                path.rejected[0].attempts.last().unwrap().limit,
+                WorkLimit::AttemptIterations
+            );
+            assert_eq!(path.arc.exhausted, None);
+        } else {
+            assert!(
+                matches!(&miss.failure,Some(DeclaredError::NumericalStop(e)) if e.stop==Some(epcsaft_eq::nlp::Stop::Cancelled))
+            );
+        }
         assert_eq!(miss.work.attempts, 1);
         assert_eq!(miss.result, Some(Record::Rejected(0)));
         assert!(path.rejected[0].dual.is_none());

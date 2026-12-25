@@ -176,9 +176,9 @@ pub struct CriticalEndpoint {
     pub side: EndpointSide,
 }
 // A sole mechanical root can carry either trial support. Interpret a
-// binary VLLE spectator by its position relative to the coalescing pair.
-fn spectator_kind(critical: f64, spectator: f64) -> PhaseKind {
-    if spectator < critical {
+// binary VLLE spectator by packing fraction, as in endpoint admission.
+fn spectator_kind(critical_eta: f64, spectator_eta: f64) -> PhaseKind {
+    if spectator_eta < critical_eta {
         PhaseKind::Vapor
     } else {
         PhaseKind::Liquid
@@ -232,8 +232,8 @@ pub fn critical_endpoint(
     // Preserve the declared branch through admission, including all
     // wrong-branch refusals. Only label a successfully corrected endpoint.
     let spectator = if result.success {
-        let rho = crate::boundary::densities(result.state.as_ref().unwrap());
-        spectator_kind(rho[0], rho[1])
+        let phases = &result.state.as_ref().unwrap().phases;
+        spectator_kind(phases[0].eta, phases[1].eta)
     } else {
         result.compiled.phases()[1].kind
     };
@@ -697,11 +697,15 @@ impl GlobalRun<'_> {
         if let Some(witness) = &line.appearance
             && !self.w.exhausted()
         {
-            let mut state = DiagramSeed::from_result(line.path.result(witness.bracket[0]))?;
+            let critical = line.path.result(witness.bracket[0]);
+            let mut state = DiagramSeed::from_result(critical)?;
             let trial = &witness.negative.trial;
             let density = trial.quantities["molar_density_mol_m3"];
             state.phases.push(PhaseSeed {
-                kind: spectator_kind(state.phases[0].density, density),
+                kind: spectator_kind(
+                    critical.state.as_ref().unwrap().phases[0].eta,
+                    trial.quantities["packing_fraction"],
+                ),
                 composition: trial.composition.clone(),
                 density,
             });

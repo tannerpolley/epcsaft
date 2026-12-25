@@ -1061,18 +1061,43 @@ fn backtrack(
     options: &MonitorOptions,
     mut right: Record,
     negative: &Minimum,
-) -> Result<(usize, Minimum, f64)> {
+) -> Result<(Vec<Minimum>, f64)> {
     let start = match evidence.events.last().and_then(|e| e.restart) {
         Some(Record::Accepted(i)) => i,
         _ => 0,
     };
+    let end = run.out.states.len();
     let mut m = negative.clone();
-    for i in (start..run.out.states.len()).rev() {
+    let mut width = f64::INFINITY;
+    for i in (start..end).rev() {
         let (next, step) = track_interval(run, evidence, options, i, right, m)?;
         if next.distance > next.error {
-            return Ok((i, next, step));
+            if i + 1 == end {
+                return Ok((vec![next], step));
+            }
+            width = width.min(step);
+            // Another minimum can cross earlier even if its descent was
+            // weaker at the original scan. Resume only after a full rescan.
+            let parent = run.out.states[i].clone();
+            let minima = evidence.monitor.update(
+                run,
+                options,
+                Record::Accepted(i),
+                &parent,
+                &[next],
+                true,
+            )?;
+            let Some(negative) = minima
+                .iter()
+                .filter(|m| m.distance < -m.error)
+                .min_by(|a, b| a.distance.total_cmp(&b.distance))
+            else {
+                return Ok((minima, width));
+            };
+            m = negative.clone();
+        } else {
+            m = next;
         }
-        m = next;
         right = run.demote_last();
         evidence.metastable.push(right);
         evidence.relabel(Record::Accepted(i), right);
@@ -1433,24 +1458,16 @@ fn follow(
                         for m in descending {
                             if !minima.iter().any(|p| p.lineage == m.lineage) {
                                 let monitor = o.monitor.as_ref().unwrap();
-                                let (i, back, width) = backtrack(run, evidence, monitor, id, m)
+                                let (back, width) = backtrack(run, evidence, monitor, id, m)
                                     .inspect_err(|_| evidence.metastable.push(id))?;
-                                if i < index {
+                                if run.out.states.len() <= index {
                                     evidence.metastable.push(id);
                                     step = step.min((width / 2.).max(run.o.options.minimum_step));
-                                    let parent = run.out.states[i].clone();
-                                    minima = evidence.monitor.update(
-                                        run,
-                                        monitor,
-                                        Record::Accepted(i),
-                                        &parent,
-                                        &[back],
-                                        true,
-                                    )?;
+                                    minima = back;
                                     return Ok((vec![], vec![]));
                                 }
                                 run.out.arc.bracket = Some([Record::Accepted(index), id]);
-                                minima.push(back);
+                                minima.extend(back);
                             }
                         }
                         if let Some(turn) =

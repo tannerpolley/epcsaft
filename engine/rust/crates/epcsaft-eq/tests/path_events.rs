@@ -2038,3 +2038,71 @@ fn sparse_critical_monitor_refines_after_withdrawing_a_negative_section() {
         }
     }
 }
+
+#[test]
+fn sparse_scan_with_two_liquid_onsets() {
+    let m = vlle::c4();
+    let mut a = inputs(&m, vec![0.95, 0.05]);
+    a.specification.temperature = Intensive::Fixed(650.);
+    a.specification.pressure = Intensive::Fixed(3431.666);
+    let c = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let path = release_intensive(&c, Temperature).unwrap();
+    let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.policy = EventPolicy::Stop;
+    req.arc.temperature = [210., 700.];
+    req.arc.pressure = [1000., 1e4];
+    req.arc.sign = -1.;
+    req.arc.target = Some((Temperature, 260.));
+    req.arc.maximum_step = 0.01;
+    req.arc.options.initial_step = 0.01;
+    req.monitor = Some(MonitorOptions {
+        cadence: 1000,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+    });
+    let trace = run(&path, &seed, &req);
+    let temperature = |id| trace.path.result(id).state.as_ref().unwrap().temperature;
+    // At the cold target the pentanol-rich liquid descends more strongly.
+    // Its first positive section still has a negative water-rich minimum.
+    let minima = &trace.monitor.minima;
+    let target = *trace
+        .metastable
+        .iter()
+        .find(|&&id| (temperature(id) - 260.).abs() < 1e-8)
+        .unwrap();
+    let [pentanol, water] = [false, true].map(|rich| {
+        minima
+            .iter()
+            .find(|(id, m)| *id == target && (m.trial.composition[0] > 0.5) == rich)
+            .unwrap()
+            .1
+            .distance
+    });
+    assert!(pentanol < water && water < 0.);
+    assert!(trace.metastable.iter().any(|&id| {
+        let has = |rich| {
+            minima.iter().any(|(q, m)| {
+                *q == id
+                    && if rich {
+                        m.trial.composition[0] > 0.5 && m.distance < -m.error
+                    } else {
+                        m.trial.composition[0] < 0.5 && m.distance > m.error
+                    }
+            })
+        };
+        matches!(id, Record::Auxiliary(_)) && has(true) && has(false)
+    }));
+    assert!(
+        minima
+            .iter()
+            .all(|(id, m)| !matches!(id, Record::Accepted(_)) || m.distance >= -m.error)
+    );
+    assert_eq!(trace.events[0].transition, Transition::FluidAppears);
+    assert!((temperature(trace.events[0].located) - 297.885096).abs() < 1e-5);
+}
