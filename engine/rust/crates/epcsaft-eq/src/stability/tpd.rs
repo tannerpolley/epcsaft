@@ -270,6 +270,32 @@ impl<'a> TangentPlane<'a> {
     pub fn evaluate(&self, w: &[f64]) -> Result<TpdPoint, TpdError> {
         self.evaluate_plane(w, Plane::Feed, None, DensityStart::Automatic)
     }
+    /// Restore the stationary trial amounts on a separately closed pressure root.
+    pub(super) fn shifted_stationarity(
+        &self,
+        x: &[f64],
+        density: f64,
+    ) -> Result<TpdPoint, TpdError> {
+        let mut p =
+            self.evaluate_plane(x, Plane::Shifted, Some(density), DensityStart::Automatic)?;
+        let k = p
+            .support
+            .iter()
+            .zip(&p.gradient)
+            .map(|(&i, g)| p.x[i] * g)
+            .sum::<f64>();
+        let scale = (-k).exp();
+        for (&i, g) in p.support.iter().zip(&mut p.gradient) {
+            *g -= k;
+            p.w[i] = p.x[i] * scale;
+            if !p.w[i].is_finite() || p.w[i] <= 0. || !g.is_finite() {
+                return Err(TpdError::NonFinite);
+            }
+        }
+        p.tm = 1. - scale;
+        Ok(p)
+    }
+
     fn evaluate_plane(
         &self,
         w: &[f64],
@@ -614,5 +640,53 @@ impl<'a> TangentPlane<'a> {
         }
         out.point = Some(p);
         out
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::*;
+
+    #[test]
+    fn shift_only_changes_the_proposal() {
+        let h = Matrix::from_fn(2, 2, |i, j| if i == j { 1. } else { 2. });
+        let mut out = TpdSearch::default();
+        let b = [2., -1.];
+        let step = direction(&h, &b, true, &mut out).unwrap();
+        // Direction stores minus the alpha increment.
+        assert!(step.shifted && b[0] * step.y[0] + b[1] * step.y[1] > 0.);
+        assert_eq!(out.factorizations, 2);
+        assert!(matches!(
+            factor(&h, &mut out),
+            Err(MathError::NotPositiveDefinite)
+        ));
+    }
+
+    #[test]
+    fn positive_curvature_does_not_require_a_feasible_next_step() {
+        // Synthetic stationary endpoint with a very soft trace direction.
+        let p = TpdPoint {
+            w: vec![1., 1e-20],
+            x: vec![1., 1e-20],
+            density: 1.,
+            tm: 0.,
+            tpd: 0.,
+            support: vec![0, 1],
+            gradient: vec![0., EQUILIBRIUM_ROW_RESIDUAL.value],
+            first_numerical_failure: None,
+        };
+        let h = Matrix::from_fn(2, 2, |i, j| {
+            if i != j {
+                0.
+            } else if i == 0 {
+                1.
+            } else {
+                1e-12
+            }
+        });
+        let mut out = TpdSearch::default();
+        let step = direction(&h, &[0., p.w[1].sqrt() * p.gradient[1]], true, &mut out).unwrap();
+        assert!(step.amounts(&p, 1.).is_none());
+        assert!(factor(&h, &mut out).is_ok());
     }
 }

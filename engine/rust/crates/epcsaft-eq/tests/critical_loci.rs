@@ -995,9 +995,10 @@ const CO2: (f64, f64, f64) = (2.0729, 2.7852, 169.21);
 const TRIDECANE: (f64, f64, f64) = (5.6877, 3.9143, 249.78);
 #[test]
 fn monitored_heavy_critical_interceptions() {
-    for (a, b, t) in [
-        ((1., 3.7039, 150.03), (3.0576, 3.7983, 236.77), 189.92948),
-        (CO2, TRIDECANE, 312.655014),
+    use epcsaft_core::numerical_policy::EQUILIBRIUM_MAX_ITERATIONS;
+    for (a, b) in [
+        ((1., 3.7039, 150.03), (3.0576, 3.7983, 236.77)),
+        (CO2, TRIDECANE),
     ] {
         let mut o = diagram_options(true);
         o.line.monitor.as_mut().unwrap().cadence = 10;
@@ -1013,6 +1014,13 @@ fn monitored_heavy_critical_interceptions() {
         assert_eq!(out.graph.exhausted, Some(continuation::ArcLimit::Branches));
         assert!(out.classification().undetermined);
         for line in &out.lines {
+            for scan in &line.monitor.scans {
+                assert!(scan.report.trials.iter().all(|t| {
+                    t.quantities
+                        .get("tangent_plane_iterations")
+                        .is_none_or(|&n| n < EQUILIBRIUM_MAX_ITERATIONS.value)
+                }));
+            }
             assert!(
                 line.monitor
                     .minima
@@ -1033,50 +1041,45 @@ fn monitored_heavy_critical_interceptions() {
         let heavy = &out.lines[1];
         assert!(!heavy.path.states.is_empty());
         if a == CO2 {
-            assert_eq!(heavy.status, Some(EventStatus::UnresolvedTrial));
-            assert_eq!(out.classification().unique, None);
-            let last = &heavy.monitor.scans.last().unwrap().report;
-            assert!(
-                last.trials.iter().any(|trial| {
-                    trial.message.contains("unresolved minimizing trial")
-                        && trial.quantities.get("tangent_plane_iterations") == Some(&200.)
-                }),
-                "{:?}",
-                last.trials
-            );
-            assert!(
-                heavy
-                    .monitor
-                    .minima
-                    .iter()
-                    .any(|(_, m)| m.distance < -m.error)
-            );
-            assert_eq!(out.graph.edges[1].to, Node::Unlocated);
-            assert!(out.endpoints.is_empty());
+            for line in [light, heavy] {
+                assert_eq!(line.status, Some(EventStatus::UnresolvedTrial));
+                assert!(matches!(&line.path.failure,
+                    Some(DeclaredError::RefusedOperation { detail, .. })
+                    if detail.contains("lost backtracked minimum")));
+                // Backtracking retired the tracked minimum as a critical
+                // copy. A completed rescan could not recover that lineage.
+                let last = line.monitor.scans.last().unwrap();
+                assert!(last.lineage.is_none() && last.report.no_descent_in_trial_set);
+            }
         } else {
-            assert_eq!(heavy.status, Some(EventStatus::CriticalCandidate));
-            assert_eq!(out.graph.edges[1].to, Node::Endpoint(0));
-            let [ep] = out.endpoints.as_slice() else {
-                panic!("expected one matched interception")
-            };
+            // Both phase labels track the same negative crossing. P3 keeps
+            // their lineages distinct, so there is no unique interception.
+            assert_eq!(heavy.status, Some(EventStatus::Simultaneous));
             let [left, right] = heavy.path.arc.bracket.unwrap();
-            assert!(heavy.monitor.minima.iter().any(|(q, m)| {
-                *q == left
-                    && m.distance > m.error
-                    && heavy.monitor.minima.iter().any(|(r, n)| {
-                        *r == right && n.lineage == m.lineage && n.distance < -n.error
-                    })
-            }));
-            assert!(
-                ep.result.success
-                    && matches!(&ep.result.null_mode,Some(NullMode::Critical(c)) if c.accepted() && c.diagnostics.rank==14)
-            );
-            assert_eq!(
-                (ep.spectator, ep.pair, ep.side),
-                (Vapor, [Liquid; 2], EndpointSide::Unresolved)
-            );
-            assert!((ep.result.state.as_ref().unwrap().temperature - t).abs() < 5e-6);
+            let [Some(first), Some(second)] = heavy.competing_lineages.as_slice() else {
+                panic!("expected two competing minima");
+            };
+            assert_ne!(first, second);
+            for lineage in [first, second] {
+                for (id, sign) in [(left, 1.), (right, -1.)] {
+                    assert!(heavy.monitor.minima.iter().any(|(r, m)| *r == id
+                        && m.lineage == *lineage
+                        && sign * m.distance > m.error));
+                }
+            }
+            let temp = |r| heavy.path.result(r).state.as_ref().unwrap().temperature;
+            assert!(temp(left) > 189.92948 && temp(right) < 189.92948);
         }
+        assert_eq!(out.classification().unique, None);
+        assert!(
+            heavy
+                .monitor
+                .minima
+                .iter()
+                .any(|(_, m)| m.distance < -m.error)
+        );
+        assert_eq!(out.graph.edges[1].to, Node::Unlocated);
+        assert!(out.endpoints.is_empty());
     }
 }
 

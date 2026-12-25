@@ -1031,6 +1031,7 @@ struct TrialPoint {
     packing: f64,
     dual: Option<f64>,
     sole_start: Option<f64>,
+    path_fallback: bool,
 }
 
 pub(super) struct Search<'a, 'b> {
@@ -1049,6 +1050,7 @@ impl Search<'_, '_> {
         x: &[f64],
         eta: f64,
         retained: &mut Option<TpdPoint>,
+        path_fallback: &mut bool,
     ) -> Result<(Vec<f64>, f64, f64, f64)> {
         let a = self.parent;
         let at = &a.at;
@@ -1132,17 +1134,23 @@ impl Search<'_, '_> {
                     t.quantities
                         .insert("tangent_plane_residual".into(), point.residual());
                 }
-                return Err(invalid((
-                    "unresolved minimizing trial",
-                    search.error,
-                    search.first_factor_error,
-                )));
+                if t.seed == "path-minimum" {
+                    return Err(invalid((
+                        "unresolved minimizing trial",
+                        search.error,
+                        search.first_factor_error,
+                    )));
+                }
+                *path_fallback = true;
             }
             t.message = format!(
                 "Michelsen start unresolved after {} iterations: {:?}",
                 search.iterations, search.error
             );
-            if self.options.mode == StabilitySearchMode::Full && t.seed != "path-minimum" {
+            if a.c.path.is_none()
+                && self.options.mode == StabilitySearchMode::Full
+                && t.seed != "path-minimum"
+            {
                 *retained = search.retained();
             }
         }
@@ -1153,7 +1161,7 @@ impl Search<'_, '_> {
         let mut coordinates = Vec::new();
         split::append(&mut coordinates, &t.phase, x, 1., eta);
         coordinates.resize(system.layout().unknown_count(), 0.);
-        let r = try_solve_compiled(
+        let result = try_solve_compiled(
             &system,
             &StartPoint {
                 coordinates,
@@ -1162,11 +1170,29 @@ impl Search<'_, '_> {
             },
             self.backend,
             self.work,
-        )?;
+        );
+        let r = match result {
+            Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+            _ if *path_fallback && self.work.exhausted() => {
+                return Err(DeclaredError::Budget(None));
+            }
+            Err(e) if *path_fallback => {
+                return Err(invalid(("unresolved minimizing trial", "driver", e)));
+            }
+            other => other?,
+        };
         t.raw_coordinates = r.coordinates().to_vec();
         t.raw_residuals = r.raw_residuals.clone();
         t.optimizer = r.optimizer_outcome.clone();
         let r = self.optimizers.0.entry(index).or_insert(r);
+        if *path_fallback && !r.success {
+            return Err(invalid((
+                "unresolved minimizing trial",
+                "driver",
+                &r.failure,
+                r.residual_norm,
+            )));
+        }
         if !r.success && !matches!(r.failure, Some(DeclaredError::NumericalStop(_))) {
             return Err(r
                 .failure
@@ -1259,9 +1285,11 @@ impl Search<'_, '_> {
                     .map_err(invalid)?
         };
         let mut dual = None;
+        let mut path_fallback = false;
         let mut x = x;
         if !supplied && !grid {
-            let (w, e, d, residual) = self.optimize(t, r.trials.len(), &x, eta, retained)?;
+            let (w, e, d, residual) =
+                self.optimize(t, r.trials.len(), &x, eta, retained, &mut path_fallback)?;
             eta = e;
             dual = Some(d);
             t.quantities.entry("optimizer_success".into()).or_insert(1.);
@@ -1290,6 +1318,7 @@ impl Search<'_, '_> {
                 packing: eta,
                 dual,
                 sole_start,
+                path_fallback,
             },
             grid,
         )
@@ -1306,6 +1335,76 @@ impl Search<'_, '_> {
         (charged, condensed)
     }
 
+    fn fallback_root(
+        &mut self,
+        t: &mut StabilityTrial,
+        x: &[f64],
+        v: f64,
+        kind: PhaseKind,
+    ) -> Result<DensityRoot> {
+        let a = self.parent;
+        let plane = TangentPlane {
+            model: a.model,
+            temperature: a.at.temperature,
+            pressure: a.at.pressure,
+            kind,
+            d: a.shift.clone(),
+        };
+        if self.work.exhausted() {
+            return Err(DeclaredError::Budget(None));
+        }
+        self.work.evaluate()?;
+        let cold = root(a.model, plane.temperature, plane.pressure, x, kind)
+            .map_err(|e| invalid(("unresolved minimizing trial", "cold pressure root", e)))?;
+        let shift = (cold.molar_density * v).ln().abs();
+        t.quantities
+            .insert("cold_root_log_displacement".into(), shift);
+        if shift > policy::DENSITY_ANCHOR_LOG_WINDOW.value {
+            return Err(invalid((
+                "unresolved minimizing trial",
+                "cold root displacement",
+                shift,
+            )));
+        }
+        let point = plane
+            .shifted_stationarity(x, cold.molar_density)
+            .map_err(|e| invalid(("unresolved minimizing trial", "cold residual", e)))?;
+        let residual = point.residual();
+        t.quantities
+            .insert("cold_stationarity_residual".into(), residual);
+        if residual > policy::EQUILIBRIUM_ROW_RESIDUAL.value {
+            return Err(invalid((
+                "unresolved minimizing trial",
+                "cold residual",
+                residual,
+                "root displacement",
+                shift,
+            )));
+        }
+        if self.work.exhausted() {
+            return Err(DeclaredError::Budget(None));
+        }
+        self.work.charge(Work {
+            evaluations: 1,
+            hessian_calls: 1,
+            ..Default::default()
+        });
+        let mut check = super::TpdSearch::default();
+        let curvature = plane.curvature(&point, &mut check);
+        *t.quantities
+            .entry("tangent_plane_factorizations".into())
+            .or_default() += check.factorizations as f64;
+        curvature.map_err(|e| {
+            invalid((
+                "unresolved minimizing trial",
+                "unshifted curvature",
+                e,
+                check.first_factor_error,
+            ))
+        })?;
+        Ok(cold)
+    }
+
     fn admit(
         &mut self,
         r: &StabilityReport,
@@ -1318,6 +1417,7 @@ impl Search<'_, '_> {
             packing: mut eta,
             dual,
             sole_start,
+            path_fallback,
         } = at;
         let a = self.parent;
         let z = &a.model.parameters().fixed.charge_number;
@@ -1366,9 +1466,9 @@ impl Search<'_, '_> {
                     .phases()
                     .iter()
                     .any(|p| matches!(p.amount, AmountKind::Pinned(_))));
-        let present_branch = |composition: &[f64], volume: f64| {
+        let present_branch = |support: &[usize], composition: &[f64], volume: f64| {
             a.at.phases.iter().enumerate().position(|(j, f)| {
-                a.c.phases()[j].support == t.phase.support
+                a.c.phases()[j].support == support
                     && difference(&f.composition, composition).max((volume / f.volume).ln().abs())
                         <= policy::PHASE_COINCIDENCE_DISTANCE.value
             })
@@ -1378,15 +1478,23 @@ impl Search<'_, '_> {
         // and require the original volume tolerance for distinct minima.
         let optimized_volume = v;
         let mut displaced = false;
-        let cold = if x.len() == 2 && dual.is_some() && t.optimizer.is_none() {
-            let kind = if (constrained || a.c.path.is_some())
-                && let Some(j) = present_branch(&x, v)
-            {
-                a.c.phases()[j].kind
-            } else {
-                t.phase.kind
+        let kind = if (constrained || a.c.path.is_some())
+            && let Some(j) = present_branch(&t.phase.support, &x, v)
+        {
+            a.c.phases()[j].kind
+        } else {
+            t.phase.kind
+        };
+        let mut cold = if path_fallback {
+            Some(self.fallback_root(t, &x, v, kind)?)
+        } else {
+            None
+        };
+        if x.len() == 2 && dual.is_some() && (t.optimizer.is_none() || path_fallback) {
+            let root = match cold.take() {
+                Some(root) => root,
+                None => root(a.model, temp, p, &x, kind)?,
             };
-            let root = root(a.model, temp, p, &x, kind)?;
             let shift = (root.molar_density * v).ln().abs();
             displaced = shift > policy.tolerances.row;
             // Near a pure critical limit the pressure slope tends to zero.
@@ -1397,14 +1505,14 @@ impl Search<'_, '_> {
                 !displaced
                     || (a.critical_mode.is_some()
                         && shift <= policy::PHASE_COINCIDENCE_DISTANCE.value),
-                "trial stationary point left the cold density root",
+                &format!(
+                    "trial stationary point left the cold density root: log displacement {shift:e}"
+                ),
             )?;
             v = root.molar_density.recip();
             eta = coefficient * root.molar_density;
-            Some(root)
-        } else {
-            None
-        };
+            cold = Some(root);
+        }
         if a.reservoir.is_some() {
             let parent = &a.at.phases[0];
             if difference(&parent.composition, &x).max((v / parent.volume).ln().abs())
@@ -1585,7 +1693,7 @@ impl Search<'_, '_> {
         // Contraction onto the plane combines the chemical and pressure
         // rows, so its residual can exceed either individual row.
         if (constrained || a.c.path.is_some())
-            && let Some(j) = present_branch(&t.composition, v)
+            && let Some(j) = present_branch(&t.phase.support, &t.composition, v)
             && a.errors.iter().all(|e| e.is_finite())
             && a.feasibility.is_finite()
             && a.row_residual.is_finite()
@@ -1631,7 +1739,11 @@ impl Search<'_, '_> {
             if displaced && !copy {
                 t.disposition = TrialDisposition::Distinct;
                 t.evidence = "unresolved".into();
-                return Err(invalid("trial stationary point left the cold density root"));
+                return Err(invalid((
+                    "trial stationary point left the cold density root",
+                    "log displacement",
+                    (optimized_volume / v).ln().abs(),
+                )));
             }
             if copy {
                 t.disposition = TrialDisposition::ReturnedToParent;
@@ -1664,6 +1776,7 @@ impl Search<'_, '_> {
                     packing,
                     dual: None,
                     sole_start: None,
+                    path_fallback: false,
                 },
                 false,
             )
@@ -2353,6 +2466,7 @@ pub(super) mod fold_tests {
                     packing: eta,
                     dual: None,
                     sole_start: None,
+                    path_fallback: false,
                 },
                 false,
             )
@@ -2450,3 +2564,7 @@ pub(super) mod fold_tests {
         assert!(full.trials[0].resolved_descent && retained(&full.trials[0]));
     }
 }
+
+#[cfg(test)]
+#[path = "path_tests.rs"]
+mod path_tests;
