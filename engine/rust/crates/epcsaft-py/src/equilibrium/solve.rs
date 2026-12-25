@@ -334,6 +334,9 @@ fn previous_start(
     c: &compile::CompiledSystem,
     r: &driver::EquilibriumResult,
 ) -> Native<driver::StartPoint> {
+    if let Some(start) = r.absent_hydrate_start(c) {
+        return Ok(start);
+    }
     let prescribed = c.inputs().prescribed_liquid_composition.as_ref();
     if prescribed.is_none()
         && r.compiled.inputs().prescribed_liquid_composition.is_none()
@@ -654,10 +657,16 @@ pub(super) fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSyst
     }
     let left = a.problem().map_or(a.inputs(), |p| p.inputs());
     let right = b.problem().map_or(b.inputs(), |p| p.inputs());
+    if a.free_cage_declaration() != b.free_cage_declaration() {
+        return false;
+    }
     if left == right {
         return true;
     }
     let mut other = right.clone();
+    if let Some(i) = b.free_cage_declaration() {
+        other.solids[i].amount = left.solids[i].amount;
+    }
     if a.model().helmholtz().is_some() {
         // Continuation uses positional IDs while compile_problem receives Python names.
         for (x, y) in other.species.iter_mut().zip(&left.species) {
@@ -723,12 +732,27 @@ fn cause(e: &q::DeclaredError) -> String {
     }
 }
 impl EquilibriumResult {
-    fn phases(&self) -> &[rows::PhaseEvaluation] {
+    fn hydrate_refusal_kind(&self) -> Option<&'static str> {
+        match &self.0.failure {
+            Some(q::DeclaredError::RefusedOperation {
+                operation: q::RefusedOperation::ExcessHydratePhase,
+                ..
+            }) => Some("ExcessPhase"),
+            Some(q::DeclaredError::RefusedOperation {
+                operation: q::RefusedOperation::HydrateClassification,
+                ..
+            }) => Some("Classification"),
+            _ => None,
+        }
+    }
+    fn retained_state(&self) -> Option<&rows::PhasePoint> {
         self.0
             .state
             .as_ref()
-            .filter(|_| self.0.success)
-            .map_or(&[], |v| &v.phases)
+            .filter(|_| self.0.success || self.hydrate_refusal_kind().is_some())
+    }
+    fn phases(&self) -> &[rows::PhaseEvaluation] {
+        self.retained_state().map_or(&[], |v| &v.phases)
     }
     fn record(&self) -> cv::Convergence {
         let r = &self.0;
@@ -983,6 +1007,9 @@ impl EquilibriumResult {
     }
     #[getter]
     fn phase_pressure_closures(&self, py: Python<'_>) -> Output {
+        if self.retained_state().is_none() {
+            return Vec::<epcsaft_props::density::DensityPressureClosure>::new().view(py);
+        }
         let rows = py
             .detach(|| self.0.phase_pressure_closures())
             .map_err(errors::native)?;
@@ -1167,19 +1194,11 @@ impl EquilibriumResult {
     }
     #[getter]
     fn temperature(&self) -> Option<f64> {
-        self.0
-            .state
-            .as_ref()
-            .filter(|_| self.0.success)
-            .map(|a| a.temperature)
+        self.retained_state().map(|a| a.temperature)
     }
     #[getter]
     fn pressure(&self) -> Option<f64> {
-        self.0
-            .state
-            .as_ref()
-            .filter(|_| self.0.success)
-            .map(|a| a.pressure)
+        self.retained_state().map(|a| a.pressure)
     }
     #[getter]
     pub fn amounts(&self) -> Vec<f64> {
@@ -1329,7 +1348,7 @@ impl EquilibriumResult {
     }
     #[getter]
     fn coordinates(&self) -> Vec<f64> {
-        if self.0.success {
+        if self.retained_state().is_some() {
             self.0.coordinates().to_vec()
         } else {
             vec![]
@@ -1423,22 +1442,7 @@ impl EquilibriumResult {
         let Some(at) = &self.0.state else {
             return Vec::new();
         };
-        layout
-            .constraint_rows()
-            .map(|i| {
-                let row = layout.rows()[i];
-                match row.kind {
-                    layout::RowKind::Moiety => {
-                        -at.feed_total * at.point[layout.primal_size() + row.index]
-                    }
-                    layout::RowKind::Electro => {
-                        -at.phases[row.phase].amount
-                            * at.point[layout.phases()[row.phase].charge_dual.unwrap()]
-                    }
-                    _ => 0.,
-                }
-            })
-            .collect()
+        driver::constraint_weights(&self.0.compiled, at)
     }
     #[getter]
     fn branch_end(&self, py: Python<'_>) -> Output {
@@ -1484,9 +1488,23 @@ impl EquilibriumResult {
         }
     }
     #[getter]
+    fn hydrate_refusal(&self, py: Python<'_>) -> Output {
+        match self.hydrate_refusal_kind() {
+            Some(kind) => member(py, "HydrateRefusal", kind),
+            None => Ok(py.None()),
+        }
+    }
+    #[getter]
+    fn vanished_hydrate(&self, py: Python<'_>) -> Output {
+        match self.0.vanished_hydrate.as_deref() {
+            Some(result) => result.view(py),
+            None => Ok(py.None()),
+        }
+    }
+    #[getter]
     pub fn solid_amounts(&self) -> Vec<f64> {
         let r = &self.0;
-        if !r.success || r.state.is_none() {
+        if self.retained_state().is_none() {
             return vec![];
         }
         r.compiled
@@ -1503,7 +1521,7 @@ impl EquilibriumResult {
     #[getter]
     fn cage_occupancy(&self) -> PyResult<Vec<Option<crate::records::CageOccupancy>>> {
         let r = &self.0;
-        let Some(at) = r.state.as_ref().filter(|_| r.success) else {
+        let Some(at) = self.retained_state() else {
             return Ok(vec![]);
         };
         (0..r.compiled.solids().len())
@@ -1523,7 +1541,7 @@ impl EquilibriumResult {
     #[getter]
     fn solid_affinity_decades(&self) -> PyResult<Vec<f64>> {
         let r = &self.0;
-        let Some(a) = r.state.as_ref().filter(|_| r.success) else {
+        let Some(a) = self.retained_state() else {
             return Ok(vec![]);
         };
         (0..r.compiled.solids().len())
@@ -1957,6 +1975,7 @@ fn linear_solver() -> &'static str {
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     classes!(m, Row, PointEvaluation, CompiledSystem, EquilibriumResult);
+    enumeration(m, "HydrateRefusal", "ExcessPhase Classification")?;
     enumeration(
         m,
         "CageSelection",

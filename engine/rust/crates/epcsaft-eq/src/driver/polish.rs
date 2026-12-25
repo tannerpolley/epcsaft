@@ -391,7 +391,11 @@ pub(super) fn correct(
             .as_ref()
             .is_some_and(|o| o.status == Status::SolveSucceeded))
     .then(|| p.clone());
-    if c.solids().is_empty() || c.path.is_some() || c.inputs().saturated() {
+    if c.solids().is_empty()
+        || c.path.is_some()
+        || c.inputs().saturated()
+        || c.inputs().free_cage().is_some()
+    {
         polish(
             c,
             p,
