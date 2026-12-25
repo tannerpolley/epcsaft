@@ -958,6 +958,22 @@ pub(super) fn arc_options(
     })
 }
 
+pub(super) fn polynomial(law: &q::ReactionLogPolynomial) -> ReactionLogPolynomial {
+    let [a, b, c, d, e, f] = law.coefficients;
+    ReactionLogPolynomial {
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        reference_temperature: law.reference_temperature,
+        temperature_min: law.temperature_min,
+        temperature_max: law.temperature_max,
+        standard_state_id: law.standard_state_id.clone(),
+    }
+}
+
 fn law_view(v: &Any<'_>, r: &q::ReactionSpec) -> PyResult<()> {
     use q::ReactionLaw::*;
     v.setattr("name", &r.name)?;
@@ -966,22 +982,7 @@ fn law_view(v: &Any<'_>, r: &q::ReactionSpec) -> PyResult<()> {
         EquilibriumConstant(k) => v.setattr("equilibrium_constant", *k)?,
         AffinityJPerMol(g) => v.setattr("affinity_j_per_mol", *g)?,
         Correlation(law) => {
-            let [a, b, c, d, e, f] = law.coefficients;
-            v.setattr(
-                "correlation",
-                ReactionLogPolynomial {
-                    a,
-                    b,
-                    c,
-                    d,
-                    e,
-                    f,
-                    reference_temperature: law.reference_temperature,
-                    temperature_min: law.temperature_min,
-                    temperature_max: law.temperature_max,
-                    standard_state_id: law.standard_state_id.clone(),
-                },
-            )?;
+            v.setattr("correlation", polynomial(law))?;
         }
         SpeciesThermochemistry => {}
     }

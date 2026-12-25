@@ -136,6 +136,26 @@ coalescence and rank loss can prevent a transverse crossing. The pinned
 state remains in `event.boundary`. Use only available side actions and
 check the optional location result independently.
 
+## Pure solid boundaries
+
+Each calculation uses one neutral component with a residual EOS and molar
+mass, one declared pure solid and a pure liquid reference. The solid volume
+is constant. `Solid.from_fusion` assumes constant liquid minus solid heat
+capacity at the melting pressure. Stay within the declared temperature and
+pressure intervals. This model supplies no solid EOS, solid solutions,
+high-pressure accuracy guarantee or stability test against undeclared
+polymorphs. A solve locates one triple point. The loci exclude parameter
+actions and independent solid caloric records. Fusion data alone cannot
+supply a solid for PH or PS equilibrium.
+
+The finite density search can refuse the liquid reference at 101325 Pa
+even when a colder liquid root exists, as in the synthetic case at reduced
+temperature $T/(\epsilon/k_B)\approx0.42$. A failed competing-fluid closure
+leaves stability undecided. A retry cap below the default of 10 can exhaust
+`max_retries_per_step` before the solver can bracket reference loss.
+Inspect `end` and the retained states. A work limit can leave fewer point
+diagnostics than states.
+
 ## Finite stability searches
 
 Local stability searches are not global proofs. Finite tangent-plane trials,

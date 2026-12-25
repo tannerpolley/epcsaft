@@ -624,18 +624,8 @@ class Solid:
     coefficient of one and select ``SpeciesReference.PureLiquid`` for it in
     the problem's ``NeutralReference``. Use
     ``ReferenceSourceBasis.RawMoleFractionInfiniteDilution`` at the pressure
-    of the melting reference. For a constant heat-capacity difference
-    ΔCp = Cp(liquid) − Cp(solid), use a ``ReactionLogPolynomial`` with
-    ``reference_temperature = T_m``,
-    ``a = Δh_fus / (R * T_m) - ΔCp / R``,
-    ``b = (ΔCp * T_m - Δh_fus) / R``, ``c = ΔCp / R``, and
-    ``d = e = f = 0``. Use T_m in K, Δh_fus in J/mol, and ΔCp and R in
-    J/(mol·K). This is the fusion law of Prausnitz, Lichtenthaler
-    and de Azevedo (3rd ed., Eq. 11-13). ΔCp = 0 gives the
-    Schröder–van Laar law. Declare the valid temperature interval in the
-    polynomial; for biphenyl (T_m = 342.098 K) the recipe declares 250 K
-    through T_m, inclusive. Above T_m the solve is refused at that bound. The solid molar volume contributes V_s(P − P°)/(RT) to
-    the log-fugacity identity, with P° the reference pressure.
+    of the melting reference. Use ``Solid.from_fusion`` for a constant
+    liquid-minus-solid heat capacity difference.
     """
     name: str
     _: KW_ONLY
@@ -651,6 +641,31 @@ class Solid:
     pressure_max_pa: float | None = None
 
     cage: CageHydrate | None = None
+
+    @classmethod
+    def from_fusion(
+        cls, component: str, *, T_m: float, P_m: float, delta_h_m: float, molar_volume: float,
+        temperature_range: tuple[float, float], delta_cp: float = 0.0, name: str | None = None,
+        amount: Free | Pinned = Free(), pressure_min_pa: float | None = None, pressure_max_pa: float | None = None,
+    ) -> Self:
+        """Declare fusion into pure liquid at T_m (K) and P_m (Pa).
+
+        Supply the heat of fusion (J/mol), solid volume (m³/mol), valid
+        temperature interval (K) and liquid minus solid heat capacity
+        (J/(mol K)) at P_m. The native law requires positive fusion heat
+        throughout the interval. It supplies no PH or PS caloric record.
+        """
+        pressure = si(P_m, "Pa", "P_m")
+        volume = si(molar_volume, "m^3/mol", "molar_volume")
+        law = _core.fusion_log_k_law(
+            si(T_m, "K", "T_m"), pressure, si(delta_h_m, "J/mol", "delta_h_m"),
+            si(delta_cp, "J/(mol*K)", "delta_cp"), volume, _values(temperature_range, "K", "temperature_range"),
+        )
+        reference = _core.ReactionReference(_core.ReferenceSourceBasis.RawMoleFractionInfiniteDilution, pressure)
+        return cls(name if name is not None else f"{component}(s)", formula={component: 1.0}, reference=reference,
+                   correlation=law, molar_volume_m3_per_mol=volume, amount=copy(amount),
+                   pressure_min_pa=None if pressure_min_pa is None else si(pressure_min_pa, "Pa", "pressure_min_pa"),
+                   pressure_max_pa=None if pressure_max_pa is None else si(pressure_max_pa, "Pa", "pressure_max_pa"))
 
     def _native(self, model: _Species) -> _core.SolidSpec:
         return _set_fields(
@@ -1718,6 +1733,38 @@ def ternary_phase_diagram(model: _Model, *, T: float, P: float,
     """Trace ternary coexistence tie lines at fixed temperature (K) and pressure (Pa)."""
     return _call(model, _core.ternary_phase_diagram, T=si(T, "K", "T"), P=si(P, "Pa", "P"),
                  options=_diagram(model, options, 3), report=True)
+
+
+def triple_point(model: _Model, solid: Solid, *, T_guess: float | None = None,
+                 options: _core.EquilibriumWorkLimits | None = None) -> _core.TriplePoint:
+    """Solve one liquid–vapor–solid point from a temperature guess in K, defaulting to the law reference."""
+    guess = None if T_guess is None else si(T_guess, "K", "T_guess")
+    return _call(model, _core.triple_point, solid._native(model), guess, options=options, report=True)
+
+
+def _solid_line(model: _Model, solid: Solid, start: _core.TriplePoint | tuple[float, float],
+                options: LineOptions | None, trace: Callable[..., _core.PureSolidPath]) -> _core.PureSolidPath:
+    controls = _line(model, options) or LineOptions()
+    if controls.monitor is not None or controls.arc.monitor is not None:
+        raise _core.ParameterError("pure solid lines assess the competing fluid directly")
+    if controls.arc.pressure_bounds is None:
+        controls.arc.pressure_bounds = (1e-6, 1e8)
+    if not isinstance(start, _core.TriplePoint):
+        t, p = start
+        start = si(t, "K", "T"), si(p, "Pa", "P")
+    return _call(model, trace, solid._native(model), start, controls, report=True)
+
+
+def melting_line(model: _Model, solid: Solid, start: _core.TriplePoint | tuple[float, float], *,
+                 options: LineOptions | None = None) -> _core.PureSolidPath:
+    """Trace liquid–solid coexistence toward higher pressure from a triple point or (K, Pa) guess."""
+    return _solid_line(model, solid, start, options, _core.melting_line)
+
+
+def sublimation_line(model: _Model, solid: Solid, start: _core.TriplePoint | tuple[float, float], *,
+                     options: LineOptions | None = None) -> _core.PureSolidPath:
+    """Trace vapor–solid coexistence toward lower temperature from a triple point or (K, Pa) guess."""
+    return _solid_line(model, solid, start, options, _core.sublimation_line)
 
 
 def critical_line(model: _Model, seed: CriticalSeed, *, options: LineOptions | None = None) -> _core.SegmentResult:
