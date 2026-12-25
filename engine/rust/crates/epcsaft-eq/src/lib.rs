@@ -23,6 +23,7 @@ pub mod nlp_view;
 pub mod open;
 pub mod problem;
 pub mod pure_saturation;
+pub mod pure_solid_loci;
 pub mod rows;
 pub mod sensitivity;
 pub mod solid_family;

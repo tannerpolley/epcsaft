@@ -1,5 +1,5 @@
 use super::{Result, SolidError, solid_gibbs};
-use crate::{compile::CompiledSystem, problem::FlashPair};
+use crate::compile::CompiledSystem;
 
 /// Hydrated salts with fixed stoichiometry are pure solids. Guest occupancy
 /// in a cage lattice requires a different set of unknowns and equations.
@@ -29,14 +29,14 @@ pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSy
         ));
     }
     let a = c.inputs();
-    if !matches!(
+    if !a.admits_solids(
         c.path
             .as_ref()
-            .map_or(&a.specification, |path| &path.physical)
-            .pair(),
-        Some(FlashPair::Tp | FlashPair::Ph | FlashPair::Ps)
+            .map_or(&a.specification, |path| &path.physical),
     ) {
-        return Err(SolidError::Invalid("solids require TP, PH or PS"));
+        return Err(SolidError::Invalid(
+            "solids require TP, PH, PS or a saturation boundary",
+        ));
     }
     let (t, p) = (c.seed_temperature(), c.seed_pressure());
     let solvent = a

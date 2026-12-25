@@ -104,6 +104,7 @@ pub(crate) mod types {
 pub(crate) mod solve;
 use solve::{CompiledSystem, EquilibriumResult};
 mod actions;
+mod diagrams;
 mod paths;
 mod records;
 pub(crate) mod stability;
@@ -123,6 +124,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     actions::register(m)?;
     records::register(m)?;
     paths::register(m)?;
+    diagrams::register(m)?;
     stability::register(m)?;
     declarations(m, "epcsaft._equilibrium_declarations")
 }

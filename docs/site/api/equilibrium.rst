@@ -126,6 +126,177 @@ epcsaft.equilibrium.problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.critical_point
 
+.. autoapiclass:: epcsaft._core.PhaseSeed
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.DiagramSeed
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.CriticalSeed
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.LineOptions
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.DiagramOptions
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.MonitorOptions
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __enter__, __exit__
+
+.. autoapiclass:: epcsaft._core.AdjacentTemperature
+   :members:
+   :undoc-members:
+   :show-inheritance:
+   :special-members: __init__, __enter__, __exit__
+
+.. autoapifunction:: epcsaft.equilibrium.problem.binary_phase_diagram
+
+.. autoapifunction:: epcsaft.equilibrium.problem.ternary_phase_diagram
+
+.. autoapifunction:: epcsaft.equilibrium.problem.critical_line
+
+.. autoapifunction:: epcsaft.equilibrium.problem.three_phase_line
+
+.. autoapifunction:: epcsaft.equilibrium.problem.azeotrope_line
+
+.. autoapifunction:: epcsaft.equilibrium.problem.critical_endpoint
+
+.. autoapifunction:: epcsaft.equilibrium.problem.global_phase_diagram
+
+.. autoapiclass:: epcsaft._core.EventPolicy
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.EventStatus
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.Transition
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.SpecialPoint
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.EndpointSide
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.PhaseDiagramType
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.SegmentResult
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.PhaseDiagramResult
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.GlobalDiagramResult
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.CriticalEndpointResult
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.Connectivity
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.Classification
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.PathEvent
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.PathWork
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.PathRecord
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.ArcTangent
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.TurningPoint
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.ArcAttempt
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.MonitorEvidence
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.ContactBracket
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.DiagramBranch
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.DiagramPoint
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
+.. autoapiclass:: epcsaft._core.DiagramSearch
+   :members:
+   :undoc-members:
+   :show-inheritance:
+
 Re-exported names
 -----------------
 
@@ -188,3 +359,41 @@ Re-exported names
 * ``epcsaft.equilibrium.cooling_onset`` → :py:obj:`epcsaft._core.cooling_onset`
 * ``epcsaft.equilibrium.stability_test`` → :py:obj:`epcsaft._core.stability_test`
 * ``epcsaft.equilibrium.StabilityOptions`` → :py:obj:`epcsaft._core.StabilityOptions`
+* ``epcsaft.equilibrium.PhaseSeed`` → :py:obj:`epcsaft._core.PhaseSeed`
+* ``epcsaft.equilibrium.DiagramSeed`` → :py:obj:`epcsaft._core.DiagramSeed`
+* ``epcsaft.equilibrium.CriticalSeed`` → :py:obj:`epcsaft._core.CriticalSeed`
+* ``epcsaft.equilibrium.LineOptions`` → :py:obj:`epcsaft._core.LineOptions`
+* ``epcsaft.equilibrium.DiagramOptions`` → :py:obj:`epcsaft._core.DiagramOptions`
+* ``epcsaft.equilibrium.MonitorOptions`` → :py:obj:`epcsaft._core.MonitorOptions`
+* ``epcsaft.equilibrium.AdjacentTemperature`` → :py:obj:`epcsaft._core.AdjacentTemperature`
+* ``epcsaft.equilibrium.binary_phase_diagram`` → :py:obj:`epcsaft.equilibrium.problem.binary_phase_diagram`
+* ``epcsaft.equilibrium.ternary_phase_diagram`` → :py:obj:`epcsaft.equilibrium.problem.ternary_phase_diagram`
+* ``epcsaft.equilibrium.critical_line`` → :py:obj:`epcsaft.equilibrium.problem.critical_line`
+* ``epcsaft.equilibrium.three_phase_line`` → :py:obj:`epcsaft.equilibrium.problem.three_phase_line`
+* ``epcsaft.equilibrium.azeotrope_line`` → :py:obj:`epcsaft.equilibrium.problem.azeotrope_line`
+* ``epcsaft.equilibrium.critical_endpoint`` → :py:obj:`epcsaft.equilibrium.problem.critical_endpoint`
+* ``epcsaft.equilibrium.global_phase_diagram`` → :py:obj:`epcsaft.equilibrium.problem.global_phase_diagram`
+* ``epcsaft.equilibrium.PhaseKind`` → :py:obj:`epcsaft._core.PhaseKind`
+* ``epcsaft.equilibrium.EventPolicy`` → :py:obj:`epcsaft._core.EventPolicy`
+* ``epcsaft.equilibrium.EventStatus`` → :py:obj:`epcsaft._core.EventStatus`
+* ``epcsaft.equilibrium.Transition`` → :py:obj:`epcsaft._core.Transition`
+* ``epcsaft.equilibrium.SpecialPoint`` → :py:obj:`epcsaft._core.SpecialPoint`
+* ``epcsaft.equilibrium.EndpointSide`` → :py:obj:`epcsaft._core.EndpointSide`
+* ``epcsaft.equilibrium.PhaseDiagramType`` → :py:obj:`epcsaft._core.PhaseDiagramType`
+* ``epcsaft.equilibrium.SegmentResult`` → :py:obj:`epcsaft._core.SegmentResult`
+* ``epcsaft.equilibrium.PhaseDiagramResult`` → :py:obj:`epcsaft._core.PhaseDiagramResult`
+* ``epcsaft.equilibrium.GlobalDiagramResult`` → :py:obj:`epcsaft._core.GlobalDiagramResult`
+* ``epcsaft.equilibrium.CriticalEndpointResult`` → :py:obj:`epcsaft._core.CriticalEndpointResult`
+* ``epcsaft.equilibrium.Connectivity`` → :py:obj:`epcsaft._core.Connectivity`
+* ``epcsaft.equilibrium.Classification`` → :py:obj:`epcsaft._core.Classification`
+* ``epcsaft.equilibrium.PathEvent`` → :py:obj:`epcsaft._core.PathEvent`
+* ``epcsaft.equilibrium.PathWork`` → :py:obj:`epcsaft._core.PathWork`
+* ``epcsaft.equilibrium.PathRecord`` → :py:obj:`epcsaft._core.PathRecord`
+* ``epcsaft.equilibrium.ArcTangent`` → :py:obj:`epcsaft._core.ArcTangent`
+* ``epcsaft.equilibrium.TurningPoint`` → :py:obj:`epcsaft._core.TurningPoint`
+* ``epcsaft.equilibrium.ArcAttempt`` → :py:obj:`epcsaft._core.ArcAttempt`
+* ``epcsaft.equilibrium.MonitorEvidence`` → :py:obj:`epcsaft._core.MonitorEvidence`
+* ``epcsaft.equilibrium.ContactBracket`` → :py:obj:`epcsaft._core.ContactBracket`
+* ``epcsaft.equilibrium.DiagramBranch`` → :py:obj:`epcsaft._core.DiagramBranch`
+* ``epcsaft.equilibrium.DiagramPoint`` → :py:obj:`epcsaft._core.DiagramPoint`
+* ``epcsaft.equilibrium.DiagramSearch`` → :py:obj:`epcsaft._core.DiagramSearch`

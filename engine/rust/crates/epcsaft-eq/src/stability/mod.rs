@@ -1,5 +1,6 @@
 //! Finite stability searches and neutral tangent-plane minimization.
 pub mod grid;
+pub mod margin;
 pub mod tpd;
 
 pub use grid::{Coverage, Grid, GridError, Node, Schedule, Vertex};
