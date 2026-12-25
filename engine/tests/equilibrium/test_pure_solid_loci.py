@@ -58,11 +58,14 @@ def test_triple_point_and_off_reference_slopes() -> None:
     model, solid = fluid(), fusion()
     tp = eq.triple_point(model, solid)
     assert tp.central.success and len(tp.closures) == 2 and tp.work.evaluations > 0
+    assert tp.central.declaration is None
     assert tp.temperature == pytest.approx(342.048524535, rel=1e-10)
     sat = eq.solve_equilibrium(model, model.saturation(tp.temperature))
     assert sat.success and sat.pressure == pytest.approx(tp.pressure, rel=1e-10)
     melt = eq.melting_line(model, solid, tp, options=eq.LineOptions(target=("pressure", 3e7)))
     sub = eq.sublimation_line(model, solid, tp, options=eq.LineOptions(target=("temperature", 330.)))
+    assert melt.path.states[0].declaration is None
+    assert sub.path.states[0].declaration is None
     for line, transition in ((melt, tp.melting), (sub, tp.sublimation)):
         assert line.end == eq.ContinuationStop.reached_target
         states = line.states
