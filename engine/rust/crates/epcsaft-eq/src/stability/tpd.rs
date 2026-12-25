@@ -1,13 +1,14 @@
 //! Michelsen modified tangent plane, dimensionless on the fugacity basis.
 use crate::{
-    math::{LuControls, MathError, Matrix, cholesky},
+    math::{JacobiControls, LuControls, MathError, Matrix, cholesky, symmetric_eigen},
     problem::PhaseKind,
 };
 use epcsaft_core::{
     Failure,
     convergence::Convergence,
     numerical_policy::{
-        EQUILIBRIUM_MAX_ITERATIONS, EQUILIBRIUM_ROW_RESIDUAL, TANGENT_PLANE_SUBSTITUTIONS,
+        EQUILIBRIUM_MAX_ITERATIONS, EQUILIBRIUM_ROW_RESIDUAL, TANGENT_PLANE_STEP_HALVINGS,
+        TANGENT_PLANE_SUBSTITUTIONS,
     },
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
 };
@@ -122,6 +123,8 @@ pub struct TpdSearch {
     pub hessian_calls: usize,
     pub factorizations: usize,
     pub accepted_newton: usize,
+    pub shifted_steps: usize,
+    pub step_reductions: usize,
     pub rejected_descent: usize,
     pub rejected_alpha: usize,
     pub first_factor_error: Option<MathError>,
@@ -159,10 +162,82 @@ pub(crate) struct MarginMinimum {
     pub first_factor_error: Option<MathError>,
 }
 
-enum NewtonOutcome {
-    Step(Vec<f64>),
-    NotPositiveDefinite,
-    StepRejected,
+struct Direction {
+    // Solve for the negative of the step, preserving the original triangular solve.
+    y: Vec<f64>,
+    shifted: bool,
+}
+
+impl Direction {
+    fn amounts(&self, p: &TpdPoint, scale: f64) -> Option<Vec<f64>> {
+        let mut w = p.w.clone();
+        for (&i, y) in p.support.iter().zip(&self.y) {
+            let half = w[i].sqrt() - 0.5 * scale * y;
+            if !half.is_finite() || half <= 0.0 || half * half == 0.0 {
+                return None;
+            }
+            w[i] = half * half;
+        }
+        Some(w)
+    }
+}
+
+fn factor(h: &Matrix, out: &mut TpdSearch) -> Result<Matrix, MathError> {
+    out.factorizations += 1;
+    cholesky(
+        h,
+        LuControls {
+            pivot_tolerance: 0.0,
+            residual_tolerance: EQUILIBRIUM_ROW_RESIDUAL.value,
+        },
+    )
+    .inspect_err(|&e| {
+        out.first_factor_error.get_or_insert(e);
+    })
+}
+
+fn direction(
+    h: &Matrix,
+    b: &[f64],
+    safeguard: bool,
+    out: &mut TpdSearch,
+) -> Result<Direction, MathError> {
+    let n = b.len();
+    let mut y = vec![0.; n];
+    match factor(h, out) {
+        Ok(l) => {
+            for i in 0..n {
+                y[i] = (b[i] - (0..i).map(|j| l[(i, j)] * y[j]).sum::<f64>()) / l[(i, i)];
+            }
+            for i in (0..n).rev() {
+                y[i] = (y[i] - (i + 1..n).map(|j| l[(j, i)] * y[j]).sum::<f64>()) / l[(i, i)];
+            }
+            Ok(Direction { y, shifted: false })
+        }
+        Err(MathError::NotPositiveDefinite) if safeguard => {
+            out.factorizations += 1;
+            let (lambda, v) = symmetric_eigen(
+                h,
+                JacobiControls {
+                    tolerance: f64::EPSILON,
+                    max_sweeps: EQUILIBRIUM_MAX_ITERATIONS.value as usize,
+                },
+            )?;
+            let scale = (0..n)
+                .flat_map(|i| h.row(i))
+                .map(|x| x.abs())
+                .fold(0., f64::max);
+            let mu = lambda[0].abs().max(f64::EPSILON.sqrt() * scale) - lambda[0];
+            for j in 0..n {
+                let c = (0..n).map(|i| v[(i, j)] * b[i]).sum::<f64>() / (lambda[j] + mu);
+                for i in 0..n {
+                    y[i] += v[(i, j)] * c;
+                }
+            }
+            Ok(Direction { y, shifted: true })
+        }
+        Err(e) => Err(e),
+    }
 }
 
 impl<'a> TangentPlane<'a> {
@@ -289,7 +364,7 @@ impl<'a> TangentPlane<'a> {
         })
     }
 
-    fn newton(&self, p: &TpdPoint, out: &mut TpdSearch) -> Result<NewtonOutcome, TpdError> {
+    fn hessian(&self, p: &TpdPoint, out: &mut TpdSearch) -> Result<Matrix, TpdError> {
         out.hessian_calls += 1;
         let v = 1.0 / p.density;
         let f = self
@@ -323,40 +398,30 @@ impl<'a> TangentPlane<'a> {
             };
             diagonal + jac * (root[a] * root[b]) / total
         });
-        out.factorizations += 1;
-        let l = match cholesky(
-            &a,
-            LuControls {
-                pivot_tolerance: 0.0,
-                residual_tolerance: EQUILIBRIUM_ROW_RESIDUAL.value,
-            },
-        ) {
-            Ok(l) => l,
-            Err(e) => {
-                out.first_factor_error.get_or_insert(e);
-                return Ok(if e == MathError::NotPositiveDefinite {
-                    NewtonOutcome::NotPositiveDefinite
-                } else {
-                    NewtonOutcome::StepRejected
-                });
-            }
-        };
-        let mut y = vec![0.0; n];
-        for i in 0..n {
-            y[i] = (root[i] * p.gradient[i] - (0..i).map(|j| l[(i, j)] * y[j]).sum::<f64>())
-                / l[(i, i)];
-        }
-        let mut w = p.w.clone();
-        for i in (0..n).rev() {
-            y[i] = (y[i] - (i + 1..n).map(|j| l[(j, i)] * y[j]).sum::<f64>()) / l[(i, i)];
-            let half = root[i] - 0.5 * y[i];
-            if !half.is_finite() || half <= 0.0 || half * half == 0.0 {
-                out.rejected_alpha += 1;
-                return Ok(NewtonOutcome::StepRejected);
-            }
-            w[p.support[i]] = half * half;
-        }
-        Ok(NewtonOutcome::Step(w))
+        Ok(a)
+    }
+
+    pub(super) fn curvature(&self, p: &TpdPoint, out: &mut TpdSearch) -> Result<(), TpdError> {
+        let h = self.hessian(p, out)?;
+        factor(&h, out)
+            .map(|_| ())
+            .map_err(|_| TpdError::InvalidPlane)
+    }
+
+    fn newton(
+        &self,
+        p: &TpdPoint,
+        out: &mut TpdSearch,
+        safeguard: bool,
+    ) -> Result<Result<Direction, MathError>, TpdError> {
+        let h = self.hessian(p, out)?;
+        let b: Vec<_> = p
+            .support
+            .iter()
+            .zip(&p.gradient)
+            .map(|(&i, g)| p.w[i].sqrt() * g)
+            .collect();
+        Ok(direction(&h, &b, safeguard, out))
     }
 
     pub fn minimize(&self, seed: &[f64]) -> TpdSearch {
@@ -377,20 +442,20 @@ impl<'a> TangentPlane<'a> {
         if result.point.residual() <= EQUILIBRIUM_ROW_RESIDUAL.value {
             // Keep failed intermediate factorizations separate from the final test.
             let mut polish = TpdSearch::default();
-            let mut curvature = self.newton(&result.point, &mut polish)?;
-            if let NewtonOutcome::Step(w) = &curvature {
-                let q = self.evaluate_plane(w, Plane::Margin, None, DensityStart::Automatic)?;
+            let mut curvature = self.newton(&result.point, &mut polish, false)?;
+            if let Ok(step) = &curvature
+                && let Some(w) = step.amounts(&result.point, 1.)
+            {
+                let q = self.evaluate_plane(&w, Plane::Margin, None, DensityStart::Automatic)?;
                 if q.residual() < result.point.residual() {
                     result.point = q;
-                    curvature = self.newton(&result.point, &mut polish)?;
+                    curvature = self.newton(&result.point, &mut polish, false)?;
                 }
             }
             match curvature {
-                NewtonOutcome::NotPositiveDefinite => result.saddle = true,
-                NewtonOutcome::StepRejected if polish.first_factor_error.is_some() => {
-                    return Err(TpdError::NonFinite);
-                }
-                NewtonOutcome::Step(_) | NewtonOutcome::StepRejected => {}
+                Err(MathError::NotPositiveDefinite) => result.saddle = true,
+                Err(_) => return Err(TpdError::NonFinite),
+                Ok(_) => {}
             }
         }
         Ok(result)
@@ -421,6 +486,7 @@ impl<'a> TangentPlane<'a> {
         limits: Option<&crate::driver::DriverLimits>,
     ) -> TpdSearch {
         let mut out = TpdSearch::default();
+        let safeguard = plane == Plane::Shifted && limits.is_some();
         let at = |w: &[f64], out: &mut TpdSearch, anchor| {
             if limits.is_some_and(|l| l.expired() || out.evaluations >= l.remaining.evaluations) {
                 return Err(TpdError::Budget);
@@ -466,14 +532,41 @@ impl<'a> TangentPlane<'a> {
             last = Some(p.density);
             let next = (|| {
                 if out.iterations > TANGENT_PLANE_SUBSTITUTIONS.value as usize
-                    && let NewtonOutcome::Step(w) = self.newton(&p, &mut out)?
+                    && let Ok(step) = self.newton(&p, &mut out, safeguard)?
+                    && (!safeguard || step.y.iter().all(|v| v.is_finite()))
                 {
-                    let q = at(&w, &mut out, anchor)?;
-                    if q.tm <= p.tm {
-                        out.accepted_newton += 1;
-                        return Ok(q);
+                    let halvings = if safeguard {
+                        TANGENT_PLANE_STEP_HALVINGS.value as usize
+                    } else {
+                        0
+                    };
+                    let mut scale = 1.;
+                    for k in 0..=halvings {
+                        if k != 0 {
+                            out.step_reductions += 1;
+                            scale *= 0.5;
+                        }
+                        let Some(w) = step.amounts(&p, scale) else {
+                            out.rejected_alpha += 1;
+                            continue;
+                        };
+                        let q = match at(&w, &mut out, anchor) {
+                            Ok(q) => q,
+                            Err(
+                                TpdError::Density(_)
+                                | TpdError::Model(_)
+                                | TpdError::NonFinite
+                                | TpdError::InvalidAmounts,
+                            ) if safeguard => continue,
+                            Err(e) => return Err(e),
+                        };
+                        if q.tm <= p.tm {
+                            out.accepted_newton += 1;
+                            out.shifted_steps += usize::from(step.shifted);
+                            return Ok(q);
+                        }
+                        out.rejected_descent += 1;
                     }
-                    out.rejected_descent += 1;
                 }
                 let mut w = p.w.clone();
                 for (&i, g) in p.support.iter().zip(&p.gradient) {
@@ -516,11 +609,7 @@ impl<'a> TangentPlane<'a> {
                 out.error = Some(TpdError::Budget);
             } else {
                 out.evaluations += 1;
-                match self.newton(&p, &mut out) {
-                    Ok(NewtonOutcome::Step(_)) => {}
-                    Ok(_) => out.error = Some(TpdError::InvalidPlane),
-                    Err(e) => out.error = Some(e),
-                }
+                out.error = self.curvature(&p, &mut out).err();
             }
         }
         out.point = Some(p);

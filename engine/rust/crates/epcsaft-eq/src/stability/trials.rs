@@ -1089,6 +1089,14 @@ impl Search<'_, '_> {
             );
             if a.c.path.is_some() {
                 t.quantities.insert(
+                    "tangent_plane_shifted_steps".into(),
+                    search.shifted_steps as f64,
+                );
+                t.quantities.insert(
+                    "tangent_plane_step_reductions".into(),
+                    search.step_reductions as f64,
+                );
+                t.quantities.insert(
                     "tangent_plane_factorizations".into(),
                     search.factorizations as f64,
                 );
