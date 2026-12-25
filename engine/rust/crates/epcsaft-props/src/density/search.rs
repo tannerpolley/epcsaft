@@ -60,6 +60,7 @@ pub(super) struct Crossing {
     pub lo: Sample,
     pub hi: Sample,
     pub steps: usize,
+    needs_wider: bool,
 }
 impl Crossing {
     fn new(a: Sample, b: Sample, target: f64) -> Self {
@@ -73,6 +74,7 @@ impl Crossing {
                 hi
             },
             steps: 0,
+            needs_wider: false,
         }
     }
 }
@@ -335,6 +337,7 @@ impl<'a> Isotherm<'a> {
                 hi,
                 best,
                 steps,
+                needs_wider: false,
             };
             let width = hi.rho - lo.rho;
             let closed = if strict {
@@ -354,8 +357,8 @@ impl<'a> Isotherm<'a> {
             if steps == MAX || middle == lo.rho || middle == hi.rho {
                 if strict
                     || (checked
-                        && !(side(lo) < 0
-                            && side(hi) > 0
+                        && !(side(lo) <= 0
+                            && side(hi) >= 0
                             && lo.slope > 0.
                             && hi.slope > 0.
                             && lo.rho.next_up() == hi.rho))
@@ -369,7 +372,10 @@ impl<'a> Isotherm<'a> {
                         .into(),
                     ));
                 }
-                return Ok(result);
+                return Ok(Crossing {
+                    needs_wider: checked && (side(lo) == 0 || side(hi) == 0),
+                    ..result
+                });
             }
             let lower = best.rho == lo.rho;
             let next = if checked && side(best) == 0 {
@@ -1010,6 +1016,7 @@ impl<'a> Isotherm<'a> {
         let mut replayed = false;
         if !self.p.fixed.ideal_gas
             && (replay
+                || refined.needs_wider
                 || pressure_publication_replay(&point, self.rt, self.tol)
                 || p.gap(self.target).abs() + p.uncertainty
                     >= pressure_limit(p.rho, self.rt, self.target, self.tol))
@@ -1044,6 +1051,7 @@ impl<'a> Isotherm<'a> {
                 }
             }
         }
+        let unproved = refined.needs_wider && (!replayed || !cause.is_empty());
         retain_first(
             &mut self.first,
             point.first_numerical_failure.clone(),
@@ -1085,27 +1093,18 @@ impl<'a> Isotherm<'a> {
             rank: Some(Arc::new(rank.clone())),
             ..Default::default()
         };
-        // A checked association enclosure relies on the signs at both
-        // adjacent densities. A disjoint replay witness disproves those signs.
-        if c.subdivide
-            && self.p.site_count() > 0
-            && refined.lo.rho.next_up() == refined.hi.rho
-            && let Some(w) = &closure.witness
-            && (w.upper_density < refined.lo.rho || w.lower_density > refined.hi.rho)
-        {
-            if !matches!(stop, Stop::Converged | Stop::ConvergedToFloor) {
-                retain_first(&mut self.first, Some(record), false);
+        let resolved = matches!(stop, Stop::Converged | Stop::ConvergedToFloor);
+        if unproved || (refined.needs_wider && !resolved) {
+            let failure = if resolved {
+                epcsaft_core::convergence::refusal(
+                    "density enumeration: density root bracket unresolved within the search budget"
+                        .into(),
+                    epcsaft_core::convergence::WorkLimit::None,
+                )
             } else {
-                retain_first(
-                    &mut self.first,
-                    Some(epcsaft_core::convergence::refusal(
-                        "density enumeration: density root bracket unresolved within the search budget"
-                            .into(),
-                        epcsaft_core::convergence::WorkLimit::None,
-                    )),
-                    false,
-                );
-            }
+                record
+            };
+            retain_first(&mut self.first, Some(failure), false);
             return Err(self.enumeration_error(
                 c.interval,
                 self.structure("density root bracket unresolved within the search budget"),
