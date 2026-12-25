@@ -1902,13 +1902,73 @@ impl EquilibriumResult {
         )
     }
 }
+named!(
+    driver::CageSelection,
+    "CageSelection",
+    Selected,
+    Rejected,
+    Undecided,
+    SolveFailed
+);
+
+#[pyfunction]
+fn cage_onsets(
+    py: Python<'_>,
+    model: &Any<'_>,
+    problem: &Any<'_>,
+    component_ids: Vec<String>,
+) -> Output {
+    let m = Model::read(model, component_ids)?;
+    let (titrants, compartments) = extensions(problem)?;
+    if !titrants.is_empty()
+        || !compartments.is_empty()
+        || bindings::condition(problem)?.is_some()
+        || !problem.getattr("discovery")?.is_none()
+        || solid_calorics(problem)?.iter().any(|c| !c.is_empty())
+    {
+        return Err(ParameterError::new_err(
+            "cage onsets require declared fluid phases without extensions, loci or calorics",
+        ));
+    }
+    let top = topology(&m, problem)?;
+    let a = inputs(&m, problem)?;
+    let results = run(py, "cage_onsets", || driver::cage_onsets(&m.kind, &top, a))?;
+    let output = PyList::empty(py);
+    for onset in results {
+        let c = &onset.result.compiled;
+        let name = c.inputs().solids[0].dissolution.name.clone();
+        let d = declaration(py, c, onset.result.state.as_ref(), None)?;
+        if onset.result.state.is_none() {
+            // An unavailable structure has no onset. Preserve the requested
+            // intensives even when its empty record needed an in-range standard.
+            for key in ["temperature", "pressure"] {
+                d.bind(py).setattr(key, problem.getattr(key)?)?;
+            }
+        }
+        let r = report_phases(py, model, wrap(py, onset.result, Some(d))?)?;
+        output.append((name, onset.selection.view(py)?, onset.competitors, r))?;
+    }
+    Ok(output.unbind().into_any())
+}
+
 #[pyfunction]
 fn linear_solver() -> &'static str {
     "pounce-rs"
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     classes!(m, Row, PointEvaluation, CompiledSystem, EquilibriumResult);
-    functions!(m, compile_problem, solve_equilibrium, linear_solver);
+    enumeration(
+        m,
+        "CageSelection",
+        "Selected Rejected Undecided SolveFailed",
+    )?;
+    functions!(
+        m,
+        compile_problem,
+        solve_equilibrium,
+        cage_onsets,
+        linear_solver
+    );
     Ok(())
 }
 fn mode_record(py: Python<'_>, r: &driver::EquilibriumResult) -> Output {

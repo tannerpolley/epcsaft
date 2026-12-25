@@ -14,7 +14,7 @@ import pytest
 
 from epcsaft import Mixture, Parameters, regression
 from epcsaft.equilibrium import (
-    EquilibriumResult, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, Solid,
+    EquilibriumResult, Free, Molalities, NeutralReference, Phase, Pinned, Problem, Reaction, Saturated, Solid,
     SolvedStateActionDirection, derivative, reaction_activities, solid_activities, solve_equilibrium,
 )
 from tests.equilibrium.pitzer import LN10, REFERENCE, dissolution_law, ln_k
@@ -82,7 +82,7 @@ def calcite_parameters(salt: int, diameter_offset: float = 0.0) -> tuple[Paramet
     return Parameters.from_mapping(held, components=list(species)), center
 
 
-def calcite_problem(feed: float, amount: Free | Pinned, salt: int, *, hydrolysis: bool = True,
+def calcite_problem(feed: float, amount: Free | Pinned | Saturated, salt: int, *, hydrolysis: bool = True,
                     ln_k_offset: float = 0.0) -> Problem:
     a1, a2, a3, a4, a5, a6 = CALCITE_COEFFICIENTS
     calcite = Solid(

@@ -1,6 +1,8 @@
 //! One equilibrium driver. Coordinates and persisted duals are always physical.
 //! A caller passing a work ledger must reuse it in every nested solve.
 mod attempt;
+mod cage;
+pub use cage::{CageOnset, CageSelection, cage_onsets};
 mod endpoint;
 pub use endpoint::Redistribution;
 pub(crate) use endpoint::orient_result;
@@ -422,6 +424,12 @@ impl EquilibriumResult {
             .iter()
             .map(|&col| match col {
                 Coordinate::Titrant(i) => Ok(extents[i]),
+                Coordinate::Temperature if open.inputs().cage_onset().is_some() => {
+                    Ok(open.seed_temperature())
+                }
+                Coordinate::Pressure if open.inputs().cage_onset().is_some() => {
+                    Ok(open.seed_pressure())
+                }
                 _ => self
                     .compiled
                     .layout()

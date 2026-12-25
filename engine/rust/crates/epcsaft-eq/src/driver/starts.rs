@@ -320,7 +320,11 @@ fn ordered_seed(
             &modified
         };
         if !complete && speciate {
-            nested = recovery::speciate(seeded, b, w)?
+            nested = recovery::speciate(seeded, b, w)?;
+            if seeded.inputs().cage_onset().is_some() && nested.as_ref().is_some_and(|r| !r.success)
+            {
+                return Ok((StartPoint::default(), nested));
+            }
         }
         if w.remaining.iterations == 0 {
             return Err(DeclaredError::InvalidInput(
@@ -330,7 +334,7 @@ fn ordered_seed(
         let mut y = if complete {
             seeded.generic_point()?
         } else if let Some(result) = nested.as_mut().filter(|r| r.success && r.state.is_some()) {
-            if !seeded.topology().titrants.is_empty() {
+            if !seeded.topology().titrants.is_empty() || seeded.inputs().cage_onset().is_some() {
                 result.lift_closed(seeded, &seeded.extent_seed)?
             } else {
                 attempt::seed_from(
@@ -454,6 +458,10 @@ pub fn solve_equilibrium_starts(
             let attempt = (|| {
                 let (start, nested) = ordered_seed(c, seed, backend, &mut w)?;
                 initialized = true;
+                if c.inputs().cage_onset().is_some() && nested.as_ref().is_some_and(|r| !r.success)
+                {
+                    return Ok(nested.unwrap());
+                }
                 let reduced = if two_density::eligible(c) {
                     Some(two_density::run(c, &start, false, &mut w)?)
                 } else {

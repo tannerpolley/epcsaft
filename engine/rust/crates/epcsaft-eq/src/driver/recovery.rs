@@ -441,6 +441,21 @@ pub(super) fn speciate(
         .map(Some);
     }
     let a = c.inputs();
+    if a.cage_onset().is_some() {
+        let mut inputs = a.clone();
+        inputs.freeze_saturation();
+        inputs.specification.temperature = Intensive::Fixed(c.seed_temperature());
+        inputs.specification.pressure = Intensive::Fixed(c.seed_pressure());
+        let fixed = crate::compile::compile_declared(
+            c.model(),
+            &DeclaredProblem::new(c.topology().clone(), inputs)?,
+        )?;
+        let start = StartPoint {
+            origin: SolveOrigin::Nested,
+            ..Default::default()
+        };
+        return continue_compiled(&fixed, &start, backend, limits).map(Some);
+    }
     if a.reactions.is_empty()
         || a.specification.temperature.is_free()
         || !a.specification.pressure.is_free()
@@ -548,6 +563,9 @@ fn local(
         } else {
             None
         };
+        if c.inputs().cage_onset().is_some() && nested.as_ref().is_some_and(|r| !r.success) {
+            return Ok(nested.unwrap());
+        }
         if limits.exhausted() && !initial_only {
             let mut result = EquilibriumResult::empty(c);
             result.failure = Some(DeclaredError::Budget(None));
@@ -564,7 +582,9 @@ fn local(
                 .helmholtz()
                 .is_some_and(|m| !m.parameters().fixed.site_component.is_empty());
         let unseeded = start.coordinates.is_empty();
-        let seed = if unseeded && !c.topology().titrants.is_empty() && !c.solids().is_empty() {
+        let seed = if (unseeded && !c.topology().titrants.is_empty() && !c.solids().is_empty())
+            || (nested.is_some() && c.inputs().cage_onset().is_some())
+        {
             if let Some(initial) = nested.as_ref().filter(|r| r.success) {
                 initial.lift_closed(c, &c.extent_seed)?
             } else {
@@ -708,7 +728,13 @@ fn local(
         if let Some(previous) = nested {
             let preferred = previous.success;
             result = combine(previous, result);
-            if preferred && !result.success && !limits.exhausted() {
+            // An unpartitioned feed restart can leave the fluid branch and
+            // overwrite a cage-onset refusal at the limiting guest interval.
+            if preferred
+                && c.inputs().cage_onset().is_none()
+                && !result.success
+                && !limits.exhausted()
+            {
                 result = combine(
                     result,
                     attempt::run(
