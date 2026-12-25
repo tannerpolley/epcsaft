@@ -172,6 +172,57 @@ epcsaft.equilibrium.problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.ternary_phase_diagram
 
+Use ``Solid.from_fusion`` to declare a pure liquid reference and a valid
+temperature interval. Pass the resulting solid and fluid model to
+``triple_point`` with optional ``EquilibriumWorkLimits``. Both lines accept
+a ``TriplePoint`` or a temperature and pressure pair in K and Pa.
+``LineOptions.target`` selects a stopping temperature or pressure. The
+default pressure search spans 1e-6 to 1e8 Pa before applying solid bounds.
+
+Read ``states`` and the corresponding prefix of ``points`` together.
+``SolidTransition`` reports fluid minus solid enthalpy (J/mol), entropy
+(J/(mol K)), volume (m³/mol) and the Clapeyron slope (Pa/K). Inspect
+``end`` for a continuation stop or a reference-loss bracket in K and
+``work`` for total driver counts.
+
+.. autoapifunction:: epcsaft.equilibrium.problem.triple_point
+
+.. autoapifunction:: epcsaft.equilibrium.problem.melting_line
+
+.. autoapifunction:: epcsaft.equilibrium.problem.sublimation_line
+
+.. autoapiclass:: epcsaft._core.TriplePoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PureSolidPath
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.SolidTransition
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PhaseClosure
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.LocusPoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.LocusStability
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.ClosureStatus
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.ReferenceUnavailable
+   :members:
+   :undoc-members:
+
 .. autoapifunction:: epcsaft.equilibrium.problem.critical_line
 
 .. autoapifunction:: epcsaft.equilibrium.problem.three_phase_line
@@ -368,6 +419,17 @@ Re-exported names
 * ``epcsaft.equilibrium.AdjacentTemperature`` → :py:obj:`epcsaft._core.AdjacentTemperature`
 * ``epcsaft.equilibrium.binary_phase_diagram`` → :py:obj:`epcsaft.equilibrium.problem.binary_phase_diagram`
 * ``epcsaft.equilibrium.ternary_phase_diagram`` → :py:obj:`epcsaft.equilibrium.problem.ternary_phase_diagram`
+* ``epcsaft.equilibrium.triple_point`` → :py:obj:`epcsaft.equilibrium.problem.triple_point`
+* ``epcsaft.equilibrium.melting_line`` → :py:obj:`epcsaft.equilibrium.problem.melting_line`
+* ``epcsaft.equilibrium.sublimation_line`` → :py:obj:`epcsaft.equilibrium.problem.sublimation_line`
+* ``epcsaft.equilibrium.TriplePoint`` → :py:obj:`epcsaft._core.TriplePoint`
+* ``epcsaft.equilibrium.PureSolidPath`` → :py:obj:`epcsaft._core.PureSolidPath`
+* ``epcsaft.equilibrium.SolidTransition`` → :py:obj:`epcsaft._core.SolidTransition`
+* ``epcsaft.equilibrium.PhaseClosure`` → :py:obj:`epcsaft._core.PhaseClosure`
+* ``epcsaft.equilibrium.LocusPoint`` → :py:obj:`epcsaft._core.LocusPoint`
+* ``epcsaft.equilibrium.LocusStability`` → :py:obj:`epcsaft._core.LocusStability`
+* ``epcsaft.equilibrium.ClosureStatus`` → :py:obj:`epcsaft._core.ClosureStatus`
+* ``epcsaft.equilibrium.ReferenceUnavailable`` → :py:obj:`epcsaft._core.ReferenceUnavailable`
 * ``epcsaft.equilibrium.critical_line`` → :py:obj:`epcsaft.equilibrium.problem.critical_line`
 * ``epcsaft.equilibrium.three_phase_line`` → :py:obj:`epcsaft.equilibrium.problem.three_phase_line`
 * ``epcsaft.equilibrium.azeotrope_line`` → :py:obj:`epcsaft.equilibrium.problem.azeotrope_line`

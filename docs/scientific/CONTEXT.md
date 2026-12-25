@@ -169,7 +169,7 @@ Paths are relative to `engine/rust/crates/`. Equations keep their IDs in
 | States, actions and density closure | `epcsaft-props` | `state.rs`, `actions/`, `density/` |
 | Compilation and row derivatives | `epcsaft-eq` | `compile.rs`, `rows/`, `nlp_view.rs` |
 | Optimizer, recovery and branch admission | `epcsaft-eq` | `nlp/`, `driver/`, `boundary.rs` |
-| Continuation, phase boundaries and critical states | `epcsaft-eq` | `continuation.rs`, `envelope.rs`, `critical.rs` |
+| Continuation, phase boundaries and critical states | `epcsaft-eq` | `continuation.rs`, `envelope.rs`, `property_diagram.rs`, `critical.rs` |
 | Stability and phase discovery | `epcsaft-eq` | `stability/` |
 | Solved-state actions and reaction activities | `epcsaft-eq` | `sensitivity/`, `activities.rs` |
 | Weighted fitting | `epcsaft-fit` | `fit.rs`, `lm.rs`, `minimax.rs` |

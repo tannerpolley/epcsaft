@@ -8936,3 +8936,61 @@ def build_copolymer(parent: ParameterDocument, m: float, rows: Sequence[tuple[st
                     ) -> tuple[ParameterDocument, list[str]]:
     """Return the grouped document and active row identifiers."""
     ...
+
+class LocusStability:
+    Stable: LocusStability
+    Metastable: LocusStability
+    Undecided: LocusStability
+
+class ClosureStatus:
+    Met: ClosureStatus
+    PressurePrecisionLimited: ClosureStatus
+    Unresolved: ClosureStatus
+
+class SolidTransition:
+    delta_h: float
+    delta_s: float
+    delta_v: float
+    dp_dt: float
+
+class PhaseClosure:
+    density: float
+    closure: DensityPressureClosure
+    status: ClosureStatus
+
+class LocusPoint:
+    transition: SolidTransition
+    stability: LocusStability
+    closure: PhaseClosure
+
+class ReferenceUnavailable:
+    bracket: list[float]
+    status: MixingStatus
+    cause: ContinuationStop
+
+class TriplePoint:
+    central: EquilibriumResult
+    temperature: float
+    pressure: float
+    melting: SolidTransition
+    sublimation: SolidTransition
+    closures: list[PhaseClosure]
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+class PureSolidPath:
+    path: ContinuationResult
+    states: list[EquilibriumResult]
+    points: list[LocusPoint]
+    end: ContinuationStop | ReferenceUnavailable
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+def fusion_log_k_law(t_m: float, p_m: float, delta_h_m: float, delta_cp: float, molar_volume: float,
+                     temperature_range: Sequence[float]) -> ReactionLogPolynomial: ...
+def triple_point(model: HelmholtzModel, spec: SolidSpec, t_guess: float | None = None, *,
+                 options: EquilibriumWorkLimits | None = None) -> TriplePoint: ...
+def melting_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tuple[float, float],
+                 options: LineOptions) -> PureSolidPath: ...
+def sublimation_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tuple[float, float],
+                     options: LineOptions) -> PureSolidPath: ...

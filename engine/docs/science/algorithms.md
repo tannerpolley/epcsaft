@@ -1008,6 +1008,12 @@ retains the original T/P/sample operands and rounding radii, contradiction
 interval, last attempted cell count, stable count, enumeration evaluations and
 remaining cause. Ordinary single-loop rows retain the sole-root polishing path.
 
+After a curvature contradiction in an associating fluid, an adjacent rising
+bracket that has not met ordinary closure with either endpoint inside the
+reduced pressure tolerance is not ordered by its ordinary signs. Connected
+wider refinement must prove closure or a coordinate floor; otherwise the search
+refuses. A certified wider witness replaces ordinary signs it contradicts.
+
 Cold Vapor and Liquid requests select the lowest and highest admitted stable
 roots; multiple admitted roots make Unspecified ambiguous. A sole root retains
 count one and Unspecified. A requested actual sibling contains the opposite
@@ -6697,6 +6703,34 @@ most the row criterion. Any larger value rejects it. Otherwise an unavailable
 range leaves selection undecided. Preserve every selected coincident onset.
 
 ### Pure stoichiometric solids
+
+**Pure melting, sublimation and triple points.** For one neutral component,
+`AmountKind::Saturated` fixes the solid amount at zero and retains the
+affinity equality. This native boundary condition frees temperature at fixed
+pressure. Release pressure and add the arclength section to follow melting
+toward increasing pressure or sublimation toward decreasing temperature.
+Intersect search bounds with the declared law and pressure intervals.
+For a triple point, seed both densities from pure vapor–liquid saturation
+and correct liquid, zero-pinned vapor and saturated solid together at free
+temperature and pressure. Evaluate `implied_solid_calorics` at each solution.
+
+At each line point close the other fluid branch without a density anchor.
+A coincident density is `Stable` only for one confirmed stable root.
+For a distinct root compare $(g_{\rm other}-g_s)/(RT)$ with the larger of
+the row tolerance and the propagated temperature and pressure correction.
+A margin above this error is `Stable`, one below its negative is
+`Metastable`. Return `Undecided` inside the error band, on failed closure
+or when a coincident root lacks a unique stable-root count.
+
+Report target and achieved pressure and signed residual at the solved
+density, including below 1 Pa. A missed tolerance is `PressurePrecisionLimited`
+only with a bracketing witness at adjacent representable coordinates anchored
+to that density. Otherwise it is `Unresolved`. Admission tolerances stay fixed.
+After a failed step, compare `close_reference` for the liquid at the source
+pressure at the last accepted and failed seed temperatures. Only an available
+to unavailable change gives `ReferenceUnavailable` with that bracket,
+status and original stop. A superheated reference can still close. Budget
+exhaustion retains the accepted states and any completed diagnostics.
 
 A free pure solid has one nonnegative amount column in the optimizer. Its bound
 multiplier $z_s$ carries EqID `solid_amount_complementarity`. At the endpoint
