@@ -531,6 +531,27 @@ the assembled row errors through the exact endpoint Jacobian in the same
 local branch. A supplied composition error can enter the projection through
 the log pins.
 
+### Zero-pinned cage hydrates
+
+At fixed temperature and pressure, attach a `CageHydrate` to a `Solid`
+with `Pinned(0)`. The dissolution formula contains only one mole of solvent
+water with the `PureLiquid` reference. Supply the empty-lattice dissolution
+law, positive reference pressure and positive absolute lattice molar volume.
+EqID `cage_hydrate_affinity` gives the affinity in the declared fluid state.
+A positive value favors formation under that constraint.
+
+Each `Cage` declares a positive multiplicity per water and exactly one
+`GuestOccupancy` per neutral non-water model species, including zero-feed
+guests. Declare `Excluded()` or `TwoParameter(A, B, Tmin, Tmax)` explicitly.
+Use empty guest mappings for gas-free water and salts. The fixed temperature
+must satisfy the dissolution and occupancy intervals. Read `cage_occupancy`
+in solid order on the result. Each theta row follows its cage's guest order.
+Uptake follows the first cage's order. Hydration number is absent at zero uptake.
+
+This calculation excludes hydrate amounts, calorics, stability searches,
+phase discovery, paths, critical and envelope conditions, azeotropes and ASL
+records. It makes no prediction of the equilibrium hydrate amount.
+
 ### Pure stoichiometric solids
 
 A pure solid s (ADR 0013) is not a fluid phase: it has no composition, density
@@ -547,6 +568,20 @@ saturation row or n_s = 0, so the classified declaration is square. A
 PH and PS require temperature-dependent dissolution laws and crystal thermal
 records. Recompute the reference transfer at each T. Include each crystal's
 enthalpy or entropy in the corresponding system total and its derivatives.
+
+The native `AmountKind::Saturated` boundary imposes zero solid amount
+and zero affinity without an amount column. A saturated solid boundary
+has no public replay declaration (`declaration` is `None`), because a
+zero pin would not impose the affinity equality. For one neutral component the affinity row determines
+temperature at fixed pressure on the liquid or vapor branch. A line adds
+free pressure and one arclength section. A triple point instead adds an
+incipient vapor beside the liquid, so both intensives are free. The
+`fusion_log_k_law` and `implied_solid_calorics` equations use the pure
+liquid at the source pressure. Independent crystal records are excluded
+from these loci. The [pure-solid algorithm](../science/algorithms.md#pure-stoichiometric-solids)
+classifies the competing fluid, checks pressure witnesses at the solved
+density and diagnoses reference loss with `close_reference`.
+
 An absent pinned solid retains its saturation test even if precipitation
 would lower G. The pin restricts the claim. Solid discovery excludes fluid
 amount pins, critical and envelope constraints, azeotropes and open systems.
@@ -655,8 +690,10 @@ Neither changes `stability_test`, `DiscoveryMode` or `flash`.
 - `stability_test_global(compiled, central, options=None, *, restarts, iterations, evaluations)`
   accepts Full options. Inspect `full` for ordinary trials and witnesses,
   `additional_witnesses` for new resolved descents and `restarts`, `iterations`,
-  `evaluations`, `unresolved` and `exhausted` for extra search work. This
-  finite search cannot certify stability.
+  `evaluations`, `unresolved` and `exhausted` for extra search work. A restart
+  that fails to converge still counts in `unresolved` even when a verified
+  retained iterate enters `additional_witnesses`. This finite search cannot
+  certify stability.
 - `stability_test_certified(model, temperature, pressure, composition, density, *, boxes, candidates=())`
   specifies one exact parent independently of a flash. Supply K, Pa, positive
   mole fractions in component order and a molar density hint in mol/m³.

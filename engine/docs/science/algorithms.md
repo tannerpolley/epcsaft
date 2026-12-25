@@ -974,9 +974,11 @@ $F=P(\rho)-P^*$, the effective limit is
 $L(\rho)=\min(\tau_d\rho RT,\tau_pP^*)$ in Pa. The requested reduced tolerance
 and the reported reduced residual keep their original units.
 
-If the residual and local binary64 assembly and association uncertainty consume
-the pressure budget, polish the connected stable crossing in the existing wider
-scalar. Evaluate $P=RT(\rho-\Phi^r_V)$ and its exact density derivatives
+If the residual and local binary64 uncertainty consume the pressure budget,
+polish the connected stable crossing in the existing wider scalar. Both lanes
+estimate assembly roundoff on $RT(|\rho|+\sum_k |\Phi^r_{k,V}|)$ before
+cancellation among residual contributions, then add site uncertainty.
+Evaluate $P=RT(\rho-\Phi^r_V)$ and its exact density derivatives
 through the composition-fixed affine volume lane. Classify the actual binary64
 endpoints. With $E_i$ the wider assembly rounding, public pressure rounding and
 propagated association uncertainty, a proved density floor requires adjacent
@@ -986,13 +988,13 @@ and the local slope and curvature must also agree within the decision margin.
 Report the endpoint with the smaller measured pressure discrepancy and retain
 the signed witness. Uncertainty that could change the decision leaves it unresolved.
 
-Fixed-pressure and direct-density State publication choose precision at the
-exported density using the same target-free check. Use the wider volume lane
-when the binary64 assembly and association warning for each of the two
-independent pressure evaluations, search and State, plus half the local density
-step in pressure, $|P_\rho|\,\operatorname{ulp}(\rho)/2$, reaches
-$\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves room
-for rounding a root to the nearest public density. The fixed-pressure solve
+At the exported density, the target-free `pressure_publication_replay` check
+uses $u=\max(u_P,\gamma_{16}\rho|P_\rho|+u_{\rm site})$, with term-wise
+$u_P$ for search and direct-density actions (`actions/mod.rs`) and aggregate
+net $u_P$ for `state_at_pressure` and `state(T, rho)` (`state.rs`).
+Use the wider volume lane when $2u+|P_\rho|\,\operatorname{ulp}(\rho)/2$
+reaches $\min(\tau_d\rho RT,\tau_p|P|)$ at the binary64 sample. The step leaves
+room for rounding a root to the nearest public density. The fixed-pressure solve
 also checks closure against the prescribed pressure. Compute $Z=P/(\rho RT)$
 from the published pressure and use that $Z$ for direct-density fugacity.
 Fixed-pressure fugacity retains its specified pressure basis. The analytic
@@ -1007,6 +1009,12 @@ ambiguity, or nonunique anchor admission raises `DensityStructureError`. It
 retains the original T/P/sample operands and rounding radii, contradiction
 interval, last attempted cell count, stable count, enumeration evaluations and
 remaining cause. Ordinary single-loop rows retain the sole-root polishing path.
+
+After a curvature contradiction in an associating fluid, an adjacent rising
+bracket that has not met ordinary closure with either endpoint inside the
+reduced pressure tolerance is not ordered by its ordinary signs. Connected
+wider refinement must prove closure or a coordinate floor; otherwise the search
+refuses. A certified wider witness replaces ordinary signs it contradicts.
 
 Cold Vapor and Liquid requests select the lowest and highest admitted stable
 roots; multiple admitted roots make Unspecified ambiguous. A sole root retains
@@ -2770,7 +2778,10 @@ stationary points it searches rays toward charge-neutral simplex vertices,
 deflating each known pole by the fourth power of composition distance. The
 deflated objective selects starts only. The original minimizer and conserving
 split checks determine additional witnesses. Restart, iteration and evaluation
-limits apply to extra work. Exhaustion and unresolved attempts remain visible.
+limits apply to extra work. A restart that fails to converge still counts in
+`unresolved`. Its verified retained iterate enters `additional_witnesses` if
+distinct from existing witnesses, but never enters the poles or changes the
+best stationary value. Exhaustion and unresolved attempts remain visible.
 Even a completed search without a witness is finite evidence.
 
 `stability_test_certified` v1 encloses the supporting-plane distance
@@ -3032,9 +3043,12 @@ it checks that candidate once with the Full trial set and remaining trial
 budget. The check appends a report to `rounds` without adding, removing or
 retrying phases. An unfinished check gives `incomplete`, retaining any partial
 round trials and diagnostics. A completed check with a resolved witness or a
-negative tangent plane with unresolved finite descent gives
-`descent_after_split`, even on a single phase. Both failures set
+negative tangent plane at an admitted endpoint with unresolved finite
+descent gives `descent_after_split`, even on a single phase. Both failures set
 `success=false`, clear public state arrays and retain `record.candidate`.
+An unverified retained iterate after failed optimization leaves the trial
+`unresolved` and listed in `undecided()`; checked `flash()` refuses that
+undecided check.
 A completed check without either indication of descent removes
 `post-flash stability` from `unsearched` and reports `admitted_two_phase` for
 a split or `no_admitted_split` for a single phase. Full discovery may reach a
@@ -3059,6 +3073,8 @@ that identity. At a rejected correction, recovery
 starts only if the best classified point still exceeds the existing row criterion.
 A row-acceptable trial, including a curvature refusal, keeps its original result,
 unless the end-point rule below returns the optimizer's end point.
+An admitted endpoint, including one selected by that rule, takes precedence
+over any retained Michelsen iterate.
 Supplied-trial evaluation performs no optimization and grants no permission.
 The scoped charged density-temperature Vapor trial also requires the normalized
 declared-root inspection specified in ALG-EQUILIBRIUM before retaining the
@@ -3347,6 +3363,41 @@ EqID: `tangent_plane_shift_log_curvature` at arbitrary points. Exact weighted
 curvature, box admission, polish and local inertia remain shared. The normalized
 trial affinity follows EqID: `normalized_trial_reaction_affinity`; the trial is
 not required to satisfy the original zero-affinity rows.
+
+### Retained iterates after a failed trial
+
+In Full, including Global restarts and the Full pass of FastTested, a neutral
+nonreacting trial keeps the accepted Michelsen iterate with the lowest finite
+negative TPD/RT. Include the seed, prefer the later iterate on ties and
+exclude rejected Newton proposals. This rule excludes grid, fitting, Fast,
+supplied, reservoir, path-following and declared margin searches.
+
+If Michelsen fails, run the shared driver as usual. An admitted endpoint
+stands even after a numerical stop or a return to the parent. Its verdict
+can therefore be `NoWitness` despite an earlier negative iterate, whose
+distance is recorded as `retained_tpd_over_rt` for diagnosis. Only when no
+endpoint was admitted and work remains, reconstruct the retained composition
+and packing, apply the ordinary support, charge, packing, cold pressure-root
+and energy checks, then verify the donor slope and conserving finite Gibbs
+decrease against their estimated errors. Budget exhaustion and driver defects
+keep their usual outcomes.
+
+Only a verified split sets `retained_iterate = 1`. Composition, thermodynamic
+quantities and split evidence then describe the retained point. Its
+`reconstructed_stationarity_residual` is the larger of the Michelsen residual
+and the absolute pressure row. The optimizer outcome, raw coordinates and
+rows, basis, transformation and work counts describe the failed attempt.
+Set `optimizer_success = 0` and make no claim of stationarity or minimality.
+Otherwise keep the failed trial unresolved and record `retained_tpd_over_rt`
+and any computed retained slope and error estimate.
+
+For coincident witnesses on the same support prefer an ordinary endpoint
+before the matching density branch. Try ordinary witnesses before retained
+ones, ordering each group by donor slope where slope ordering applies.
+Quality expansion takes the first eligible ordinary liquid split before a
+retained one. A witness can seed an addition or outer restart. Admission still
+requires a lower-G equilibrium solution and free-intensive discovery still
+requires a decided Full endpoint check.
 
 ### Declared trial phase margin
 
@@ -3666,9 +3717,13 @@ uncertainty**. Calling it a **proved instability witness** requires justified
 bounds on feasibility and every error term, which native association floors do
 not provide. A completed finite search reports only **no witness in the recorded
 trial set**, naming unresolved trials. No global stability conclusion follows.
-A finite negative plane with donor slope below minus its estimate but
-unresolved finite descent makes discovery unsuccessful, keeping the candidate
-for diagnosis; it is never reported as successful discovery.
+At an admitted endpoint a finite negative plane with donor slope below
+minus its estimate but unresolved finite descent makes discovery unsuccessful,
+keeping the candidate for diagnosis. When optimization fails without an
+admitted endpoint, an unverified retained iterate leaves the trial
+`unresolved` in `undecided()`. It does not set `indeterminate` on the
+rejected endpoint. Raw discovery may complete with that unresolved trial,
+while checked `flash()` refuses an undecided endpoint.
 Deduplicate physical trials using `PHASE_COINCIDENCE_DISTANCE` as a topology
 resolution, not an energy-error threshold. Never discard actual resolved finite
 descent solely because the trial is close to a present phase.
@@ -6663,7 +6718,52 @@ connections, unmonitored critical edges and incomplete section evidence
 leave the result `undetermined`. Finite traces establish neither global
 stability nor completeness.
 
+### Fixed-TP cage saturation
+
+For EqID `cage_hydrate_affinity`, read the conserved plane before forming
+the output difference between standard and plane. Subtract each guest's
+dimensionless density standard and add the logarithm of the ideal pressure
+at unit molar density. For inventory-removed guests pass absence directly.
+Evaluate the empty and occupied log weights with a common maximum shift,
+including the empty site's zero log weight. Accumulate the multiplicity-weighted
+log partitions in the solid affinity. The row, solved-state actions and
+occupancy readback use the same native evaluation.
+
+Keep the zero pin out of S6 entry, ties and weak-solid classification even
+at zero affinity. A direction inserting a removed, conserved trace with
+a two-parameter law in any cage changes support for the saturation index.
+Apply this check to each axis of a mixed action. Explicit exclusion in every
+cage preserves the ordinary conserved-trace actions.
+
 ### Pure stoichiometric solids
+
+**Pure melting, sublimation and triple points.** For one neutral component,
+`AmountKind::Saturated` fixes the solid amount at zero and retains the
+affinity equality. This native boundary condition frees temperature at fixed
+pressure. Release pressure and add the arclength section to follow melting
+toward increasing pressure or sublimation toward decreasing temperature.
+Intersect search bounds with the declared law and pressure intervals.
+For a triple point, seed both densities from pure vapor–liquid saturation
+and correct liquid, zero-pinned vapor and saturated solid together at free
+temperature and pressure. Evaluate `implied_solid_calorics` at each solution.
+
+At each line point close the other fluid branch without a density anchor.
+A coincident density is `Stable` only for one confirmed stable root.
+For a distinct root compare $(g_{\rm other}-g_s)/(RT)$ with the larger of
+the row tolerance and the propagated temperature and pressure correction.
+A margin above this error is `Stable`, one below its negative is
+`Metastable`. Return `Undecided` inside the error band, on failed closure
+or when a coincident root lacks a unique stable-root count.
+
+Report target and achieved pressure and signed residual at the solved
+density, including below 1 Pa. A missed tolerance is `PressurePrecisionLimited`
+only with a bracketing witness at adjacent representable coordinates anchored
+to that density. Otherwise it is `Unresolved`. Admission tolerances stay fixed.
+After a failed step, compare `close_reference` for the liquid at the source
+pressure at the last accepted and failed seed temperatures. Only an available
+to unavailable change gives `ReferenceUnavailable` with that bracket,
+status and original stop. A superheated reference can still close. Budget
+exhaustion retains the accepted states and any completed diagnostics.
 
 A free pure solid has one nonnegative amount column in the optimizer. Its bound
 multiplier $z_s$ carries EqID `solid_amount_complementarity`. At the endpoint

@@ -80,7 +80,24 @@ impl SolidSystem<'_> {
         if s >= self.gibbs.len() || lambda.len() != self.compiled.rank() {
             return Err(SolidError::Invalid("solid or dual dimension"));
         }
-        let si = dot(lambda, &self.compiled.solids()[s].balance) - self.gibbs[s];
+        let c = self.compiled;
+        let mut si = dot(lambda, &c.solids()[s].balance) - self.gibbs[s];
+        if c.inputs().solids[s].cage.is_some() {
+            let plane = (0..self.standards.len())
+                .map(|i| dot(lambda, &c.b().column(i)))
+                .collect::<Vec<_>>();
+            if let Some(value) = crate::rows::reaction::cage_saturation(
+                c,
+                s,
+                self.temperature,
+                &plane,
+                &self.standards,
+            )
+            .map_err(|_| SolidError::Invalid("invalid cage saturation"))?
+            {
+                si += value.saturation_term;
+            }
+        }
         if !si.is_finite() {
             return Err(SolidError::Invalid("nonfinite affinity"));
         }

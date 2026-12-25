@@ -38,6 +38,12 @@ fn stationary(t: &StabilityTrial) -> bool {
         && t.quantities.contains_key("volume_m3_per_mol")
 }
 
+// Other stalled driver endpoints (including ionic and reacting trials)
+// remain ineligible even when they carry local finite-split evidence.
+fn retained_descent(t: &StabilityTrial) -> bool {
+    retained(t) && t.resolved_descent && t.quantities["tpd_over_rt"] < 0.
+}
+
 pub fn stability_test_global(
     backend: &mut dyn NlpBackend,
     c: &CompiledSystem,
@@ -208,17 +214,30 @@ pub fn stability_test_global(
             report.iterations += used_iterations;
             report.evaluations += used_evaluations;
             let restarted = restarted?;
-            if let Some(mut trial) = restarted.trials.into_iter().next().filter(stationary) {
-                best = best.min(trial.quantities["tpd_over_rt"]);
-                if !poles.iter().any(|p| coincident(p, &trial)) {
-                    trial.seed = "pole-deflated".into();
-                    poles.push(trial.clone());
-                    if trial.resolved_descent && trial.quantities["tpd_over_rt"] < 0. {
+            match restarted.trials.into_iter().next() {
+                Some(mut trial) if stationary(&trial) => {
+                    best = best.min(trial.quantities["tpd_over_rt"]);
+                    if !poles.iter().any(|p| coincident(p, &trial)) {
+                        trial.seed = "pole-deflated".into();
+                        poles.push(trial.clone());
+                        if trial.resolved_descent && trial.quantities["tpd_over_rt"] < 0. {
+                            report.additional_witnesses.push(trial);
+                        }
+                    }
+                }
+                other => {
+                    report.unresolved += 1;
+                    if let Some(mut trial) = other.filter(retained_descent)
+                        && !report
+                            .full
+                            .witnesses()
+                            .chain(&report.additional_witnesses)
+                            .any(|w| coincident(w, &trial))
+                    {
+                        trial.seed = "pole-deflated".into();
                         report.additional_witnesses.push(trial);
                     }
                 }
-            } else {
-                report.unresolved += 1;
             }
             if exhausted {
                 report.exhausted = true;
@@ -227,4 +246,16 @@ pub fn stability_test_global(
         }
     }
     Ok(report)
+}
+
+#[test]
+fn stalled_driver_split_is_not_a_retained_restart() {
+    let mut trial = blank(
+        phase(PhaseKind::Liquid, vec![0, 1, 2], "L"),
+        "removed-phase".into(),
+    );
+    trial.resolved_descent = true;
+    trial.quantities.insert("optimizer_success".into(), 0.);
+    trial.quantities.insert("tpd_over_rt".into(), -1.);
+    assert!(!stationary(&trial) && !retained_descent(&trial));
 }

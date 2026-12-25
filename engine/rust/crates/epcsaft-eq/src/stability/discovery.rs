@@ -157,6 +157,10 @@ pub fn discover_with_solid_calorics(
     options: &StabilityOptions,
     work: &mut DriverLimits,
 ) -> Result<DiscoveryResult> {
+    require(
+        !input.solids.iter().any(|s| s.cage.is_some()),
+        "cage hydrate discovery is unsupported",
+    )?;
     let feed = resolve_feed(&input.species, &input.feed, &input.policy.tolerances)?;
     let s = (0..feed.len())
         .filter(|&i| {
@@ -219,6 +223,12 @@ pub fn discover_quality(
     discover_from(backend, &c, None, options, work)
 }
 
+fn addition_order(a: &StabilityTrial, b: &StabilityTrial) -> std::cmp::Ordering {
+    retained(a).cmp(&retained(b)).then_with(|| {
+        a.quantities["donor_slope_over_rt"].total_cmp(&b.quantities["donor_slope_over_rt"])
+    })
+}
+
 fn lower(s: &EquilibriumResult, parent: &EquilibriumResult, margin: f64) -> bool {
     s.success
         && s.residual_norm <= parent.compiled.inputs().policy.tolerances.row
@@ -235,6 +245,10 @@ pub fn discover_from(
     if let Some(d) = &work.first_defect {
         return Err(DeclaredError::DriverDefect(d.clone()));
     }
+    require(
+        !c.inputs().solids.iter().any(|s| s.cage.is_some()),
+        "cage hydrate discovery is unsupported",
+    )?;
     require(
         !c.augmented() && initial.is_none_or(|r| !r.compiled.augmented()),
         "discovery excludes titrants and compartments",
@@ -409,15 +423,8 @@ fn fixed_round(
             if let Some(index) = ids.iter().position(|&i| {
                 coincident(&r.trials[i], t) && r.trials[i].phase.support == t.phase.support
             }) {
-                // When both seed families converge to the same minimum,
-                // start the addition from its own density branch.
-                let on_branch = |trial: &StabilityTrial| {
-                    matches!(
-                        (trial.phase.kind, trial.quantities.get("density_side")),
-                        (PhaseKind::Liquid, Some(&1.)) | (PhaseKind::Vapor, Some(&-1.))
-                    )
-                };
-                if !on_branch(&r.trials[ids[index]]) && on_branch(t) {
+                // Prefer an ordinary endpoint, then the matching density branch.
+                if prefer_witness(t, &r.trials[ids[index]]) {
                     ids[index] = j;
                 }
             } else {
@@ -499,10 +506,7 @@ fn fixed_round(
             ctrl.record.rounds.push(r);
             return Ok(ctrl.record.finish(Some(best), &message));
         }
-        ids.sort_by(|&i, &j| {
-            r.trials[i].quantities["donor_slope_over_rt"]
-                .total_cmp(&r.trials[j].quantities["donor_slope_over_rt"])
-        });
+        ids.sort_by(|&i, &j| addition_order(&r.trials[i], &r.trials[j]));
         let margin = addition::margin(&r);
         let mut next = None;
         let mut attempted = vec![];
@@ -957,4 +961,29 @@ pub(crate) fn vanished_phase_stability_from(
     };
     report.record_parents(&ctrl.record.declarations);
     Ok((report, None))
+}
+
+fn prefer_witness(candidate: &StabilityTrial, existing: &StabilityTrial) -> bool {
+    let on_branch = |trial: &StabilityTrial| {
+        matches!(
+            (trial.phase.kind, trial.quantities.get("density_side")),
+            (PhaseKind::Liquid, Some(&1.)) | (PhaseKind::Vapor, Some(&-1.))
+        )
+    };
+    (retained(candidate), !on_branch(candidate)) < (retained(existing), !on_branch(existing))
+}
+
+#[test]
+fn deduplication_prefers_ordinary_witness_over_retained() {
+    let mut retained_liquid = blank(phase(PhaseKind::Liquid, vec![0, 1], "L"), "s".into());
+    retained_liquid
+        .quantities
+        .insert("retained_iterate".into(), 1.);
+    retained_liquid.quantities.insert("density_side".into(), 1.);
+    let mut ordinary_off_branch = blank(phase(PhaseKind::Liquid, vec![0, 1], "L"), "s".into());
+    ordinary_off_branch
+        .quantities
+        .insert("density_side".into(), -1.);
+    assert!(prefer_witness(&ordinary_off_branch, &retained_liquid));
+    assert!(!prefer_witness(&retained_liquid, &ordinary_off_branch));
 }
