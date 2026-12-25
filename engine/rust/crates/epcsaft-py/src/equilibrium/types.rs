@@ -1210,6 +1210,7 @@ pub(super) fn declaration(
             "amount",
             AmountSpec(match s.amount {
                 q::AmountKind::Pinned(x) => props::AmountSpec::pinned(x),
+                q::AmountKind::Saturated => props::AmountSpec::pinned(0.),
                 q::AmountKind::Free if !present => props::AmountSpec::pinned(0.),
                 q::AmountKind::Free => props::AmountSpec::free(),
             }),
