@@ -99,7 +99,11 @@ fn physical_bounds(c: &CompiledSystem) -> Vec<(f64, f64)> {
                     .min(l.policy().packing_ceiling)
                     .ln(),
             ),
-            Coordinate::Temperature | Coordinate::Pressure => (f64::EPSILON, inf),
+            Coordinate::Temperature => c
+                .inputs()
+                .cage_onset()
+                .map_or((f64::EPSILON, inf), |s| s.cage_temperature_bounds()),
+            Coordinate::Pressure => (f64::EPSILON, inf),
             Coordinate::Lever(i) => {
                 let [lo, hi] = c.path.as_ref().unwrap().levers[i].bounds;
                 (lo, hi)

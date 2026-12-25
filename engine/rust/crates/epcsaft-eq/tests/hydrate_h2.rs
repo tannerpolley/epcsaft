@@ -1,0 +1,302 @@
+//! Native onset witnesses. Molecular inputs from nasrifar-2010-mdea/1,
+//! explicit zero binary interaction and no ideal-gas thermochemistry.
+use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
+use epcsaft_eq::{
+    compile::{CompiledModel, compile_declared},
+    declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
+    driver::{EquilibriumResult, solve_compiled},
+    layout::{Coordinate, RowKind},
+    math::{FullPivLU, LuControls, Matrix},
+    problem::*,
+    rows,
+    sensitivity::{SolvedStateActionDirection, SolvedStateObservable, solved_state_actions},
+};
+use epcsaft_props::{
+    CageGuestOccupancy, CageHydrateSpec, CageSpec, GuestOccupancy, HelmholtzModel,
+    surface::{ParameterDocument, ParameterEntry, build_parameters},
+};
+
+const ROW: f64 = 1e-10;
+const P0: f64 = 101325.;
+const IDS: [&str; 2] = ["water", "methane"];
+
+fn model() -> CompiledModel {
+    let mut d = ParameterDocument {
+        component_ids: IDS.map(String::from).to_vec(),
+        site_ids: ["water/a", "water/b"].map(String::from).to_vec(),
+        site_component: vec![0, 0],
+        site_multiplicity: vec![1, 1],
+        base_choice: "pc-saft".into(),
+        association_choice: "general-site".into(),
+        electrolyte_choice: "none".into(),
+        permittivity_choice: "none".into(),
+        polar_choice: "none".into(),
+        ..Default::default()
+    };
+    let mut add = |field: &str, index: &[usize], magnitude, unit: &str| {
+        d.entries.push(ParameterEntry {
+            identity: format!("{field}/{index:?}"),
+            field: field.into(),
+            index: index.to_vec(),
+            magnitude,
+            unit: unit.into(),
+        });
+    };
+    for (i, [m, s, e, w]) in [
+        [1.0656, 3.0007, 366.51, 18.01528],
+        [1., 3.7039, 150.03, 16.043],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        add("molar_mass", &[i], w, "gram / mole");
+        add("charge_number", &[i], 0., "elementary-charge");
+        add("segment_count", &[i], m, "dimensionless");
+        add("sigma_constant", &[i], s, "angstrom");
+        add("dispersion_energy_over_k", &[i], e, "kelvin");
+    }
+    add("k_ij", &[1, 0], 0., "dimensionless");
+    add("association_energy_over_k", &[0, 1], 2500.7, "kelvin");
+    add("association_volume", &[0, 1], 0.034868, "dimensionless");
+    CompiledModel::Helmholtz(HelmholtzModel::new(build_parameters(&d).unwrap(), vec![]).unwrap())
+}
+
+fn topology() -> DeclaredTopology {
+    let phase = |name: &str, kind| PhaseSpec {
+        name: name.into(),
+        kind,
+        amount: AmountKind::Free,
+        support: vec![0, 1],
+        composition_guess: vec![],
+        packing_guess: None,
+    };
+    DeclaredTopology::new(
+        phase("L", PhaseKind::Liquid),
+        vec![phase("V", PhaseKind::Vapor)],
+    )
+    .unwrap()
+}
+
+fn inputs(temperature: Intensive, pressure: Intensive) -> DeclaredInputs {
+    // Antunes Table 2. P°, volume and occupancy interval are synthetic.
+    let t0 = 273.15;
+    let v = -4622.6 + 37.32 * t0 + 0.179 * t0 * t0 / 2.;
+    let law = ReactionLaw::Correlation(ReactionLogPolynomial {
+        coefficients: [
+            (1263. - v) / (R * t0) + 0.179 * t0 / (2. * R),
+            v / R,
+            (37.32 + 0.179 * t0) / R,
+            -0.179 / (2. * R),
+            0.,
+            0.,
+        ],
+        reference_temperature: t0,
+        temperature_min: 260.,
+        temperature_max: 300.,
+        standard_state_id: "pure-liquid".into(),
+    });
+    let cages = [(1. / 23., 0.7228, 3187.), (3. / 23., 23.35, 2653.)]
+        .into_iter()
+        .map(|(multiplicity_per_water, a, b_k)| CageSpec {
+            multiplicity_per_water,
+            guests: vec![CageGuestOccupancy {
+                species_index: 1,
+                occupancy: GuestOccupancy::TwoParameter {
+                    a_k_per_pa: a / (1000. * P0),
+                    b_k,
+                    temperature_min_k: 260.,
+                    temperature_max_k: 300.,
+                },
+            }],
+        })
+        .collect();
+    let solid = SolidSpec {
+        cage: Some(CageHydrateSpec { cages }),
+        amount: AmountKind::Saturated,
+        molar_volume_m3_per_mol: 22.6695e-6,
+        pressure_min_pa: None,
+        pressure_max_pa: None,
+        dissolution: ReactionSpec {
+            name: "sI".into(),
+            stoichiometry: vec![1., 0.],
+            law,
+            reference: Some(ReactionReference {
+                reference_pressure_pa: Some(P0),
+                source_basis: ReferenceSourceBasis::RawMoleFractionInfiniteDilution,
+            }),
+        },
+    };
+    DeclaredInputs {
+        model: ModelKind::Helmholtz,
+        species: IDS
+            .into_iter()
+            .zip([0.01801528, 0.016043])
+            .map(|(id, m)| Species {
+                id: id.into(),
+                charge: 0,
+                molar_mass_kg_per_mol: Some(m),
+            })
+            .collect(),
+        specification: Specification {
+            temperature,
+            pressure,
+            targets: vec![],
+        },
+        feed: Feed {
+            kind: FeedKind::Amounts,
+            values: vec![1., 0.5],
+            solvent: vec![],
+            solvent_mass_kg: 1.,
+        },
+        source_reference: Some(NeutralReference {
+            solvent_index: Some(0),
+            solute_molality_ratios: vec![0., 1.],
+            standard_molality_mol_per_kg: 1.,
+            species_reference: vec![
+                SpeciesReference::PureLiquid,
+                SpeciesReference::InfiniteDilution,
+            ],
+        }),
+        prescribed_liquid_composition: None,
+        reactions: vec![],
+        standard_gibbs_j_per_mol: vec![],
+        solids: vec![solid],
+        loading: None,
+        limits: Default::default(),
+        policy: EquilibriumPolicy {
+            tolerances: Tolerances {
+                composition_sum: 1e-12,
+                reaction_charge: f64::EPSILON.sqrt(),
+                row: ROW,
+            },
+            packing_floor: f64::MIN_POSITIVE,
+            packing_ceiling: 0.74,
+            phase_disappearance_amount: 1e-8,
+        },
+    }
+}
+
+use Intensive::{Fixed, Free};
+fn solve(a: DeclaredInputs) -> EquilibriumResult {
+    let c = compile_declared(&model(), &DeclaredProblem::new(topology(), a).unwrap()).unwrap();
+    solve_compiled(&c).unwrap()
+}
+
+fn check(r: &EquilibriumResult, coordinate: Coordinate) -> f64 {
+    let c = &r.compiled;
+    assert!(
+        r.success,
+        "{:?} {:?} {:?} {:?}",
+        r.failure, r.classified_residuals, r.raw_point, r.attempts
+    );
+    assert_eq!(c.layout().unknown_count(), 11);
+    assert_eq!(c.layout().rows().len(), 11);
+    let i = c.layout().row_index(RowKind::SolidAffinity, 0).unwrap();
+    let j = c.layout().column(coordinate).unwrap();
+    let at = r.state.as_ref().unwrap();
+    let checks = c.jacobian_difference(&at.point, 1e-6, 1e-6, 10.).unwrap();
+    assert_eq!(checks.len(), 121);
+    for x in &checks {
+        assert_eq!(x.status, "passed", "{x:?}");
+    }
+    let matrix = Matrix::new(11, 11, rows::jacobian_at(c, at, false).unwrap()).unwrap();
+    let lu = FullPivLU::factor(
+        &matrix,
+        LuControls {
+            pivot_tolerance: f64::EPSILON * 11.,
+            residual_tolerance: 1e-12,
+        },
+    )
+    .unwrap();
+    let mut unit = vec![0.; 11];
+    unit[i] = 1.;
+    // Inverse column retains all coupled fluid equations at zero increment.
+    let response = lu.solve(&unit).unwrap()[j].abs();
+    eprintln!(
+        "{coordinate:?}: {} slope={} max ratio={}",
+        at.point[j],
+        1. / response,
+        checks.iter().map(|x| x.ratio).fold(0., f64::max)
+    );
+    ROW * response
+}
+
+#[test]
+fn inverse_onsets_and_actions() {
+    let tx = solve(inputs(Fixed(278.), Free(Some(3e6))));
+    let dp = check(&tx, Coordinate::Pressure);
+    let p = tx.state.as_ref().unwrap().pressure;
+    let px = solve(inputs(Free(Some(280.)), Fixed(p)));
+    let dt = check(&px, Coordinate::Temperature);
+    let t = px.state.as_ref().unwrap().temperature;
+    let back = solve(inputs(Fixed(t), Free(Some(3e6))));
+    assert!(back.success, "{:?}", back.failure);
+    let err = (back.state.unwrap().pressure - p).abs();
+    eprintln!(
+        "round trip T error={} limit={dt}, P error={err} limit={dp}",
+        (t - 278.).abs()
+    );
+    assert!((t - 278.).abs() <= dt && err <= dp);
+    let refusal = solved_state_actions(
+        &tx.action_state(),
+        &[SolvedStateObservable::new(
+            SolvedStateObservableKind::Pressure,
+        )],
+        &[SolvedStateActionDirection::default()],
+    )
+    .unwrap_err();
+    assert!(format!("{refusal:?}").contains("solved-state actions unavailable"));
+}
+
+#[test]
+fn guest_limit() {
+    let mut a = inputs(Free(Some(280.)), Fixed(4e6));
+    if let GuestOccupancy::TwoParameter {
+        temperature_min_k, ..
+    } = &mut a.solids[0].cage.as_mut().unwrap().cages[0].guests[0].occupancy
+    {
+        *temperature_min_k = 279.;
+    }
+    let r = solve(a);
+    eprintln!(
+        "bound {:?} {:?} {:?}",
+        r.state.as_ref().map(|s| s.temperature),
+        r.failure,
+        r.classified_residuals
+    );
+    assert!(
+        !r.success
+            && matches!(r.failure,Some(DeclaredError::RefusedOperation{operation:RefusedOperation::CentralSolve,detail}) if detail.contains("guest methane") && detail.contains("[279, 300]"))
+    );
+}
+
+#[test]
+fn refused_declarations() {
+    let reject = |edit: fn(&mut DeclaredInputs), reason: &str| {
+        let mut a = inputs(Fixed(278.), Free(Some(3e6)));
+        edit(&mut a);
+        let e = DeclaredProblem::new(topology(), a).unwrap_err();
+        assert!(format!("{e:?}").contains(reason), "{e:?}");
+    };
+    reject(
+        |a| a.specification.temperature = Free(Some(278.)),
+        "two free intensives",
+    );
+    reject(|a| a.solids[0].amount = AmountKind::Free, "Free cage");
+    reject(
+        |a| a.reactions.push(a.solids[0].dissolution.clone()),
+        "reactions",
+    );
+    reject(
+        |a| {
+            let mut s = a.solids[0].clone();
+            s.cage = None;
+            a.solids.push(s);
+        },
+        "pure solids",
+    );
+    reject(
+        |a| a.solids.push(a.solids[0].clone()),
+        "exactly one Saturated",
+    );
+}

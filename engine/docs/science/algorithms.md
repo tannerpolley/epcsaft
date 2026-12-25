@@ -6663,7 +6663,7 @@ connections, unmonitored critical edges and incomplete section evidence
 leave the result `undetermined`. Finite traces establish neither global
 stability nor completeness.
 
-### Fixed-TP cage saturation
+### Cage saturation and onset
 
 For EqID `cage_hydrate_affinity`, read the conserved plane before forming
 the output difference between standard and plane. Subtract each guest's
@@ -6679,6 +6679,22 @@ at zero affinity. A direction inserting a removed, conserved trace with
 a two-parameter law in any cage changes support for the saturation index.
 Apply this check to each axis of a mixed action. Explicit exclusion in every
 cage preserves the ordinary conserved-trace actions.
+
+For a saturated cage, add the equality $-A_H/(RT)=0$ with no solid amount
+column. A cold start first solves the declared fluid phases with the cage
+pinned at zero and both intensives fixed at their seeds. Charge this nested
+solve to the same work ledger. Lift fluid coordinates and multipliers by
+coordinate identity and restore the free intensive at its seed. Bound free
+temperature by the common lattice and occupancy interval and check guest
+ranges on every evaluation. Polish the square system directly, verify full
+rank and check curvature at fixed temperature and pressure with the zero pin.
+
+Solve each competing structure in isolation. At its endpoint, transfer
+the same fluid coordinates and multipliers to a separate fixed-TP zero-pin
+cell for each in-range competitor and charge one evaluation per monitor.
+Select the candidate if every competitor affinity divided by $RT$ is at
+most the row criterion. Any larger value rejects it. Otherwise an unavailable
+range leaves selection undecided. Preserve every selected coincident onset.
 
 ### Pure stoichiometric solids
 

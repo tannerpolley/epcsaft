@@ -9,7 +9,7 @@ use props::{
     surface::{self, asl_record as asl},
 };
 
-named!(props::AmountKind, "AmountKind", Free, Pinned);
+named!(props::AmountKind, "AmountKind", Free, Pinned, Saturated);
 named!(
     r::SpeciesReference,
     "SpeciesReference",
@@ -39,6 +39,10 @@ impl AmountSpec {
     #[staticmethod]
     fn free() -> Self {
         Self(props::AmountSpec::free())
+    }
+    #[staticmethod]
+    fn saturated() -> Self {
+        Self(props::AmountSpec::saturated())
     }
     #[staticmethod]
     fn pinned(value: f64) -> Self {
@@ -443,7 +447,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "ReferenceSourceBasis",
         "CommonMolalityInfiniteDilution RawMoleFractionInfiniteDilution",
     )?;
-    enumeration(m, "AmountKind", "Free Pinned")?;
+    enumeration(m, "AmountKind", "Free Pinned Saturated")?;
     classes!(
         m,
         AmountSpec,

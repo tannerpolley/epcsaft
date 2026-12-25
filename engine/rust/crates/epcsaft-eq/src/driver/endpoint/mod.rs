@@ -790,6 +790,27 @@ pub(super) fn qualify(
     limits.charge_publications(1);
     let p = Point::new(c, p.at.point.clone(), p.options())?;
     retain(c, &p, r);
+    if let Some(solid) = c.inputs().cage_onset() {
+        let t = p.at.temperature;
+        let tol = c.inputs().policy.tolerances.row;
+        let affinity = rows::solid_affinity(c, &p.at, 0)?;
+        for (m, j, lo, hi) in solid.guest_intervals() {
+            if !(lo..=hi).contains(&t)
+                || (c.inputs().specification.temperature.is_free()
+                    && affinity.abs() > tol
+                    && (t - lo).abs().min((hi - t).abs()) <= tol * t)
+            {
+                return Err(DeclaredError::RefusedOperation {
+                    operation: RefusedOperation::CentralSolve,
+                    detail: format!(
+                        "solid {} cage {m} guest {} temperature interval [{lo}, {hi}] K, T={t} K, affinity/RT={affinity}",
+                        solid.dissolution.name,
+                        c.inputs().species[j].id
+                    ),
+                });
+            }
+        }
+    }
     r.converged = correct && r.requested_tolerance_met;
     r.converged_to_floor = correct
         && !r.converged
@@ -825,7 +846,7 @@ pub(super) fn qualify(
             None => refusal(("defining residual", r.residual_norm)),
         });
     }
-    if !c.solids().is_empty() {
+    if c.inputs().solids.iter().any(|s| s.cage.is_none()) {
         let mut system =
             solids::admit_solids(c, solids::SolidRequest::PureEquilibrium).map_err(refusal)?;
         if c.path.is_some() || !c.topology().titrants.is_empty() {
@@ -834,6 +855,9 @@ pub(super) fn qualify(
         system.update(&p.at)?;
         let base = c.layout().primal_size();
         for (i, s) in c.solids().iter().enumerate() {
+            if c.inputs().solids[i].cage.is_some() {
+                continue;
+            }
             let row = system
                 .row(
                     i,

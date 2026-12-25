@@ -7,6 +7,7 @@ pub enum AmountKind {
     #[default]
     Free,
     Pinned,
+    Saturated,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct AmountSpec {
@@ -16,6 +17,12 @@ pub struct AmountSpec {
 impl AmountSpec {
     pub fn free() -> Self {
         Self::default()
+    }
+    pub fn saturated() -> Self {
+        Self {
+            kind: AmountKind::Saturated,
+            fraction: 0.,
+        }
     }
     pub fn pinned(fraction: f64) -> Self {
         Self {
