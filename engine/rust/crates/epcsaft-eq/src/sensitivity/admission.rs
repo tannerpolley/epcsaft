@@ -151,6 +151,9 @@ impl<'a> QualifiedState<'a> {
         allow_weak: bool,
     ) -> Admitted<()> {
         let c = self.system;
+        if c.free_cage_declaration.is_some() {
+            return Err(Status::FreeCageHydrate);
+        }
         let central =
             norm(&rows::classified_residuals(c, at, residual)).max(self.classified_residual_norm);
         let tol = self

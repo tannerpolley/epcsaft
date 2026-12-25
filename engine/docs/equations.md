@@ -4452,6 +4452,23 @@ A_H/(RT)&=(\mu_w-g_\beta)/(RT)+\Delta_H,\qquad \mathrm{SI}_H=A_H/(RT\ln 10).
 \end{aligned}
 $$
 
+## `cage_hydrate_gibbs`
+
+- Section: Equilibrium cage hydrates
+- Status: Exact derivation
+- Source: Independent single-occupancy partition function in `cage_hydrate_affinity` and constrained Gibbs minimization under ADR 0013.
+- Description: $N_H$ counts moles of lattice water. Each occupied slot carries the guest standard on the fluid density gauge. $B_{ri}$ is conserved quantity $r$ per mole of species $i$. The sums include only admitted guests on the active support.
+- Change note: The present phase has independent log fractions $u_{ms}=\ln\theta_{ms}$ including the empty slot. Stationarity under the balances and cage normalizations recovers the occupancy law and zero affinity.
+
+$$
+\begin{aligned}
+\frac{G_H}{RT}&=N_H\left[\frac{g_\beta}{RT}+\sum_m\nu_m\left(\theta_{m0}u_{m0}+
+\sum_j\theta_{mj}\left[\frac{g_j^\rho}{RT}-\ln(C_{mj}RT\rho^\circ)+u_{mj}\right]\right)\right],\\
+b_{r,H}&=N_H\left(B_{rw}+\sum_m\nu_m\sum_j\theta_{mj}B_{rj}\right),\\
+1&=\theta_{m0}+\sum_j\theta_{mj},\qquad u_{mj}-u_{m0}=\ln(C_{mj}f_j).
+\end{aligned}
+$$
+
 ## `fusion_log_k_law`
 
 - Section: Equilibrium pure stoichiometric solids

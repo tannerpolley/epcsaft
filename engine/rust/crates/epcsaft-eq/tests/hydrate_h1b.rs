@@ -430,7 +430,6 @@ fn refuse_invalid_lattice_guests_and_intervals() {
         let e = DeclaredProblem::new(topology(), a).unwrap_err();
         assert!(format!("{e:?}").contains(reason), "{reason}: {e:?}");
     };
-    reject(|a| a.solids[0].amount = AmountKind::Free, "Free");
     reject(
         |a| a.solids[0].dissolution.stoichiometry[1] = 1.,
         "PureLiquid",

@@ -195,6 +195,12 @@ pub struct DeclaredInputs {
 }
 
 impl DeclaredInputs {
+    pub(crate) fn free_cage(&self) -> Option<usize> {
+        self.solids
+            .iter()
+            .position(|s| s.cage.is_some() && s.amount == AmountKind::Free)
+    }
+
     pub(crate) fn cage_onset(&self) -> Option<&SolidSpec> {
         self.solids
             .iter()
@@ -522,12 +528,24 @@ pub(crate) fn validate_common(
         }
     }
     if a.solids.iter().any(|s| s.cage.is_some()) {
-        require(
-            !a.solids
-                .iter()
-                .any(|s| s.cage.is_some() && s.amount == AmountKind::Free),
-            "Free cage hydrate amount is unsupported",
-        )?;
+        if let Some(i) = a.free_cage() {
+            require(
+                !a.solids[i + 1..]
+                    .iter()
+                    .any(|s| s.cage.is_some() && s.amount == AmountKind::Free),
+                "more than one Free cage hydrate",
+            )?;
+            require(
+                !a.solids
+                    .iter()
+                    .any(|s| s.cage.is_none() && s.amount == AmountKind::Free),
+                "Free pure solid cannot accompany a Free cage hydrate",
+            )?;
+            require(
+                spec.pair() == Some(crate::problem::FlashPair::Tp),
+                "Free cage hydrate requires fixed T and P",
+            )?;
+        }
         if a.saturated() {
             require(
                 a.solids.iter().all(|s| s.cage.is_some()),
