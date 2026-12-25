@@ -1203,6 +1203,7 @@ mod liquid_seeds {
             source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
         });
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution,
             amount: Free,
             molar_volume_m3_per_mol: 2.7e-5,

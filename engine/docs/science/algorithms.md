@@ -1008,6 +1008,12 @@ retains the original T/P/sample operands and rounding radii, contradiction
 interval, last attempted cell count, stable count, enumeration evaluations and
 remaining cause. Ordinary single-loop rows retain the sole-root polishing path.
 
+After a curvature contradiction in an associating fluid, an adjacent rising
+bracket that has not met ordinary closure with either endpoint inside the
+reduced pressure tolerance is not ordered by its ordinary signs. Connected
+wider refinement must prove closure or a coordinate floor; otherwise the search
+refuses. A certified wider witness replaces ordinary signs it contradicts.
+
 Cold Vapor and Liquid requests select the lowest and highest admitted stable
 roots; multiple admitted roots make Unspecified ambiguous. A sole root retains
 count one and Unspecified. A requested actual sibling contains the opposite
@@ -6696,6 +6702,23 @@ the graph. Exhaustion, unlocated events, unresolved sides, missing pure
 connections, unmonitored critical edges and incomplete section evidence
 leave the result `undetermined`. Finite traces establish neither global
 stability nor completeness.
+
+### Fixed-TP cage saturation
+
+For EqID `cage_hydrate_affinity`, read the conserved plane before forming
+the output difference between standard and plane. Subtract each guest's
+dimensionless density standard and add the logarithm of the ideal pressure
+at unit molar density. For inventory-removed guests pass absence directly.
+Evaluate the empty and occupied log weights with a common maximum shift,
+including the empty site's zero log weight. Accumulate the multiplicity-weighted
+log partitions in the solid affinity. The row, solved-state actions and
+occupancy readback use the same native evaluation.
+
+Keep the zero pin out of S6 entry, ties and weak-solid classification even
+at zero affinity. A direction inserting a removed, conserved trace with
+a two-parameter law in any cage changes support for the saturation index.
+Apply this check to each axis of a mixed action. Explicit exclusion in every
+cage preserves the ordinary conserved-trace actions.
 
 ### Pure stoichiometric solids
 

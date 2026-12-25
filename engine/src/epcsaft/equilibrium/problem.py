@@ -546,6 +546,43 @@ class Reaction:
         self.name = "" if self.name is None else self.name
 
 
+@dataclass(frozen=True, slots=True)
+class GuestOccupancy:
+    """Explicit exclusion or two-parameter C(T) in reciprocal Pa, with temperatures in K."""
+
+    coefficients: tuple[float, float, float, float] | None
+
+    @classmethod
+    def Excluded(cls) -> Self:
+        """Exclude this guest from the cage."""
+        return cls(None)
+
+    @classmethod
+    def TwoParameter(cls, a_k_per_pa: float, b_k: float, temperature_min_k: float, temperature_max_k: float) -> Self:
+        """Declare A in K/Pa, B in K and the closed temperature interval."""
+        return cls((a_k_per_pa, b_k, temperature_min_k, temperature_max_k))
+
+
+@dataclass(frozen=True, slots=True)
+class Cage:
+    """Sites per lattice water and a law for every neutral non-water species."""
+
+    multiplicity_per_water: float
+    guests: Mapping[str, GuestOccupancy]
+
+
+@dataclass(frozen=True, slots=True)
+class CageHydrate:
+    """Independent cage families in output order."""
+
+    cages: Sequence[Cage]
+
+    def _native(self, model: _Species) -> list[tuple[float, list[tuple[int, list[float] | None]]]]:
+        return [(site.multiplicity_per_water,
+                 [(_index(model.component_ids, name), None if law.coefficients is None else list(law.coefficients))
+                  for name, law in site.guests.items()]) for site in self.cages]
+
+
 @dataclass(slots=True, eq=False, repr=False, match_args=False)
 class Solid:
     """Declare a pure stoichiometric solid dissolving into fluid species.
@@ -554,6 +591,8 @@ class Solid:
     ----------
     name : str
         Solid identifier.
+    cage : CageHydrate or None
+        Optional lattice-water cages for a fixed T, P calculation with Pinned(0).
     formula : mapping of str to float
         Dimensionless dissolution coefficients for ``S -> sum_i nu_i A_i``;
         dissolved formula must be charge-neutral.
@@ -611,9 +650,11 @@ class Solid:
     pressure_min_pa: float | None = None
     pressure_max_pa: float | None = None
 
+    cage: CageHydrate | None = None
+
     def _native(self, model: _Species) -> _core.SolidSpec:
         return _set_fields(
-            _core.SolidSpec(), name=self.name, stoichiometry=_vector(self.formula, model.component_ids),
+            _core.SolidSpec(), cage=None if self.cage is None else self.cage._native(model), name=self.name, stoichiometry=_vector(self.formula, model.component_ids),
             **_fields(self, ("equilibrium_constant", "correlation", "reference", "molar_volume_m3_per_mol",
                              "pressure_min_pa", "pressure_max_pa")),
             amount=_amount_spec(self.amount, self.name), calorics=list(self.calorics),

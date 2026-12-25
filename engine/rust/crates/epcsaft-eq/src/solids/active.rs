@@ -309,7 +309,7 @@ impl SolidActiveSetState<'_> {
         for s in 0..count {
             let si = at.rows[s].affinity;
             let margin = at.margins[s];
-            if self.present[s] {
+            if self.present[s] || c.inputs().solids[s].cage.is_some() {
                 continue;
             }
             let pinned = at.status[s] == SolidStatus::Pinned;
@@ -544,11 +544,12 @@ impl SolidActiveSetState<'_> {
         let weak: Vec<_> = at.weak.iter().map(|w| w.solid).collect();
         if coincident_fluid_event
             || weak.iter().any(|s| !listed.contains(s))
-            || at
-                .rows
-                .iter()
-                .enumerate()
-                .any(|(s, r)| !self.present[s] && r.affinity >= -tol && !weak.contains(&s))
+            || at.rows.iter().enumerate().any(|(s, r)| {
+                !self.present[s]
+                    && self.system.compiled.inputs().solids[s].cage.is_none()
+                    && r.affinity >= -tol
+                    && !weak.contains(&s)
+            })
         {
             return Err(SolidError::Boundary(BoundaryError::SimultaneousEvents));
         }

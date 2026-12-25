@@ -2881,6 +2881,14 @@ class ReactionSpec:
         """
         ...
 
+class CageOccupancy:
+    """Per-cage fractions and uptake per mole of lattice water."""
+    theta: list[list[float]]
+    empty_fraction: list[float]
+    trapped_guest_moles_per_water: list[float]
+    hydration_number: float | None
+    saturation_term: float
+
 class SolidSpec:
     """Pure stoichiometric solid in equilibrium with declared fluid species.
 
@@ -2890,6 +2898,7 @@ class SolidSpec:
     """
     name: str
     """Solid identity used for declaration and diagnostics."""
+    cage: list[tuple[float, list[tuple[int, list[float] | None]]]] | None
     stoichiometry: list[float]
     """Length n of dissolution numbers for solid -> sum(nu_i A_i), in component_ids order;
     dimensionless and charge neutral.
@@ -4435,6 +4444,8 @@ class EquilibriumResult:
     """Positive representatives sharing each inactive solid's conserved inventory and Gibbs cost."""
     solid_amounts: list[float]
     """Amount in mol per declared solid, declaration order; empty without retained solid values."""
+    cage_occupancy: list[CageOccupancy | None]
+    """In solid order. Theta follows each cage's guest order and uptake follows the first cage."""
     solid_affinity_decades: list[float]
     """Saturation index in log10 decades per declared solid; interpreted with solid amount and
     complementarity.

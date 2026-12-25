@@ -790,6 +790,9 @@ impl Archive<'_> {
         let mut lo = solid.as_ref().and_then(|s| s.pressure_min_pa);
         let mut hi = solid.as_ref().and_then(|s| s.pressure_max_pa);
         let volume = solid.as_ref().map_or(0., |s| s.molar_volume_m3_per_mol);
+        if solid.as_ref().is_some_and(|s| s.cage.is_some()) {
+            return Err("ASL does not support cage hydrates".into());
+        }
         if solid.as_ref().is_some_and(|s| s.amount != AmountKind::Free) {
             return Err("every solid amount free".into());
         }
@@ -802,6 +805,7 @@ impl Archive<'_> {
             hi = self.optional(hi)?
         }
         let solid = SolidSpec {
+            cage: None,
             dissolution,
             pressure_min_pa: lo,
             pressure_max_pa: hi,
@@ -1050,6 +1054,7 @@ mod tests {
         if candidate {
             r.solids.push(AslSolid {
                 solid: SolidSpec {
+                    cage: None,
                     dissolution: ReactionSpec {
                         name: "salt".into(),
                         stoichiometry: vec![0., 1., 1.],
