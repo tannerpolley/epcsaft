@@ -369,7 +369,9 @@ Fix one of T (K) or P (Pa) and give the other as an optional guess.
 For a mixture supply a positive feed. On the dome use
 `p.phases[p.feed_phase]` to follow the feed from bubble to dew and
 `p.phase(eq.PhaseKind.Vapor)` to inspect the vapor. The critical point
-is separate. Use `eq.property_point(result)` for a solved flash or path state.
+is separate. Use `eq.property_point(result)` only for fluid results without
+declared solids. It reads the stored phase state directly, so check
+`result.success` before using bulk properties.
 
 `Homogeneous` accepts temperature nodes and either pressure or molar
 density (one value or one per node) with a density branch. `Lever`
@@ -377,6 +379,10 @@ takes a pure molar target in m³/mol, J/mol or J/(mol K). `Quality`
 takes a vapor mole fraction strictly between zero and one. For a mixture
 set the initial axis, direction and bounds on `PropertyDiagramOptions.arc`
 and give a target such as `("pressure", 1e6)` for the quality line.
+Without a target, a mixture `Quality` line ends with status `Partial`.
+Property diagrams reject `arc.monitor` and `arc.event_policy`. Only mixtures
+accept `arc.temperature_bounds` and `arc.pressure_bounds`.
+
 Bulk calorics default to the declared reference. Use `mass=True` for
 per-kg properties and `vapor_mass_fraction()` for mass quality.
 
@@ -384,6 +390,14 @@ Check each curve's status. Match a missing point to `point_failures` at
 the same index. A partial trace keeps its accepted prefix and path
 diagnostics. The dome and lines share the work limits, so an exhausted
 budget can leave later lines unstarted.
+
+`PropertyCurve.domain_violations` uses zero-based rows in the curve's path
+for traces or its points for batches. Traces count accepted states, critical
+points, auxiliary states and rejected states in that order. Failed batch
+nodes keep their positions.
+Pure `Lever` and `Quality` lines reuse the dome and report `None` to avoid
+counting its nodes twice. `diagram.domain_violations` numbers rows across the
+dome followed by non-derived lines in request order.
 
 ## Phase diagrams and critical loci
 

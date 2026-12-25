@@ -85,6 +85,22 @@ impl PropertyPoint {
 
 #[pyfunction]
 fn property_point(result: &EquilibriumResult) -> PyResult<PropertyPoint> {
+    let compiled = &result.0.compiled;
+    if !compiled.solids().is_empty() {
+        let names = compiled
+            .inputs()
+            .solids
+            .iter()
+            .map(|solid| solid.dissolution.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        return Err(error(q::DeclaredError::RefusedOperation {
+            operation: q::RefusedOperation::SolvedStateAction,
+            detail: format!(
+                "property_point requires a fluid-only result without solids (declared: {names})"
+            ),
+        }));
+    }
     pd::PropertyPoint::from_result(&result.0)
         .map(PropertyPoint)
         .map_err(error)
@@ -135,10 +151,15 @@ fn split(point: Native<pd::PropertyPoint>) -> (Option<PropertyPoint>, Option<Str
     }
 }
 
-fn curve(py: Python<'_>, c: pd::PropertyCurve, domains: &mut Domains<'_>) -> Output {
-    // Traced rows are checked by segment_view. Batch and derived rows have no path.
-    if domains.model.bounds.is_some() && c.path.states.is_empty() {
-        for p in c.points.iter().flatten() {
+fn curve(py: Python<'_>, c: pd::PropertyCurve, domains: &mut Domains<'_>, derived: bool) -> Output {
+    let mark = domains.mark();
+    // Traces are checked by segment_view and derived lines reuse the dome.
+    if !derived && domains.model.bounds.is_some() && c.path.states.is_empty() {
+        for entry in &c.points {
+            let Ok(p) = entry else {
+                domains.skip();
+                continue;
+            };
             let x: Vec<_> = p
                 .phases
                 .iter()
@@ -166,6 +187,11 @@ fn curve(py: Python<'_>, c: pd::PropertyCurve, domains: &mut Domains<'_>) -> Out
         points = points,
         point_failures = failures,
         path = path,
+        domain_violations = if derived {
+            py.None()
+        } else {
+            domains.since(py, mark)?
+        },
         critical = critical,
         critical_failure = critical_failure,
         status = c.status.view(py)?,
@@ -188,6 +214,18 @@ fn property_diagram(
 ) -> Output {
     let start = section(t, p)?;
     let a = options.getattr("arc")?;
+    for control in [
+        "monitor",
+        "event_policy",
+        "temperature_bounds",
+        "pressure_bounds",
+    ] {
+        if (feed.len() == 1 || !control.ends_with("_bounds")) && !a.getattr(control)?.is_none() {
+            return Err(ParameterError::new_err(format!(
+                "property_diagram does not support arc.{control} for this model"
+            )));
+        }
+    }
     let mut arc = arc_options(
         &a,
         if t.is_some() {
@@ -224,11 +262,16 @@ fn property_diagram(
         Ok((out, result))
     })?;
     let mut domains = Domains::new(model);
-    let dome = curve(py, d.dome, &mut domains)?;
+    let dome = curve(py, d.dome, &mut domains, false)?;
     let lines = d
         .lines
         .into_iter()
-        .map(|c| curve(py, c, &mut domains))
+        .zip(&request.lines)
+        .map(|(c, line)| {
+            let derived = matches!(line, PropertyLine::Lever { .. })
+                || (request.feed.len() == 1 && matches!(line, PropertyLine::Quality(_)));
+            curve(py, c, &mut domains, derived)
+        })
         .collect::<PyResult<Vec<_>>>()?;
     let violations = solve::warn_domains(py, &domains.rows)?;
     let diagram = output!(

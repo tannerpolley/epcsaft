@@ -128,6 +128,17 @@ epcsaft.equilibrium.problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.property_diagram
 
+Property diagrams reject ``arc.monitor`` and ``arc.event_policy``. Only mixtures
+accept explicit ``arc.temperature_bounds`` and ``arc.pressure_bounds``.
+
+``PropertyCurve.domain_violations`` indexes path states or batch points from
+zero within each curve, including failed batch positions. Path rows follow
+accepted states, critical points, auxiliary states and rejected states in
+that order. Derived pure
+``Lever`` and ``Quality`` lines report ``None`` because the dome already accounts
+for those nodes. ``diagram.domain_violations`` indexes the concatenated rows
+of the dome and non-derived lines in request order.
+
 .. autoapifunction:: epcsaft.equilibrium.problem.property_point
 
 .. autoapiclass:: epcsaft._core.PropertyQuantity

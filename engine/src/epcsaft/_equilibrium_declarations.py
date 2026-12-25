@@ -763,5 +763,6 @@ class PropertyDiagramOptions:
 
 
 PropertyPhase = _record("PropertyPhase", "kind fraction state composition")
-PropertyCurve = _record("PropertyCurve", "points point_failures path critical critical_failure status failure exhausted work")
+PropertyCurve = _record("PropertyCurve", "points point_failures path critical critical_failure status failure exhausted "
+                                         "work domain_violations")
 PropertyDiagram = _record("PropertyDiagram", "dome lines work domain_violations")

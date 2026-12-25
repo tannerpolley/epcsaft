@@ -200,7 +200,7 @@ other liquids. Homogeneous rows describe the requested density branch.
 Pure lever lines end at admitted nodes without interpolating crossings.
 For mixture saturation or bulk-property constraints use
 `continue_equilibrium` or `trace_segments` and read each result with
-`property_point`.
+`property_point`. This readback accepts only fluid results without declared solids.
 
 Missing ideal thermal records prevent a diagram from starting. Outside a
 record's temperature interval, phase compositions, volume, temperature

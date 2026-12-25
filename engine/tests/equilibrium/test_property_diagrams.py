@@ -11,6 +11,7 @@ from epcsaft import (
 )
 from tests.eos.test_neutral_properties import basic_ideal, neutral_model
 from tests.eos.test_state import _MEA_ORDER
+from tests.equilibrium import test_mirabilite_thenardite as sulfate
 from tests.equilibrium.test_continuation import mixture
 from tests.equilibrium.test_neutral_coexistence import CASES, SOLVED, package_rows
 from tests.native_inputs import mea_mapping
@@ -197,6 +198,27 @@ def test_thermal_range() -> None:
     assert all(node is not None and node.temperature <= anchor for node in d.lines[0].points)
 
 
+def test_property_point_refuses_solids() -> None:
+    result = eq.solve_equilibrium(sulfate.mixture(), sulfate.sulfate_problem(298.15, 3.))
+    assert result.success and result.solid_amounts[0] > 0.
+    with pytest.raises(EosError, match="fluid-only.*mirabilite"):
+        eq.property_point(result)
+
+
+@pytest.mark.parametrize(("control", "value"), [
+    ("monitor", eq.MonitorOptions()), ("event_policy", eq.EventPolicy.Stop),
+    ("temperature_bounds", (120., 180.)), ("pressure_bounds", (1e4, 5e6)),
+])
+def test_unsupported_controls(control: str, value: Any) -> None:
+    model = methane()
+    options = eq.PropertyDiagramOptions()
+    setattr(options.arc, control, value)
+    with pytest.raises(ParameterError, match=control):
+        eq.property_diagram(model, T=150., options=options)
+    with pytest.raises(ParameterError, match=control):
+        _core.property_diagram(model._model, [1.], 150., None, None, [], options)
+
+
 def test_preflight() -> None:
     model = neutral_model("methane_ethane")
     for t, p in [(None, None), (150., 1e5)]:
@@ -244,12 +266,43 @@ def test_shared_limits_preserve_prefix() -> None:
         assert all(line.status == eq.LineStatus.NotStarted for line in d.lines)
 
 
-def test_units_and_domain_rows() -> None:
-    quantity = pytest.importorskip("pint").get_application_registry().Quantity
+def bounded_methane(maximum: float) -> Pure:
     doc = json.loads(parameters_json("gross-2001-methane-ethane", 3).read_text())
     doc["domains"] = [{"domain_id": "property-test", "kind": "fit-range",
-                       "temperature_max": 195., "temperature_unit": "kelvin"}]
-    model = Pure(Parameters.from_mapping(doc, components=("methane",)), thermochemistry=basic_ideal(1))
+                       "temperature_max": maximum, "temperature_unit": "kelvin"}]
+    return Pure(Parameters.from_mapping(doc, components=("methane",)), thermochemistry=basic_ideal(1))
+
+
+def test_derived_lines_reuse_dome_domains() -> None:
+    model = bounded_methane(145.)
+    with pytest.warns(DomainWarning):
+        dome_only = eq.property_diagram(model, T=150.)
+    with pytest.warns(DomainWarning):
+        d = eq.property_diagram(model, T=150., isolines=[eq.Quality(.4), eq.Lever(H, -1000.)])
+    assert dome_only.domain_violations and d.domain_violations
+    assert d.dome.domain_violations and d.dome.path.domain_violations
+    assert len(d.domain_violations) == len(dome_only.domain_violations) == len(d.dome.domain_violations)
+    assert [v.row for v in d.dome.domain_violations] == [v.row for v in d.dome.path.domain_violations]
+    for line in d.lines:
+        assert complete(line) and line.domain_violations is None
+
+
+def test_failed_batch_domain_rows() -> None:
+    batch = eq.Homogeneous(temperature=[210., -1., 220.], molar_density=[100.])
+    with pytest.warns(DomainWarning):
+        d = eq.property_diagram(bounded_methane(195.), T=150., isolines=[eq.Quality(.4), batch])
+    line = d.lines[1]
+    assert line.points[1] is None and line.point_failures[1]
+    assert line.domain_violations and d.domain_violations
+    assert [v.row for v in line.domain_violations] == [0, 2]
+    path = d.dome.path
+    offset = len(path.states) + len(path.critical_points) + len(path.auxiliary) + len(path.rejected)
+    assert [v.row for v in d.domain_violations] == [offset, offset + 2]
+
+
+def test_units_and_domain_rows() -> None:
+    quantity = pytest.importorskip("pint").get_application_registry().Quantity
+    model = bounded_methane(195.)
     line = eq.Homogeneous(temperature=[quantity(-63.15, "degC")], molar_density=[quantity(.1, "mol/liter")])
     with pytest.warns(DomainWarning):
         d = eq.property_diagram(model, T=quantity(-123.15, "degC"), guess=quantity(10., "bar"),

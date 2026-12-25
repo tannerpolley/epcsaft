@@ -1345,6 +1345,9 @@ impl<'a> Domains<'a> {
         self.row += 1;
         Ok(())
     }
+    pub fn skip(&mut self) {
+        self.row += 1;
+    }
     pub fn mark(&self) -> (usize, usize) {
         (self.rows.len(), self.row)
     }

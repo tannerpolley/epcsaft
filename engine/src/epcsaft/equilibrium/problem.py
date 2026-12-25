@@ -1774,6 +1774,8 @@ def property_diagram(
 
     Fix T (K) or P (Pa). The optional guess supplies the other intensive.
     Pure fluids default to one mole. Mixtures require a positive composition.
+    The arc controls monitor and event_policy are unsupported. Only mixtures
+    accept explicit temperature_bounds and pressure_bounds.
     Inspect each curve's status and point failures before projecting P–h or T–s.
     """
     from ..eos import Mixture, Pure
@@ -1788,6 +1790,9 @@ def property_diagram(
         feed = MoleFractions(feed)
     composition = feed_composition(model, feed) if isinstance(feed, Feed) else _values(feed, "", "feed")
     controls = copy(options) if options is not None else PropertyDiagramOptions()
+    for control in ("monitor", "event_policy", "temperature_bounds", "pressure_bounds"):
+        if (isinstance(model, Pure) or not control.endswith("_bounds")) and getattr(controls.arc, control) is not None:
+            raise _core.ParameterError(f"property_diagram does not support arc.{control} for this model")
     controls.arc = _arc(model, controls.arc)
     if controls.target is not None:
         axis, value = controls.target
@@ -1807,7 +1812,10 @@ def property_diagram(
 
 
 def property_point(result: _core.EquilibriumResult) -> _core.PropertyPoint:
-    """Read phase and bulk properties directly from a native equilibrium result."""
+    """Read the stored phase state directly from a fluid-only result without declared solids.
+
+    Check result.success before relying on the bulk properties.
+    """
     return _core.property_point(result)
 
 

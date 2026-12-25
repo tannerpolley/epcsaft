@@ -9089,6 +9089,7 @@ class PropertyCurve:
     failure: str | None
     exhausted: WorkLimit | None
     work: PathWork
+    domain_violations: list[OutsideDomain] | None
 
 class PropertyDiagram:
     """One liquid–vapor dome, isolines in declaration order and aggregate work."""
