@@ -1,5 +1,6 @@
 //! Solver-independent ASL snapshots. The shared codec owns wire order and validation.
 use super::*;
+use epcsaft_eq::{problem::PhaseKind, stability::margin::PhaseMargin};
 use errors::ParameterError;
 use model::HelmholtzModel;
 use parameters::{IdealInterval, ParameterDocument};
@@ -185,9 +186,21 @@ impl ReactionLogPolynomial {
         }
     }
 }
+pub type CageInput = Vec<(f64, Vec<(usize, Option<[f64; 4]>)>)>;
+
+#[pyclass(module = "epcsaft._core", get_all, frozen)]
+pub struct CageOccupancy {
+    pub theta: Vec<Vec<f64>>,
+    pub empty_fraction: Vec<f64>,
+    pub trapped_guest_moles_per_water: Vec<f64>,
+    pub hydration_number: Option<f64>,
+    pub saturation_term: f64,
+}
+
 #[pyclass(module = "epcsaft._core", get_all, set_all, from_py_object)]
 #[derive(Default, Clone)]
 pub struct SolidSpec {
+    pub cage: Option<CageInput>,
     pub name: String,
     pub stoichiometry: Vec<f64>,
     pub equilibrium_constant: Option<f64>,
@@ -211,6 +224,11 @@ impl SolidSpec {
 }
 impl SolidSpec {
     fn snapshot(&self) -> PyResult<asl::SolidRow> {
+        if self.cage.is_some() {
+            return Err(ParameterError::new_err(
+                "ASL solid rows exclude cage hydrates",
+            ));
+        }
         let q = self
             .correlation
             .as_ref()
@@ -380,6 +398,27 @@ fn property_asl_record(
         .map_err(ParameterError::new_err)
 }
 #[pyfunction]
+fn phase_margin_asl_record(
+    document: ParameterDocument,
+    model: &HelmholtzModel,
+    parent: Arg<PhaseKind>,
+    trial: Arg<PhaseKind>,
+    support: Vec<usize>,
+    composition: Vec<f64>,
+) -> PyResult<String> {
+    PhaseMargin::trial_seed(&model.inner, &support, &composition)
+        .map_err(|e| ParameterError::new_err(e.message(0)))?;
+    asl::PhaseMarginAslRecord {
+        model: snapshot(document, model)?,
+        parent: usize::from(parent.0 == PhaseKind::Vapor),
+        trial: usize::from(trial.0 == PhaseKind::Vapor),
+        support,
+        composition,
+    }
+    .encode()
+    .map_err(ParameterError::new_err)
+}
+#[pyfunction]
 fn ionic_reference_asl_record(
     document: ParameterDocument,
     model: &HelmholtzModel,
@@ -411,6 +450,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         NeutralReferenceDeclaration,
         ReactionReference,
         ReactionLogPolynomial,
+        CageOccupancy,
         SolidSpec
     );
     functions!(
@@ -418,6 +458,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         caloric_asl_rows,
         property_asl_rows,
         property_asl_record,
+        phase_margin_asl_record,
         ionic_reference_asl_record
     );
     Ok(())

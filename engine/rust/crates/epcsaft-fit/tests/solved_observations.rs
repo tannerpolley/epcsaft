@@ -673,6 +673,7 @@ fn solid_face() {
             species_reference: vec![],
         });
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution: ReactionSpec {
                 name: "salt".into(),
                 stoichiometry: vec![0., 1., 1., 0.],

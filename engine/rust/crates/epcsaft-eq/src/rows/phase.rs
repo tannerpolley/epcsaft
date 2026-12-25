@@ -211,6 +211,7 @@ impl<S: Lanes<Real = f64>> Geometry<S> {
             );
             let x = &mut phase.x;
             let amount = || match spec.amount {
+                AmountKind::Saturated => unreachable!("validated fluid"),
                 AmountKind::Free => block.amount.map_or(total, |i| y[i]),
                 AmountKind::Pinned(a) => k(a) * total,
             };

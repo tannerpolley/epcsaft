@@ -579,6 +579,16 @@ fn compile(
     (reaction_relaxed_split, stability_trial): (bool, bool),
     locus: Option<crate::layout::loci::Locus>,
 ) -> Result<CompiledSystem> {
+    if inputs.solids.iter().any(|s| s.cage.is_some()) {
+        require(
+            locus.is_none()
+                && condition.is_none()
+                && !stability_trial
+                && !reaction_relaxed_split
+                && source.critical.is_none(),
+            "cage hydrate requires a fixed TP solve without stability trials or loci",
+        )?;
+    }
     let (mut x, mut total) = if let Some(p) = problem {
         (
             p.feed_composition().unwrap_or_default().to_vec(),
@@ -957,6 +967,12 @@ fn compile(
     };
     let mut solids = vec![];
     for (i, s) in a.solids.iter().enumerate() {
+        if a.specification.temperature.is_free() && s.amount == AmountKind::Saturated {
+            require(
+                matches!(s.dissolution.law, ReactionLaw::Correlation(_)),
+                "saturated solid requires a temperature correlation",
+            )?;
+        }
         if !fixed && s.amount == AmountKind::Free {
             require(
                 matches!(s.dissolution.law, ReactionLaw::Correlation(_))
@@ -1121,7 +1137,7 @@ impl CompiledSystem {
         mut self,
         solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
     ) -> Result<Self> {
-        self.solid_calorics = SolidCalorics::new(solid_calorics, self.solids.len())?;
+        self.solid_calorics = SolidCalorics::new(solid_calorics, &self.inputs.solids)?;
         if let Some(problem) = &mut self.problem {
             problem.solid_calorics = self.solid_calorics.clone();
         }
@@ -1608,6 +1624,10 @@ impl CompiledSystem {
     ) -> Result<Self> {
         use Coordinate::*;
         require(
+            !self.inputs.solids.iter().any(|s| s.cage.is_some()),
+            "cage hydrate continuation is unsupported",
+        )?;
+        require(
             self.path.is_none()
                 && !self.augmented()
                 && self.model.helmholtz().is_some()
@@ -1823,6 +1843,7 @@ impl CompiledSystem {
         a.feed.solvent.clear();
         a.feed.values = at.feed.clone();
         a.specification = path.physical.clone();
+        a.freeze_saturation();
         let s = &mut a.specification;
         for (v, x) in [
             (&mut s.temperature, at.temperature),

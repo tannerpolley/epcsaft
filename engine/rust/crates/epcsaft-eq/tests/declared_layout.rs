@@ -480,6 +480,7 @@ fn free_solids_append_stationarity_but_zero_pins_have_no_column() {
     });
     law.stoichiometry = vec![0.0, 1.0];
     let mut solid = SolidSpec {
+        cage: None,
         dissolution: law,
         molar_volume_m3_per_mol: 1e-5,
         amount: Pinned(0.0),

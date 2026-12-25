@@ -310,6 +310,7 @@ impl Layout {
             )?;
         }
         let feasibility = ideal
+            || a.saturated()
             || rigid > 0
             || !topology.titrants.is_empty()
             || prescribed
@@ -404,6 +405,8 @@ impl Layout {
         for (i, s) in a.solids.iter().enumerate() {
             if s.amount == AmountKind::Free {
                 columns.push(C::SolidAmount(i));
+            }
+            if matches!(s.amount, AmountKind::Free | AmountKind::Saturated) {
                 add(R::SolidAffinity, 0, i);
             }
         }
@@ -548,6 +551,9 @@ fn validate_pin_sum(phases: &[PhaseSpec], tolerance: f64) -> Result<()> {
         match p.amount {
             AmountKind::Pinned(x) => sum += x,
             AmountKind::Free => all = false,
+            AmountKind::Saturated => {
+                return Err(DeclaredError::InvalidInput("saturated fluid".into()));
+            }
         }
     }
     require(
@@ -567,10 +573,15 @@ pub(crate) fn validate_specification(
     let t = spec.temperature.is_free();
     let p = spec.pressure.is_free();
     let count = usize::from(t) + usize::from(p);
-    let pins = phases
+    let fluid_pins = phases
         .iter()
         .filter(|x| x.amount != AmountKind::Free)
         .count();
+    let pins = fluid_pins
+        + a.solids
+            .iter()
+            .filter(|s| s.amount == AmountKind::Saturated)
+            .count();
     let targets = spec.targets.len();
     let reacting = !a.reactions.is_empty();
     let neutral_fluid =
@@ -644,10 +655,17 @@ pub(crate) fn validate_specification(
         let phase = phases
             .iter()
             .find(|x| x.amount != AmountKind::Free)
-            .unwrap();
+            .map(|x| &x.name)
+            .or_else(|| {
+                a.solids
+                    .iter()
+                    .find(|s| s.amount == AmountKind::Saturated)
+                    .map(|s| &s.dissolution.name)
+            })
+            .expect("at least one pin");
         return Err(DeclaredError::InvalidInput(format!(
             "pinned phase {} requires a free T or P",
-            phase.name
+            phase
         )));
     }
     require(
@@ -655,7 +673,7 @@ pub(crate) fn validate_specification(
         "free temperature or pressure requires a pinned phase amount",
     )?;
     require(
-        phases.len() - pins <= a.species.len() + targets + topology.rigid_count(),
+        phases.len() - fluid_pins <= a.species.len() + targets + topology.rigid_count(),
         &format!(
             "phase count exceeds balance rank for phase {}; pin a phase or free T or P",
             phases.last().unwrap().name

@@ -534,6 +534,7 @@ fn solid_system(count: usize) -> (CompiledSystem, Vec<f64>) {
     });
     for i in 0..count {
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution: ReactionSpec {
                 name: format!("crystal{i}"),
                 stoichiometry: vec![0., 1.],

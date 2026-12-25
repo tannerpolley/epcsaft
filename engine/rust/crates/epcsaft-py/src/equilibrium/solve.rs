@@ -378,6 +378,13 @@ fn previous_start(
                 y[j] = (coefficient * density(phase)).ln();
             }
         }
+        for (j, &coord) in c.layout().columns().iter().enumerate() {
+            if matches!(coord, layout::Coordinate::Mode(_))
+                && let Some(k) = r.compiled.layout().column(coord)
+            {
+                y[j] = r.coordinates()[k];
+            }
+        }
         for (coord, value) in [
             (layout::Coordinate::Temperature, a.temperature),
             (layout::Coordinate::Pressure, a.pressure),
@@ -622,7 +629,7 @@ fn same(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool {
 }
 // Prepared solves retain seeds. A solved-state action only needs the physical declaration
 // (C++ same_solved_problem), with species ordered by the shared Helmholtz model.
-fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool {
+pub(super) fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool {
     if !same_model(a, b) {
         return false;
     }
@@ -655,6 +662,7 @@ fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool
         // Continuation uses positional IDs while compile_problem receives Python names.
         for (x, y) in other.species.iter_mut().zip(&left.species) {
             x.id.clone_from(&y.id);
+            x.molar_mass_kg_per_mol = y.molar_mass_kg_per_mol;
         }
     }
     let s = &mut other.specification;
@@ -669,6 +677,11 @@ fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSystem) -> bool
     left == &other
 }
 pub fn check(c: &CompiledSystem, r: &EquilibriumResult) -> PyResult<()> {
+    if path_cell(&r.0.compiled) && !path_cell(&c.0) && same_model(&c.0, &r.0.compiled) {
+        return Err(ParameterError::new_err(
+            "retained path or locus state requires a physical solve: use solve_equilibrium(model, state.declaration, start=state) before derivative or stability_test",
+        ));
+    }
     if !same_solved(&c.0, &r.0.compiled) {
         return Err(ParameterError::new_err(
             "central result does not match the compiled system",
@@ -1484,6 +1497,26 @@ impl EquilibriumResult {
                     .and_then(|j| r.coordinates().get(j))
                     .copied()
                     .unwrap_or_default()
+            })
+            .collect()
+    }
+    #[getter]
+    fn cage_occupancy(&self) -> PyResult<Vec<Option<crate::records::CageOccupancy>>> {
+        let r = &self.0;
+        let Some(at) = r.state.as_ref().filter(|_| r.success) else {
+            return Ok(vec![]);
+        };
+        (0..r.compiled.solids().len())
+            .map(|i| {
+                Ok(rows::cage_occupancy(&r.compiled, at, i)
+                    .map_err(error)?
+                    .map(|v| crate::records::CageOccupancy {
+                        empty_fraction: v.cages.iter().map(|m| m.empty_fraction).collect(),
+                        theta: v.cages.into_iter().map(|m| m.guest_occupancies).collect(),
+                        trapped_guest_moles_per_water: v.trapped_guest_moles_per_water,
+                        hydration_number: v.hydration_number,
+                        saturation_term: v.saturation_term,
+                    }))
             })
             .collect()
     }

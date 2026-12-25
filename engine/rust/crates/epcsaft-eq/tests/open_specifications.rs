@@ -673,6 +673,7 @@ fn carbonate_and_calcite() {
             law("hydration", &[-2., 0., 1., 0., 1., 0., -1., 0.], k1, p),
         ];
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution: law("calcite", &[0., 1., 0., 1., 0., 0., 0., 0.], ksp, p),
             amount: Free,
             molar_volume_m3_per_mol: 36.9e-6,

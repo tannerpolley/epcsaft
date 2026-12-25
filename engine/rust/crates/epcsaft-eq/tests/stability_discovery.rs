@@ -514,6 +514,7 @@ fn solid_inventory_is_retained_outside_fluid_donations() {
         species_reference: vec![],
     });
     a.solids.push(SolidSpec {
+        cage: None,
         dissolution: ReactionSpec {
             name: "salt".into(),
             stoichiometry: vec![0., 1., 1., 0.],
@@ -630,6 +631,7 @@ fn vapor_displaces_a_present_solid_at_rank() {
         species_reference: vec![],
     });
     a.solids.push(SolidSpec {
+        cage: None,
         dissolution: ReactionSpec {
             name: "manufactured".into(),
             stoichiometry: vec![1., 0.],
@@ -1163,6 +1165,7 @@ fn held_three_crystal_inventory_and_onset() {
         species_reference: vec![],
     });
     let salt = |name: &str, stoichiometry, law, volume| SolidSpec {
+        cage: None,
         dissolution: ReactionSpec {
             name: name.into(),
             stoichiometry,
@@ -1643,6 +1646,7 @@ fn check_vlle(ionic: bool) {
             species_reference: vec![],
         });
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution: ReactionSpec {
                 name: "manufactured".into(),
                 stoichiometry: vec![0., 0., 0., 1., 1.],

@@ -479,8 +479,365 @@ fn trace_characteristic(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_
         points,
     )
 }
-#[pyclass(module = "epcsaft._core", dict)]
-struct ContinuationResult(eq::continuation::ContinuationResult, Option<Object>);
+use eq::continuation as arc;
+use layout::Coordinate;
+output_enum!(
+    transitions,
+    eq::Transition,
+    "Transition",
+    FluidAppears,
+    FluidDisappears,
+    SolidAppears,
+    SolidExhausts
+);
+output_enum!(
+    event_statuses,
+    eq::EventStatus,
+    "EventStatus",
+    Located,
+    Crossed,
+    Grazing,
+    InconsistentSide,
+    Simultaneous,
+    AmbiguousIdentity,
+    UnresolvedTrial,
+    Unlocated,
+    CriticalCandidate
+);
+
+macro_rules! evidence {
+    ($native:ty,$name:ident,$($field:ident),+) => {
+        impl View for $native {
+            fn view(&self,py:Python<'_>)->Output{
+                output!(py,$name,$($field=self.$field.view(py)?),+)
+            }
+        }
+    }
+}
+evidence!(
+    driver::Work,
+    PathWork,
+    attempts,
+    iterations,
+    evaluations,
+    hessian_calls
+);
+evidence!(
+    arc::ArcTangent,
+    ArcTangent,
+    direction,
+    metric,
+    pivot,
+    rank,
+    backward_error,
+    uncertainty
+);
+evidence!(
+    arc::TurningPoint,
+    TurningPoint,
+    coordinate,
+    sides,
+    best,
+    derivative,
+    extremum,
+    last_change,
+    location_error,
+    width,
+    second_derivative,
+    simple
+);
+evidence!(
+    arc::ArcAttempt,
+    ArcAttempt,
+    operation,
+    seed,
+    coordinate,
+    result,
+    status,
+    scaled_residual,
+    failure,
+    work,
+    factorizations,
+    searches,
+    trials,
+    subsets,
+    rank,
+    condition,
+    active_bounds
+);
+evidence!(
+    eq::Minimum,
+    StationaryMinimum,
+    lineage,
+    trial,
+    distance,
+    error
+);
+evidence!(
+    eq::ContactBracket,
+    ContactBracket,
+    lineage,
+    bracket,
+    slopes,
+    errors,
+    distance
+);
+evidence!(
+    rows::PhaseEvaluation,
+    PathPhase,
+    pressure,
+    composition,
+    amount,
+    volume,
+    eta
+);
+evidence!(
+    rows::PhasePoint,
+    PathCenter,
+    point,
+    temperature,
+    pressure,
+    feed,
+    feed_total,
+    phases,
+    present,
+    clamped,
+    parameter_actions
+);
+evidence!(
+    sens::LimitAction,
+    LimitAction,
+    actions,
+    tangent,
+    shadow_distance,
+    path_rate,
+    slope_errors
+);
+evidence!(
+    sens::SolvedStateActionBatch,
+    LimitBatch,
+    order,
+    results,
+    maximum_backward_error,
+    rank,
+    condition,
+    used_adjoint,
+    maximum_energy_order,
+    linear_solves
+);
+evidence!(
+    sens::SolvedStateActionValue,
+    LimitValue,
+    observable,
+    value,
+    action,
+    status,
+    diagnostic_message
+);
+evidence!(
+    sens::BoundaryActions,
+    FluidLimitActions,
+    status,
+    before,
+    after
+);
+evidence!(
+    sens::SolidBoundaryActions,
+    SolidLimitActions,
+    event,
+    before_vertices,
+    after_vertices,
+    before,
+    after
+);
+evidence!(
+    eq::boundary_event::BoundaryActionResult,
+    SolidLimitEvent,
+    status,
+    forcing_h,
+    reduced_matrix_m,
+    before,
+    after
+);
+evidence!(
+    eq::boundary_event::SideBoundaryAction,
+    LimitSide,
+    incident,
+    regular_slopes
+);
+evidence!(
+    eq::solid_lcp::SolidBoundarySide,
+    SolidIncident,
+    status,
+    branches,
+    unresolved_amounts,
+    families,
+    subsets_examined,
+    singular_subsets
+);
+evidence!(
+    eq::solid_lcp::SolidBoundaryBranch,
+    SolidVertex,
+    entering,
+    amount_slopes,
+    dual_slopes,
+    backward_error,
+    grazing
+);
+evidence!(
+    eq::solid_family::SolidSolutionFamily,
+    SolidFamily,
+    vertices,
+    rays,
+    null_space,
+    invariants,
+    totals
+);
+macro_rules! labels{
+    ($($t:ty),+) => {$(impl View for $t{
+        fn view(&self,py:Python<'_>)->Output{format!("{self:?}").into_py_any(py)}
+    })+}
+}
+labels!(
+    arc::Operation,
+    arc::ArcLimit,
+    eq::nlp::Status,
+    q::DeclaredError,
+    eq::boundary_event::BoundaryStatus,
+    eq::solid_lcp::LcpStatus,
+    sens::SolvedStateObservable
+);
+impl View for eq::math::Matrix {
+    fn view(&self, py: Python<'_>) -> Output {
+        (0..self.rows())
+            .map(|i| self.row(i))
+            .collect::<Vec<_>>()
+            .into_py_any(py)
+    }
+}
+impl View for Coordinate {
+    fn view(&self, py: Python<'_>) -> Output {
+        match self {
+            Self::Temperature => "temperature".into_py_any(py),
+            Self::Pressure => "pressure".into_py_any(py),
+            Self::Lever(i) => format!("lever:{i}").into_py_any(py),
+            _ => format!("{self:?}").into_py_any(py),
+        }
+    }
+}
+impl View for arc::Record {
+    fn view(&self, py: Python<'_>) -> Output {
+        use arc::Record::*;
+        let (kind, index) = match *self {
+            Accepted(i) => ("accepted", i),
+            Rejected(i) => ("rejected", i),
+            Auxiliary(i) => ("auxiliary", i),
+            Critical(i) => ("critical", i),
+        };
+        output!(py, PathRecord, kind = kind, index = index)
+    }
+}
+fn monitor_view(py: Python<'_>, m: eq::MonitorEvidence) -> Output {
+    let scans = m
+        .scans
+        .into_iter()
+        .map(|s| {
+            output!(
+                py,
+                MonitorScan,
+                state = s.state.view(py)?,
+                lineage = s.lineage,
+                report = stability::StabilityReport::from(s.report)
+            )
+        })
+        .collect::<PyResult<Vec<_>>>()?;
+    output!(
+        py,
+        MonitorEvidence,
+        scans = scans,
+        retired = m.retired.view(py)?,
+        minima = m.minima.view(py)?
+    )
+}
+fn side(py: Python<'_>, s: &eq::EventSide, end: Option<&DeclaredInputs>) -> Output {
+    output!(
+        py,
+        EventSide,
+        declaration = declaration(py, &s.declaration, Some(&s.center), end)?,
+        tangent = s.tangent.view(py)?,
+        center = s.center.view(py)?,
+        higher_order = s.higher_order.view(py)?,
+        value = s.value,
+        slope = s.slope,
+        error = s.error
+    )
+}
+#[pyclass(module="epcsaft._core",extends=ContinuationResult)]
+pub(super) struct SegmentResult;
+#[pymethods]
+impl SegmentResult {
+    #[getter]
+    fn path(slf: &Bound<'_, Self>) -> Object {
+        slf.clone().into_any().unbind()
+    }
+}
+#[pyclass(module = "epcsaft._core", dict, subclass)]
+pub(super) struct ContinuationResult {
+    data: eq::SegmentResult,
+    end: Option<DeclaredInputs>,
+    work: driver::Work,
+    monitor: Object,
+}
+impl ContinuationResult {
+    fn states_view(&self, py: Python<'_>, rs: &[driver::EquilibriumResult]) -> Output {
+        rs.iter()
+            .map(|r| wrap_state(py, r, self.end.as_ref()))
+            .collect::<PyResult<Vec<_>>>()?
+            .into_py_any(py)
+    }
+}
+pub(super) fn segment_view(
+    py: Python<'_>,
+    mut data: eq::SegmentResult,
+    work: driver::Work,
+    end: Option<DeclaredInputs>,
+    domains: &mut Domains<'_>,
+    segment: bool,
+) -> Output {
+    let from = domains.mark();
+    if domains.model.bounds.is_some() {
+        let path = &data.path;
+        for r in path
+            .states
+            .iter()
+            .chain(&path.critical_points)
+            .chain(&path.arc.auxiliary)
+            .chain(&path.rejected)
+        {
+            domains.state(r, None)?;
+        }
+        for event in &data.events {
+            domains.point(&event.before.center, None)?;
+            domains.point(&event.after.center, None)?;
+        }
+    }
+    let monitor = monitor_view(py, std::mem::take(&mut data.monitor))?;
+    let base = ContinuationResult {
+        data,
+        end,
+        work,
+        monitor,
+    };
+    let value = if segment {
+        Bound::new(py, (SegmentResult, base))?.into_any().unbind()
+    } else {
+        base.into_py_any(py)?
+    };
+    if domains.rows.len() > from.0 {
+        value.setattr(py, "_domain_violations", domains.since(py, from)?)?;
+    }
+    Ok(value)
+}
 #[pymethods]
 impl ContinuationResult {
     #[getter]
@@ -489,22 +846,23 @@ impl ContinuationResult {
     }
     #[getter]
     fn success(&self) -> bool {
-        self.0.success()
+        self.data.path.success()
     }
     #[getter]
     fn stop(&self, py: Python<'_>) -> Output {
-        self.0.stop.view(py)
+        self.data.path.stop.view(py)
     }
     #[getter]
     fn message(&self) -> String {
-        self.0
-            .failure
-            .as_ref()
-            .map_or_else(|| format!("{:?}", self.0.stop), |v| format!("{v:?}"))
+        self.data.path.failure.as_ref().map_or_else(
+            || format!("{:?}", self.data.path.stop),
+            |v| format!("{v:?}"),
+        )
     }
     #[getter]
     fn cause_message(&self) -> String {
-        self.0
+        self.data
+            .path
             .failure
             .as_ref()
             .map(|v| format!("{v:?}"))
@@ -512,15 +870,16 @@ impl ContinuationResult {
     }
     #[getter]
     fn cause_stop(&self, py: Python<'_>) -> Output {
-        self.0.cause.view(py)
+        self.data.path.cause.view(py)
     }
     #[getter]
     fn path_values(&self) -> Vec<f64> {
-        self.0.path_values.clone()
+        self.data.path.path_values.clone()
     }
     #[getter]
     fn parameter_values(&self) -> Vec<Vec<f64>> {
-        self.0
+        self.data
+            .path
             .states
             .iter()
             .filter_map(|r| {
@@ -533,141 +892,454 @@ impl ContinuationResult {
     }
     #[getter]
     fn states(&self, py: Python<'_>) -> Output {
-        let Some(start) = &self.1 else {
-            return self.0.states.view(py);
-        };
-        let list = PyList::empty(py);
-        let conditions = self.conditions(py)?;
-        for (index, r) in self.0.states.iter().enumerate() {
-            let declaration = class(py, "_snapshot")?.call1((start,))?;
-            if let Some(condition) = conditions.get(index) {
-                declaration.setattr("envelope", condition)?;
-            }
-            let phases = declaration.getattr("phases")?;
-            for (i, phase) in r.compiled.phases().iter().enumerate() {
-                phases.get_item(i)?.setattr("kind", phase.kind.view(py)?)?;
-            }
-            declaration.setattr("phases", phases)?;
-            list.append(solve::wrap(py, r.clone(), Some(declaration.unbind()))?)?;
-        }
-        Ok(list.into_any().unbind())
+        self.states_view(py, &self.data.path.states)
+    }
+    #[getter]
+    fn rejected(&self, py: Python<'_>) -> Output {
+        self.states_view(py, &self.data.path.rejected)
+    }
+    #[getter]
+    fn auxiliary(&self, py: Python<'_>) -> Output {
+        self.states_view(py, &self.data.path.arc.auxiliary)
+    }
+    #[getter]
+    fn events(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
+        self.data
+            .events
+            .iter()
+            .map(|e| {
+                output!(
+                    py,
+                    PathEvent,
+                    transition = e.transition.view(py)?,
+                    ordinal = e.ordinal,
+                    lineage = e.lineage,
+                    bracket = e.bracket.view(py)?,
+                    located = e.located.view(py)?,
+                    distance = e.distance,
+                    before = side(py, &e.before, self.end.as_ref())?,
+                    after = side(py, &e.after, self.end.as_ref())?,
+                    status = e.status.view(py)?,
+                    restart = e.restart.view(py)?,
+                    cause = e.cause.view(py)?,
+                    fixed_fluid = e.fixed_fluid.view(py)?,
+                    fixed_solid = e.fixed_solid.view(py)?
+                )
+            })
+            .collect()
+    }
+    #[getter]
+    fn monitor(&self, py: Python<'_>) -> Object {
+        self.monitor.clone_ref(py)
+    }
+    #[getter]
+    fn distance(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.distance.view(py)
+    }
+    #[getter]
+    fn tangents(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.tangents.view(py)
+    }
+    #[getter]
+    fn turns(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.turns.view(py)
+    }
+    #[getter]
+    fn attempt_log(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.log.view(py)
+    }
+    #[getter]
+    fn exhausted(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.exhausted.view(py)
+    }
+    #[getter]
+    fn bracket(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.bracket.view(py)
+    }
+    #[getter]
+    fn kernel(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.kernel.view(py)
+    }
+    #[getter]
+    fn branch_point(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.branch_point.view(py)
+    }
+    #[getter]
+    fn lost_minimum(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.lost_minimum.view(py)
+    }
+    #[getter]
+    fn unlocated(&self, py: Python<'_>) -> Output {
+        self.data.path.arc.unlocated.view(py)
+    }
+    #[getter]
+    fn contacts(&self, py: Python<'_>) -> Output {
+        self.data.contacts.view(py)
+    }
+    #[getter]
+    fn metastable(&self, py: Python<'_>) -> Output {
+        self.data.metastable.view(py)
+    }
+    #[getter]
+    fn event_status(&self, py: Python<'_>) -> Output {
+        self.data.status.view(py)
+    }
+    #[getter]
+    fn competing(&self, py: Python<'_>) -> Output {
+        self.data.competing.view(py)
+    }
+    #[getter]
+    fn competing_lineages(&self, py: Python<'_>) -> Output {
+        self.data.competing_lineages.view(py)
+    }
+    #[getter]
+    fn incident_slope(&self, py: Python<'_>) -> Output {
+        self.data.incident_slope.view(py)
+    }
+    #[getter]
+    fn work(&self, py: Python<'_>) -> Output {
+        self.work.view(py)
     }
     #[getter]
     fn last_result(&self, py: Python<'_>) -> Output {
-        self.0
+        self.data
+            .path
             .rejected
             .last()
-            .map_or_else(|| Ok(py.None()), |r| r.view(py))
+            .map_or_else(|| Ok(py.None()), |r| wrap_state(py, r, self.end.as_ref()))
     }
     #[getter]
     fn critical_points(&self, py: Python<'_>) -> Output {
-        self.0.critical_points.view(py)
+        self.states_view(py, &self.data.path.critical_points)
     }
     #[getter]
     fn critical_seeds(&self, py: Python<'_>) -> Output {
-        self.0.critical_seeds.view(py)
+        self.data.path.critical_seeds.view(py)
     }
     #[getter]
     fn reached_path(&self) -> f64 {
-        self.0.path_values.last().copied().unwrap_or_default()
+        self.data
+            .path
+            .path_values
+            .last()
+            .copied()
+            .unwrap_or_default()
     }
     #[getter]
     fn attempted_path(&self) -> Option<f64> {
-        self.0.attempted_path
+        self.data.path.attempted_path
     }
     #[getter]
     fn attempts(&self) -> usize {
-        self.0.attempts
+        self.data.path.attempts
     }
     #[getter]
     fn accepted_steps(&self) -> usize {
-        self.0.states.len().saturating_sub(1)
+        self.data.path.states.len().saturating_sub(1)
     }
     #[getter]
     fn retries(&self) -> usize {
-        self.0.retries
+        self.data.path.retries
     }
     #[getter]
     fn event_phase(&self) -> Option<usize> {
-        self.0.rejected.last().and_then(|r| match r.topology_event {
-            driver::TopologyEvent::PhaseDisappearance(i) => Some(i),
-            _ => None,
-        })
+        self.data
+            .path
+            .rejected
+            .last()
+            .and_then(|r| match r.topology_event {
+                driver::TopologyEvent::PhaseDisappearance(i) => Some(i),
+                _ => None,
+            })
     }
     #[getter]
     fn event_pair(&self) -> Option<(usize, usize)> {
-        self.0.rejected.last().and_then(|r| match r.topology_event {
-            driver::TopologyEvent::Coalescence(i, j) => Some((i, j)),
-            _ => None,
-        })
+        self.data
+            .path
+            .rejected
+            .last()
+            .and_then(|r| match r.topology_event {
+                driver::TopologyEvent::Coalescence(i, j) => Some((i, j)),
+                _ => None,
+            })
     }
     #[getter]
     fn conditions(&self, py: Python<'_>) -> PyResult<Vec<Object>> {
-        use layout::EnvelopeCoordinate::*;
-        let mut conditions = vec![];
-        for r in &self.0.states {
-            if let Some(layout::Condition::Envelope { coordinate, target }) = r.compiled.condition()
-            {
-                let (kind, component) = match coordinate {
-                    LogTemperature => ("LogTemperature", 0),
-                    LogPressure => ("LogPressure", 0),
-                    LogK(i) => ("LogK", *i),
-                };
-                let v = class(py, "EnvelopeCondition")?.call0()?;
-                v.setattr("kind", member(py, "EnvelopeCoordinate", kind)?)?;
-                v.setattr("component", component)?;
-                v.setattr("target", *target)?;
-                conditions.push(v.unbind());
-            }
-        }
-        Ok(conditions)
+        self.data
+            .path
+            .states
+            .iter()
+            .filter_map(|r| match r.compiled.condition() {
+                Some(layout::Condition::Envelope { coordinate, target }) => {
+                    Some(envelope(py, *coordinate, *target))
+                }
+                _ => None,
+            })
+            .collect()
     }
 }
+fn invalid(s: &str) -> q::DeclaredError {
+    q::DeclaredError::InvalidInput(s.into())
+}
+pub(super) fn stopped(out: &mut eq::SegmentResult, w: &DriverLimits, e: q::DeclaredError) {
+    let path = &mut out.path;
+    path.stop = if w.exhausted() || matches!(e, q::DeclaredError::Budget(_)) {
+        path.arc
+            .exhausted
+            .get_or_insert(arc::ArcLimit::Driver(w.work_limit()));
+        ch::ContinuationStop::BudgetExhausted
+    } else if matches!(e, q::DeclaredError::InvalidInput(_)) {
+        ch::ContinuationStop::InvalidPath
+    } else if path.states.is_empty() {
+        ch::ContinuationStop::InitialFailure
+    } else {
+        ch::ContinuationStop::Stalled
+    };
+    path.failure = Some(e);
+}
+
+fn trace_path(
+    a: &compile::CompiledSystem,
+    b: &compile::CompiledSystem,
+    initial: Option<&driver::EquilibriumResult>,
+    mut req: eq::SegmentRequest,
+    segmented: bool,
+    w: &mut DriverLimits,
+    out: &mut eq::SegmentResult,
+) -> Native<()> {
+    use Coordinate::*;
+    let mut backend = PounceBackend;
+    let envelope = matches!(a.condition(), Some(layout::Condition::Envelope { .. }));
+    let envelope_cell = |column, value| {
+        let mut inputs = a.inputs().clone();
+        match column {
+            Temperature => inputs.specification.temperature = q::Intensive::Fixed(value),
+            Pressure => inputs.specification.pressure = q::Intensive::Fixed(value),
+            _ => return Err(invalid("expected an intensive envelope section")),
+        }
+        compile::compile_declared(
+            a.model(),
+            &DeclaredProblem::new(a.topology().clone(), inputs)?,
+        )
+    };
+    let physical = match a.condition() {
+        Some(layout::Condition::Envelope {
+            coordinate: layout::EnvelopeCoordinate::LogTemperature,
+            target,
+        }) => Some(envelope_cell(Temperature, target.exp())?),
+        Some(layout::Condition::Envelope {
+            coordinate: layout::EnvelopeCoordinate::LogPressure,
+            target,
+        }) => Some(envelope_cell(Pressure, target.exp())?),
+        _ => None,
+    };
+    let source = physical.as_ref().unwrap_or(a);
+    let solved;
+    let initial = if let Some(r) = initial {
+        if !r.success
+            || !matches!((r.compiled.model().helmholtz(),a.model().helmholtz()),
+            (Some(x),Some(y)) if x.parameters()==y.parameters() && x.solver_options()==y.solver_options())
+            || r.compiled.n_feed() != a.n_feed()
+        {
+            return Err(invalid(
+                "expected an admitted path start for this model and feed",
+            ));
+        }
+        r
+    } else {
+        if w.exhausted() {
+            return Err(q::DeclaredError::Budget(None));
+        }
+        let seed = eq::boundary::caloric_start(&mut backend, source, w)?;
+        solved = driver::try_solve_compiled(source, &seed, &mut backend, w)?;
+        if !solved.success {
+            out.path.failure = solved.failure.clone();
+            out.path.rejected.push(solved);
+            if w.exhausted() {
+                return Err(q::DeclaredError::Budget(None));
+            }
+            return Ok(());
+        }
+        &solved
+    };
+    let log_k;
+    let source = if envelope && physical.is_none() {
+        let point = initial
+            .state
+            .as_ref()
+            .ok_or_else(|| invalid("missing log-K seed"))?;
+        log_k = envelope_cell(Pressure, point.pressure)?;
+        &log_k
+    } else {
+        source
+    };
+    // Release one fixed intensive when it is the only control. Coupled
+    // changes and explicit lever paths use the native affine compiler.
+    let spec = &source.inputs().specification;
+    let mut other = b.inputs().clone();
+    let axis = match (spec.temperature, spec.pressure, req.arc.initial_axis) {
+        (q::Intensive::Fixed(_), q::Intensive::Free(_), _) if envelope => Temperature,
+        (q::Intensive::Free(_), q::Intensive::Fixed(_), _) if envelope => Pressure,
+        (_, _, axis) => axis,
+    };
+    let target = match axis {
+        Temperature => std::mem::replace(&mut other.specification.temperature, spec.temperature),
+        Pressure => std::mem::replace(&mut other.specification.pressure, spec.pressure),
+        _ => q::Intensive::Free(None),
+    };
+    let release = envelope
+        || (source.inputs() == &other
+            && source.phases() == b.phases()
+            && source.condition() == b.condition()
+            && source
+                .problem()
+                .zip(b.problem())
+                .is_none_or(|(x, y)| x.can_refresh_from(y))
+            && !target.is_free());
+    let mut cell = if release {
+        let value = if envelope {
+            if axis == Temperature {
+                source.seed_temperature()
+            } else {
+                source.seed_pressure()
+            }
+        } else {
+            target
+                .seed()
+                .ok_or_else(|| invalid("missing intensive target"))?
+        };
+        req.arc.target = Some((axis, value));
+        req.arc.straddle &= source.phases().len() == 2
+            && source.phases()[0].kind != source.phases()[1].kind
+            && source
+                .phases()
+                .iter()
+                .any(|p| p.amount == q::AmountKind::Pinned(0.))
+            && source.inputs().reactions.is_empty()
+            && source.inputs().species.iter().all(|s| s.charge == 0)
+            && req.monitor.is_none();
+        if req.arc.straddle && req.arc.options.envelope_straddle == 0. {
+            req.arc.options.envelope_straddle = 0.01;
+        }
+        arc::release_intensive(source, axis)?
+    } else {
+        req.arc.straddle = false;
+        req.arc.target = Some((Lever(0), 1.));
+        arc::straight_cell(a, b, &[])?
+    };
+    if !cell.solids().is_empty() {
+        cell = cell.with_solid_presence(&initial.active_solids)?;
+    }
+    let start = arc::path_start(&cell, &initial.compiled, initial.coordinates())?;
+    if segmented {
+        eq::trace_segments_into(&mut backend, &cell, &start, &req, w, out)
+    } else {
+        arc::trace_arclength_into(&mut backend, &cell, &start, &req.arc, w, &mut out.path)
+    }
+}
+
 #[pyfunction]
 fn continue_equilibrium(py: Python<'_>, model: &HelmholtzModel, request: &Any<'_>) -> Output {
     let m = Model::eos(model, vec![])?;
     let params = get!(request, parameter_targets, Vec<f64>);
-    let o = options(&request.getattr("options")?)?;
-    let target = class(py, "_snapshot")?.call1((request.getattr("target_problem")?,))?;
+    let o = request.getattr("options")?;
+    let parameterization = get!(o, parameterization, String);
+    let policy = get!(o, event_policy, Option<Arg<eq::EventPolicy>>).map(|p| p.0);
+    let segmented = policy.is_some() || !o.getattr("monitor")?.is_none();
+    let limits = work_limits(get!(o, work_limits, Option<Any>).as_ref())?;
     let start = class(py, "_snapshot")?.call1((request.getattr("start_problem")?,))?;
+    let target = class(py, "_snapshot")?.call1((request.getattr("target_problem")?,))?;
     let a = compiled(&m, &start)?;
+    let is_arc = parameterization == "arclength";
+    let spinodal =
+        is_arc && (!start.getattr("spinodal")?.is_none() || !target.getattr("spinodal")?.is_none());
     let b = if matches!(a.condition(), Some(layout::Condition::Envelope { .. })) {
         a.clone()
     } else {
         compiled(&m, &target)?
     };
-    let result = run(
-        py,
-        "continue_equilibrium",
-        || match eq::continuation::continue_equilibrium(
-            &mut PounceBackend,
-            &a,
-            &b,
-            &params,
-            o,
-            &mut DriverLimits::default(),
-        ) {
-            Err(e @ q::DeclaredError::InvalidInput(_)) => {
-                Ok(eq::continuation::ContinuationResult {
-                    stop: ch::ContinuationStop::InvalidPath,
-                    failure: Some(e),
-                    ..Default::default()
-                })
+    let mut initial = None;
+    let mut req = None;
+    let mut natural = None;
+    if is_arc {
+        initial =
+            get!(request, start_result, Option<PyRef<EquilibriumResult>>).map(|r| r.0.clone());
+        let default_axis = match a.condition() {
+            Some(layout::Condition::Envelope {
+                coordinate: layout::EnvelopeCoordinate::LogTemperature,
+                ..
+            }) => Coordinate::Temperature,
+            Some(layout::Condition::Envelope { .. }) => Coordinate::Pressure,
+            _ if a.inputs() == b.inputs() => {
+                if a.inputs().specification.temperature.is_free() {
+                    Coordinate::Pressure
+                } else {
+                    Coordinate::Temperature
+                }
             }
-            value => value,
-        },
-    )?;
-    let value = Bound::new(py, ContinuationResult(result, Some(start.unbind())))?;
-    let r = value.borrow();
-    let states =
-        r.0.states
-            .iter()
-            .chain(&r.0.critical_points)
-            .chain(r.0.rejected.last())
-            .enumerate();
-    let answer = value.clone().into_any().unbind();
-    solve::report_states(py, model, &answer, states)?;
-    Ok(answer)
+            _ => Coordinate::Lever(0),
+        };
+        req = Some(eq::SegmentRequest {
+            arc: arc_options(&o, default_axis)?,
+            policy: policy.unwrap_or(eq::EventPolicy::Stop),
+            monitor: monitor(&o, m.species.len())?,
+            max_branches: get!(o, max_branches),
+            max_subsets: get!(o, max_subsets),
+        });
+    } else if parameterization == "natural"
+        && get!(o, sign, f64) == 1.
+        && get!(o, max_refinements, usize) == 32
+        && get!(o, max_branches, usize) == 8
+        && get!(o, max_subsets, usize) == 16
+        && get!(o, straddle, bool)
+        && o.getattr("temperature_bounds")?.is_none()
+        && o.getattr("pressure_bounds")?.is_none()
+        && o.getattr("initial_axis")?.is_none()
+        && o.getattr("maximum_step")?.is_none()
+        && o.getattr("resolution")?.is_none()
+    {
+        natural = Some(options(&o)?);
+    }
+    let (out, work) = run(py, "continue_equilibrium", || {
+        let mut w = DriverLimits::new(&limits);
+        let mut out = eq::SegmentResult::default();
+        if let Some(req) = req {
+            if !params.is_empty() || spinodal {
+                stopped(
+                    &mut out,
+                    &w,
+                    invalid("arclength excludes parameter and spinodal paths"),
+                );
+            } else if let Err(e) =
+                trace_path(&a, &b, initial.as_ref(), req, segmented, &mut w, &mut out)
+            {
+                stopped(&mut out, &w, e);
+            }
+        } else if let Some(options) = natural.filter(|_| !segmented) {
+            match arc::continue_equilibrium(&mut PounceBackend, &a, &b, &params, options, &mut w) {
+                Ok(p) => out.path = p,
+                Err(e @ q::DeclaredError::InvalidInput(_)) => stopped(&mut out, &w, e),
+                Err(e) => return Err(e),
+            }
+        } else {
+            stopped(
+                &mut out,
+                &w,
+                invalid(
+                    "expected natural or arclength; arclength controls, monitoring and events require arclength",
+                ),
+            );
+        }
+        Ok((out, w.budget_spent()))
+    })?;
+    let end = is_arc.then(|| {
+        b.problem()
+            .map_or(b.inputs(), DeclaredProblem::inputs)
+            .clone()
+    });
+    let mut domains = Domains::new(model);
+    let value = segment_view(py, out, work, end, &mut domains, false)?;
+    domains.finish(py, value)
 }
 #[pyclass(module = "epcsaft._core", dict)]
 struct EquilibriumStartsResult(eq::EquilibriumStartsResult, Object);
@@ -820,8 +1492,12 @@ fn density_pathology_report(
     )
 }
 pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    enumeration(m, "EventPolicy", "Stop Cross")?;
+    transitions(m)?;
+    event_statuses(m)?;
     classes!(
         m,
+        SegmentResult,
         Superancillary,
         CharacteristicLevel,
         CharacteristicPoint,

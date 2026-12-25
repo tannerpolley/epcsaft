@@ -170,7 +170,8 @@ fn compatible(c: &CompiledSystem, old: &CompiledSystem) -> Result<()> {
     previous(a.solids.len() == b.solids.len(), "solid count differs")?;
     for (u, v) in a.solids.iter().zip(&b.solids) {
         previous(
-            u.dissolution.stoichiometry == v.dissolution.stoichiometry
+            u.cage == v.cage
+                && u.dissolution.stoichiometry == v.dissolution.stoichiometry
                 && std::mem::discriminant(&u.amount) == std::mem::discriminant(&v.amount),
             &format!("solid {} differs", u.dissolution.name),
         )?;

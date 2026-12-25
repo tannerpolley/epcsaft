@@ -62,6 +62,8 @@ pub enum PhaseKind {
 /// A pin is a fraction of total feed moles, including zero for an incipient phase.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AmountKind {
+    /// Zero solid amount with equality of the fluid and solid potentials.
+    Saturated,
     Free,
     Pinned(f64),
 }
@@ -275,6 +277,7 @@ pub struct ReactionSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolidSpec {
+    pub cage: Option<epcsaft_props::CageHydrateSpec>,
     pub dissolution: ReactionSpec,
     pub molar_volume_m3_per_mol: f64,
     pub amount: AmountKind,

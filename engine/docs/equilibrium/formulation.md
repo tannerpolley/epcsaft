@@ -531,6 +531,27 @@ the assembled row errors through the exact endpoint Jacobian in the same
 local branch. A supplied composition error can enter the projection through
 the log pins.
 
+### Zero-pinned cage hydrates
+
+At fixed temperature and pressure, attach a `CageHydrate` to a `Solid`
+with `Pinned(0)`. The dissolution formula contains only one mole of solvent
+water with the `PureLiquid` reference. Supply the empty-lattice dissolution
+law, positive reference pressure and positive absolute lattice molar volume.
+EqID `cage_hydrate_affinity` gives the affinity in the declared fluid state.
+A positive value favors formation under that constraint.
+
+Each `Cage` declares a positive multiplicity per water and exactly one
+`GuestOccupancy` per neutral non-water model species, including zero-feed
+guests. Declare `Excluded()` or `TwoParameter(A, B, Tmin, Tmax)` explicitly.
+Use empty guest mappings for gas-free water and salts. The fixed temperature
+must satisfy the dissolution and occupancy intervals. Read `cage_occupancy`
+in solid order on the result. Each theta row follows its cage's guest order.
+Uptake follows the first cage's order. Hydration number is absent at zero uptake.
+
+This calculation excludes hydrate amounts, calorics, stability searches,
+phase discovery, paths, critical and envelope conditions, azeotropes and ASL
+records. It makes no prediction of the equilibrium hydrate amount.
+
 ### Pure stoichiometric solids
 
 A pure solid s (ADR 0013) is not a fluid phase: it has no composition, density
@@ -688,9 +709,9 @@ Raw `Discover` retains the distinction between completion and this verdict.
 `fast` to the Rust binding, which selects `FastTested` and requires a completed Full check on
 the Fast candidate even when no split was found. An incomplete Full check
 returns `incomplete` and retains the candidate and partial round for diagnosis.
-Declared `tp_flash` runs no discovery. Only explicit
-`stability_test(...)` calls test an accepted declared result. Declared solves,
-continuation, parameter fitting and ASL never invoke either implicitly.
+Declared `tp_flash` runs no discovery. Use `stability_test(...)` for an accepted
+snapshot or explicitly request path monitoring to track stationary minima
+along a branch. Unmonitored continuation performs no trial searches.
 The fixed-T/P phase-disappearance exception has its own finite search. When
 a reacting ionic liquid vanishes and the neutral vapor closes, the vapor
 chemical potentials \(\bar\mu_v\) determine a plane on the original

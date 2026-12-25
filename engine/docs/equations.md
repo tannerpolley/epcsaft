@@ -3556,7 +3556,7 @@ $$
 - Status: Source equation
 - Source: [Michelsen1982] Part I Eqs. 13–19 and 25–27; T,P Jacobian derived from the IsothermalPhaseHessian columns
 - Description: Michelsen's modified tangent-plane objective g* over positive trial mole numbers W on support S, at fixed T/P and the frozen shift s = standard − plane of `tangent_plane_distance`; w = W/ΣW and v is the trial label's density-owner molar volume (m³/mol). ψᵢ = Fᵢ − ln v = ln φᵢ + ln(P/RT), with F the residual reduced Helmholtz energy at unit amount (Fᵢ dimensionless, F_iV in m⁻³, F_VV in mol m⁻⁶, and Fᵢⱼ in mol⁻¹, using SI derivative columns). Jᵢⱼ = n ∂ln φᵢ/∂nⱼ at fixed T,P is dimensionless and symmetric with Σᵢ wᵢJᵢⱼ = 0.
-- Change note: All-neutral, non-reacting systems only. A stationary point has tpd = k = −ln ΣW; the shared tail reevaluates tpd and keeps every acceptance check.
+- Change note: In search, restrict to all-neutral, non-reacting systems. At stationarity tpd = k = −ln ΣW. The shared search tail reevaluates tpd and keeps every acceptance check. ADR 0012 D1 (2026-12-23, #726) also admits one neutral trial against any admitted homogeneous frozen parent plane, including an electrolyte liquid, only for explicit epcsaft_phase_margin and its first-order variant. No phase search or driver fallback applies there.
 
 $$
 \begin{aligned}
@@ -3566,6 +3566,35 @@ g^*(\mathbf W)&=1+\sum_{i\in S}W_i\left(\ln W_i+\psi_i(\mathbf w)+s_i-1\right),\
 \alpha_i=2\sqrt{W_i},\qquad
 H_{ij}=\delta_{ij}+\frac{\sqrt{W_iW_j}}{\sum_l W_l}J_{ij}+\tfrac12\delta_{ij}g_i\quad\text{(Eqs. 25–27)},\\
 J_{ij}&=F_{ij}+1+\frac{p_ip_j}{p_V},\qquad p_i=\frac1v-F_{iV},\qquad p_V=-F_{VV}-\frac1{v^2}.
+\end{aligned}
+$$
+
+## `declared_trial_phase_margin`
+
+- Section: Equilibrium / Tangent-plane testing
+- Status: Exact derivation
+- Source: Stationarity of `tangent_plane_distance` with the Jacobian of `michelsen_modified_tangent_plane`, differentiated on fixed support ([#726](https://github.com/tannerpolley/epcsaft/issues/726) §§1–3).
+- Description: Dimensionless margin τ and normalized stationary trial fractions w = w* on m neutral species S. The homogeneous parent α and trial β share T (K), P (Pa) and active parameters θ, so ln(P/RT) cancels. Parent fractions x are normalized and charge projected. Both fractions are positive on S, and w vanishes elsewhere. All sums and arrays below are restricted to S.
+- Change note: Use straight directions a,b in (T,P,x,θ) on regular branches. Write ℓ = ln φ. Trial Hessian contractions use the first trial responses in u, excluding w_ab. Products of vectors are componentwise. The log-ratio derivatives k and r avoid subtracting large ideal trace terms. ALG-STABILITY owns raw-weight curvature and admission.
+
+$$
+\begin{aligned}
+d_i&=\ln x_i+\ell_i^\alpha,\qquad
+\ln w_i+\ell_i^\beta-d_i=\tau=\frac{\mathrm{TPD}^*}{RT},\qquad \sum_i w_i=1,\\
+J_{ij}&=D_w\ell_i^\beta[e_j-w],\qquad W=\operatorname{diag}(w),\qquad
+B=\begin{pmatrix}I+JW&-\mathbf 1\\w^\top&0\end{pmatrix},\\
+y_{i,a}&=x_{i,a}/x_i,\qquad E_a=\left.\partial_a\ell^\beta\right|_w-D_a\ell^\alpha,\qquad
+k_{i,a}=\partial_a\ln(w_i/x_i),\\
+B\binom{k_a}{\tau_a}&=\binom{-E_a-JW y_a}{-w^\top y_a},\qquad
+s_a=y_a+k_a,\qquad w_a=W s_a,\qquad \tau_a=w^\top(E_a-y_a),\\
+u_a&=(T_a,P_a,w_a,\theta_a),\qquad
+F=D^2\ell^\beta[u_a,u_b]-D^2\ell^\alpha[a,b],\\
+c&=k_a s_b+y_a k_b=s_a s_b-y_a y_b,\qquad r=\partial_b k_a,\\
+B\binom{r}{\tau_{ab}}&=\binom{-F-JWc}{-w^\top c},\qquad
+w_{ab}=W(r+c),\qquad \tau_{ab}=w^\top(F-c),\\
+L&=\operatorname{diag}(W^{1/2},1),\qquad H=I+W^{1/2}JW^{1/2},\\
+LBL^{-1}&=\begin{pmatrix}H&-\sqrt w\\(\sqrt w)^\top&0\end{pmatrix},\qquad
+H\sqrt w=\sqrt w\quad(Jw=0),\qquad \det B=\det H .
 \end{aligned}
 $$
 
@@ -4305,6 +4334,32 @@ $$
 r_S=\frac{\sum_p N_p s_p^{tot}+\sum_s n_s s_s-S_{spec}}{N_{feed}R}.
 $$
 
+## `path_tangent`
+
+- Section: Equilibrium critical and envelope conditions
+- Status: Exact derivation
+- Source: Differentiation of the defining rows along a regular curve, Keller (1977) pseudo-arclength continuation.
+- Description: Remove the section from the square system in y (including duals) to obtain F with one fewer row than columns. Use the signed seed axis or the previous tangent weighted in the current diagonal metric W as border b. The physical norm must be positive.
+- Change note: The border fixes orientation. Zero metric weights exclude auxiliary coordinates from length while retaining their derivatives in the solve.
+
+$$
+\begin{bmatrix}F_y\\ b^T\end{bmatrix}v=
+\begin{bmatrix}0\\1\end{bmatrix},\qquad
+t=v/\sqrt{v^T W v}.
+$$
+
+## `arclength_section`
+
+- Section: Equilibrium critical and envelope conditions
+- Status: Exact derivation
+- Source: Keller (1977) pseudo-arclength continuation, tangent hyperplane through the predictor.
+- Description: At accepted state k freeze its unit tangent and metric. Advance by dimensionless step h and close the defining rows with one affine section.
+- Change note: A bound or target section replaces this row. The affine row contributes no second derivative.
+
+$$
+y_* = y_k + h t_k,\qquad t_k^T W_k(y-y_*)=0.
+$$
+
 ## `critical_equations`
 
 - Section: Equilibrium critical and envelope conditions
@@ -4346,12 +4401,25 @@ $$
 
 - Section: Equilibrium critical and envelope conditions
 - Status: Source equation
-- Source: equal phase compositions at a homogeneous azeotrope (Gibbs–Konovalov); FeOs `PhaseEquilibrium.binary_azeotrope` as the independent implementation
-- Description: The C − 1 rows of a binary azeotrope cell (a free feed phase and an incipient phase pinned at zero amount, exactly one of T and P free) that replace the first C − 1 species balances; the remaining balance is the total amount, and the declared feed composition is only the seed.
+- Source: equal phase compositions at a homogeneous azeotrope (Gibbs–Konovalov); FeOs `PhaseEquilibrium.binary_azeotrope` as the independent implementation for the binary case
+- Description: The C − 1 rows of a binary or ternary homogeneous azeotrope cell (a free feed phase and an incipient phase pinned at zero amount, exactly one of T and P free) that replace the first C − 1 species balances; the remaining balance is the total amount, and the declared feed composition is only the seed.
 - Change note: The rows are affine in the log-composition chart and add no Hessian. The C-th equality follows from the two normalization rows.
 
 $$
 \ln x_k^{inc}-\ln x_k^{feed}=0,\quad k=\text{support}[0..C-2],\qquad \sum_p N_p\sum_i x_{p,i}-N_{feed}=0.
+$$
+
+## `heteroazeotrope_condition`
+
+- Section: Equilibrium critical and envelope conditions
+- Status: Exact derivation
+- Source: Component conservation for vapor with the composition of the combined liquid inventory.
+- Description: Two free liquid amounts N_a and N_b in mol and a zero-pinned vapor v share equilibrium. Retain total amount and replace the independent component balances by log composition differences.
+- Change note: Both liquid amounts must be resolved positive. Normalization supplies the last composition equality.
+
+$$
+\ln x_{v,i}-\ln\left(\frac{N_a x_{a,i}+N_b x_{b,i}}{N_a+N_b}\right)=0,\quad
+i=1,\ldots,C-1,\qquad N_a+N_b=N_{\rm feed}.
 $$
 
 ## `solid_standard_gibbs`
@@ -4364,6 +4432,24 @@ $$
 
 $$
 g_s(T,P)=\sum_i\nu_{s,i}\,g_i(T)+RT\ln K_s^{\rho}(T,P^\circ)+V_s\,(P-P^\circ).
+$$
+
+## `cage_hydrate_affinity`
+
+- Section: Equilibrium cage hydrates
+- Status: Exact derivation
+- Source: Independent single-occupancy cages of van der Waals and Platteeuw (1959), two-parameter guest law and liquid reference of Antunes et al. (2018), Eq. 4 and Table 2, and ADR 0013.
+- Description: Per mole of lattice water, $g_\beta$ is the empty-lattice potential from `solid_standard_gibbs` with water coefficient +1, pure-liquid reference at positive $P^\circ$ and absolute molar volume $V_\beta$. The water chemical potential includes $+RT\ln a_w$. Each cage family has multiplicity $\nu_m$ per water. Use fugacity in Pa, $A$ in K/Pa, and $B,T$ in K. The solution plane $\lambda B_j$ and species standard $g_j^\rho/(RT)$ share the density gauge with unit reference density in mol/m³.
+- Change note: An excluded guest or a species removed by inventory has zero weight. Empty cages give zero saturation contribution. Hydration number is undefined at zero total uptake. The fixed-TP zero pin leaves fluid balances unchanged.
+
+$$
+\begin{aligned}
+\ln(f_j/\mathrm{Pa}) &= \lambda B_j-g_j^\rho/(RT)+\ln(RT\rho^\circ/\mathrm{Pa}),\qquad f_j=x_j\phi_jP,\\
+C_{mj} &= (A_{mj}/T)\exp(B_{mj}/T),\qquad Z_m=1+\sum_j C_{mj}f_j,\\
+\theta_{m0}&=1/Z_m,\qquad \theta_{mj}=C_{mj}f_j/Z_m,\qquad q_j=\sum_m\nu_m\theta_{mj},\\
+n_{\rm hyd}&=1/\sum_j q_j\quad(\sum_j q_j>0),\qquad \Delta_H=\sum_m\nu_m\ln Z_m,\\
+A_H/(RT)&=(\mu_w-g_\beta)/(RT)+\Delta_H,\qquad \mathrm{SI}_H=A_H/(RT\ln 10).
+\end{aligned}
 $$
 
 ## `solid_standard_calorics`

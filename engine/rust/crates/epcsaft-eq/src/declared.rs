@@ -52,6 +52,10 @@ impl DeclaredTopology {
                 !p.support.is_empty() && p.support.iter().all(|i| seen.insert(i)),
                 "empty or duplicate phase support",
             )?;
+            require(
+                p.amount != AmountKind::Saturated,
+                "Saturated is only valid for solids",
+            )?;
             if let AmountKind::Pinned(x) = p.amount {
                 require((0.0..=1.0).contains(&x), "invalid pinned fraction")?;
             }
@@ -190,16 +194,42 @@ pub struct DeclaredInputs {
     pub limits: EquilibriumWorkLimits,
 }
 
+impl DeclaredInputs {
+    pub(crate) fn saturated(&self) -> bool {
+        self.solids
+            .iter()
+            .any(|s| s.amount == AmountKind::Saturated)
+    }
+    pub(crate) fn admits_solids(&self, spec: &Specification) -> bool {
+        use crate::problem::FlashPair::*;
+        matches!(spec.pair(), Some(Tp | Ph | Ps))
+            || (self.saturated()
+                && self.solids.iter().all(|s| s.amount != AmountKind::Free)
+                && spec.targets.is_empty())
+    }
+    pub(crate) fn freeze_saturation(&mut self) {
+        for s in &mut self.solids {
+            if s.amount == AmountKind::Saturated {
+                s.amount = AmountKind::Pinned(0.);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct SolidCalorics(pub(crate) Vec<Vec<Interval>>);
 
 impl SolidCalorics {
-    pub(crate) fn new(intervals: Vec<Vec<Interval>>, count: usize) -> Result<Self> {
+    pub(crate) fn new(intervals: Vec<Vec<Interval>>, solids: &[SolidSpec]) -> Result<Self> {
         require(
-            intervals.len() == count,
+            intervals.len() == solids.len(),
             "solid caloric list length must match solids",
         )?;
-        for sequence in intervals.iter().filter(|s| !s.is_empty()) {
+        for (sequence, solid) in intervals.iter().zip(solids).filter(|(s, _)| !s.is_empty()) {
+            require(
+                solid.cage.is_none(),
+                "cage hydrate calorics are unsupported",
+            )?;
             ideal::validate_intervals(sequence).map_err(|e| match e {
                 epcsaft_core::Failure::Declaration(message, _) => {
                     DeclaredError::InvalidInput(message)
@@ -302,7 +332,7 @@ impl DeclaredProblem {
         mut self,
         solid_calorics: Vec<Vec<epcsaft_props::ideal::Interval>>,
     ) -> Result<Self> {
-        self.solid_calorics = SolidCalorics::new(solid_calorics, self.inputs.solids.len())?;
+        self.solid_calorics = SolidCalorics::new(solid_calorics, &self.inputs.solids)?;
         Ok(self)
     }
     pub fn solid_calorics(&self) -> &[Vec<epcsaft_props::ideal::Interval>] {
@@ -460,16 +490,8 @@ pub(crate) fn validate_common(
         }
     }
     require(
-        a.solids.is_empty()
-            || matches!(
-                spec.pair(),
-                Some(
-                    crate::problem::FlashPair::Tp
-                        | crate::problem::FlashPair::Ph
-                        | crate::problem::FlashPair::Ps
-                )
-            ),
-        "solids require fixed T and P or a PH/PS specification",
+        a.solids.is_empty() || a.admits_solids(spec),
+        "solids require fixed T and P, a PH/PS specification or a saturation boundary",
     )?;
     for (i, (kind, _)) in spec.targets.iter().enumerate() {
         require(
@@ -534,8 +556,11 @@ pub(crate) fn validate_common(
             }
         };
         admit(
-            matches!(solid.amount, AmountKind::Free | AmountKind::Pinned(0.0)),
-            "amount must be Free or Pinned(0)",
+            matches!(
+                solid.amount,
+                AmountKind::Free | AmountKind::Pinned(0.0) | AmountKind::Saturated
+            ),
+            "amount must be Free or Pinned(0) or Saturated",
         )?;
         admit(
             match law.law {
@@ -572,7 +597,74 @@ pub(crate) fn validate_common(
                 .is_some_and(|p| lo.is_none_or(|v| p >= v) && hi.is_none_or(|v| p <= v)),
             "pressure outside reaction correlation",
         )?;
+        if let Some(cage) = &solid.cage {
+            admit(
+                solid.amount == AmountKind::Pinned(0.),
+                "cage hydrate requires Pinned(0); Free and Saturated are unsupported",
+            )?;
+            admit(
+                spec.pair() == Some(crate::problem::FlashPair::Tp),
+                "cage hydrate requires fixed T and P",
+            )?;
+            let reference = a.source_reference.as_ref().unwrap();
+            let water = reference.solvent_index.unwrap();
+            admit(
+                reference.species_reference.get(water) == Some(&SpeciesReference::PureLiquid)
+                    && law.stoichiometry.len() == n
+                    && law
+                        .stoichiometry
+                        .iter()
+                        .enumerate()
+                        .all(|(i, &v)| v == f64::from(i == water)),
+                "cage hydrate requires unit PureLiquid lattice water stoichiometry",
+            )?;
+            let eligible = (0..n)
+                .filter(|&i| i != water && a.species[i].charge == 0)
+                .collect::<Vec<_>>();
+            cage.validate_for_species(water, &eligible).map_err(|err| {
+                DeclaredError::InvalidInput(format!("solid {}: {err:?}", law.name))
+            })?;
+            let t = spec.temperature.seed().unwrap();
+            for (m, site) in cage.cages.iter().enumerate() {
+                for guest in &site.guests {
+                    if let epcsaft_props::GuestOccupancy::TwoParameter {
+                        temperature_min_k: lo,
+                        temperature_max_k: hi,
+                        ..
+                    } = guest.occupancy
+                        && !(lo..=hi).contains(&t)
+                    {
+                        return Err(DeclaredError::InvalidInput(format!(
+                            "solid {} cage {m} guest {}: T={t} K outside [{lo}, {hi}] K",
+                            law.name, a.species[guest.species_index].id
+                        )));
+                    }
+                }
+            }
+        }
         validate_law(a, law, &covered, true)?;
+        if matches!(&law.law, ReactionLaw::Correlation(c) if c.standard_state_id == crate::solids::PURE_LIQUID_STANDARD)
+        {
+            let reference = a.source_reference.as_ref().unwrap();
+            let mut terms = law
+                .stoichiometry
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| **v != 0.);
+            admit(
+                terms.next().is_some_and(|(i, &v)| {
+                    let basis = reference.species_reference.get(i);
+                    v == 1.
+                        && (basis == Some(&SpeciesReference::PureLiquid)
+                            || (reference.solvent_index == Some(i)
+                                && basis != Some(&SpeciesReference::PureGas)))
+                }) && terms.next().is_none()
+                    && law.reference.is_some_and(|r| {
+                        r.source_basis == ReferenceSourceBasis::RawMoleFractionInfiniteDilution
+                    }),
+                "pure liquid standard requires one unit coefficient and a pure liquid mole fraction reference",
+            )?;
+        }
     }
     let (composition, total) = if let Some(x) = &a.prescribed_liquid_composition {
         check_composition(&a.species, x, tol.composition_sum)?;

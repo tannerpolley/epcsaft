@@ -46,10 +46,25 @@ from .problem import (
     Problem,
     Reaction,
     SolvedStateActionDirection,
-    Solid,
+    Cage, CageHydrate, GuestOccupancy, Solid,
     flash,
     tp_flash,
     critical_point,
+    PhaseSeed,
+    DiagramSeed,
+    CriticalSeed,
+    LineOptions,
+    DiagramOptions,
+    MonitorOptions,
+    AdjacentTemperature,
+    binary_phase_diagram,
+    ternary_phase_diagram,
+    critical_line,
+    three_phase_line,
+    azeotrope_line,
+    critical_endpoint,
+    global_phase_diagram,
+
     bubble_point,
     compile_problem,
     feed_composition,
@@ -97,6 +112,30 @@ CharacteristicCause = _core.CharacteristicCause
 CharacteristicLevel = _core.CharacteristicLevel
 CharacteristicPoint = _core.CharacteristicPoint
 CharacteristicTrace = _core.CharacteristicTrace
+PhaseKind = _core.PhaseKind
+EventPolicy = _core.EventPolicy
+EventStatus = _core.EventStatus
+Transition = _core.Transition
+SpecialPoint = _core.SpecialPoint
+EndpointSide = _core.EndpointSide
+PhaseDiagramType = _core.PhaseDiagramType
+SegmentResult = _core.SegmentResult
+PhaseDiagramResult = _core.PhaseDiagramResult
+GlobalDiagramResult = _core.GlobalDiagramResult
+CriticalEndpointResult = _core.CriticalEndpointResult
+Connectivity = _core.Connectivity
+Classification = _core.Classification
+PathEvent = _core.PathEvent
+PathWork = _core.PathWork
+PathRecord = _core.PathRecord
+ArcTangent = _core.ArcTangent
+TurningPoint = _core.TurningPoint
+ArcAttempt = _core.ArcAttempt
+MonitorEvidence = _core.MonitorEvidence
+ContactBracket = _core.ContactBracket
+DiagramBranch = _core.DiagramBranch
+DiagramPoint = _core.DiagramPoint
+DiagramSearch = _core.DiagramSearch
 ContinuationResult = _core.ContinuationResult
 # An envelope is a continuation with one local condition per accepted point.
 EnvelopeResult = NewType("EnvelopeResult", ContinuationResult)
@@ -291,6 +330,45 @@ def derivative(
 
 
 __all__ = (
+    "PhaseSeed",
+    "DiagramSeed",
+    "CriticalSeed",
+    "LineOptions",
+    "DiagramOptions",
+    "MonitorOptions",
+    "AdjacentTemperature",
+    "binary_phase_diagram",
+    "ternary_phase_diagram",
+    "critical_line",
+    "three_phase_line",
+    "azeotrope_line",
+    "critical_endpoint",
+    "global_phase_diagram",
+    "PhaseKind",
+    "EventPolicy",
+    "EventStatus",
+    "Transition",
+    "SpecialPoint",
+    "EndpointSide",
+    "PhaseDiagramType",
+    "SegmentResult",
+    "PhaseDiagramResult",
+    "GlobalDiagramResult",
+    "CriticalEndpointResult",
+    "Connectivity",
+    "Classification",
+    "PathEvent",
+    "PathWork",
+    "PathRecord",
+    "ArcTangent",
+    "TurningPoint",
+    "ArcAttempt",
+    "MonitorEvidence",
+    "ContactBracket",
+    "DiagramBranch",
+    "DiagramPoint",
+    "DiagramSearch",
+
     "Quantity", "ComparisonMode", "NumericalEstimate", "ComparisonEligibility", "EquilibriumComparison",
     "EquilibriumNumericalEstimates", "compare_equilibrium_quantity", "equilibrium_numerical_estimates", "project_numerical_estimate",
     "Fugacity", "PartialPressure", "WaterActivity", "PH", "Redox", "HalfReaction", "LoadingRatio",
@@ -357,7 +435,7 @@ __all__ = (
     "ReactionLogPolynomial",
     "ReactionReference",
     "ReferenceSourceBasis",
-    "Solid",
+    "Cage", "CageHydrate", "GuestOccupancy", "Solid",
     "SolvedStateActionBatch",
     "SolvedStateActionDiagnostics",
     "SolvedStateActionDirection",

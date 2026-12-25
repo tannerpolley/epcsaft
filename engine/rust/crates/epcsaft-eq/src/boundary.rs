@@ -203,6 +203,7 @@ fn log_phi(s: &epcsaft_props::State, i: usize) -> Result<f64> {
     s.log_fugacity_coefficient
         .as_ref()
         .and_then(|x| x[i])
+        .filter(|x| x.is_finite())
         .ok_or_else(|| refused("missing phase fugacity"))
 }
 
@@ -239,7 +240,7 @@ pub(crate) fn feed_partition(
     let z = c.feed_composition();
     let t = c.seed_temperature();
     let mut p = c.seed_pressure();
-    let mut state = |x: &[f64], branch| {
+    let mut state = |x: &[f64], branch, i: usize, stage: &str| {
         let s = m
             .state_at_pressure(
                 t,
@@ -252,33 +253,32 @@ pub(crate) fn feed_partition(
                 Default::default(),
             )
             .inspect_err(|e| retain_density_failure(first, e))
-            .map_err(refused)?;
+            .map_err(|e| seed_density_refusal(stage, &c.phases()[i], e))?;
         if first.is_none() {
             *first = s.first_numerical_failure.clone();
         }
         Ok(s)
     };
-    let gas = state(z, DensityBranch::Vapor)?;
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
+    let gas = state(z, DensityBranch::Vapor, v, "parent feed")?;
     let pure = z.len() == 1;
     if pure {
         p = loop_pressure(m, t, z, &gas).unwrap_or(p);
         y[c.layout().column(Coordinate::Pressure).unwrap()] = p;
         return partition_densities(c, y, p, first);
     }
-    let l = state(z, DensityBranch::Liquid)?;
-    let k = (0..z.len())
+    let l = state(z, DensityBranch::Liquid, 1 - v, "parent feed")?;
+    let ln_k = (0..z.len())
         .map(|i| {
             if z[i] == 0. {
-                return Ok(1.);
+                return Ok(0.);
             }
-            Ok((log_phi(&l, i)?
+            Ok(log_phi(&l, i)?
                 - if gas.stable_root_count.unwrap_or(0) > 1 {
                     log_phi(&gas, i)?
                 } else {
                     0.
                 })
-            .exp())
         })
         .collect::<Result<Vec<_>>>()?;
     // Only a liquid-side donor keeps the feed composition. The vapor
@@ -286,21 +286,29 @@ pub(crate) fn feed_partition(
     let keep_liquid = c.inputs().reactions.is_empty()
         && c.phases()[v].amount == AmountKind::Pinned(0.)
         && l.density_side() == epcsaft_props::density::DensitySide::Liquid;
-    seed_partition(c, y, z, &k, c.feed_total(), Some(keep_liquid))?;
+    seed_partition(c, y, z, &ln_k, c.feed_total(), Some(keep_liquid))?;
     if let Some(j) = c.layout().column(Coordinate::Pressure) {
         if c.phases()[v].amount == AmountKind::Pinned(0.) {
             let x = partition_composition(c, y, v);
-            let vapor = state(&x, DensityBranch::Vapor)?;
+            let vapor = state(&x, DensityBranch::Vapor, v, "partitioned phase seed")?;
             // The one-pass pressure update uses the partitioned donor, which
             // differs from the feed when the feed root was not liquid-side.
             let donor = partition_composition(c, y, 1 - v);
-            let liquid = state(&donor, DensityBranch::Liquid)?;
-            let mut sum = 0.;
-            for &i in &c.phases()[1 - v].support {
-                sum += donor[i] * (log_phi(&liquid, i)? - log_phi(&vapor, i)?).exp();
-            }
-            if positive(p * sum) {
-                p *= sum;
+            let liquid = state(
+                &donor,
+                DensityBranch::Liquid,
+                1 - v,
+                "partitioned phase seed",
+            )?;
+            let support = &c.phases()[1 - v].support;
+            let ratios = support
+                .iter()
+                .map(|&i| Ok(log_phi(&liquid, i)? - log_phi(&vapor, i)?))
+                .collect::<Result<Vec<_>>>()?;
+            let logs = &y[c.layout().phases()[1 - v].composition.clone()];
+            let next = bubble_pressure(p, &donor, support, logs, &ratios)?;
+            if positive(next) {
+                p = next;
             }
         }
         y[j] = p;
@@ -308,45 +316,284 @@ pub(crate) fn feed_partition(
     partition_densities(c, y, p, first)
 }
 
+// Keep the shift separate until after subtraction, even when the log
+// weights dwarf the correction from normalization.
+fn log_scale(w: &[f64]) -> Result<(f64, f64)> {
+    let m = w.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let sum = w.iter().map(|u| (u - m).exp()).sum::<f64>();
+    require(positive(sum), "invalid split seed")?;
+    Ok((m, sum.ln()))
+}
+
+fn normalize_logs(w: &mut [f64]) -> Result<f64> {
+    let (m, h) = log_scale(w)?;
+    for u in w {
+        *u = (*u - m) - h;
+    }
+    Ok(m + h)
+}
+
+fn bubble_pressure(
+    p: f64,
+    donor: &[f64],
+    support: &[usize],
+    logs: &[f64],
+    ratios: &[f64],
+) -> Result<f64> {
+    let mut sum = 0.;
+    for (&i, &r) in support.iter().zip(ratios) {
+        let term = donor[i] * r.exp();
+        sum += term;
+        if !term.is_normal() || !sum.is_finite() {
+            let w = logs
+                .iter()
+                .zip(ratios)
+                .map(|(x, r)| x + r)
+                .collect::<Vec<_>>();
+            let (m, h) = log_scale(&w)?;
+            return Ok((p.ln() + (m + h)).exp());
+        }
+    }
+    Ok(p * sum)
+}
+
+struct Incipient {
+    x: Vec<f64>,
+    logs: Vec<f64>,
+    ln_sum: f64,
+    extreme: bool,
+}
+
+impl Incipient {
+    fn pressure_step(&self, p: f64, sign: f64, dz: f64) -> (f64, f64) {
+        let delta = sign * self.ln_sum / dz;
+        let next = if self.extreme {
+            (p.ln() + delta).exp()
+        } else {
+            p * delta.exp()
+        };
+        (next, delta)
+    }
+}
+
+// The vapor substitution and pressure iteration share the same signed
+// donor weights. Keep both representations from the current pass.
+fn incipient(
+    donor: &[f64],
+    ln_donor: &[f64],
+    support: &[usize],
+    ln_k: &[f64],
+    sign: f64,
+) -> Result<Incipient> {
+    let mut x = vec![0.; donor.len()];
+    let mut logs = vec![f64::NEG_INFINITY; donor.len()];
+    let mut sum = 0.;
+    for &i in support {
+        x[i] = donor[i] * (sign * ln_k[i]).exp();
+        sum += x[i];
+    }
+    let extreme = !sum.is_normal()
+        || support
+            .iter()
+            .any(|&i| !x[i].is_normal() || !(x[i] / sum).is_normal());
+    let ln_sum = if extreme {
+        for &i in support {
+            logs[i] = ln_donor[i] + sign * ln_k[i];
+        }
+        let lse = normalize_logs(&mut logs)?;
+        for &i in support {
+            x[i] = logs[i].exp();
+        }
+        lse
+    } else {
+        for &i in support {
+            x[i] /= sum;
+            logs[i] = x[i].ln();
+        }
+        sum.ln()
+    };
+    Ok(Incipient {
+        x,
+        logs,
+        ln_sum,
+        extreme,
+    })
+}
+
+fn vapor_fraction(z: &[f64], ln_k: &[f64], k: &[f64]) -> Option<f64> {
+    let active = || (0..z.len()).filter(|&i| z[i] > 0.);
+    let confined = |i: usize| ln_k[i] == f64::NEG_INFINITY;
+    let linear = |b: f64| {
+        active()
+            .filter(|&i| b != 1. || !confined(i))
+            .map(|i| z[i] * (k[i] - 1.) / (1. - b + b * k[i]))
+            .sum::<f64>()
+    };
+    let trapped = active().any(confined);
+    let mut log = active().any(|i| !confined(i) && !k[i].is_normal());
+    if !log {
+        let (f0, f1) = (linear(0.), linear(1.));
+        log = !f0.is_finite() || !f1.is_finite();
+        if !(log || f0 > 0. && (trapped || f1 < 0.)) {
+            return None;
+        }
+    }
+    if log {
+        let ln_z = z.iter().sum::<f64>().ln();
+        let endpoint = |sign: f64| {
+            let w = active()
+                .map(|i| z[i].ln() + sign * ln_k[i])
+                .collect::<Vec<_>>();
+            log_scale(&w).is_ok_and(|(m, h)| m + h > ln_z)
+        };
+        if !(endpoint(1.) && (trapped || endpoint(-1.))) {
+            return None;
+        }
+    }
+    let (mut lo, mut hi) = (0., 1.);
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let b = (lo + hi) / 2.;
+        let mut f = if log { 0. } else { linear(b) };
+        log |= !f.is_finite();
+        if log {
+            f = active()
+                .map(|i| {
+                    let a = ln_k[i];
+                    if a >= 0. {
+                        z[i] * -(-a).exp_m1() / (b + (1. - b) * (-a).exp())
+                    } else {
+                        z[i] * a.exp_m1() / (1. - b + b * a.exp())
+                    }
+                })
+                .sum();
+        }
+        if f > 0. { lo = b } else { hi = b }
+    }
+    Some((lo + hi) / 2.)
+}
+
+fn phase_logs(
+    z: &[f64],
+    ln_k: &[f64],
+    k: &[f64],
+    support: &[usize],
+    split: Option<f64>,
+    vapor: bool,
+    reactive: bool,
+) -> Result<Vec<f64>> {
+    let mut x = z
+        .iter()
+        .zip(k)
+        .map(|(&z, &k)| {
+            if z == 0. {
+                0.
+            } else {
+                match split {
+                    Some(beta) => z * if vapor { k } else { 1. } / (1. - beta + beta * k),
+                    None if vapor => z * k,
+                    None => z / k,
+                }
+            }
+        })
+        .collect::<Vec<_>>();
+    let sum = x.iter().sum::<f64>();
+    let normal = |u: f64| u.is_normal() && u > 0.;
+    let products = split.is_none() && reactive;
+    if normal(sum)
+        && (0..z.len()).all(|i| {
+            z[i] == 0.
+                || ((k[i].is_normal() || ln_k[i] == f64::NEG_INFINITY)
+                    && (normal(x[i]) || (vapor && ln_k[i] == f64::NEG_INFINITY)))
+        })
+    {
+        for u in &mut x {
+            *u /= sum;
+        }
+        if support
+            .iter()
+            .all(|&i| normal(x[i]) || (products && z[i] == 0.))
+        {
+            if products {
+                let mut sum = 0.;
+                for &i in support {
+                    if z[i] == 0. {
+                        x[i] = 1. / support.len() as f64;
+                    }
+                    sum += x[i];
+                }
+                for &i in support {
+                    x[i] /= sum;
+                }
+            }
+            if support.iter().all(|&i| normal(x[i])) {
+                return Ok(support.iter().map(|&i| x[i].ln()).collect());
+            }
+        }
+    }
+    let weight = |i: usize| {
+        let a = ln_k[i];
+        let lz = z[i].ln();
+        match split {
+            None => {
+                if vapor {
+                    lz + a
+                } else {
+                    lz - a
+                }
+            }
+            Some(b) if a >= 0. => {
+                let v = lz - (b + (1. - b) * (-a).exp()).ln();
+                if vapor { v } else { v - a }
+            }
+            Some(b) => {
+                let l = lz - (1. - b + b * a.exp()).ln();
+                if vapor { l + a } else { l }
+            }
+        }
+    };
+    // Products enter after the full-feed normalization, before restricting
+    // the second normalization to this phase's support.
+    let mut w = if products {
+        let all = (0..z.len())
+            .filter(|&i| z[i] > 0.)
+            .map(weight)
+            .collect::<Vec<_>>();
+        let (m, h) = log_scale(&all)?;
+        support
+            .iter()
+            .map(|&i| {
+                if z[i] == 0. {
+                    -(support.len() as f64).ln()
+                } else {
+                    (weight(i) - m) - h
+                }
+            })
+            .collect::<Vec<_>>()
+    } else {
+        support.iter().copied().map(weight).collect()
+    };
+    normalize_logs(&mut w)?;
+    Ok(w)
+}
+
 fn seed_partition(
     c: &CompiledSystem,
     y: &mut [f64],
     z: &[f64],
-    k: &[f64],
+    ln_k: &[f64],
     total: f64,
     feed: Option<bool>,
 ) -> Result<bool> {
     let v = usize::from(c.phases()[1].kind == PhaseKind::Vapor);
+    let k = ln_k.iter().map(|a| a.exp()).collect::<Vec<_>>();
     let split = if (feed.is_none() || c.inputs().reactions.is_empty())
         && c.phases().iter().all(|s| s.amount == AmountKind::Free)
         && (feed.is_none() || c.removed_species().is_empty())
     {
-        let balance = |beta: f64| {
-            z.iter()
-                .zip(k)
-                // Removed spectators have z = K = 0. Their absent terms
-                // must not turn the vapor endpoint into 0/0.
-                .filter(|(z, _)| **z > 0.)
-                .map(|(z, k)| z * (k - 1.) / (1. - beta + beta * k))
-                .sum::<f64>()
-        };
-        if !(balance(0.) > 0. && balance(1.) < 0.) {
-            None
-        } else {
-            let (mut lo, mut hi) = (0., 1.);
-            for _ in 0..f64::MANTISSA_DIGITS {
-                let mid = (lo + hi) / 2.;
-                if balance(mid) > 0. {
-                    lo = mid
-                } else {
-                    hi = mid
-                }
-            }
-            let beta = (lo + hi) / 2.;
-            (beta.min(1. - beta)
-                > c.inputs().policy.phase_disappearance_amount * c.feed_total() / total)
-                .then_some(beta)
-        }
+        vapor_fraction(z, ln_k, &k).filter(|beta| {
+            beta.min(1. - beta)
+                > c.inputs().policy.phase_disappearance_amount * c.feed_total() / total
+        })
     } else {
         None
     };
@@ -361,38 +608,16 @@ fn seed_partition(
         {
             continue;
         }
-        let mut x = z
-            .iter()
-            .zip(k)
-            .map(|(z, k)| match split {
-                Some(beta) => z * if i == v { *k } else { 1. } / (1. - beta + beta * k),
-                None if i == v => z * k,
-                None => z / k,
-            })
-            .collect::<Vec<_>>();
-        let sum = x.iter().sum::<f64>();
-        require(positive(sum), "invalid split seed")?;
-        for x in &mut x {
-            *x /= sum
-        }
-        let support = &c.phases()[i].support;
-        if split.is_none() && !c.inputs().reactions.is_empty() {
-            // As in phase_start, initialize zero-feed products inside the
-            // logarithmic chart, then normalize over this phase's support.
-            let mut sum = 0.;
-            for &j in support {
-                if x[j] <= 0. {
-                    x[j] = 1. / support.len() as f64;
-                }
-                sum += x[j];
-            }
-            for &j in support {
-                x[j] /= sum;
-            }
-        }
-        for (j, &s) in block.composition.clone().zip(support) {
-            y[j] = x[s].ln()
-        }
+        let logs = phase_logs(
+            z,
+            ln_k,
+            &k,
+            &c.phases()[i].support,
+            split,
+            i == v,
+            !c.inputs().reactions.is_empty(),
+        )?;
+        y[block.composition.clone()].copy_from_slice(&logs);
         if let Some(j) = block.amount {
             y[j] = total * split.map_or(1., |beta| if i == v { beta } else { 1. - beta })
         }
@@ -407,6 +632,17 @@ fn partition_composition(c: &CompiledSystem, y: &[f64], i: usize) -> Vec<f64> {
         x[k] = y[j].exp();
     }
     x
+}
+
+pub(crate) fn seed_density_refusal(
+    stage: &str,
+    phase: &PhaseSpec,
+    e: impl std::fmt::Debug,
+) -> DeclaredError {
+    DeclaredError::RefusedOperation {
+        operation: RefusedOperation::SolvedStateAction,
+        detail: format!("{stage} ({:?} phase {:?}): {e:?}", phase.kind, phase.name),
+    }
 }
 
 fn partition_densities(
@@ -435,7 +671,7 @@ fn partition_densities(
                 },
             )
             .inspect_err(|e| retain_density_failure(first, e))
-            .map_err(refused)?;
+            .map_err(|e| seed_density_refusal("partitioned phase seed", &c.phases()[i], e))?;
         if first.is_none() {
             *first = root.first_numerical_failure;
         }
@@ -583,26 +819,22 @@ pub(crate) fn reacting_split(
     };
     let liquid = state(&x, DensityBranch::Liquid)?;
 
-    let mut gas = vec![0.; x.len()];
-    let mut k = vec![0.; x.len()];
-    for _ in 0..2 {
-        let mut sum = 0.;
-        for &i in support {
-            gas[i] = x[i] * (log_phi(&liquid, i)? - k[i]).exp();
-            sum += gas[i];
-        }
-        for &i in support {
-            gas[i] /= sum;
-        }
-        let vapor = state(&gas, DensityBranch::Vapor)?;
-        for &i in support {
-            k[i] = log_phi(&vapor, i)?;
-        }
-    }
+    let ln_x = x.iter().map(|u| u.ln()).collect::<Vec<_>>();
+    let mut ln_k = vec![f64::NEG_INFINITY; x.len()];
     for &i in support {
-        k[i] = (log_phi(&liquid, i)? - k[i]).exp();
+        ln_k[i] = if x[i] == 0. { 0. } else { log_phi(&liquid, i)? };
     }
-    if !seed_partition(c, y, &x, &k, total, None)? {
+    for _ in 0..2 {
+        let gas = incipient(&x, &ln_x, support, &ln_k, 1.)?;
+        let vapor = state(&gas.x, DensityBranch::Vapor)?;
+        for &i in support {
+            if x[i] > 0. {
+                let previous = log_phi(&vapor, i)?;
+                ln_k[i] = log_phi(&liquid, i)? - previous;
+            }
+        }
+    }
+    if !seed_partition(c, y, &x, &ln_k, total, None)? {
         return feed_partition(c, y, first);
     }
     partition_densities(c, y, c.seed_pressure(), first)
@@ -753,6 +985,7 @@ pub(crate) fn boundary_start_with_failure(
         }
         Ok(s)
     };
+    let ln_donor = x[1 - pin].iter().map(|u| u.ln()).collect::<Vec<_>>();
     let mixture_loop = !pure && iterate && can_partition_boundary(c);
     for pass in 0..p::EQUILIBRIUM_START_PRESSURE_PASSES.value as usize {
         let mut gas = phase(&x[v], DensityBranch::Vapor, pressure)?;
@@ -778,31 +1011,25 @@ pub(crate) fn boundary_start_with_failure(
         if !positive(dz) {
             break;
         }
-        let mut sum = 0.;
         let sign = if pin == v { 1. } else { -1. };
-        let mut next = vec![0.; x[pin].len()];
-        for &i in &c.phases()[pin].support {
-            let phi = |s: &epcsaft_props::State| {
-                s.log_fugacity_coefficient
-                    .as_ref()
-                    .and_then(|f| f[i])
-                    .ok_or_else(|| refused("missing log phi"))
-            };
-            next[i] = x[1 - pin][i]
-                * (sign * (phi(&liquid)? - if ideal { 0. } else { phi(&gas)? })).exp();
-            sum += next[i];
+        let support = &c.phases()[pin].support;
+        let mut ln_k = vec![0.; x[pin].len()];
+        for &i in support {
+            if x[1 - pin][i] > 0. {
+                ln_k[i] = log_phi(&liquid, i)? - if ideal { 0. } else { log_phi(&gas, i)? };
+            }
         }
-        let delta = sign * sum.ln() / dz;
+        let next = incipient(&x[1 - pin], &ln_donor, support, &ln_k, sign)?;
+        let (p_next, delta) = next.pressure_step(pressure, sign, dz);
         let mut change = delta.abs();
-        for (z, old) in next.iter_mut().zip(&x[pin]) {
-            *z /= sum;
-            change = change.max((*z - old).abs())
+        for (z, old) in next.x.iter().zip(&x[pin]) {
+            change = change.max((z - old).abs());
         }
-        pressure *= delta.exp();
+        pressure = p_next;
         if !positive(pressure) {
             break;
         }
-        x[pin] = next;
+        x[pin] = next.x;
         // Do not publish an intermediate pressure if the mixture loop
         // runs out of passes. Both composition and log pressure must settle.
         let settled = change < p::EQUILIBRIUM_START_PRESSURE_STEP.value;
@@ -812,7 +1039,7 @@ pub(crate) fn boundary_start_with_failure(
         for (i, s) in [(v, &gas), (l, &liquid)] {
             let block = &layout.phases()[i];
             for (j, &k) in block.composition.clone().zip(&c.phases()[i].support) {
-                y[j] = x[i][k].ln()
+                y[j] = if i == pin { next.logs[k] } else { ln_donor[k] }
             }
             if !mixture_loop {
                 y[block.volume.unwrap()] = (s.molar_density
@@ -1403,4 +1630,149 @@ pub fn caloric_start(
         }
     }
     Ok(StartPoint::coordinates(y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        compile::{CompiledModel, compile_declared},
+        declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
+        problem::{
+            AmountKind::Free,
+            PhaseKind::{Liquid, Vapor},
+        },
+    };
+    #[allow(dead_code)]
+    mod gibbs {
+        include!("../tests/common/gibbs.rs");
+    }
+
+    #[test]
+    fn unsplit_extremes_in_either_phase_order() {
+        let m = gibbs::model(&[0, 0]);
+        let z = [0.5, 0.5];
+        for kinds in [[Liquid, Vapor], [Vapor, Liquid]] {
+            let phase = |kind| gibbs::phase(kind, Free, &[0, 1]);
+            let topology = DeclaredTopology::new(phase(kinds[0]), vec![phase(kinds[1])]).unwrap();
+            let c = gibbs::compile(&m, topology, gibbs::inputs(&m, z.to_vec()));
+            for a in [[-5637.49, -17322.08], [5000., 15000.]] {
+                let mut y = vec![0.; c.layout().columns().len()];
+                seed_partition(&c, &mut y, &z, &a, 1., Some(false)).unwrap();
+                for (i, block) in c.layout().phases().iter().enumerate() {
+                    let logs = &y[block.composition.clone()];
+                    let sign = if kinds[i] == Vapor { 1. } else { -1. };
+                    assert!(logs.iter().all(|x| x.is_finite()));
+                    assert_eq!(logs[0].max(logs[1]), 0.);
+                    // Reference the unnormalized log weights. Adding ln(1/2)
+                    // rounds at different binary exponents for the two species.
+                    let w = a.map(|ratio| sign * ratio - std::f64::consts::LN_2);
+                    assert_eq!(logs[0] - logs[1], w[0] - w[1]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pinned_vapor_keeps_liquid_donor() {
+        let m = gibbs::model(&[0, 0]);
+        let mut a = gibbs::inputs(&m, vec![0.5, 0.5]);
+        a.specification.pressure = Intensive::Free(Some(1e5));
+        let c = gibbs::compile(&m, gibbs::vle(2, AmountKind::Pinned(0.)), a);
+        let mut y = vec![0.5_f64.ln(); c.layout().columns().len()];
+        seed_partition(&c, &mut y, &[0.5, 0.5], &[-1000., -2000.], 1., Some(true)).unwrap();
+        assert_eq!(partition_composition(&c, &y, 0), [0.5, 0.5]);
+        assert_eq!(partition_composition(&c, &y, 1), [1., 0.]);
+    }
+
+    #[test]
+    fn mixed_split_ignores_spectator_and_retains_both_traces() {
+        let z = [0.5, 0.5, 0.];
+        let a = [1000., -1000., f64::NEG_INFINITY];
+        let k = a.map(f64::exp);
+        let beta = vapor_fraction(&z, &a, &k).unwrap();
+        assert!((beta - 0.5).abs() <= 1e-15);
+        for vapor in [true, false] {
+            let logs = phase_logs(&z, &a, &k, &[0, 1], Some(beta), vapor, false).unwrap();
+            assert_eq!(logs[usize::from(vapor)], -1000.);
+            assert_eq!(logs[usize::from(!vapor)], 0.);
+        }
+    }
+
+    #[test]
+    fn confined_reacting_split_retains_linear_rounding() {
+        let z = [0.5, 0.5];
+        let a = [4_f64.ln(), f64::NEG_INFINITY];
+        let k = a.map(f64::exp);
+        let beta = vapor_fraction(&z, &a, &k).unwrap();
+        assert!((beta - 1. / 3.).abs() <= 1e-15);
+        let l = phase_logs(&z, &a, &k, &[0, 1], Some(beta), false, true).unwrap();
+        let v = phase_logs(&z, &a, &k, &[0], Some(beta), true, true).unwrap();
+        assert_eq!(v, [0.]);
+        // Original binary64 balance and phase normalization for K=(4,0).
+        let (mut lo, mut hi) = (0_f64, 1_f64);
+        for _ in 0..f64::MANTISSA_DIGITS {
+            let b = (lo + hi) / 2.;
+            if 1.5 / (1. - b + b * 4.) - 0.5 / (1. - b) > 0. {
+                lo = b;
+            } else {
+                hi = b;
+            }
+        }
+        let b = (lo + hi) / 2.;
+        assert_eq!(beta.to_bits(), b.to_bits());
+        let u = [0.5 / (1. - b + b * 4.), 0.5 / (1. - b)];
+        for i in 0..2 {
+            assert!((l[i].exp() - [0.25, 0.75][i]).abs() <= f64::EPSILON);
+            assert_eq!(l[i].to_bits(), (u[i] / (u[0] + u[1])).ln().to_bits());
+        }
+    }
+
+    #[test]
+    fn reactive_product_uses_full_inventory_before_restricting_support() {
+        let a = [-1000., -1000., 0.];
+        let logs = phase_logs(
+            &[0.25, 0.75, 0.],
+            &a,
+            &a.map(f64::exp),
+            &[0, 2],
+            None,
+            true,
+            true,
+        )
+        .unwrap();
+        // Global share 1/4 versus product seed 1/2.
+        assert!((logs[0].exp() - 1. / 3.).abs() < 1e-13);
+        assert!((logs[1].exp() - 2. / 3.).abs() < 1e-13);
+    }
+
+    #[test]
+    fn bubble_recovers_underflowed_donor_from_its_coordinate() {
+        let p = bubble_pressure(2., &[0., 1.], &[0, 1], &[-1000., 0.], &[1000., 0.]).unwrap();
+        assert_eq!(p, 4.);
+    }
+
+    #[test]
+    fn two_vapor_substitutions_exclude_confined_species() {
+        let x = [0.25_f64, 0.5, 0.25];
+        for a in [[1000., 2000., 1000.], [-1000., 2000., -1000.]] {
+            let gas = incipient(&x, &x.map(f64::ln), &[0, 2], &a, 1.).unwrap();
+            assert_eq!(gas.x, [0.5, 0., 0.5]);
+        }
+    }
+
+    #[test]
+    fn bubble_and_dew_refresh_logs_after_extreme_step() {
+        let z = [0.5_f64; 2];
+        for s in [1., -1.] {
+            let pass = |a: [f64; 2]| incipient(&z, &z.map(f64::ln), &[0, 1], &a, s).unwrap();
+            let extreme = pass([1000., -1000.]);
+            let (p, delta) = extreme.pressure_step(1., s, 1000.);
+            assert_eq!(delta, s * (1000. + z[0].ln()) / 1000.);
+            assert_eq!(p, delta.exp());
+            assert_eq!(extreme.logs[usize::from(s > 0.)], -2000.);
+            let ordinary = pass([0., 0.]);
+            assert_eq!(ordinary.logs, z.map(f64::ln));
+        }
+    }
 }

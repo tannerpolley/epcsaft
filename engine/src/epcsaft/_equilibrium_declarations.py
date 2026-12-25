@@ -319,6 +319,20 @@ class ContinuationOptions:
     max_retries_per_step: int = 0
     envelope_max_log_step: float = 0.
     envelope_straddle: float = 0.
+    parameterization: str = "natural"
+    maximum_step: float | None = None
+    resolution: float | None = None
+    max_refinements: int = 32
+    initial_axis: str | None = None
+    sign: float = 1.0
+    temperature_bounds: tuple[float, float] | None = None
+    pressure_bounds: tuple[float, float] | None = None
+    straddle: bool = True
+    event_policy: EventPolicy | None = None
+    monitor: "MonitorOptions | None" = None
+    max_branches: int = 8
+    max_subsets: int = 16
+    work_limits: "EquilibriumWorkLimits | None" = None
 
 
 @_declaration
@@ -558,3 +572,140 @@ def _slot_copy(cls):
 
 for _cls in (PhaseSpec, ReactionSpec, FeedSpec, FreeValue):
     _slot_copy(_cls)
+
+
+@_data(kw_only=True)
+class MonitorOptions:
+    cadence: int = 1
+    searches: int = 10000
+    trials: int = 100000
+    phases: list | None = None
+
+
+@_data()
+class PhaseSeed:
+    kind: PhaseKind | str
+    composition: list
+    density: float
+
+
+@_data()
+class DiagramSeed:
+    temperature: float
+    pressure: float
+    phases: list
+
+
+@_data()
+class CriticalSeed:
+    state: DiagramSeed
+    mode: list = _field(default_factory=list)
+
+
+@_data()
+class AdjacentTemperature:
+    kelvin: float
+    error: float = 0.
+
+
+def _line_controls():
+    return ContinuationOptions(
+        parameterization="arclength", initial_step=0.05, minimum_step=1e-6, max_steps=100,
+        max_retries_per_step=10, envelope_max_log_step=0.05, envelope_straddle=0.01, straddle=False,
+    )
+
+
+@_data(kw_only=True)
+class LineOptions:
+    """Use an arclength section in K, Pa, or a composition lever."""
+    arc: ContinuationOptions = _field(default_factory=_line_controls)
+    floor: float = 1e-5
+    monitor: MonitorOptions | None = None
+    target: tuple[str, float] | None = None
+    work_limits: EquilibriumWorkLimits | None = None
+
+
+@_data(kw_only=True)
+class DiagramOptions:
+    line: LineOptions = _field(default_factory=LineOptions)
+    feeds: list = _field(default_factory=list)
+    seeds: list = _field(default_factory=list)
+    discovery: StabilityOptions | None = None
+    max_searches: int = 10
+    max_branches: int = 30
+    work_limits: EquilibriumWorkLimits | None = None
+
+PathWork = _record("PathWork", "attempts iterations evaluations hessian_calls")
+
+PathRecord = _record("PathRecord", "kind index")
+
+ArcTangent = _record("ArcTangent", "direction metric pivot rank backward_error uncertainty")
+
+TurningPoint = _record("TurningPoint", "coordinate sides best derivative extremum last_change location_error width second_derivative simple")
+
+ArcAttempt = _record("ArcAttempt", "operation seed coordinate result status scaled_residual failure work factorizations searches trials subsets rank condition active_bounds")
+
+MonitorScan = _record("MonitorScan", "state lineage report")
+
+StationaryMinimum = _record("StationaryMinimum", "lineage trial distance error")
+
+MonitorEvidence = _record("MonitorEvidence", "scans retired minima")
+
+ContactBracket = _record("ContactBracket", "lineage bracket slopes errors distance")
+
+PathPhase = _record("PathPhase", "pressure composition amount volume eta")
+
+PathCenter = _record("PathCenter", "point temperature pressure feed feed_total phases present clamped parameter_actions")
+
+EventSide = _record("EventSide", "declaration tangent center higher_order value slope error")
+
+PathEvent = _record("PathEvent", "transition ordinal lineage bracket located distance before after status restart cause fixed_fluid fixed_solid")
+
+LimitAction = _record("LimitAction", "actions tangent shadow_distance path_rate slope_errors")
+
+LimitBatch = _record("LimitBatch", "order results maximum_backward_error rank condition used_adjoint maximum_energy_order linear_solves")
+
+LimitValue = _record("LimitValue", "observable value action status diagnostic_message")
+
+FluidLimitActions = _record("FluidLimitActions", "status before after")
+
+SolidLimitActions = _record("SolidLimitActions", "event before_vertices after_vertices before after")
+
+SolidLimitEvent = _record("SolidLimitEvent", "status forcing_h reduced_matrix_m before after")
+
+LimitSide = _record("LimitSide", "incident regular_slopes")
+
+SolidIncident = _record("SolidIncident", "status branches unresolved_amounts families subsets_examined singular_subsets")
+
+SolidVertex = _record("SolidVertex", "entering amount_slopes dual_slopes backward_error grazing")
+
+SolidFamily = _record("SolidFamily", "vertices rays null_space invariants totals")
+
+DiagramBranch = _record("DiagramBranch", "seed sign trace duplicate_of incident work")
+DiagramBranch.states = property(lambda self: self.trace.states)
+
+DiagramPoint = _record("DiagramPoint", "kind seed result failure work")
+
+DiagramSearch = _record("DiagramSearch", "feed result failure work")
+
+DiagramDiscovery = _record("DiagramDiscovery", "candidate declarations declaration_roles failures unsearched descent_after_split declaration_attempt_coordinates rounds outer_points final_round vanished_rounds termination message declaration_invocations trial_invocations")
+
+PureDiagramPoint = _record("PureDiagramPoint", "central temperature pressure liquid_density vapor_density gradient hessian tangent_condition backward_error")
+
+PureAttempt = _record("PureAttempt", "component result failure work")
+
+PhaseDiagramResult = _record("PhaseDiagramResult", "pure searches branches points failures exhausted work domain_violations")
+
+CriticalEndpointResult = _record("CriticalEndpointResult", "result pair spectator adjacent side domain_violations")
+
+DiagramNode = _record("DiagramNode", "kind index coordinate")
+
+DiagramEdge = _record("DiagramEdge", "source to connection pair trace")
+
+Connectivity = _record("Connectivity", "edges sides exhausted")
+
+Classification = _record("Classification", "compatible unique undetermined")
+
+CriticalLift = _record("CriticalLift", "component fraction result failure")
+
+GlobalDiagramResult = _record("GlobalDiagramResult", "pure pure_failures lifts pure_connections endpoint_nodes sections lines endpoints graph classification failures exhausted work domain_violations")
