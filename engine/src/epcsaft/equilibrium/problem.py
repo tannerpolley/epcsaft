@@ -616,9 +616,9 @@ class Solid:
         Pure solid caloric intervals at their source pressures. SolidEnthalpy
         includes the pressure correction and the solved solid amount.
     amount : Free or Pinned or Saturated
-        Use Saturated() for zero-amount onset with one free intensive.
-        Free solid amount solved in mol of formula units, or ``Pinned(0.0)``
-        for the absent-solid condition; other pins are refused natively.
+        Use ``Free()`` to solve the amount in mol of formula units or
+        ``Pinned(0.0)`` for an absent solid. A cage hydrate with one free
+        intensive uses ``Saturated()`` for onset at zero amount.
 
     Notes
     -----
@@ -1031,7 +1031,8 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
         accept a number, a quantity or ``{"value": ...}``. A free intensive uses
         ``{"free": True}`` with an optional ``guess``. Phase and solid amounts use
         ``{"status": "free"}`` or ``{"status": "pinned", "value": ...}``, where the
-        pin is a dimensionless fraction of feed mol.
+        pin is a dimensionless fraction of feed mol. For cage hydrate onset
+        use ``{"status": "saturated"}`` as the solid amount.
 
     Returns
     -------
@@ -1092,7 +1093,7 @@ CageSelection = _core.CageSelection
 
 @dataclass(frozen=True, slots=True)
 class CageOnset:
-    """One structure's solve and competitor affinities divided by RT, absent outside range."""
+    """One structure's solve and competitor affinities divided by RT, absent when unavailable."""
 
     name: str
     selection: CageSelection

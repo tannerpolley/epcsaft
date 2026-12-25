@@ -76,8 +76,7 @@ def structures() -> list[eq.Solid]:
                     molar_volume_m3_per_mol=23.1950e-6)]
 
 
-@pytest.mark.parametrize(("fraction", "winner"), [(0., "sI"), (.05, "sII")])
-def test_order(fraction: float, winner: str) -> None:
+def comparison(fraction: float) -> tuple[Mixture, eq.Problem]:
     # The water–propane zero is synthetic. Explicitly specify every propane pair.
     model = Mixture(Parameters.from_packets(PACKETS, [("nasrifar-2010-mdea/1", ["water", "methane"]),
                                                       ("gross-2001-propane/4", ["propane"])],
@@ -85,7 +84,12 @@ def test_order(fraction: float, winner: str) -> None:
                                                   ("methane", "propane"): 0.}))
     feed = eq.Amounts({"water": 1., "methane": .5*(1-fraction), "propane": .5*fraction})
     _, base = case("methane", 278.)
-    p = replace(base, feed=feed, neutral_reference=reference("methane", "propane"), solids=structures())
+    return model, replace(base, feed=feed, neutral_reference=reference("methane", "propane"), solids=structures())
+
+
+@pytest.mark.parametrize(("fraction", "winner"), [(0., "sI"), (.05, "sII")])
+def test_order(fraction: float, winner: str) -> None:
+    model, p = comparison(fraction)
     forward = eq.cage_onsets(model, p)
     backward = eq.cage_onsets(model, replace(p, solids=list(reversed(p.solids))))
     assert len(forward) == len(backward) == 2
@@ -115,3 +119,52 @@ def test_coincident_and_outside_domain() -> None:
     candidates = eq.cage_onsets(model, replace(p, solids=[target, limited]))
     result, = [v for v in candidates if v.name == "sI"]
     assert result.selection == eq.CageSelection.Undecided and result.competitors == {"copy": None}
+
+
+def guest_interval(solid: eq.Solid, lo: float, hi: float) -> eq.Solid:
+    assert solid.cage is not None
+    site, *rest = solid.cage.cages
+    coeff = site.guests["methane"].coefficients
+    assert coeff is not None
+    law = eq.GuestOccupancy.TwoParameter(coeff[0], coeff[1], lo, hi)
+    return replace(solid, cage=eq.CageHydrate([replace(site, guests={**site.guests, "methane": law}), *rest]))
+
+
+@pytest.mark.parametrize("tol", [ROW, 1e-6])
+@pytest.mark.parametrize(("seed", "pressure", "lo", "hi"), [(280., 4e6, 279., 290.), (275., 4237142.2, 260., 277.)])
+def test_guest_limit(tol: float, seed: float, pressure: float, lo: float, hi: float) -> None:
+    model, p = case("methane", 278.)
+    solid = guest_interval(p.solids[0], lo, hi)
+    r = eq.solve_equilibrium(model, replace(p, T=eq.Free(seed), P=pressure, solids=[solid], row_tolerance=tol))
+    assert not r.success and "guest methane" in r.message and f"[{lo:g}, {hi:g}]" in r.message, r.message
+
+
+@pytest.mark.parametrize("limit", ["guest", "law", "pressure", "px"])
+def test_unavailable_competitor(limit: str) -> None:
+    model, p = comparison(0.)
+    first, other = p.solids
+    if limit == "guest":
+        other = guest_interval(other, 279., 300.)
+    elif limit == "law":
+        c = other.correlation
+        assert c is not None
+        other = replace(other, correlation=eq.ReactionLogPolynomial(
+            c.a, c.b, c.c, c.d, c.reference_temperature, 279., 300., c.standard_state_id, c.e, c.f))
+    elif limit == "pressure":
+        other = replace(other, pressure_max_pa=2.9e6)
+    else:
+        p = replace(p, T=eq.Free(280.), P=4244900.)
+        other = guest_interval(other, 260., 277.)
+    a, b = eq.cage_onsets(model, replace(p, solids=[first, other]))
+    assert a.result.success and a.selection == eq.CageSelection.Undecided, a.result.message
+    assert a.competitors == {"sII": None}
+    if limit == "px":
+        assert a.result.temperature == pytest.approx(278., abs=.001)
+    else:
+        assert a.result.pressure == pytest.approx(4.2449e6, abs=50.)
+    assert b.selection == eq.CageSelection.SolveFailed and not b.result.success
+    assert "outside" in b.result.message, b.result.message
+    declared = b.result.declaration
+    assert declared is not None
+    assert declared.temperature.value == (280. if limit == "px" else 278.)
+    assert declared.pressure.value == (4244900. if limit == "px" else 3e6)

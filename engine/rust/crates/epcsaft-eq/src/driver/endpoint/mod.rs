@@ -797,7 +797,7 @@ pub(super) fn qualify(
         for (m, j, lo, hi) in solid.guest_intervals() {
             if !(lo..=hi).contains(&t)
                 || (c.inputs().specification.temperature.is_free()
-                    && affinity.abs() > tol
+                    && !r.requested_tolerance_met
                     && (t - lo).abs().min((hi - t).abs()) <= tol * t)
             {
                 return Err(DeclaredError::RefusedOperation {

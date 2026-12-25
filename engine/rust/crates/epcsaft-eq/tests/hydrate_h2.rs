@@ -4,7 +4,7 @@ use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
 use epcsaft_eq::{
     compile::{CompiledModel, compile_declared},
     declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
-    driver::{EquilibriumResult, solve_compiled},
+    driver::{CageSelection, EquilibriumResult, cage_onsets, solve_compiled},
     layout::{Coordinate, RowKind},
     math::{FullPivLU, LuControls, Matrix},
     problem::*,
@@ -77,16 +77,15 @@ fn topology() -> DeclaredTopology {
     .unwrap()
 }
 
-fn inputs(temperature: Intensive, pressure: Intensive) -> DeclaredInputs {
-    // Antunes Table 2. P°, volume and occupancy interval are synthetic.
+fn thermal(mu: f64, h: f64, cp: f64, slope: f64) -> ReactionLaw {
     let t0 = 273.15;
-    let v = -4622.6 + 37.32 * t0 + 0.179 * t0 * t0 / 2.;
-    let law = ReactionLaw::Correlation(ReactionLogPolynomial {
+    let v = h + cp * t0 + slope * t0 * t0 / 2.;
+    ReactionLaw::Correlation(ReactionLogPolynomial {
         coefficients: [
-            (1263. - v) / (R * t0) + 0.179 * t0 / (2. * R),
+            (mu - v) / (R * t0) + slope * t0 / (2. * R),
             v / R,
-            (37.32 + 0.179 * t0) / R,
-            -0.179 / (2. * R),
+            (cp + slope * t0) / R,
+            -slope / (2. * R),
             0.,
             0.,
         ],
@@ -94,7 +93,12 @@ fn inputs(temperature: Intensive, pressure: Intensive) -> DeclaredInputs {
         temperature_min: 260.,
         temperature_max: 300.,
         standard_state_id: "pure-liquid".into(),
-    });
+    })
+}
+
+fn inputs(temperature: Intensive, pressure: Intensive) -> DeclaredInputs {
+    // Antunes Table 2. P°, volume and occupancy interval are synthetic.
+    let law = thermal(1263., -4622.6, 37.32, 0.179);
     let cages = [(1. / 23., 0.7228, 3187.), (3. / 23., 23.35, 2653.)]
         .into_iter()
         .map(|(multiplicity_per_water, a, b_k)| CageSpec {
@@ -248,31 +252,97 @@ fn inverse_onsets_and_actions() {
     assert!(format!("{refusal:?}").contains("solved-state actions unavailable"));
 }
 
-#[test]
-fn guest_limit() {
-    let mut a = inputs(Free(Some(280.)), Fixed(4e6));
-    let baseline = solve(a.clone());
-    assert!(baseline.success && baseline.state.unwrap().temperature < 279.);
-    if let GuestOccupancy::TwoParameter {
+fn interval(s: &mut SolidSpec, lo: f64, hi: f64) {
+    let GuestOccupancy::TwoParameter {
         temperature_min_k,
         temperature_max_k,
         ..
-    } = &mut a.solids[0].cage.as_mut().unwrap().cages[0].guests[0].occupancy
-    {
-        *temperature_min_k = 279.;
-        *temperature_max_k = 290.;
+    } = &mut s.cage.as_mut().unwrap().cages[0].guests[0].occupancy
+    else {
+        panic!()
+    };
+    *temperature_min_k = lo;
+    *temperature_max_k = hi;
+}
+
+#[test]
+fn guest_limit() {
+    for (seed, pressure, lo, hi) in [(280., 4e6, 279., 290.), (275., 4_237_142.2, 260., 277.)] {
+        let mut a = inputs(Free(Some(seed)), Fixed(pressure));
+        let baseline = solve(a.clone());
+        assert!(baseline.success && !(lo..=hi).contains(&baseline.state.unwrap().temperature));
+        interval(&mut a.solids[0], lo, hi);
+        for tol in [ROW, 1e-6] {
+            a.policy.tolerances.row = tol;
+            let r = solve(a.clone());
+            eprintln!("tol={tol} {:?} norm={}", r.failure, r.residual_norm);
+            assert!(
+                !r.success
+                    && r.residual_norm > tol
+                    && matches!(r.failure,Some(DeclaredError::RefusedOperation{operation:RefusedOperation::CentralSolve,detail}) if detail.contains("guest methane") && detail.contains(&format!("[{lo}, {hi}]")))
+            );
+        }
     }
-    let r = solve(a);
-    eprintln!(
-        "bound {:?} {:?} {:?}",
-        r.state.as_ref().map(|s| s.temperature),
-        r.failure,
-        r.classified_residuals
-    );
-    assert!(
-        !r.success
-            && matches!(r.failure,Some(DeclaredError::RefusedOperation{operation:RefusedOperation::CentralSolve,detail}) if detail.contains("guest methane") && detail.contains("[279, 290]"))
-    );
+}
+
+#[test]
+fn unavailable_competitor() {
+    let mut tx = inputs(Fixed(278.), Free(Some(3e6)));
+    // A22 Osiadacz Table 2 liquid branch. Duplicate sI isolates range handling.
+    tx.solids[0].dissolution.law = thermal(1263.60, -4620.42, 38.12, 0.141);
+    let mut copy = tx.solids[0].clone();
+    copy.dissolution.name = "sII".into();
+    tx.solids.push(copy);
+    for mode in ["guest", "law", "px", "pressure", "available_at_root"] {
+        let mut a = tx.clone();
+        match mode {
+            "guest" => interval(&mut a.solids[1], 279., 300.),
+            "law" => {
+                if let ReactionLaw::Correlation(c) = &mut a.solids[1].dissolution.law {
+                    c.temperature_min = 279.;
+                }
+            }
+            "px" => {
+                a.specification.temperature = Free(Some(280.));
+                a.specification.pressure = Fixed(4_244_930.48);
+                interval(&mut a.solids[1], 260., 277.);
+            }
+            "pressure" => a.solids[1].pressure_max_pa = Some(2.9e6),
+            _ => a.solids[1].pressure_min_pa = Some(3.5e6),
+        }
+        let pair = cage_onsets(&model(), &topology(), a).unwrap();
+        let [first, second] = pair.as_slice() else {
+            panic!()
+        };
+        assert!(first.result.success, "{mode} {:?}", first.result.failure);
+        assert!((first.result.state.as_ref().unwrap().pressure - 4_244_930.48).abs() < 1.);
+        assert_eq!(second.selection, CageSelection::SolveFailed);
+        assert!(matches!(
+            second.result.failure,
+            Some(DeclaredError::InvalidInput(_))
+        ));
+        if mode == "available_at_root" {
+            assert!(first.competitors["sII"].unwrap().abs() <= ROW);
+        } else {
+            assert_eq!(first.selection, CageSelection::Undecided);
+            assert_eq!(first.competitors["sII"], None);
+        }
+    }
+    let mut invalid = tx.clone();
+    invalid.solids[1].pressure_max_pa = Some(2.9e6);
+    invalid.solids[1].dissolution.stoichiometry[0] = 2.;
+    assert!(cage_onsets(&model(), &topology(), invalid).is_err());
+    tx.limits.iterations = Some(0);
+    let limited = cage_onsets(&model(), &topology(), tx).unwrap();
+    assert_eq!(limited.len(), 2);
+    for row in limited {
+        assert_eq!(row.selection, CageSelection::SolveFailed);
+        assert!(
+            matches!(row.result.failure, Some(DeclaredError::Budget(_))),
+            "{:?}",
+            row.result.failure
+        );
+    }
 }
 
 #[test]

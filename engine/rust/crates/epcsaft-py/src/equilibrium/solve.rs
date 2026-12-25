@@ -1938,6 +1938,13 @@ fn cage_onsets(
         let c = &onset.result.compiled;
         let name = c.inputs().solids[0].dissolution.name.clone();
         let d = declaration(py, c, onset.result.state.as_ref(), None)?;
+        if onset.result.state.is_none() {
+            // An unavailable structure has no onset. Preserve the requested
+            // intensives even when its empty record needed an in-range standard.
+            for key in ["temperature", "pressure"] {
+                d.bind(py).setattr(key, problem.getattr(key)?)?;
+            }
+        }
         let r = report_phases(py, model, wrap(py, onset.result, Some(d))?)?;
         output.append((name, onset.selection.view(py)?, onset.competitors, r))?;
     }
