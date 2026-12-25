@@ -317,9 +317,9 @@ fn solved_observation(
         amounts = phases.iter().map(|f| f.amount).collect::<Vec<_>>(),
         mole_fractions = phases
             .iter()
-            .flat_map(|f| &f.composition)
-            .copied()
-            .collect::<Vec<_>>(),
+            .map(equilibrium::solve::mole_fractions)
+            .collect::<PyResult<Vec<_>>>()?
+            .concat(),
         molar_densities = phases
             .iter()
             .map(equilibrium::solve::density)

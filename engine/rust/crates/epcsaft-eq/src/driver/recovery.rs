@@ -340,6 +340,180 @@ pub(crate) fn structural_refusal(c: &CompiledSystem) -> Option<EquilibriumResult
     }
     None
 }
+fn classify_hydrate(
+    c: &CompiledSystem,
+    i: usize,
+    mut absent: EquilibriumResult,
+    supplied: Option<&StartPoint>,
+    backend: &mut dyn NlpBackend,
+    limits: &mut DriverLimits,
+    select_endpoint: bool,
+) -> Result<EquilibriumResult> {
+    if !absent.success {
+        return Ok(absent);
+    }
+    let at = absent.state.as_ref().unwrap();
+    let tol = c.inputs().policy.tolerances.row;
+    if rows::solid_affinity(&absent.compiled, at, i)? <= tol {
+        return Ok(absent);
+    }
+    let solid = &c.inputs().solids[i];
+    let name = &solid.dissolution.name;
+    if c.layout().free_amounts().count() + 1 > c.layout().amount_rank() {
+        let fluids = c
+            .phases()
+            .iter()
+            .filter(|p| p.amount == AmountKind::Free)
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>();
+        absent.success = false;
+        absent.failure = Some(DeclaredError::RefusedOperation {
+            operation: RefusedOperation::ExcessHydratePhase,
+            detail: format!(
+                "excess cage hydrate phase {name} with free fluids {}",
+                fluids.join(", ")
+            ),
+        });
+        return Ok(absent);
+    }
+    let incipient = rows::cage_occupancy(&absent.compiled, at, i)?.unwrap();
+    let water = c
+        .inputs()
+        .source_reference
+        .as_ref()
+        .unwrap()
+        .solvent_index
+        .unwrap();
+    let mut cap = c.n_feed()[water];
+    let mut inventory = vec![0.; c.n_feed().len()];
+    inventory[water] = 1.;
+    for (guest, &uptake) in solid.cage.as_ref().unwrap().cages[0]
+        .guests
+        .iter()
+        .zip(&incipient.trapped_guest_moles_per_water)
+    {
+        if uptake > 0. {
+            inventory[guest.species_index] = uptake;
+            cap = cap.min(c.n_feed()[guest.species_index] / uptake);
+        }
+    }
+    let lift = |fluid: &EquilibriumResult, amount: f64| {
+        c.layout()
+            .columns()
+            .iter()
+            .map(|&col| match col {
+                Coordinate::SolidAmount(_) => Ok(amount),
+                Coordinate::LogCageFraction(_, m, slot) => {
+                    let site = &incipient.cages[m];
+                    let theta = if slot == 0 {
+                        site.empty_fraction
+                    } else {
+                        site.guest_occupancies[slot - 1]
+                    };
+                    Ok(theta.max(f64::MIN_POSITIVE).ln())
+                }
+                _ => fluid
+                    .compiled
+                    .layout()
+                    .column(col)
+                    .map(|j| fluid.coordinates()[j])
+                    .ok_or_else(|| refusal("changed hydrate support")),
+            })
+            .collect::<Result<Vec<_>>>()
+            .map(StartPoint::coordinates)
+    };
+    if limits.exhausted() {
+        absent.success = false;
+        absent.failure = Some(DeclaredError::Budget(None));
+        return Ok(absent);
+    }
+    // A complete branch seed is already near the defining manifold. Follow
+    // it with the bounded driver corrector: a fresh barrier initialization
+    // can collapse a small hydrocarbon liquid into the vapor.
+    let correct = |seed: &StartPoint, backend: &mut dyn NlpBackend, limits: &mut DriverLimits| {
+        attempt::run(
+            c,
+            &seed.coordinates,
+            seed,
+            AttemptKind::Newton,
+            backend,
+            limits,
+        )
+    };
+    let mut present = if let Some(start) = supplied {
+        correct(start, backend, limits)?
+    } else {
+        let seed = lift(
+            &absent,
+            cap * policy::EQUILIBRIUM_BOX_INVENTORY_FRACTION.value,
+        )?;
+        local(c, &seed, backend, limits, false, select_endpoint)?
+    };
+    let j = c.solids()[i].column.unwrap();
+    let vanished = |r: &EquilibriumResult| {
+        r.requested_tolerance_met
+            && r.topology_event == TopologyEvent::None
+            && r.state.as_ref().is_some_and(|p| {
+                p.point[j].abs() <= p.feed_total * c.inputs().policy.phase_disappearance_amount
+            })
+    };
+    if supplied.is_none()
+        && !present.success
+        && !vanished(&present)
+        && !limits.exhausted()
+        && present
+            .optimizer_outcome
+            .as_ref()
+            .is_none_or(|o| o.stop != Some(Stop::Cancelled))
+        && let Some((net, h)) = cage::net_inventory(&absent.compiled, at, water, &inventory, cap)?
+    {
+        let nested = StartPoint {
+            origin: SolveOrigin::Nested,
+            ..Default::default()
+        };
+        let mut fluid = continue_compiled(&net, &nested, backend, limits)?;
+        if fluid.success && !limits.exhausted() {
+            let retry = correct(&lift(&fluid, h)?, backend, limits)?;
+            present = combine(combine(present, fluid), retry);
+        } else {
+            present.attempts.append(&mut fluid.attempts);
+            present.first_numerical_failure = present
+                .first_numerical_failure
+                .or(fluid.first_numerical_failure);
+        }
+    }
+    if !vanished(&present) {
+        return Ok(combine(absent, present));
+    }
+    if limits.exhausted() {
+        absent.success = false;
+        absent.failure = Some(DeclaredError::Budget(None));
+        absent.vanished_hydrate = Some(Box::new(present.clone()));
+        return Ok(combine(present, absent));
+    }
+    let mut checked = local(
+        &absent.compiled,
+        &StartPoint::coordinates(at.point.clone()),
+        backend,
+        limits,
+        false,
+        select_endpoint,
+    )?;
+    if checked.success
+        && rows::solid_affinity(&checked.compiled, checked.state.as_ref().unwrap(), i)? > tol
+    {
+        checked.success = false;
+        checked.failure = Some(DeclaredError::RefusedOperation {
+            operation: RefusedOperation::HydrateClassification,
+            detail: format!(
+                "vanished cage hydrate {name} retains positive affinity after absent recheck"
+            ),
+        });
+    }
+    checked.vanished_hydrate = Some(Box::new(present.clone()));
+    Ok(combine(combine(absent, present), checked))
+}
+
 pub fn solve_policy(
     c: &CompiledSystem,
     start: &StartPoint,
@@ -350,6 +524,40 @@ pub fn solve_policy(
     select_endpoint: bool,
 ) -> Result<EquilibriumResult> {
     let before = limits.consumed;
+    if let Some(i) = c.inputs().free_cage() {
+        let mut inputs = c.inputs().clone();
+        inputs.solids[i].amount = AmountKind::Pinned(0.);
+        let absent = crate::compile::compile_declared(
+            c.model(),
+            &DeclaredProblem::new(
+                c.problem().map_or(c.topology(), |p| p.topology()).clone(),
+                inputs,
+            )?
+            .with_solid_calorics(c.solid_calorics().to_vec())?,
+        )?;
+        // A complete present state may have a different liquid branch from
+        // the zero pin. Use its coordinates only on the matching chart.
+        let supplied = (start.coordinates.len() == c.layout().unknown_count()).then_some(start);
+        let mut initial = start.clone();
+        initial.warm = None;
+        if supplied.is_some() {
+            initial.coordinates.clear();
+        }
+        let mut candidate = solve_policy(
+            &absent,
+            &initial,
+            backend,
+            limits,
+            source,
+            recover_sources,
+            select_endpoint,
+        )?;
+        candidate.compiled.free_cage_declaration = Some(i);
+        let mut result =
+            classify_hydrate(c, i, candidate, supplied, backend, limits, select_endpoint)?;
+        result.work_consumed = limits.consumed.since(before);
+        return Ok(result);
+    }
     if c.condition().is_none()
         && !start.trial
         && !limits.recovering
@@ -493,6 +701,10 @@ pub fn continue_compiled(
     backend: &mut dyn NlpBackend,
     limits: &mut DriverLimits,
 ) -> Result<EquilibriumResult> {
+    if c.inputs().free_cage().is_some() {
+        // Ordered starts use the same absent-first classification.
+        return solve_policy(c, start, backend, limits, None, false, false);
+    }
     local(c, start, backend, limits, false, false)
 }
 fn local(

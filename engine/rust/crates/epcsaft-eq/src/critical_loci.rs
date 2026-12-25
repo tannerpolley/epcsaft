@@ -175,6 +175,40 @@ pub struct CriticalEndpoint {
     pub adjacent: Vec<AdjacentTemperature>,
     pub side: EndpointSide,
 }
+// A sole mechanical root can carry either trial support. Interpret a
+// binary VLLE spectator by packing fraction, as in endpoint admission.
+fn spectator_kind(critical_eta: f64, spectator_eta: f64) -> PhaseKind {
+    if spectator_eta < critical_eta {
+        PhaseKind::Vapor
+    } else {
+        PhaseKind::Liquid
+    }
+}
+
+fn endpoint_side(result: &EquilibriumResult, adjacent: &[AdjacentTemperature]) -> EndpointSide {
+    if !result.success {
+        return EndpointSide::Unresolved;
+    }
+    let t = result.state.as_ref().unwrap().temperature;
+    let j = result
+        .compiled
+        .layout()
+        .column(Coordinate::Temperature)
+        .unwrap();
+    let err = result
+        .correction
+        .get(j)
+        .map_or(f64::INFINITY, |v| v.abs())
+        .max(t * result.compiled.inputs().policy.tolerances.row);
+    let below = adjacent.iter().any(|a| a.kelvin + a.error < t - err);
+    let above = adjacent.iter().any(|a| a.kelvin - a.error > t + err);
+    match (below, above) {
+        (true, false) => EndpointSide::Upper,
+        (false, true) => EndpointSide::Lower,
+        _ => EndpointSide::Unresolved,
+    }
+}
+
 pub fn critical_endpoint(
     b: &mut dyn NlpBackend,
     m: &HelmholtzModel,
@@ -194,24 +228,15 @@ pub fn critical_endpoint(
     )?;
     let c = critical_cell(m, s, FixedSection::Neither, floor, None)?;
     let result = correct(b, &c, &diagram::start(&c, w)?, w)?;
-    let mut side = EndpointSide::Unresolved;
-    if result.success {
-        let t = result.state.as_ref().unwrap().temperature;
-        let j = c.layout().column(Coordinate::Temperature).unwrap();
-        let err = result
-            .correction
-            .get(j)
-            .map_or(f64::INFINITY, |v| v.abs())
-            .max(t * c.inputs().policy.tolerances.row);
-        let below = adjacent.iter().any(|a| a.kelvin + a.error < t - err);
-        let above = adjacent.iter().any(|a| a.kelvin - a.error > t + err);
-        side = match (below, above) {
-            (true, false) => EndpointSide::Upper,
-            (false, true) => EndpointSide::Lower,
-            _ => EndpointSide::Unresolved,
-        };
-    }
-    let spectator = result.compiled.phases()[1].kind;
+    let side = endpoint_side(&result, adjacent);
+    // Preserve the declared branch through admission, including all
+    // wrong-branch refusals. Only label a successfully corrected endpoint.
+    let spectator = if result.success {
+        let phases = &result.state.as_ref().unwrap().phases;
+        spectator_kind(phases[0].eta, phases[1].eta)
+    } else {
+        result.compiled.phases()[1].kind
+    };
     // A binary VLLE endpoint with a vapor spectator has two
     // coalescing liquids even when reached from a pure LV line.
     let pair = if result.success {
@@ -611,12 +636,8 @@ impl GlobalRun<'_> {
             let k = if let Some(j) = earlier {
                 let first = &mut self.out.endpoints[self.out.endpoint_nodes[j]];
                 if !adjacent.is_empty() {
-                    first.side = if first.adjacent.is_empty() || first.side == ep.side {
-                        ep.side
-                    } else {
-                        EndpointSide::Unresolved
-                    };
                     first.adjacent.extend_from_slice(adjacent);
+                    first.side = endpoint_side(&first.result, &first.adjacent);
                     self.out.graph.sides[j] = first.side;
                 }
                 j
@@ -673,20 +694,20 @@ impl GlobalRun<'_> {
                 }
             }
         }
-        if let Some((_, minimum)) = line
-            .monitor
-            .minima
-            .iter()
-            .rev()
-            .find(|(_, m)| m.distance < -m.error)
-            && let Some(last) = line.path.states.last()
+        if let Some(witness) = &line.monitor.appearance
             && !self.w.exhausted()
         {
-            let mut state = DiagramSeed::from_result(last)?;
+            let critical = line.path.result(witness.bracket[0]);
+            let mut state = DiagramSeed::from_result(critical)?;
+            let trial = &witness.negative.trial;
+            let density = trial.quantities["molar_density_mol_m3"];
             state.phases.push(PhaseSeed {
-                kind: minimum.trial.phase.kind,
-                composition: minimum.trial.composition.clone(),
-                density: minimum.trial.quantities["molar_density_mol_m3"],
+                kind: spectator_kind(
+                    critical.state.as_ref().unwrap().phases[0].eta,
+                    trial.quantities["packing_fraction"],
+                ),
+                composition: trial.composition.clone(),
+                density,
             });
             to = self.endpoint(
                 &CriticalSeed {
@@ -751,6 +772,57 @@ impl GlobalRun<'_> {
         diagram::hard_failure(&result)?;
         if let Err(e) = result {
             self.out.failures.push(e);
+        }
+        Ok(())
+    }
+    fn section(
+        &mut self,
+        queue: &mut diagram::SectionQueue,
+        pure: [&HelmholtzModel; 2],
+        t: f64,
+        triples: &mut Vec<DiagramSeed>,
+    ) -> Result<()> {
+        while self.available() {
+            let section = &queue.section;
+            let (searches, branches, points) = (
+                section.searches.len(),
+                section.branches.len(),
+                section.points.len(),
+            );
+            let result = queue.advance(self.b, self.m, pure, t, &self.options, self.w);
+            let section = &queue.section;
+            for search in &section.searches[searches..] {
+                self.options.max_searches -= 1;
+                if let Ok(d) = &search.result {
+                    diagram::debit_discovery(&mut self.options.discovery, d);
+                }
+            }
+            for branch in &section.branches[branches..] {
+                self.options.max_branches -= 1;
+                diagram::debit_monitor(&mut self.options.line.monitor, &branch.trace);
+            }
+            self.out.graph.exhausted = section.exhausted.clone();
+            result?;
+            for point in &section.points[points..] {
+                if point.kind == diagram::SpecialPoint::ThreePhase
+                    && let Ok(r) = &point.result
+                    && r.success
+                {
+                    let seed = DiagramSeed::from_result(r)?;
+                    if !triples
+                        .iter()
+                        .any(|other| diagram::same_point(&seed, other))
+                    {
+                        let i = triples.len();
+                        self.three(i, &seed, -1.)?;
+                        self.three(i, &seed, 1.)?;
+                        triples.push(seed);
+                    }
+                }
+            }
+            if queue.done() {
+                break;
+            }
         }
         Ok(())
     }
@@ -861,54 +933,10 @@ impl GlobalRun<'_> {
                 self.out.graph.exhausted = Some(crate::continuation::ArcLimit::Searches);
                 return Ok(());
             }
-            let mut section = diagram::PhaseDiagram::default();
-            let result = diagram::binary_phase_diagram(
-                self.b,
-                self.m,
-                pure,
-                FixedSection::Temperature(t),
-                &self.options,
-                self.w,
-                &mut section,
-            );
-            self.options.max_searches = self
-                .options
-                .max_searches
-                .saturating_sub(section.searches.len());
-            self.options.max_branches = self
-                .options
-                .max_branches
-                .saturating_sub(section.branches.len());
-            for search in &section.searches {
-                if let Ok(d) = &search.result {
-                    diagram::debit_discovery(&mut self.options.discovery, d);
-                }
-            }
-            for branch in &section.branches {
-                diagram::debit_monitor(&mut self.options.line.monitor, &branch.trace);
-            }
-            self.out.graph.exhausted = section.exhausted.clone();
-            for point in &section.points {
-                if point.kind == diagram::SpecialPoint::ThreePhase
-                    && let Ok(r) = &point.result
-                    && r.success
-                {
-                    let seed = DiagramSeed::from_result(r)?;
-                    if !triples
-                        .iter()
-                        .any(|other| diagram::same_point(&seed, other))
-                    {
-                        triples.push(seed);
-                    }
-                }
-            }
-            self.out.sections.push(section);
+            let mut queue = diagram::SectionQueue::default();
+            let result = self.section(&mut queue, pure, t, &mut triples);
+            self.out.sections.push(queue.section);
             result?;
-        }
-        for (i, s) in triples.iter().enumerate() {
-            for sign in [-1., 1.] {
-                self.three(i, s, sign)?;
-            }
         }
         let count = self.out.endpoint_nodes.len();
         for i in 0..count {

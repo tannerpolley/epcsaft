@@ -6810,6 +6810,43 @@ Select the candidate if every competitor affinity divided by $RT$ is at
 most the row criterion. Any larger value rejects it. Otherwise an unavailable
 range leaves selection undecided. Preserve every selected coincident onset.
 
+For a free hydrate at fixed $T,P$, first solve the zero pin on the same
+work budget. Retain absence if $A_H/(RT)$ is at most the row criterion.
+Otherwise check the balance rank before adding one phase to the free fluids.
+An excess phase leaves the absent candidate available for diagnosis.
+Reuse a previous zero pin on the absent chart, including the material
+multipliers. Reserve complete present coordinates for the present chart.
+Otherwise transfer the fluid coordinates, seed cage fractions at their incipient
+values and start the amount at the inventory box fraction of the minimum
+of available water and each positive-uptake guest inventory divided by
+its uptake per water.
+
+If this lift fails for a liquid and vapor, allow one nested flash and
+one new present attempt on the same ledger. With incipient inventory
+$q$ per lattice water ($q_w=1$), choose $h$ so that the net feed
+$n-hq$ has the absent vapor's water fraction. Require $0<h$ below
+the inventory cap. Start the vapor at its absent composition and give
+the liquid that same water fraction, distributing its nonwater fraction
+in proportion to $x_i^2/y_i$ to extrapolate the absent liquid/vapor
+enrichment once. Lift the solved net fluid coordinates and multipliers
+with $h$ and the incipient cage fractions into the full-feed problem.
+Use the driver's bounded Newton correction on this lift and on complete
+caller-supplied present coordinates, with the same endpoint qualification.
+
+Only a candidate meeting the row criterion with intact fluid topology
+and $|N_H|/n_{feed}$ at or below the free-phase disappearance threshold
+triggers one absence recheck. Retain both candidates and report a
+classification conflict if affinity remains positive.
+
+Minimize EqID `cage_hydrate_gibbs` with balances and cage normalizations.
+Bound log fractions below by the log of the smallest positive normal
+floating-point value and above by zero. An empty-only cage has no upper
+bound because its normalization fixes the empty fraction to one. Polish
+with the unscaled log occupancy equations and affinity. In the reduced
+Hessian of $G/(RT)+w^\mathsf{T}c$, use the cage normalization multiplier
+$-N_H\nu_m(1+u_{m0})$. The slot diagonal is then $N_H\nu_m\theta_{ms}$,
+positive on the present branch.
+
 ### Pure stoichiometric solids
 
 **Pure melting, sublimation and triple points.** For one neutral component,

@@ -27,24 +27,39 @@ pub struct Scan {
     pub lineage: Option<usize>,
     pub report: StabilityReport,
 }
+/// Matched stationary distances for the diagram-specific endpoint solve.
+#[derive(Clone)]
+pub(crate) struct AppearanceWitness {
+    pub(crate) bracket: [Record; 2],
+    pub(crate) lineage: usize,
+    pub(crate) positive: Minimum,
+    pub(crate) negative: Minimum,
+}
 #[derive(Default)]
 pub struct MonitorEvidence {
     pub scans: Vec<Scan>,
     pub retired: Vec<(Record, usize)>,
     pub minima: Vec<(Record, Minimum)>,
+    pub(crate) appearance: Option<AppearanceWitness>,
     next: usize,
     trials: usize,
 }
 fn same(a: &StabilityTrial, b: &StabilityTrial) -> bool {
     a.phase.kind == b.phase.kind && a.phase.support == b.phase.support
 }
-fn separation(a: &StabilityTrial, b: &StabilityTrial) -> f64 {
+fn displacement(a: &StabilityTrial, b: &StabilityTrial) -> (f64, f64) {
     let density = |t: &StabilityTrial| t.quantities["molar_density_mol_m3"];
-    a.composition
+    let dx = a
+        .composition
         .iter()
         .zip(&b.composition)
         .map(|(x, y)| (x - y).abs())
-        .fold((density(a) / density(b)).ln().abs(), f64::max)
+        .fold(0., f64::max);
+    (dx, (density(a) / density(b)).ln().abs())
+}
+fn separation(a: &StabilityTrial, b: &StabilityTrial) -> f64 {
+    let (dx, drho) = displacement(a, b);
+    dx.max(drho)
 }
 fn returned(t: &StabilityTrial) -> bool {
     t.disposition == TrialDisposition::ReturnedToParent
@@ -100,6 +115,13 @@ impl MonitorEvidence {
         }
         for (r, _) in self.retired.iter_mut().filter(|(r, _)| *r == from) {
             *r = to;
+        }
+        if let Some(a) = &mut self.appearance {
+            for id in &mut a.bracket {
+                if *id == from {
+                    *id = to;
+                }
+            }
         }
     }
     fn scan(
@@ -198,21 +220,32 @@ impl MonitorEvidence {
                 continue;
             }
             let m = minimum(trial, tol, old.lineage).ok_or_else(|| refused("unresolved_trial"))?;
-            let distance = separation(&old.trial, trial);
             require(
-                same(&old.trial, trial)
-                    && distance <= policy::DENSITY_ANCHOR_LOG_WINDOW.value
-                    && !previous.iter().any(|p| {
-                        p.lineage != old.lineage
-                            && same(&p.trial, trial)
-                            && separation(&p.trial, trial) <= distance
-                    })
-                    && !next.iter().any(|p: &Minimum| {
-                        same(&p.trial, trial)
-                            && separation(&p.trial, trial)
-                                <= policy::PHASE_COINCIDENCE_DISTANCE.value
-                    }),
-                "ambiguous minimum identity",
+                same(&old.trial, trial),
+                "ambiguous minimum identity: kind or support changed",
+            )?;
+            let (dx, drho) = displacement(&old.trial, trial);
+            let distance = dx.max(drho);
+            let window = policy::DENSITY_ANCHOR_LOG_WINDOW.value;
+            if !distance.is_finite() || distance > window {
+                return Err(DeclaredError::InvalidInput(format!(
+                    "ambiguous minimum identity: displacement Δx={dx:e}, Δlnρ={drho:e} exceeds {window:e}"
+                )));
+            }
+            require(
+                !previous.iter().any(|p| {
+                    p.lineage != old.lineage
+                        && same(&p.trial, trial)
+                        && separation(&p.trial, trial) <= distance
+                }),
+                "ambiguous minimum identity: equally close or closer previous lineage",
+            )?;
+            require(
+                !next.iter().any(|p: &Minimum| {
+                    same(&p.trial, trial)
+                        && separation(&p.trial, trial) <= policy::PHASE_COINCIDENCE_DISTANCE.value
+                }),
+                "ambiguous minimum identity: duplicate assigned minimum",
             )?;
             next.push(m);
         }

@@ -42,7 +42,7 @@ impl Redistribution {
                 .zip(&at.phases[p].composition)
                 .map(|(b, x)| b * x)
                 .sum(),
-            SolidAmount(s) => c.solids()[s].balance[i],
+            SolidAmount(s) => rows::reaction::solid_balance(c, &at.point, s, i),
             _ => unreachable!(),
         });
         let svd = Svd::factor(&a, controls()).map_err(refusal)?;

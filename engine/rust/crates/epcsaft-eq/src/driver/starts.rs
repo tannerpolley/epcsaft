@@ -70,15 +70,24 @@ fn compatible(c: &CompiledSystem, old: &CompiledSystem) -> Result<()> {
     let b = crate::continuation::declared(c);
     let previous = |ok: bool, reason: &str| require(ok, &format!("previous start: {reason}"));
     let (x, y) = (&a.specification, &b.specification);
+    let cage = c.free_cage_declaration();
     previous(
-        y.pressure.is_free() || x.pressure == y.pressure,
+        cage == old.free_cage_declaration(),
+        "free cage declaration differs",
+    )?;
+    let hydrate_step = cage.is_some() && c.removed_species() == old.removed_species();
+    previous(
+        hydrate_step || y.pressure.is_free() || x.pressure == y.pressure,
         "fixed pressure differs",
     )?;
     previous(
-        y.temperature.is_free() || x.temperature == y.temperature,
+        hydrate_step || y.temperature.is_free() || x.temperature == y.temperature,
         "fixed temperature differs",
     )?;
-    previous(a.feed.values == b.feed.values, "feed values differ")?;
+    previous(
+        hydrate_step || a.feed.values == b.feed.values,
+        "feed values differ",
+    )?;
     previous(
         a.prescribed_liquid_composition == b.prescribed_liquid_composition,
         "prescribed liquid composition differs",
@@ -168,16 +177,20 @@ fn compatible(c: &CompiledSystem, old: &CompiledSystem) -> Result<()> {
         "standard Gibbs input differs",
     )?;
     previous(a.solids.len() == b.solids.len(), "solid count differs")?;
-    for (u, v) in a.solids.iter().zip(&b.solids) {
+    for (i, (u, v)) in a.solids.iter().zip(&b.solids).enumerate() {
         previous(
             u.cage == v.cage
                 && u.dissolution.stoichiometry == v.dissolution.stoichiometry
-                && std::mem::discriminant(&u.amount) == std::mem::discriminant(&v.amount),
+                && (cage == Some(i)
+                    || std::mem::discriminant(&u.amount) == std::mem::discriminant(&v.amount)),
             &format!("solid {} differs", u.dissolution.name),
         )?;
     }
     previous(
-        a.feed == b.feed,
+        a.feed.kind == b.feed.kind
+            && a.feed.solvent == b.feed.solvent
+            && a.feed.solvent_mass_kg == b.feed.solvent_mass_kg
+            && a.feed.values.len() == b.feed.values.len(),
         "feed basis, solvent set or component count differs",
     )?;
     previous(
@@ -217,6 +230,10 @@ fn ordered_seed(
         if let Some(old) = &s.previous {
             if !old.success || old.state.is_none() {
                 return Err(seed_error("previous state has no solved state"));
+            }
+            if let Some(mut start) = old.absent_hydrate_start(c) {
+                start.origin = SolveOrigin::OrderedStart;
+                return Ok((start, None));
             }
             old.coordinates().to_vec()
         } else {
@@ -407,6 +424,14 @@ fn ordered_seed(
             _ => {}
         }
     }
+    let y = if let Some(i) = c.inputs().free_cage()
+        && s.coordinates.is_empty()
+        && s.previous.is_none()
+    {
+        cage::absent_columns(c, i).map(|(j, _)| y[j]).collect()
+    } else {
+        y
+    };
     Ok((
         StartPoint {
             coordinates: y,

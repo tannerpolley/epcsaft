@@ -1,7 +1,7 @@
 use super::{Result, SolidError, solid_gibbs};
 use crate::compile::CompiledSystem;
 
-/// Cage hydrates use the zero-pinned solid row on the solved fluid state.
+/// Pure-solid classification evaluates pinned hydrate monitors on the fluid state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolidRequest {
     PureEquilibrium,

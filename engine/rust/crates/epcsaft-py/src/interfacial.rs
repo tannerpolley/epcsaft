@@ -95,10 +95,13 @@ fn planar_interface(
     {
         return Err(bad("missing endpoint"));
     }
-    let ends = phases.map(|i| Endpoint {
-        density: density(&state.phases[i]),
-        composition: state.phases[i].composition.clone(),
+    let [left, right] = phases.map(|i| -> PyResult<_> {
+        Ok(Endpoint {
+            density: density(&state.phases[i]),
+            composition: equilibrium::solve::mole_fractions(&state.phases[i])?,
+        })
     });
+    let ends = [left?, right?];
     let n = ends[0].composition.len();
     let mut directions = vec![];
     for (parameters, v) in tangents {
