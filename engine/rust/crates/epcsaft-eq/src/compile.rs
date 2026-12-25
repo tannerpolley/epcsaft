@@ -586,7 +586,7 @@ fn compile(
                 && !stability_trial
                 && !reaction_relaxed_split
                 && source.critical.is_none(),
-            "cage hydrate requires a fixed TP solve without stability trials or loci",
+            "cage hydrate requires fixed TP or onset without stability trials or loci",
         )?;
     }
     let (mut x, mut total) = if let Some(p) = problem {

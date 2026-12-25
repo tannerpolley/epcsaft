@@ -61,12 +61,18 @@ impl DiagramSeed {
                 .iter()
                 .zip(densities(at))
                 .zip(r.compiled.phases())
-                .map(|((f, d), p)| PhaseSeed {
-                    kind: p.kind,
-                    composition: f.composition.clone(),
-                    density: d,
+                .map(|((f, d), p)| {
+                    // Normalize only the physical seed. The solved log chart and
+                    // its derivative cache retain the actual simplex residual.
+                    let sum = f.composition.iter().sum::<f64>();
+                    require(positive(sum), "invalid phase composition sum")?;
+                    Ok(PhaseSeed {
+                        kind: p.kind,
+                        composition: f.composition.iter().map(|x| x / sum).collect(),
+                        density: d,
+                    })
                 })
-                .collect(),
+                .collect::<Result<_>>()?,
         })
     }
 }
@@ -514,7 +520,7 @@ fn build(
     w: &mut DriverLimits,
     out: &mut PhaseDiagram,
 ) -> Result<()> {
-    let before = w.budget_spent();
+    out.work = Work::default();
     let mut builder = Builder {
         b,
         m,
@@ -522,15 +528,45 @@ fn build(
         o,
         w,
         out,
+        global: false,
     };
-    let result = builder.run(pure);
-    builder.out.work = builder.w.budget_spent().since(before);
-    if builder.w.exhausted() {
-        builder.out.exhausted = Some(ArcLimit::Driver(builder.w.work_limit()));
+    builder.run(pure, &mut Vec::new())
+}
+
+/// A global section yields at each admitted triple. Resume the remaining
+/// directions only after both incident temperature directions have run.
+#[derive(Default)]
+pub(crate) struct SectionQueue {
+    pub(crate) section: PhaseDiagram,
+    pending: Vec<(DiagramSeed, Vec<f64>)>,
+}
+impl SectionQueue {
+    pub(crate) fn advance(
+        &mut self,
+        b: &mut dyn NlpBackend,
+        m: &HelmholtzModel,
+        pure: [&HelmholtzModel; 2],
+        t: f64,
+        o: &DiagramOptions,
+        w: &mut DriverLimits,
+    ) -> Result<()> {
+        let mut builder = Builder {
+            b,
+            m,
+            fixed: FixedSection::Temperature(t),
+            o,
+            w,
+            out: &mut self.section,
+            global: true,
+        };
+        builder.run(&pure, &mut self.pending)
     }
-    result
+    pub(crate) fn done(&self) -> bool {
+        self.pending.is_empty()
+    }
 }
 struct Builder<'a> {
+    global: bool,
     b: &'a mut dyn NlpBackend,
     m: &'a HelmholtzModel,
     fixed: FixedSection,
@@ -542,14 +578,61 @@ impl Builder<'_> {
     fn stopped(&self) -> bool {
         self.out.exhausted.is_some() || self.w.exhausted()
     }
-    fn run(&mut self, pure: &[&HelmholtzModel]) -> Result<()> {
+    fn run(
+        &mut self,
+        pure: &[&HelmholtzModel],
+        queue: &mut Vec<(DiagramSeed, Vec<f64>)>,
+    ) -> Result<()> {
+        let before = self.w.budget_spent();
+        let result = self.explore(pure, queue);
+        let work = self.w.budget_spent().since(before);
+        self.out.work.attempts += work.attempts;
+        self.out.work.iterations += work.iterations;
+        self.out.work.evaluations += work.evaluations;
+        self.out.work.hessian_calls += work.hessian_calls;
+        if self.w.exhausted() {
+            self.out.exhausted = Some(ArcLimit::Driver(self.w.work_limit()));
+        }
+        result
+    }
+    fn explore(
+        &mut self,
+        pure: &[&HelmholtzModel],
+        queue: &mut Vec<(DiagramSeed, Vec<f64>)>,
+    ) -> Result<()> {
+        if queue.is_empty() {
+            self.initialize(pure, queue)?;
+            queue.reverse();
+        }
+        while !self.stopped()
+            && let Some((s, mut signs)) = queue.pop()
+        {
+            if s.phases.len() == 3 {
+                self.point(s, SpecialPoint::ThreePhase)?;
+            } else {
+                self.branch(&s, signs.remove(0), None)?;
+                if !signs.is_empty() {
+                    queue.push((s, signs));
+                }
+            }
+            if self.global {
+                break;
+            }
+        }
+        Ok(())
+    }
+    fn initialize(
+        &mut self,
+        pure: &[&HelmholtzModel],
+        queue: &mut Vec<(DiagramSeed, Vec<f64>)>,
+    ) -> Result<()> {
         let n = self.m.parameters().component_count();
         let floor = self.o.line.floor;
         require(
             positive(floor) && floor * (n as f64) < 1.,
             "invalid composition floor",
         )?;
-        let mut queue: Vec<_> = self
+        *queue = self
             .o
             .seeds
             .iter()
@@ -684,21 +767,6 @@ impl Builder<'_> {
             });
             defect?;
         }
-        for (s, signs) in queue {
-            if self.stopped() {
-                break;
-            }
-            if s.phases.len() == 3 {
-                self.point(s, SpecialPoint::ThreePhase)?;
-                continue;
-            }
-            for sign in signs {
-                if self.stopped() {
-                    break;
-                }
-                self.branch(&s, sign, None)?;
-            }
-        }
         Ok(())
     }
     fn branch(
@@ -707,7 +775,7 @@ impl Builder<'_> {
         mut sign: f64,
         incident: Option<(usize, usize)>,
     ) -> Result<()> {
-        if self.out.branches.len() >= self.o.max_branches {
+        if !self.global && self.out.branches.len() >= self.o.max_branches {
             self.out.exhausted = Some(ArcLimit::Branches);
             return Ok(());
         }
@@ -730,8 +798,11 @@ impl Builder<'_> {
                 }
             };
         }
-        for prior in &self.out.branches {
-            debit_monitor(&mut line.monitor, &prior.trace);
+        // A resumed global section already debited the preceding prefix.
+        if !self.global {
+            for prior in &self.out.branches {
+                debit_monitor(&mut line.monitor, &prior.trace);
+            }
         }
         let before = self.w.budget_spent();
         let mut path = SegmentResult::default();
@@ -767,7 +838,8 @@ impl Builder<'_> {
             .clone()
             .filter(|v| *v != ArcLimit::Retries);
         let mut points = vec![];
-        if duplicate_of.is_none() && !self.stopped() {
+        let mut closure = Ok(());
+        if result.is_ok() && duplicate_of.is_none() && !self.stopped() {
             if self.m.parameters().component_count() == 2
                 && s.phases.len() == 2
                 && s.phases[0].kind != s.phases[1].kind
@@ -784,28 +856,25 @@ impl Builder<'_> {
                     last = Some(k);
                 }
             }
-            if let Some(r) = path.path.states.last() {
-                if let Some((_, m)) = path
-                    .monitor
-                    .minima
-                    .iter()
-                    .rev()
-                    .find(|(_, m)| m.distance < -m.error)
-                {
-                    let mut a = DiagramSeed::from_result(r)?;
-                    a.phases.push(PhaseSeed {
-                        kind: m.trial.phase.kind,
-                        composition: m.trial.composition.clone(),
-                        density: m.trial.quantities["molar_density_mol_m3"],
-                    });
-                    points.push((a, SpecialPoint::ThreePhase));
-                } else if self.m.parameters().component_count() == 3
-                    && near_termination(&path)
-                    && let a = DiagramSeed::from_result(r)?
-                    && let [u, v] = a.phases.as_slice()
-                    && u.separation(v) <= line.arc.options.envelope_straddle
-                {
+            if let Some(witness) = &path.monitor.appearance {
+                let mut a = DiagramSeed::from_result(path.path.result(witness.bracket[0]))?;
+                let trial = &witness.negative.trial;
+                a.phases.push(PhaseSeed {
+                    kind: trial.phase.kind,
+                    composition: trial.composition.clone(),
+                    density: trial.quantities["molar_density_mol_m3"],
+                });
+                points.push((a, SpecialPoint::ThreePhase));
+            } else if near_termination(&path)
+                && let Some(r) = path.path.states.last()
+                && let a = DiagramSeed::from_result(r)?
+                && let [u, v] = a.phases.as_slice()
+                && u.separation(v) <= line.arc.options.envelope_straddle
+            {
+                if self.m.parameters().component_count() == 3 {
                     points.push((a, SpecialPoint::Plait));
+                } else if s.phases.len() == 2 {
+                    closure = self.close_binary(&a, &line, &mut path);
                 }
             }
         }
@@ -817,6 +886,7 @@ impl Builder<'_> {
             incident,
             work: self.w.budget_spent().since(before),
         });
+        let result = result.and(closure);
         hard_failure(&result)?;
         if let Err(e) = result {
             self.out.failures.push(e);
@@ -825,6 +895,79 @@ impl Builder<'_> {
             if !self.stopped() {
                 self.point(s, kind)?;
             }
+        }
+        Ok(())
+    }
+    /// A fixed-section solve can establish the limiting state, but does
+    /// not establish a reflected passage. Keep the original stop and retries.
+    fn close_binary(
+        &mut self,
+        a: &DiagramSeed,
+        line: &LineOptions,
+        path: &mut SegmentResult,
+    ) -> Result<()> {
+        use crate::continuation::{
+            Operation, Record,
+            arclength::{Run, admitted},
+        };
+        let before = self.w.budget_spent();
+        let result = crate::CriticalSeed::from_pair(a, [0, 1]).and_then(|seed| {
+            crate::critical_section(self.b, self.m, &seed, self.fixed, line.floor, self.w)
+        });
+        let mut run = Run {
+            b: self.b,
+            w: self.w,
+            o: &line.arc,
+            out: std::mem::take(&mut path.path),
+        };
+        if run.w.exhausted() {
+            run.out.arc.exhausted = Some(ArcLimit::Driver(run.w.work_limit()));
+        }
+        let seed = [
+            a.temperature,
+            a.pressure,
+            (a.phases[0].density + a.phases[1].density) / 2.,
+        ];
+        run.out.critical_seeds.push(seed);
+        run.out.attempts += 1;
+        run.log(
+            Operation::Critical,
+            a.phases[0].composition[0],
+            seed.to_vec(),
+            before,
+        );
+        path.path = run.out;
+        let log = path.path.arc.log.last_mut().unwrap();
+        let crit = match result {
+            Err(e) => {
+                log.failure = Some(e.clone());
+                return Err(e);
+            }
+            Ok(r) => r,
+        };
+        log.status = crit.optimizer_outcome.as_ref().map(|s| s.status);
+        log.scaled_residual = crit.state.as_ref().map(|_| crit.residual_norm);
+        log.failure = crit.failure.clone().or_else(|| crit.first_failure.clone());
+        let gap = line.arc.options.envelope_straddle;
+        let [t0, t1] = line.arc.temperature;
+        let [p0, p1] = line.arc.pressure;
+        if admitted(&crit)
+            && matches!(&crit.null_mode, Some(crate::driver::NullMode::Critical(c)) if c.accepted())
+            && let q = DiagramSeed::from_result(&crit)?
+            && (t0..=t1).contains(&q.temperature)
+            && (p0..=p1).contains(&q.pressure)
+            && (q.temperature / a.temperature).ln().abs() <= gap
+            && (q.pressure / a.pressure).ln().abs() <= gap
+            && a.phases.iter().all(|f| f.separation(&q.phases[0]) <= gap)
+        {
+            log.result = Some(Record::Critical(path.path.critical_points.len()));
+            path.path.critical_points.push(crit);
+        } else {
+            log.failure.get_or_insert_with(|| {
+                refused("critical section outside approaching pair or domain")
+            });
+            log.result = Some(Record::Rejected(path.path.rejected.len()));
+            path.path.rejected.push(crit);
         }
         Ok(())
     }
@@ -866,7 +1009,8 @@ impl Builder<'_> {
             work: self.w.budget_spent().since(before),
         });
         defect?;
-        if let Some(next) = next
+        if !self.global
+            && let Some(next) = next
             && !self.stopped()
         {
             if self.m.parameters().component_count() == 2

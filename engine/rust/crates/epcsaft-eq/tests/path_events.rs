@@ -426,6 +426,7 @@ fn mea_bubble_loading() {
 }
 
 #[allow(dead_code)]
+#[allow(clippy::duplicate_mod)]
 #[path = "common/vlle.rs"]
 mod vlle;
 fn ionic(m: &HelmholtzModel) -> (DeclaredTopology, DeclaredInputs) {
@@ -1254,20 +1255,20 @@ fn two_liquid_minima_at_simultaneous_vlle_onset() {
     );
 }
 
-#[test]
-fn retry_keeps_failed_section_and_shared_work() {
+struct CancelAt(usize);
+mod injected_miss {
+    use super::CancelAt;
     use epcsaft_eq::nlp::*;
-    #[derive(Default)]
-    struct CancelSecond(usize);
-    impl NlpBackend for CancelSecond {
+    impl NlpBackend for CancelAt {
         fn solve(
             &mut self,
             p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
             s: &Start,
             o: &Options,
         ) -> Result<SolveOutcome, DriverDefect> {
-            self.0 += 1;
-            if self.0 == 2 {
+            self.0 = self.0.saturating_sub(1);
+            if self.0 == 0 {
+                self.0 = usize::MAX;
                 return Ok(SolveOutcome {
                     status: Status::UserRequestedStop,
                     stop: Some(Stop::Cancelled),
@@ -1277,6 +1278,10 @@ fn retry_keeps_failed_section_and_shared_work() {
             PounceBackend.solve(p, s, o)
         }
     }
+}
+
+#[test]
+fn retry_keeps_failed_section_and_shared_work() {
     let (path, start) = binary();
     let mut req = request(options());
     req.arc.initial_axis = Pressure;
@@ -1284,7 +1289,7 @@ fn retry_keeps_failed_section_and_shared_work() {
     req.arc.target = None;
     let mut work = DriverLimits::default();
     work.remaining.attempts = 3;
-    let r = trace_segments(&mut CancelSecond::default(), &path, &start, &req, &mut work).unwrap();
+    let r = trace_segments(&mut CancelAt(2), &path, &start, &req, &mut work).unwrap();
     assert_eq!(
         r.path.arc.exhausted,
         Some(ArcLimit::Driver(WorkLimit::Attempts))
@@ -1309,8 +1314,13 @@ fn retry_keeps_failed_section_and_shared_work() {
     );
 }
 
-#[test]
-fn maximum_temperature_is_not_a_transverse_onset() {
+fn dew_envelope() -> (
+    HelmholtzModel,
+    DeclaredInputs,
+    CompiledSystem,
+    StartPoint,
+    SegmentRequest,
+) {
     use epcsaft_eq::boundary::boundary_start;
     let m = model(&[0, 0]);
     let mut a = inputs(&m, vec![0.5, 0.5]);
@@ -1336,6 +1346,54 @@ fn maximum_temperature_is_not_a_transverse_onset() {
     req.arc.initial_axis = Pressure;
     req.arc.target = Some((Pressure, 1e5));
     req.arc.temperature = [80., 400.];
+    (m, a, c, start, req)
+}
+
+#[test]
+fn segment_locator_retries_from_the_near_side() {
+    let (_, _, c, start, mut req) = dew_envelope();
+    req.arc.target = None;
+    req.arc.max_refinements = 1;
+    let mut work = DriverLimits::default();
+    let first = trace_segments(&mut PounceBackend, &c, &start, &req, &mut work).unwrap();
+    assert_eq!(first.path.arc.exhausted, Some(ArcLimit::Refinements));
+    let mut backend = CancelAt(work.budget_spent().attempts);
+    req.arc.max_refinements = options().max_refinements;
+    req.arc.options.max_steps = first.path.states.len() + 5;
+    let trace =
+        trace_segments(&mut backend, &c, &start, &req, &mut DriverLimits::default()).unwrap();
+    let log = &trace.path.arc.log;
+    let i = log
+        .iter()
+        .position(|a| a.operation == Operation::Locate)
+        .unwrap();
+    assert!(
+        matches!(&log[i].failure, Some(DeclaredError::NumericalStop(e)) if e.stop == Some(epcsaft_eq::nlp::Stop::Cancelled))
+    );
+    let far = log[..i]
+        .iter()
+        .rfind(|a| a.operation == Operation::Step)
+        .unwrap()
+        .result
+        .unwrap();
+    assert!(matches!(far, Record::Auxiliary(_)) && trace.path.result(far).success);
+    assert_eq!(log[i + 1].operation, Operation::Step);
+    assert!(trace.path.retries > 0);
+    assert!(
+        trace
+            .path
+            .arc
+            .turns
+            .iter()
+            .any(|t| t.coordinate == Temperature
+                && t.simple
+                && (t.extremum - 270.01312).abs() < 1e-5)
+    );
+}
+
+#[test]
+fn maximum_temperature_is_not_a_transverse_onset() {
+    let (m, mut a, c, start, mut req) = dew_envelope();
     req.arc.straddle = true;
     let envelope = run(&c, &start, &req);
     let peak = envelope
@@ -1474,7 +1532,9 @@ fn positive_liquid_minimum_returning_to_vapor_is_rescanned() {
     });
     let trace = run(&path, &seed, &req);
     assert!(
-        matches!(&trace.path.failure, Some(DeclaredError::InvalidInput(msg)) if msg == "ambiguous minimum identity")
+        matches!(&trace.path.failure, Some(DeclaredError::InvalidInput(msg)) if msg.starts_with("ambiguous minimum identity: displacement Δx=")
+            && msg.contains("Δlnρ=")
+            && msg.ends_with(&format!("exceeds {:e}",0.01_f64.ln_1p())))
     );
     assert!(trace.path.retries > 0);
     let initial = trace.monitor.minima.first().unwrap();
@@ -1848,4 +1908,203 @@ fn positive_liquid_shadow_on_flash_levers() {
             assert_eq!(a.coordinates(), b.coordinates());
         }
     }
+}
+
+#[allow(dead_code)]
+#[path = "common/diagrams.rs"]
+mod diagrams;
+
+#[test]
+fn fixed_tp_ternary_monitor_tracks_the_absent_phase() {
+    use epcsaft_eq::{PhaseDiagram, ternary_phase_diagram};
+    let Some(m) = diagrams::try_packet(true) else {
+        return;
+    };
+    for t in [364., 364.2] {
+        let mut o = diagrams::diagram_options(true);
+        o.feeds = vec![vec![0.8, 0.02, 0.18]];
+        o.max_branches = 1;
+        o.line.arc.initial_axis = Lever(1);
+        o.line.arc.maximum_step = 0.05;
+        o.line.arc.options.max_steps = 3;
+        let mut d = PhaseDiagram::default();
+        ternary_phase_diagram(
+            &mut PounceBackend,
+            &m,
+            t,
+            1e5,
+            &o,
+            &mut DriverLimits::default(),
+            &mut d,
+        )
+        .unwrap();
+        let l = &d.branches[0].trace;
+        assert!(l.path.states.len() > 1, "{:?}", l.path.failure);
+        assert!(l.path.failure.is_none(), "{:?}", l.path.failure);
+        let c = &l.path.states[0].compiled;
+        assert!(c.layout().column(Temperature).is_none() && c.layout().column(Pressure).is_none());
+        assert!(
+            [Lever(0), Lever(1)]
+                .iter()
+                .all(|&col| c.layout().column(col).is_some())
+        );
+        // A zero pin adds three log mole fractions and packing, with no free amount.
+        assert!(
+            l.path
+                .arc
+                .log
+                .iter()
+                .any(|a| a.operation == Operation::Indicator
+                    && a.seed.len() == c.layout().unknown_count() + 4
+                    && a.seed.iter().all(|v| v.is_finite()))
+        );
+    }
+}
+
+#[test]
+fn sparse_critical_monitor_refines_after_withdrawing_a_negative_section() {
+    use epcsaft_eq::{CriticalSeed, DiagramSeed, critical_line};
+    // Gross–Sadowski 2001, methane/n-hexane with k_ij = 0. Start at
+    // the heavy-component lift, so the sparse search overshoots the LCEP.
+    let mut p = model(&[0, 0]).parameters().clone();
+    p.segment_count[1] = 3.0576;
+    p.sigma_constant[1] = 3.7983;
+    p.dispersion_energy_over_k[1] = 236.77;
+    p.k_ij.fill(0.);
+    let m = HelmholtzModel::new(p, vec![]).unwrap();
+    let seed = CriticalSeed {
+        state: DiagramSeed {
+            temperature: 519.3335312538861,
+            pressure: 3542797.778411277,
+            phases: vec![diagrams::phase(Liquid, 1e-5, 2654.162924859398)],
+        },
+        mode: vec![],
+    };
+    let mut o = diagrams::diagram_options(true).line;
+    o.arc.temperature = [100., 1000.];
+    o.arc.pressure = [1., 2e8];
+    o.monitor.as_mut().unwrap().cadence = 10;
+    for retries in [3, 10] {
+        o.arc.options.max_retries_per_step = retries;
+        let mut line = SegmentResult::default();
+        critical_line(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            &o,
+            &mut DriverLimits::default(),
+            &mut line,
+        )
+        .unwrap();
+        let path = &line.path;
+        let [left, right] = path.arc.bracket.unwrap();
+        assert!(path.arc.unlocated);
+        assert!(line.metastable.len() > 1 && line.metastable.contains(&right));
+        assert!(
+            line.monitor
+                .minima
+                .iter()
+                .all(|(r, m)| !matches!(r, Record::Accepted(_)) || m.distance > m.error)
+        );
+        let neg = &line
+            .monitor
+            .minima
+            .iter()
+            .find(|(r, m)| *r == right && m.distance < -m.error)
+            .unwrap()
+            .1;
+        if retries == 3 {
+            assert_eq!(path.arc.exhausted, Some(ArcLimit::Retries));
+            assert_eq!(line.status, Some(EventStatus::AmbiguousIdentity));
+            assert!(
+                matches!(&path.failure,Some(DeclaredError::InvalidInput(s)) if s.starts_with("ambiguous minimum identity: displacement"))
+            );
+        } else {
+            assert_eq!(line.status, Some(EventStatus::CriticalCandidate));
+            assert!(
+                line.monitor
+                    .minima
+                    .iter()
+                    .any(|(r, m)| *r == left && m.lineage == neg.lineage && m.distance > m.error)
+            );
+            assert!(
+                path.arc
+                    .log
+                    .windows(2)
+                    .any(|pair| pair[0].operation == Operation::Trial
+                        && pair[0].failure.is_some()
+                        && pair[1].operation == Operation::Step)
+            );
+            let temp = |r| path.result(r).state.as_ref().unwrap().temperature;
+            assert!(temp(left) > 189.92948 && temp(right) < 189.92948);
+        }
+    }
+}
+
+#[test]
+fn sparse_scan_with_two_liquid_onsets() {
+    let m = vlle::c4();
+    let mut a = inputs(&m, vec![0.95, 0.05]);
+    a.specification.temperature = Intensive::Fixed(650.);
+    a.specification.pressure = Intensive::Fixed(3431.666);
+    let c = compile(
+        &m,
+        DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+        a,
+    );
+    let path = release_intensive(&c, Temperature).unwrap();
+    let seed = path_start(&path, &c, solved(&c).coordinates()).unwrap();
+    let mut req = request(options());
+    req.policy = EventPolicy::Stop;
+    req.arc.temperature = [210., 700.];
+    req.arc.pressure = [1000., 1e4];
+    req.arc.sign = -1.;
+    req.arc.target = Some((Temperature, 260.));
+    req.arc.maximum_step = 0.01;
+    req.arc.options.initial_step = 0.01;
+    req.monitor = Some(MonitorOptions {
+        cadence: 1000,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+    });
+    let trace = run(&path, &seed, &req);
+    let temperature = |id| trace.path.result(id).state.as_ref().unwrap().temperature;
+    // At the cold target the pentanol-rich liquid descends more strongly.
+    // Its first positive section still has a negative water-rich minimum.
+    let minima = &trace.monitor.minima;
+    let target = *trace
+        .metastable
+        .iter()
+        .find(|&&id| (temperature(id) - 260.).abs() < 1e-8)
+        .unwrap();
+    let [pentanol, water] = [false, true].map(|rich| {
+        minima
+            .iter()
+            .find(|(id, m)| *id == target && (m.trial.composition[0] > 0.5) == rich)
+            .unwrap()
+            .1
+            .distance
+    });
+    assert!(pentanol < water && water < 0.);
+    assert!(trace.metastable.iter().any(|&id| {
+        let has = |rich| {
+            minima.iter().any(|(q, m)| {
+                *q == id
+                    && if rich {
+                        m.trial.composition[0] > 0.5 && m.distance < -m.error
+                    } else {
+                        m.trial.composition[0] < 0.5 && m.distance > m.error
+                    }
+            })
+        };
+        matches!(id, Record::Auxiliary(_)) && has(true) && has(false)
+    }));
+    assert!(
+        minima
+            .iter()
+            .all(|(id, m)| !matches!(id, Record::Accepted(_)) || m.distance >= -m.error)
+    );
+    assert_eq!(trace.events[0].transition, Transition::FluidAppears);
+    assert!((temperature(trace.events[0].located) - 297.885096).abs() < 1e-5);
 }

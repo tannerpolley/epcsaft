@@ -195,6 +195,11 @@ pub struct DeclaredInputs {
 }
 
 impl DeclaredInputs {
+    pub(crate) fn cage_onset(&self) -> Option<&SolidSpec> {
+        self.solids
+            .iter()
+            .find(|s| s.cage.is_some() && s.amount == AmountKind::Saturated)
+    }
     pub(crate) fn saturated(&self) -> bool {
         self.solids
             .iter()
@@ -417,6 +422,33 @@ impl DeclaredProblem {
     }
 }
 
+impl SolidSpec {
+    pub(crate) fn guest_intervals(&self) -> impl Iterator<Item = (usize, usize, f64, f64)> + '_ {
+        self.cage
+            .iter()
+            .flat_map(|c| c.cages.iter().enumerate())
+            .flat_map(|(m, site)| {
+                site.guests.iter().filter_map(move |g| match g.occupancy {
+                    epcsaft_props::GuestOccupancy::TwoParameter {
+                        temperature_min_k,
+                        temperature_max_k,
+                        ..
+                    } => Some((m, g.species_index, temperature_min_k, temperature_max_k)),
+                    epcsaft_props::GuestOccupancy::Excluded => None,
+                })
+            })
+    }
+
+    pub(crate) fn cage_temperature_bounds(&self) -> (f64, f64) {
+        let interval = match &self.dissolution.law {
+            ReactionLaw::Correlation(p) => (p.temperature_min, p.temperature_max),
+            _ => (f64::EPSILON, f64::INFINITY),
+        };
+        self.guest_intervals()
+            .fold(interval, |(l, h), (_, _, lo, hi)| (l.max(lo), h.min(hi)))
+    }
+}
+
 pub(crate) fn validate_common(
     topology: &DeclaredTopology,
     a: &DeclaredInputs,
@@ -487,6 +519,44 @@ pub(crate) fn validate_common(
             return Err(DeclaredError::InvalidInput(format!(
                 "invalid {name}{suffix}"
             )));
+        }
+    }
+    if a.solids.iter().any(|s| s.cage.is_some()) {
+        require(
+            !a.solids
+                .iter()
+                .any(|s| s.cage.is_some() && s.amount == AmountKind::Free),
+            "Free cage hydrate amount is unsupported",
+        )?;
+        if a.saturated() {
+            require(
+                a.solids.iter().all(|s| s.cage.is_some()),
+                "pure solids cannot accompany cage onset",
+            )?;
+            require(
+                a.solids.len() == 1,
+                "cage onset needs exactly one Saturated cage hydrate and no monitors",
+            )?;
+            require(
+                a.reactions.is_empty(),
+                "reactions cannot accompany cage onset",
+            )?;
+            require(
+                !(spec.temperature.is_free() && spec.pressure.is_free()),
+                "cage onset excludes two free intensives",
+            )?;
+            require(
+                matches!(
+                    spec.pair(),
+                    Some(crate::problem::FlashPair::Px | crate::problem::FlashPair::Tx)
+                ),
+                "Saturated cage hydrate requires Px or Tx without caloric targets",
+            )?;
+        } else {
+            require(
+                spec.pair() == Some(crate::problem::FlashPair::Tp),
+                "Pinned(0) cage hydrate requires fixed T and P",
+            )?;
         }
     }
     require(
@@ -598,14 +668,6 @@ pub(crate) fn validate_common(
             "pressure outside reaction correlation",
         )?;
         if let Some(cage) = &solid.cage {
-            admit(
-                solid.amount == AmountKind::Pinned(0.),
-                "cage hydrate requires Pinned(0); Free and Saturated are unsupported",
-            )?;
-            admit(
-                spec.pair() == Some(crate::problem::FlashPair::Tp),
-                "cage hydrate requires fixed T and P",
-            )?;
             let reference = a.source_reference.as_ref().unwrap();
             let water = reference.solvent_index.unwrap();
             admit(
@@ -624,21 +686,20 @@ pub(crate) fn validate_common(
             cage.validate_for_species(water, &eligible).map_err(|err| {
                 DeclaredError::InvalidInput(format!("solid {}: {err:?}", law.name))
             })?;
-            let t = spec.temperature.seed().unwrap();
-            for (m, site) in cage.cages.iter().enumerate() {
-                for guest in &site.guests {
-                    if let epcsaft_props::GuestOccupancy::TwoParameter {
-                        temperature_min_k: lo,
-                        temperature_max_k: hi,
-                        ..
-                    } = guest.occupancy
-                        && !(lo..=hi).contains(&t)
-                    {
-                        return Err(DeclaredError::InvalidInput(format!(
-                            "solid {} cage {m} guest {}: T={t} K outside [{lo}, {hi}] K",
-                            law.name, a.species[guest.species_index].id
-                        )));
-                    }
+            let (lower, upper) = solid.cage_temperature_bounds();
+            admit(
+                !spec.temperature.is_free() || lower < upper,
+                "empty cage temperature interval",
+            )?;
+            let t = spec.temperature.seed().ok_or_else(|| {
+                DeclaredError::InvalidInput("cage onset requires a temperature seed".into())
+            })?;
+            for (m, j, lo, hi) in solid.guest_intervals() {
+                if !(lo..=hi).contains(&t) {
+                    return Err(DeclaredError::InvalidInput(format!(
+                        "solid {} cage {m} guest {}: T={t} K outside [{lo}, {hi}] K",
+                        law.name, a.species[j].id
+                    )));
                 }
             }
         }
