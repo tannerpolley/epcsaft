@@ -2881,6 +2881,14 @@ class ReactionSpec:
         """
         ...
 
+class CageOccupancy:
+    """Per-cage fractions and uptake per mole of lattice water."""
+    theta: list[list[float]]
+    empty_fraction: list[float]
+    trapped_guest_moles_per_water: list[float]
+    hydration_number: float | None
+    saturation_term: float
+
 class SolidSpec:
     """Pure stoichiometric solid in equilibrium with declared fluid species.
 
@@ -2890,6 +2898,7 @@ class SolidSpec:
     """
     name: str
     """Solid identity used for declaration and diagnostics."""
+    cage: list[tuple[float, list[tuple[int, list[float] | None]]]] | None
     stoichiometry: list[float]
     """Length n of dissolution numbers for solid -> sum(nu_i A_i), in component_ids order;
     dimensionless and charge neutral.
@@ -4435,6 +4444,8 @@ class EquilibriumResult:
     """Positive representatives sharing each inactive solid's conserved inventory and Gibbs cost."""
     solid_amounts: list[float]
     """Amount in mol per declared solid, declaration order; empty without retained solid values."""
+    cage_occupancy: list[CageOccupancy | None]
+    """In solid order. Theta follows each cage's guest order and uptake follows the first cage."""
     solid_affinity_decades: list[float]
     """Saturation index in log10 decades per declared solid; interpreted with solid amount and
     complementarity.
@@ -8908,3 +8919,61 @@ def build_copolymer(parent: ParameterDocument, m: float, rows: Sequence[tuple[st
                     ) -> tuple[ParameterDocument, list[str]]:
     """Return the grouped document and active row identifiers."""
     ...
+
+class LocusStability:
+    Stable: LocusStability
+    Metastable: LocusStability
+    Undecided: LocusStability
+
+class ClosureStatus:
+    Met: ClosureStatus
+    PressurePrecisionLimited: ClosureStatus
+    Unresolved: ClosureStatus
+
+class SolidTransition:
+    delta_h: float
+    delta_s: float
+    delta_v: float
+    dp_dt: float
+
+class PhaseClosure:
+    density: float
+    closure: DensityPressureClosure
+    status: ClosureStatus
+
+class LocusPoint:
+    transition: SolidTransition
+    stability: LocusStability
+    closure: PhaseClosure
+
+class ReferenceUnavailable:
+    bracket: list[float]
+    status: MixingStatus
+    cause: ContinuationStop
+
+class TriplePoint:
+    central: EquilibriumResult
+    temperature: float
+    pressure: float
+    melting: SolidTransition
+    sublimation: SolidTransition
+    closures: list[PhaseClosure]
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+class PureSolidPath:
+    path: ContinuationResult
+    states: list[EquilibriumResult]
+    points: list[LocusPoint]
+    end: ContinuationStop | ReferenceUnavailable
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+def fusion_log_k_law(t_m: float, p_m: float, delta_h_m: float, delta_cp: float, molar_volume: float,
+                     temperature_range: Sequence[float]) -> ReactionLogPolynomial: ...
+def triple_point(model: HelmholtzModel, spec: SolidSpec, t_guess: float | None = None, *,
+                 options: EquilibriumWorkLimits | None = None) -> TriplePoint: ...
+def melting_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tuple[float, float],
+                 options: LineOptions) -> PureSolidPath: ...
+def sublimation_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tuple[float, float],
+                     options: LineOptions) -> PureSolidPath: ...

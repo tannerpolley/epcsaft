@@ -3,24 +3,24 @@ use crate::parameters::{positive, require};
 use epcsaft_core::{Failure, Scalar};
 use std::collections::BTreeMap;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct CageHydrateSpec {
     pub cages: Vec<CageSpec>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, PartialEq, Clone)]
 pub struct CageSpec {
     pub multiplicity_per_water: f64,
     pub guests: Vec<CageGuestOccupancy>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub struct CageGuestOccupancy {
     pub species_index: usize,
     pub occupancy: GuestOccupancy,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, PartialEq, Clone, Copy)]
 pub enum GuestOccupancy {
     Excluded,
     /// C(T) = (A/T) exp(B/T) in reciprocal Pa, on the closed interval.

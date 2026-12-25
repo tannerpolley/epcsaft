@@ -107,6 +107,7 @@ mod actions;
 mod diagrams;
 mod paths;
 mod records;
+mod solid_loci;
 pub(crate) mod stability;
 
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
@@ -125,6 +126,7 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     records::register(m)?;
     paths::register(m)?;
     diagrams::register(m)?;
+    solid_loci::register(m)?;
     stability::register(m)?;
     declarations(m, "epcsaft._equilibrium_declarations")
 }

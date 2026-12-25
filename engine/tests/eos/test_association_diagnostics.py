@@ -61,10 +61,10 @@ def test_density_structure_message_retains_context() -> None:
     document = cast(dict[str, Any], copy.deepcopy(document_mapping(water_parameters())))
     coefficients = document["components"][0]["coefficients"]
     energy = next(item for item in coefficients if item["identity"] == "component/water/dispersion_energy_over_k")
-    energy["value"]["magnitude"] = 100000.0
+    energy["value"]["magnitude"] = 10000.0
     model = Pure(Parameters.from_mapping(document, components=["water"]))
     with pytest.raises(DensityStructureError) as caught:
-        model.state(298.15, P=1e5, phase="liquid")
+        model.state(60.0, P=1e5, phase="liquid")
     message = str(caught.value)
     assert "could not resolve the density structure" in message
     assert "enumeration interval=[" in message and "unresolved:" in message

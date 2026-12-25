@@ -1501,6 +1501,26 @@ impl EquilibriumResult {
             .collect()
     }
     #[getter]
+    fn cage_occupancy(&self) -> PyResult<Vec<Option<crate::records::CageOccupancy>>> {
+        let r = &self.0;
+        let Some(at) = r.state.as_ref().filter(|_| r.success) else {
+            return Ok(vec![]);
+        };
+        (0..r.compiled.solids().len())
+            .map(|i| {
+                Ok(rows::cage_occupancy(&r.compiled, at, i)
+                    .map_err(error)?
+                    .map(|v| crate::records::CageOccupancy {
+                        empty_fraction: v.cages.iter().map(|m| m.empty_fraction).collect(),
+                        theta: v.cages.into_iter().map(|m| m.guest_occupancies).collect(),
+                        trapped_guest_moles_per_water: v.trapped_guest_moles_per_water,
+                        hydration_number: v.hydration_number,
+                        saturation_term: v.saturation_term,
+                    }))
+            })
+            .collect()
+    }
+    #[getter]
     fn solid_affinity_decades(&self) -> PyResult<Vec<f64>> {
         let r = &self.0;
         let Some(a) = r.state.as_ref().filter(|_| r.success) else {

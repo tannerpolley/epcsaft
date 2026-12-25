@@ -14,7 +14,7 @@ from .problem import (
     Fugacity, PartialPressure, WaterActivity, PH, Redox, HalfReaction, LoadingRatio, Titrant,
     Amounts, Discover, Feed, Free, MassFractions, Molalities, MoleFractions,
     NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial,
-    ReactionReference, Solid,
+    ReactionReference, Cage, CageHydrate, GuestOccupancy, Solid,
 )
 
 
@@ -241,6 +241,18 @@ def _reaction(value: object) -> Reaction:
     return Reaction(**record)
 
 
+def _guest(value: object) -> GuestOccupancy:
+    if isinstance(value, GuestOccupancy):
+        return value
+    law = _record(value, "guest occupancy")
+    kind = law.pop("kind", None)
+    if kind == "Excluded" and not law:
+        return GuestOccupancy.Excluded()
+    if kind == "TwoParameter":
+        return GuestOccupancy.TwoParameter(**law)
+    raise _core.ParameterError("guest occupancy requires Excluded or TwoParameter")
+
+
 def _solid(value: object) -> Solid:
     if isinstance(value, Solid):
         return value
@@ -251,6 +263,14 @@ def _solid(value: object) -> Solid:
     record["amount"] = _amount(record.get("amount"))
     if "calorics" in record:
         record["calorics"] = [_interval(item) for item in array(record["calorics"], "calorics")]
+    if (block := record.get("cage")) is not None and not isinstance(block, CageHydrate):
+        sites = _record(block, "cage hydrate", "cages")
+        cages = []
+        for item in array(sites["cages"], "cages"):
+            site = _record(item, "cage", "multiplicity_per_water", "guests")
+            guests = mapping(site["guests"], "guests")
+            cages.append(Cage(site["multiplicity_per_water"], {name: _guest(law) for name, law in guests.items()}))
+        record["cage"] = CageHydrate(cages)
     return Solid(**record)
 
 

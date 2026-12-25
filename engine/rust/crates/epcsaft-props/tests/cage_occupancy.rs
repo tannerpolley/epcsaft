@@ -89,7 +89,7 @@ fn partition_fractions_and_log_fugacity_gradient() {
             for c in &mut spec.cages {
                 c.guests.truncate(n);
             }
-            for cf in [1e-10, 1e-6, 1e4, 1e8] {
+            for cf in [1e-10, 1e-6, 1.0, 1e4, 1e8] {
                 // Normalize each fugacity against its first accessible cage.
                 let constant = |g: GuestOccupancy| match g {
                     Excluded => 0.,
@@ -365,4 +365,21 @@ fn admission_checks_parameters_and_closed_temperature_intervals() {
     };
     assert!(spec.validate_temperature(274.).is_err());
     assert!(spec.validate_temperature(286.).is_err());
+}
+
+#[test]
+fn gas_free_lattice_has_only_empty_cages() {
+    let spec = CageHydrateSpec {
+        cages: vec![CageSpec {
+            multiplicity_per_water: 2. / 46.,
+            guests: vec![],
+        }],
+    };
+    spec.validate_for_species(0, &[]).unwrap();
+    let result = spec.evaluate(280., &[]).unwrap();
+    assert_eq!(result.saturation_term, 0.);
+    assert_eq!(result.cages[0].empty_fraction, 1.);
+    assert!(result.cages[0].guest_occupancies.is_empty());
+    assert!(result.trapped_guest_moles_per_water.is_empty());
+    assert_eq!(result.hydration_number, None);
 }

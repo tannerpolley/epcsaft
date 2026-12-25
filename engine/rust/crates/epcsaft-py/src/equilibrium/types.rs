@@ -527,6 +527,31 @@ pub fn solid(v: SolidSpec) -> PyResult<q::SolidSpec> {
         )));
     }
     Ok(q::SolidSpec {
+        cage: v.cage.map(|sites| props::CageHydrateSpec {
+            cages: sites
+                .into_iter()
+                .map(|(multiplicity_per_water, guests)| props::CageSpec {
+                    multiplicity_per_water,
+                    guests: guests
+                        .into_iter()
+                        .map(|(species_index, law)| props::CageGuestOccupancy {
+                            species_index,
+                            occupancy: match law {
+                                None => props::GuestOccupancy::Excluded,
+                                Some([a_k_per_pa, b_k, temperature_min_k, temperature_max_k]) => {
+                                    props::GuestOccupancy::TwoParameter {
+                                        a_k_per_pa,
+                                        b_k,
+                                        temperature_min_k,
+                                        temperature_max_k,
+                                    }
+                                }
+                            },
+                        })
+                        .collect(),
+                })
+                .collect(),
+        }),
         dissolution: law(
             v.name,
             v.stoichiometry,
@@ -933,6 +958,22 @@ pub(super) fn arc_options(
     })
 }
 
+pub(super) fn polynomial(law: &q::ReactionLogPolynomial) -> ReactionLogPolynomial {
+    let [a, b, c, d, e, f] = law.coefficients;
+    ReactionLogPolynomial {
+        a,
+        b,
+        c,
+        d,
+        e,
+        f,
+        reference_temperature: law.reference_temperature,
+        temperature_min: law.temperature_min,
+        temperature_max: law.temperature_max,
+        standard_state_id: law.standard_state_id.clone(),
+    }
+}
+
 fn law_view(v: &Any<'_>, r: &q::ReactionSpec) -> PyResult<()> {
     use q::ReactionLaw::*;
     v.setattr("name", &r.name)?;
@@ -941,22 +982,7 @@ fn law_view(v: &Any<'_>, r: &q::ReactionSpec) -> PyResult<()> {
         EquilibriumConstant(k) => v.setattr("equilibrium_constant", *k)?,
         AffinityJPerMol(g) => v.setattr("affinity_j_per_mol", *g)?,
         Correlation(law) => {
-            let [a, b, c, d, e, f] = law.coefficients;
-            v.setattr(
-                "correlation",
-                ReactionLogPolynomial {
-                    a,
-                    b,
-                    c,
-                    d,
-                    e,
-                    f,
-                    reference_temperature: law.reference_temperature,
-                    temperature_min: law.temperature_min,
-                    temperature_max: law.temperature_max,
-                    standard_state_id: law.standard_state_id.clone(),
-                },
-            )?;
+            v.setattr("correlation", polynomial(law))?;
         }
         SpeciesThermochemistry => {}
     }
@@ -1141,6 +1167,39 @@ pub(super) fn declaration(
     for (i, s) in a.solids.iter().enumerate() {
         let v = class(py, "SolidSpec")?.call0()?;
         law_view(&v, &s.dissolution)?;
+        if let Some(spec) = &s.cage {
+            let sites: crate::records::CageInput = spec
+                .cages
+                .iter()
+                .map(|site| {
+                    let guests = site
+                        .guests
+                        .iter()
+                        .map(|guest| {
+                            (
+                                guest.species_index,
+                                match guest.occupancy {
+                                    props::GuestOccupancy::Excluded => None,
+                                    props::GuestOccupancy::TwoParameter {
+                                        a_k_per_pa,
+                                        b_k,
+                                        temperature_min_k,
+                                        temperature_max_k,
+                                    } => Some([
+                                        a_k_per_pa,
+                                        b_k,
+                                        temperature_min_k,
+                                        temperature_max_k,
+                                    ]),
+                                },
+                            )
+                        })
+                        .collect();
+                    (site.multiplicity_per_water, guests)
+                })
+                .collect();
+            v.setattr("cage", sites)?;
+        }
         v.setattr("molar_volume_m3_per_mol", s.molar_volume_m3_per_mol)?;
         v.setattr("pressure_min_pa", s.pressure_min_pa)?;
         v.setattr("pressure_max_pa", s.pressure_max_pa)?;
@@ -1333,6 +1392,7 @@ mod tests {
         };
         a.specification.temperature = Intensive::Fixed(fusion.t_m);
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution: ReactionSpec {
                 name: "solid".into(),
                 stoichiometry: vec![1.],
