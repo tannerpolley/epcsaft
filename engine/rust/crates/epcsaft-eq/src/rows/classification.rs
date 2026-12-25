@@ -563,9 +563,9 @@ fn moiety_sizes(c: &CompiledSystem, at: &PhasePoint, i: usize) -> (f64, f64) {
         .iter()
         .map(|f| f.amount * size(&f.composition))
         .sum::<f64>();
-    for s in c.solids() {
+    for (solid, s) in c.solids().iter().enumerate() {
         if let Some(j) = s.column {
-            terms += (s.balance[i] * at.point[j]).abs();
+            terms += (reaction::solid_balance(c, &at.point, solid, i) * at.point[j]).abs();
         }
     }
     (size(&at.feed), terms)
@@ -1067,7 +1067,11 @@ pub(crate) fn inventory_audit(c: &CompiledSystem, at: &PhasePoint) -> f64 {
         let solids: f64 = c
             .solids()
             .iter()
-            .filter_map(|s| s.column.map(|j| at.point[j] * s.balance[i]))
+            .enumerate()
+            .filter_map(|(solid, s)| {
+                s.column
+                    .map(|j| at.point[j] * reaction::solid_balance(c, &at.point, solid, i))
+            })
             .sum();
         largest = largest.max((fluids + solids - dot(b, &at.feed)).abs() / at.feed_total);
     }

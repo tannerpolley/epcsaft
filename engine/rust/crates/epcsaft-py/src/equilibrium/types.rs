@@ -37,6 +37,8 @@ named!(
     EnvelopeCondition,
     AzeotropeCondition,
     SolidAffinity,
+    CageNormalization,
+    CageOccupancy,
     Fugacity,
     PartialPressure,
     WaterActivity,
@@ -104,6 +106,7 @@ named!(
     "SolvedStateActionStatus",
     Available,
     CentralSolveUnavailable,
+    FreeCageHydrate,
     DefiningEquationsNotSatisfied,
     PhaseBoundaryNotDifferentiable,
     NonuniqueCoalescedPhases,
@@ -150,7 +153,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "RowKind",
-        "ReactionMolarity ReactionMassAction Chemical Pressure SaturationPressure Moiety Electro Normalization PrescribedComposition Enthalpy InternalEnergy Entropy Volume CriticalMode CriticalNormalization SpinodalMode SpinodalNormalization CriticalCubic EnvelopeCondition AzeotropeCondition SolidAffinity Fugacity PartialPressure WaterActivity PH Redox LoadingRatio PhaseVolume",
+        "ReactionMolarity ReactionMassAction Chemical Pressure SaturationPressure Moiety Electro Normalization PrescribedComposition Enthalpy InternalEnergy Entropy Volume CriticalMode CriticalNormalization SpinodalMode SpinodalNormalization CriticalCubic EnvelopeCondition AzeotropeCondition SolidAffinity CageNormalization CageOccupancy Fugacity PartialPressure WaterActivity PH Redox LoadingRatio PhaseVolume",
     )?;
     enumeration(
         m,
@@ -192,7 +195,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "SolvedStateActionStatus",
-        "Available CentralSolveUnavailable DefiningEquationsNotSatisfied PhaseBoundaryNotDifferentiable NonuniqueCoalescedPhases RankDeficient NonfiniteJacobian LinearSolveResidual SupportChange IonicInsertion EnergyOrderUnavailable DensityUnavailable PressureSingular AssociationSingular AssociationIllConditioned AssociationResidual MissingThermochemistry ReferenceUnavailable OutsideInterval ThermalBoundary CentralPropertyUnavailable Nonfinite IllConditioned",
+        "Available CentralSolveUnavailable FreeCageHydrate DefiningEquationsNotSatisfied PhaseBoundaryNotDifferentiable NonuniqueCoalescedPhases RankDeficient NonfiniteJacobian LinearSolveResidual SupportChange IonicInsertion EnergyOrderUnavailable DensityUnavailable PressureSingular AssociationSingular AssociationIllConditioned AssociationResidual MissingThermochemistry ReferenceUnavailable OutsideInterval ThermalBoundary CentralPropertyUnavailable Nonfinite IllConditioned",
     )?;
     enumeration(
         m,

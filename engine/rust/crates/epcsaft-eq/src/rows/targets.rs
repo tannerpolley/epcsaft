@@ -338,9 +338,9 @@ pub(super) fn row<S: Lanes<Real = f64>>(
             for phase in &g.phases {
                 value += phase.amount * dot(b, &phase.x);
             }
-            for s in c.solids() {
+            for (solid, s) in c.solids().iter().enumerate() {
                 if let Some(j) = s.column {
-                    value += k(s.balance[i]) * y[j];
+                    value += reaction::solid_balance(c, y, solid, i) * y[j];
                 }
             }
             (value - dot(b, &g.feed))

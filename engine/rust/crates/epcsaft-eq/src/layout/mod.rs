@@ -42,12 +42,17 @@ pub struct BalanceShape {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Coordinate {
-    LogMoleFraction { phase: usize, species: usize },
+    LogMoleFraction {
+        phase: usize,
+        species: usize,
+    },
     LogRelativeAmount(usize),
     Amount(usize),
     LogPacking(usize),
     LogDensity(usize),
     SolidAmount(usize),
+    /// Solid, cage and slot (empty = 0, guest ordinal + 1 otherwise).
+    LogCageFraction(usize, usize, usize),
     Mode(usize),
     Lever(usize),
     Loading,
@@ -64,6 +69,7 @@ impl Coordinate {
         matches!(
             self,
             Self::LogMoleFraction { .. }
+                | Self::LogCageFraction(..)
                 | Self::LogRelativeAmount(_)
                 | Self::LogPacking(_)
                 | Self::LogDensity(_)
@@ -100,6 +106,8 @@ pub enum RowKind {
     EnvelopeCondition,
     AzeotropeCondition,
     SolidAffinity,
+    CageNormalization,
+    CageOccupancy,
     ReactionMolarity,
     SaturationPressure,
     Fugacity,
@@ -113,7 +121,10 @@ pub enum RowKind {
 
 impl RowKind {
     pub fn stationarity(self) -> bool {
-        matches!(self, Self::Chemical | Self::Pressure | Self::SolidAffinity)
+        matches!(
+            self,
+            Self::Chemical | Self::Pressure | Self::SolidAffinity | Self::CageOccupancy
+        )
     }
 }
 
@@ -207,6 +218,7 @@ impl Layout {
                 (self.policy.packing_floor..=self.policy.packing_ceiling).contains(&value)
             }
             LogMoleFraction { .. }
+            | LogCageFraction(..)
             | LogRelativeAmount(_)
             | LogDensity(_)
             | Temperature
@@ -405,6 +417,21 @@ impl Layout {
         for (i, s) in a.solids.iter().enumerate() {
             if s.amount == AmountKind::Free {
                 columns.push(C::SolidAmount(i));
+                if let Some(h) = &s.cage {
+                    for (m, cage) in h.cages.iter().enumerate() {
+                        // The column is also the flat index of the defining row.
+                        add(R::CageNormalization, 0, columns.len());
+                        columns.push(C::LogCageFraction(i, m, 0));
+                        for (j, g) in cage.guests.iter().enumerate() {
+                            if g.occupancy != epcsaft_props::GuestOccupancy::Excluded
+                                && phases.iter().any(|p| p.support.contains(&g.species_index))
+                            {
+                                add(R::CageOccupancy, 0, columns.len());
+                                columns.push(C::LogCageFraction(i, m, j + 1));
+                            }
+                        }
+                    }
+                }
             }
             if matches!(s.amount, AmountKind::Free | AmountKind::Saturated) {
                 add(R::SolidAffinity, 0, i);

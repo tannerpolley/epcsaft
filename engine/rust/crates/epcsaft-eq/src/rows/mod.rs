@@ -179,6 +179,11 @@ fn kernel_at<S: Lanes<Real = f64>>(
         for (i, solid) in c.solids().iter().enumerate() {
             let Some(j) = solid.column else { continue };
             let spec = &c.inputs().solids[i];
+            if spec.cage.is_some() {
+                return Err(unavailable(
+                    "system enthalpy and entropy unavailable with present cage hydrate",
+                ));
+            }
             let th = targets::solid_reference(c, i, geo.t)?;
             let p0 = spec
                 .dissolution
@@ -250,6 +255,9 @@ fn kernel_at<S: Lanes<Real = f64>>(
                     condition.residual
                 }
                 RowKind::PhaseVolume => membrane::volume(c, p, geo, control)?,
+                RowKind::CageNormalization | RowKind::CageOccupancy => {
+                    reaction::cage_row(c, y, i, geo.t, out)
+                }
                 RowKind::SolidAffinity => {
                     if at.present[i] || c.solids()[i].column.is_none() {
                         -out.affinity[i]
