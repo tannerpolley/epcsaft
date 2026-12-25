@@ -1,5 +1,5 @@
 //! Finite tangent-plane searches at the accepted parent T and P.
-use super::{Schedule, TangentPlane, grid, split};
+use super::{Schedule, TangentPlane, TpdPoint, grid, split};
 use crate::{
     compile::{CompiledSystem, lu_controls},
     declared::{DeclaredProblem, DeclaredTopology},
@@ -152,6 +152,11 @@ impl StabilityReport {
     }
     pub fn witnesses(&self) -> impl Iterator<Item = &StabilityTrial> {
         self.trials.iter().filter(|t| t.resolved_descent)
+    }
+    fn record_trial(&mut self, t: StabilityTrial, mode: StabilitySearchMode) {
+        self.completed &= t.evidence != "budget_exhausted"
+            && !(mode == StabilitySearchMode::Fast && t.resolved_descent);
+        self.trials.push(t);
     }
     pub fn undecided(&self) -> Vec<usize> {
         self.trials
@@ -1017,6 +1022,17 @@ pub(super) fn blank(p: PhaseSpec, name: String) -> StabilityTrial {
         pivot_only: false,
     }
 }
+pub(super) fn retained(t: &StabilityTrial) -> bool {
+    t.quantities.get("retained_iterate") == Some(&1.)
+}
+
+struct TrialPoint {
+    composition: Vec<f64>,
+    packing: f64,
+    dual: Option<f64>,
+    sole_start: Option<f64>,
+}
+
 pub(super) struct Search<'a, 'b> {
     pub(super) explicit_search: bool,
     pub parent: &'a Parent<'b>,
@@ -1032,6 +1048,7 @@ impl Search<'_, '_> {
         index: usize,
         x: &[f64],
         eta: f64,
+        retained: &mut Option<TpdPoint>,
     ) -> Result<(Vec<f64>, f64, f64, f64)> {
         let a = self.parent;
         let at = &a.at;
@@ -1117,6 +1134,9 @@ impl Search<'_, '_> {
                 "Michelsen start unresolved after {} iterations: {:?}",
                 search.iterations, search.error
             );
+            if self.options.mode == StabilitySearchMode::Full && t.seed != "path-minimum" {
+                *retained = search.retained();
+            }
         }
         let system = trial_system(a, &t.phase, x, eta)?;
         retain_basis(t, &system);
@@ -1173,6 +1193,7 @@ impl Search<'_, '_> {
         t: &mut StabilityTrial,
         x: Vec<f64>,
         grid: bool,
+        retained: &mut Option<TpdPoint>,
     ) -> Result<()> {
         let a = self.parent;
         let z = &a.model.parameters().fixed.charge_number;
@@ -1181,11 +1202,7 @@ impl Search<'_, '_> {
         if grid {
             t.composition.clone_from(&x);
         }
-        let charged = t.phase.support.iter().any(|&i| z[i] != 0);
-        let condensed = charged
-            && epcsaft_core::parameters::condensed_only_permittivity(
-                a.model.parameters().fixed.permittivity_form,
-            );
+        let (charged, condensed) = self.domain(t);
         let mut sole_start = None;
         let mut eta = if (supplied || t.seed == "path-minimum")
             && let Some(value) = t.phase.packing_guess
@@ -1236,7 +1253,7 @@ impl Search<'_, '_> {
         let mut dual = None;
         let mut x = x;
         if !supplied && !grid {
-            let (w, e, d, residual) = self.optimize(t, r.trials.len(), &x, eta)?;
+            let (w, e, d, residual) = self.optimize(t, r.trials.len(), &x, eta, retained)?;
             eta = e;
             dual = Some(d);
             t.quantities.entry("optimizer_success".into()).or_insert(1.);
@@ -1257,6 +1274,48 @@ impl Search<'_, '_> {
                 other => other?,
             };
         }
+        self.admit(
+            r,
+            t,
+            TrialPoint {
+                composition: x,
+                packing: eta,
+                dual,
+                sole_start,
+            },
+            grid,
+        )
+    }
+
+    fn domain(&self, t: &StabilityTrial) -> (bool, bool) {
+        let a = self.parent;
+        let z = &a.model.parameters().fixed.charge_number;
+        let charged = t.phase.support.iter().any(|&i| z[i] != 0);
+        let condensed = charged
+            && epcsaft_core::parameters::condensed_only_permittivity(
+                a.model.parameters().fixed.permittivity_form,
+            );
+        (charged, condensed)
+    }
+
+    fn admit(
+        &mut self,
+        r: &StabilityReport,
+        t: &mut StabilityTrial,
+        at: TrialPoint,
+        grid: bool,
+    ) -> Result<()> {
+        let TrialPoint {
+            composition: x,
+            packing: mut eta,
+            dual,
+            sole_start,
+        } = at;
+        let a = self.parent;
+        let z = &a.model.parameters().fixed.charge_number;
+        let (temp, p) = (a.at.temperature, a.at.pressure);
+        let supplied = self.options.mode == StabilitySearchMode::Supplied;
+        let (charged, condensed) = self.domain(t);
         let policy = &a.c.inputs().policy;
         require(
             positive(eta) && (policy.packing_floor..=policy.packing_ceiling).contains(&eta),
@@ -1572,6 +1631,111 @@ impl Search<'_, '_> {
         }
         Ok(())
     }
+    fn verify_retained(
+        &mut self,
+        r: &StabilityReport,
+        t: &mut StabilityTrial,
+        point: TpdPoint,
+    ) -> Result<()> {
+        // Raw optimizer rows belong to the failed attempt. In particular, its
+        // clamped species cannot authorize a reduced split at another point.
+        let mut candidate = blank(t.phase.clone(), t.seed.clone());
+        let a = self.parent;
+        let admission = (|| {
+            let z = &a.model.parameters().fixed.charge_number;
+            let composition = reconstruct(&t.phase, z, &point.x, false)?;
+            let packing = point.density
+                * a.model
+                    .packing_fraction_coefficient(a.at.temperature, &composition)
+                    .map_err(invalid)?;
+            self.admit(
+                r,
+                &mut candidate,
+                TrialPoint {
+                    composition,
+                    packing,
+                    dual: None,
+                    sole_start: None,
+                },
+                false,
+            )
+        })();
+        let cause = match admission {
+            Err(e @ (DeclaredError::DriverDefect(_) | DeclaredError::Budget(_))) => return Err(e),
+            Err(e) => format!("{e:?}"),
+            Ok(()) if candidate.resolved_descent => {
+                candidate.optimizer = t.optimizer.take();
+                candidate.raw_coordinates = std::mem::take(&mut t.raw_coordinates);
+                candidate.raw_residuals = std::mem::take(&mut t.raw_residuals);
+                candidate.basis = std::mem::take(&mut t.basis);
+                candidate.row_transformation = std::mem::take(&mut t.row_transformation);
+                candidate.diagnostic_cause = std::mem::take(&mut t.diagnostic_cause);
+                let q = &mut candidate.quantities;
+                q.extend(
+                    t.quantities
+                        .iter()
+                        .filter(|(k, _)| k.starts_with("tangent_plane_"))
+                        .map(|(k, v)| (k.clone(), *v)),
+                );
+                q.insert("optimizer_success".into(), 0.);
+                q.insert("retained_iterate".into(), 1.);
+                q.insert(
+                    "reconstructed_stationarity_residual".into(),
+                    point.residual().max(q["pressure_row"].abs()),
+                );
+                candidate.message = format!(
+                    "{}; retained feasible iterate verified by a conserving finite split",
+                    t.message
+                );
+                *t = candidate;
+                return Ok(());
+            }
+            Ok(()) if !candidate.split_checks.is_empty() => format!(
+                "no resolved decrease in {} finite splits{}",
+                candidate.split_checks.len(),
+                candidate.message
+            ),
+            Ok(()) if !candidate.message.is_empty() => candidate.message,
+            Ok(()) => candidate.evidence,
+        };
+        t.evidence = "unresolved".into();
+        t.resolved_descent = false;
+        t.quantities.insert(
+            "retained_tpd_over_rt".into(),
+            candidate
+                .quantities
+                .get("tpd_over_rt")
+                .copied()
+                .unwrap_or(point.tpd),
+        );
+        for key in ["donor_slope_over_rt", "descent_error_estimate_over_rt"] {
+            if let Some(&value) = candidate.quantities.get(key) {
+                t.quantities.insert(format!("retained_{key}"), value);
+            }
+        }
+        t.message += &format!("; retained iterate not verified: {cause}");
+        Ok(())
+    }
+
+    // A deadline during a split is trial evidence. Returning Budget from
+    // visit would discard the attempted trial and its optimizer diagnostics.
+    fn check_retained(
+        &mut self,
+        r: &StabilityReport,
+        t: &mut StabilityTrial,
+        point: TpdPoint,
+    ) -> Result<()> {
+        match self.verify_retained(r, t, point) {
+            Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
+            Err(e @ DeclaredError::Budget(_)) => {
+                t.evidence = "budget_exhausted".into();
+                t.message += &format!(" {e:?}");
+            }
+            Ok(()) | Err(_) => {}
+        }
+        Ok(())
+    }
+
     fn visit(
         &mut self,
         r: &StabilityReport,
@@ -1581,7 +1745,8 @@ impl Search<'_, '_> {
         grid: bool,
     ) -> Result<StabilityTrial> {
         let mut t = blank(p, name);
-        match seed.and_then(|x| self.evaluate(r, &mut t, x, grid)) {
+        let mut retained = None;
+        match seed.and_then(|x| self.evaluate(r, &mut t, x, grid, &mut retained)) {
             Err(e @ DeclaredError::DriverDefect(_)) => return Err(e),
             Err(e @ DeclaredError::Budget(_)) => {
                 t.evidence = "budget_exhausted".into();
@@ -1599,8 +1764,22 @@ impl Search<'_, '_> {
                 if t.evidence == "evaluated" || t.evidence == "no_resolved_descent" {
                     t.evidence = "unresolved".into();
                 }
+                if !t.quantities.contains_key("tpd_over_rt")
+                    && !self.work.exhausted()
+                    && let Some(point) = retained.take()
+                {
+                    self.check_retained(r, &mut t, point)?;
+                }
             }
             Ok(()) => {}
+        }
+        // An admitted endpoint always takes precedence, even after a later error.
+        if let Some(point) = retained
+            && t.evidence != "budget_exhausted"
+        {
+            t.quantities
+                .entry("retained_tpd_over_rt".into())
+                .or_insert(point.tpd);
         }
         Ok(t)
     }
@@ -1786,9 +1965,7 @@ pub(super) fn run(
             r.trial_invocations += 1;
             match search.visit(&r, p, name, x, false) {
                 Ok(t) => {
-                    r.completed &= t.evidence != "budget_exhausted"
-                        && !(o.mode == StabilitySearchMode::Fast && t.resolved_descent);
-                    r.trials.push(t);
+                    r.record_trial(t, o.mode);
                     if !r.completed {
                         break;
                     }
@@ -2036,4 +2213,232 @@ pub fn minimize_stationary_trial(
     report.trials.push(trial);
     report.optimizers = search.optimizers;
     Ok(report)
+}
+
+#[cfg(test)]
+pub(super) mod fold_tests {
+    use super::*;
+    use crate::{
+        compile::{CompiledModel, compile_declared},
+        declared::DeclaredInputs,
+        driver::solve_compiled,
+        nlp::PounceBackend,
+    };
+    use AmountKind::Free;
+    use PhaseKind::{Liquid, Vapor};
+
+    #[allow(dead_code)]
+    mod gibbs {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/common/gibbs.rs"
+        ));
+    }
+
+    // The two-liquid control from stability_global_certified gives a
+    // regular cold root and a descending direction away from the parent.
+    pub(crate) fn parent() -> EquilibriumResult {
+        let mut p = gibbs::model(&[0, 0]).parameters().clone();
+        p.k_ij[1] = 0.5;
+        p.k_ij[2] = 0.5;
+        let m = HelmholtzModel::new(p, vec![]).unwrap();
+        let mut a = gibbs::inputs(&m, vec![1., 1.]);
+        a.specification.temperature = Intensive::Fixed(135.);
+        solve_compiled(&gibbs::compile(&m, gibbs::one(2), a)).unwrap()
+    }
+
+    pub(crate) fn point(a: &Parent<'_>) -> TpdPoint {
+        let f = &a.at.phases[0];
+        let plane = TangentPlane::from_feed(
+            a.model,
+            a.at.temperature,
+            a.at.pressure,
+            Liquid,
+            &f.composition,
+            Liquid,
+        )
+        .unwrap();
+        let p = plane.evaluate(&[0.95, 0.05]).unwrap();
+        assert!(p.tpd < 0.);
+        p
+    }
+
+    #[test]
+    fn lowest_finite_negative_point_prefers_latest_tie() {
+        let r = parent();
+        let a = Parent::new(&r.compiled, &r, &mut Default::default()).unwrap();
+        let select = |first, last| {
+            let mut old = point(&a);
+            old.tpd = first;
+            let mut end = point(&a);
+            end.tpd = last;
+            end.density *= 2.;
+            let d = old.density;
+            super::super::TpdSearch {
+                lowest: Some(old),
+                point: Some(end),
+                ..Default::default()
+            }
+            .retained()
+            .map(|p| p.density / d)
+        };
+        assert_eq!(select(0., 1.), None);
+        assert_eq!(select(f64::NEG_INFINITY, f64::NAN), None);
+        assert_eq!(select(-2., -1.), Some(1.));
+        assert_eq!(select(-1., -2.), Some(2.));
+        assert_eq!(select(-1., -1.), Some(2.));
+    }
+
+    #[test]
+    fn retained_admission_rechecks_root_packing_split_and_deadline() {
+        let r = parent();
+        let mut report = StabilityReport {
+            completed: true,
+            ..Default::default()
+        };
+        let a = Parent::new(&r.compiled, &r, &mut report).unwrap();
+        let mut search = Search {
+            explicit_search: true,
+            parent: &a,
+            backend: &mut PounceBackend,
+            options: &Default::default(),
+            work: &mut DriverLimits::default(),
+            optimizers: Default::default(),
+        };
+        let trial = || blank(r.compiled.phases()[0].clone(), "test".into());
+        let mut t = trial();
+        t.quantities.insert("clamped_0".into(), 0.);
+        search.verify_retained(&report, &mut t, point(&a)).unwrap();
+        assert!(retained(&t) && !t.quantities.contains_key("clamped_0"));
+        let eta = t.quantities["packing_fraction"];
+        for (scale, cause) in [
+            (
+                1.01 * a.c.inputs().policy.packing_ceiling / eta,
+                "trial outside packing domain",
+            ),
+            (
+                (-2. * policy::DENSITY_ANCHOR_LOG_WINDOW.value).exp(),
+                "trial outside pressure-root window",
+            ),
+        ] {
+            let mut p = point(&a);
+            p.density *= scale;
+            let mut t = trial();
+            t.quantities.insert("optimizer_success".into(), 1.);
+            search.verify_retained(&report, &mut t, p).unwrap();
+            assert!(t.message.contains(cause), "{}", t.message);
+            assert_eq!(t.evidence, "unresolved");
+            assert_eq!(t.quantities["optimizer_success"], 1.);
+            assert!(!t.resolved_descent && !retained(&t));
+            report.trials.push(t);
+        }
+        // Alter only the before-split energy. Slope still resolves, but
+        // every finite extensive comparison must now increase G.
+        *report.present_phases[0].get_mut("g_over_rt").unwrap() -= 10.;
+        let mut failed = trial();
+        search
+            .admit(
+                &report,
+                &mut failed,
+                TrialPoint {
+                    composition: t.composition,
+                    packing: eta,
+                    dual: None,
+                    sole_start: None,
+                },
+                false,
+            )
+            .unwrap();
+        assert_eq!(failed.split_checks.len(), 9);
+        assert!(
+            failed
+                .split_checks
+                .iter()
+                .all(|q| q["delta_g_over_rt"] > 0.)
+        );
+        let mut t = trial();
+        search.verify_retained(&report, &mut t, point(&a)).unwrap();
+        assert!(
+            t.message
+                .contains("no resolved decrease in 9 finite splits"),
+            "{}",
+            t.message
+        );
+        assert_eq!(t.evidence, "unresolved");
+        report.trials.push(t);
+        assert_eq!(report.undecided(), [0, 1, 2]);
+        assert_eq!(report.descent(), StabilityDescent::Undecided);
+
+        // Expire immediately after the pre-verification budget check.
+        search.work.deadline = Some(std::time::Instant::now());
+        let mut t = trial();
+        search.check_retained(&report, &mut t, point(&a)).unwrap();
+        report.record_trial(t, StabilitySearchMode::Full);
+        assert_eq!(report.trials[3].evidence, "budget_exhausted");
+        assert!(!report.completed);
+
+        // Fast mode must not retain Case 17's negative [0.5, 0.5] seed when scheduled directly,
+        // whereas Full mode retains and verifies the exact same seed.
+        let mut p17 = gibbs::model(&[0, 0]).parameters().clone();
+        p17.segment_count = vec![2.0729, 5.6877];
+        p17.sigma_constant = vec![2.7852, 3.9143];
+        p17.dispersion_energy_over_k = vec![169.21, 249.78];
+        std::sync::Arc::make_mut(&mut p17.fixed).molar_mass_kg_per_mol = vec![0.04401, 0.184365];
+        let m17 = HelmholtzModel::new(p17, vec![]).unwrap();
+        let mut a17 = gibbs::inputs(&m17, vec![0.8, 0.2]);
+        a17.specification.temperature = Intensive::Fixed(120.);
+        a17.specification.pressure = Intensive::Fixed(200e6);
+        let r17 = solve_compiled(&gibbs::compile(
+            &m17,
+            DeclaredTopology::new(gibbs::phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+            a17,
+        ))
+        .unwrap();
+        let liquid = phase(Liquid, vec![0, 1], "L");
+        let seed = [(liquid.clone(), vec![0.5, 0.5])];
+        let fast = run(
+            &mut PounceBackend,
+            &r17.compiled,
+            &r17,
+            &StabilityOptions {
+                mode: StabilitySearchMode::Fast,
+                trials: Some(vec![liquid.clone()]),
+                trial_budget: Some(1),
+                ..Default::default()
+            },
+            &mut DriverLimits::default(),
+            Some(&seed),
+            None,
+        )
+        .unwrap();
+        assert_eq!(fast.trials.len(), 1);
+        assert_eq!(fast.trials[0].seed, "removed-phase");
+        assert!(!fast.trials[0].resolved_descent);
+        assert_eq!(fast.trials[0].evidence, "unresolved");
+        assert!(!retained(&fast.trials[0]));
+        assert!(
+            !fast.trials[0]
+                .quantities
+                .contains_key("retained_tpd_over_rt")
+        );
+
+        let full = run(
+            &mut PounceBackend,
+            &r17.compiled,
+            &r17,
+            &StabilityOptions {
+                mode: StabilitySearchMode::Full,
+                trials: Some(vec![liquid]),
+                trial_budget: Some(1),
+                ..Default::default()
+            },
+            &mut DriverLimits::default(),
+            Some(&seed),
+            None,
+        )
+        .unwrap();
+        assert_eq!(full.trials.len(), 1);
+        assert_eq!(full.trials[0].seed, "removed-phase");
+        assert!(full.trials[0].resolved_descent && retained(&full.trials[0]));
+    }
 }
