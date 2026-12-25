@@ -1318,3 +1318,27 @@ fn check_nested_support_tangent_plane_action() {
     assert_eq!(f.status, ActionUnavailable);
     assert!(f.message.contains("reduced-value gap"));
 }
+
+#[test]
+fn bubble_parent_density_sides() {
+    let m = model(&neutral(2));
+    let sample = |tol| {
+        let p = edited(&bubble(&m, 215.), |a| {
+            a.specification.temperature = Intensive::Free(Some(215.));
+            a.specification.pressure = Intensive::Fixed(2.7e6);
+            a.policy.tolerances.row = tol;
+        });
+        predict(&m, &requirement(p))
+    };
+    let loose = sample(1e-4);
+    let tight = sample(1e-10);
+    let vapor = &loose.solved.as_ref().unwrap().state().unwrap().phases[1];
+    let defect = (vapor.composition.iter().sum::<f64>() - 1.).abs();
+    assert!(defect > 1e-12);
+    for key in ["density_side", "root_density_side"] {
+        assert_eq!(
+            loose.stability.as_ref().unwrap().report.present_phases[1][key],
+            tight.stability.as_ref().unwrap().report.present_phases[1][key]
+        );
+    }
+}

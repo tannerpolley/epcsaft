@@ -119,18 +119,8 @@ impl<'a, 's> Projection<'a, 's> {
         x
     }
     fn density(&self, p: usize) -> Poly {
-        let total = if self
-            .qualified
-            .system
-            .model()
-            .helmholtz()
-            .is_some_and(|m| m.parameters().fixed.ideal_gas)
-        {
-            let n = self.qualified.system.inputs().species.len();
-            self.poly(|k| self.rows.phase[k][p][2..2 + n].iter().sum())
-        } else {
-            Poly::ONE
-        };
+        let n = self.qualified.system.inputs().species.len();
+        let total = self.poly(|k| self.rows.phase[k][p][2..2 + n].iter().sum());
         total / self.volume(p)
     }
     fn mu(&self, p: usize, i: usize) -> Admitted<Poly> {

@@ -372,7 +372,14 @@ fn previous_start(
                 let coefficient = if m.parameters().fixed.ideal_gas {
                     1.
                 } else {
-                    m.packing_fraction_coefficient(t, x)
+                    let normalized;
+                    let fractions = if let Some(specified) = prescribed.filter(|_| i == 0) {
+                        specified
+                    } else {
+                        normalized = phase.normalized_composition()?;
+                        &normalized
+                    };
+                    m.packing_fraction_coefficient(t, fractions)
                         .map_err(|e| q::DeclaredError::InvalidInput(format!("{e:?}")))?
                 };
                 y[j] = (coefficient * density(phase)).ln();
@@ -705,7 +712,10 @@ impl View for driver::EquilibriumResult {
     }
 }
 pub fn density(f: &rows::PhaseEvaluation) -> f64 {
-    f.composition.iter().sum::<f64>() / f.volume
+    f.molar_density()
+}
+pub fn mole_fractions(f: &rows::PhaseEvaluation) -> PyResult<Vec<f64>> {
+    f.normalized_composition().map_err(error)
 }
 fn ranks(a: &rows::PhasePoint) -> Vec<Arc<cv::NumericalRank>> {
     a.phases
@@ -866,7 +876,7 @@ impl EquilibriumResult {
         m.state(
             self.temperature().unwrap(),
             density(f),
-            &f.composition,
+            &mole_fractions(f)?,
             false,
             props::PartialHeatCapacities::Omit,
         )
@@ -1210,11 +1220,12 @@ impl EquilibriumResult {
         self.0.compiled.feed_composition().to_vec()
     }
     #[getter]
-    pub fn mole_fractions(&self) -> Vec<f64> {
-        self.phases()
-            .iter()
-            .flat_map(|f| f.composition.clone())
-            .collect()
+    pub fn mole_fractions(&self) -> PyResult<Vec<f64>> {
+        let mut fractions = vec![];
+        for phase in self.phases() {
+            fractions.extend(mole_fractions(phase)?);
+        }
+        Ok(fractions)
     }
     #[getter]
     pub fn molar_densities(&self) -> Vec<f64> {
@@ -1233,22 +1244,25 @@ impl EquilibriumResult {
         }
     }
     #[getter]
-    fn phase_pressures(&self) -> Vec<f64> {
+    fn phase_pressures(&self) -> PyResult<Vec<f64>> {
+        let Some(m) = self.0.compiled.model().helmholtz() else {
+            return Ok(vec![]);
+        };
         if self.0.success
             && self.0.compiled.n_feed().len() == 1
             && self.phase_count() == 2
             && let Ok(closures) = self.0.phase_pressure_closures()
         {
-            return closures.iter().map(|c| c.achieved_pressure_pa).collect();
+            return Ok(closures.iter().map(|c| c.achieved_pressure_pa).collect());
         }
         self.phases()
             .iter()
-            .filter_map(|f| {
-                self.0.compiled.model().helmholtz()?.state_pressure(
-                    self.temperature()?,
-                    density(f),
-                    &f.composition,
-                )
+            .enumerate()
+            .map(|(i, f)| {
+                let x = mole_fractions(f)?;
+                self.temperature()
+                    .and_then(|t| m.state_pressure(t, density(f), &x))
+                    .ok_or_else(|| EosError::new_err(format!("pressure unavailable for phase {i}")))
             })
             .collect()
     }
@@ -1695,10 +1709,9 @@ impl EquilibriumResult {
         if !(0..n).contains(&i) {
             return Err(PyIndexError::new_err("phase outside the declared phases"));
         }
-        Ok(self
-            .phases()
+        self.phases()
             .get(i as usize)
-            .map_or_else(Vec::new, |f| f.composition.clone()))
+            .map_or_else(|| Ok(vec![]), mole_fractions)
     }
     fn identified_phase_states(&self, py: Python<'_>, compiled: &CompiledSystem) -> Output {
         use props::density::{
@@ -1718,7 +1731,7 @@ impl EquilibriumResult {
                 let root = match m.density_root(
                     self.temperature().unwrap(),
                     f.pressure,
-                    &f.composition,
+                    &mole_fractions(f)?,
                     DensityRequest {
                         branch,
                         sibling: true,

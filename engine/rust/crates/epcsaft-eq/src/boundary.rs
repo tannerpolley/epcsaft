@@ -1526,8 +1526,8 @@ pub fn caloric_start(
             let state = m
                 .state(
                     at.temperature,
-                    1. / f.volume,
-                    &f.composition,
+                    f.molar_density(),
+                    &f.normalized_composition()?,
                     true,
                     Default::default(),
                 )

@@ -1076,3 +1076,44 @@ fn unit_isomerization_constant_transfers_the_thermal_record_to_missing_species()
         close(derived.action.unwrap(), recorded.action.unwrap(), 1e-12);
     }
 }
+
+#[test]
+fn dense_phase_readback_is_invariant_to_composition_scale() {
+    let m = fluid(false);
+    let mut inputs = inputs(&m, vec![0.5; 2]);
+    inputs.specification.temperature = Intensive::Fixed(220.);
+    let c = compile(&m, one(2), inputs);
+    let mut result = epcsaft_eq::driver::solve_compiled(&c).unwrap();
+    assert!(result.success);
+    let mut y = result.state.as_ref().unwrap().point.clone();
+    let read = |y: &[f64], kind| {
+        batch(&QualifiedState::new(&c, y), kind, &[temp()]).results[0]
+            .value
+            .unwrap()
+    };
+    let pressure = read(&y, K::PhasePressure);
+    // At fixed log packing both composition and chart volume scale together.
+    let delta = 5e-11_f64;
+    for i in c.layout().phases()[0].composition.clone() {
+        y[i] += delta.ln_1p();
+    }
+    let shifted = prepare_point(&c, &y, Default::default()).unwrap();
+    let f = &shifted.phases[0];
+    let rho = f.composition.iter().sum::<f64>() / f.volume;
+    assert!((read(&y, K::PhaseMolarDensity) - rho).abs() <= 16. * f64::EPSILON * rho);
+    let slope = m
+        .state(
+            shifted.temperature,
+            rho,
+            &[0.5; 2],
+            false,
+            Default::default(),
+        )
+        .unwrap()
+        .pressure_density_derivative;
+    let bound = 0.1 * delta * rho * slope;
+    assert!((read(&y, K::PhasePressure) - pressure).abs() < bound);
+    result.state = Some(shifted);
+    let closures = result.phase_pressure_closures().unwrap();
+    assert!((closures[0].achieved_pressure_pa - pressure).abs() < bound);
+}
