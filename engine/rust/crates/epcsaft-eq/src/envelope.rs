@@ -130,6 +130,20 @@ pub fn trace_envelope(
     o: ContinuationOptions,
     w: &mut DriverLimits,
 ) -> Result<ContinuationResult> {
+    let mut out = ContinuationResult::default();
+    trace_envelope_into(b, c, o, w, &mut out)?;
+    Ok(out)
+}
+
+/// Preserve accepted states even if a subsequent corrector returns an error.
+pub fn trace_envelope_into(
+    b: &mut dyn NlpBackend,
+    c: &CompiledSystem,
+    o: ContinuationOptions,
+    w: &mut DriverLimits,
+    out: &mut ContinuationResult,
+) -> Result<()> {
+    *out = ContinuationResult::default();
     let (first, q) = condition(c)?;
     let passage_width = 2. * o.envelope_straddle;
     require(
@@ -140,11 +154,10 @@ pub fn trace_envelope(
             && o.max_steps > 0,
         "envelope controls",
     )?;
-    let mut out = ContinuationResult::default();
     let initial = initialize(b, c, first, q, w)?;
     if !initial.success || !initial.clamped_species.is_empty() {
         out.reject(q, Ok(initial))?;
-        return Ok(out);
+        return Ok(());
     }
     let closure = initial.state.as_ref().unwrap().pressure.ln();
     out.accept(q, initial);
@@ -178,7 +191,7 @@ pub fn trace_envelope(
                 Stop::Stalled
             };
             out.critical_points.push(candidate);
-            return Ok(out);
+            return Ok(());
         }
         let d = match passage_tangent
             .take()
@@ -188,7 +201,7 @@ pub fn trace_envelope(
             Err(e) => {
                 out.failure = Some(e);
                 out.stop = Stop::SingularJacobian;
-                return Ok(out);
+                return Ok(());
             }
         };
         let mut z = chart(c, at, &d)?;
@@ -210,7 +223,7 @@ pub fn trace_envelope(
         let scale = z[axis][1];
         if scale == 0. {
             out.stop = Stop::SingularJacobian;
-            return Ok(out);
+            return Ok(());
         }
         let sign = forward[if axis < 2 { axis } else { axis - 2 }].signum();
         let prediction = d.iter().map(|x| x / scale).collect::<Vec<_>>();
@@ -293,7 +306,7 @@ pub fn trace_envelope(
                         Stop::PhasesCoalesced
                     };
                     out.cause = Some(out.stop);
-                    return Ok(out);
+                    return Ok(());
                 }
                 if straddle {
                     // The phase labels have switched. Use the tangent in
@@ -310,7 +323,7 @@ pub fn trace_envelope(
                     if !passed {
                         out.stop = Stop::Stalled;
                         out.accept(to, result.unwrap());
-                        return Ok(out);
+                        return Ok(());
                     }
                 }
                 let error = densities(point)
@@ -328,7 +341,7 @@ pub fn trace_envelope(
                 out.accept(to, result.unwrap());
                 if reached {
                     out.stop = Stop::ReachedTarget;
-                    return Ok(out);
+                    return Ok(());
                 }
                 continue 'path;
             }
@@ -344,7 +357,7 @@ pub fn trace_envelope(
                 )
             {
                 out.stop = stop;
-                return Ok(out);
+                return Ok(());
             }
             step = delta.abs() / 2.;
             if step < o.minimum_step || retry == o.max_retries_per_step {
@@ -353,11 +366,11 @@ pub fn trace_envelope(
                 } else {
                     Stop::BudgetExhausted
                 };
-                return Ok(out);
+                return Ok(());
             }
             out.retries += 1;
         }
     }
     out.stop = Stop::BudgetExhausted;
-    Ok(out)
+    Ok(())
 }
