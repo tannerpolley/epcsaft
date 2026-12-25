@@ -694,7 +694,7 @@ impl GlobalRun<'_> {
                 }
             }
         }
-        if let Some(witness) = &line.appearance
+        if let Some(witness) = &line.monitor.appearance
             && !self.w.exhausted()
         {
             let critical = line.path.result(witness.bracket[0]);

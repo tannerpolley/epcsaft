@@ -81,17 +81,8 @@ pub struct ContactBracket {
     pub errors: [f64; 2],
     pub distance: [f64; 2],
 }
-/// Matched stationary distances for the diagram-specific endpoint solve.
-#[derive(Clone)]
-pub(crate) struct AppearanceWitness {
-    pub(crate) bracket: [Record; 2],
-    pub(crate) lineage: usize,
-    pub(crate) positive: Minimum,
-    pub(crate) negative: Minimum,
-}
 #[derive(Default)]
 pub struct SegmentResult {
-    pub(crate) appearance: Option<AppearanceWitness>,
     /// Outgoing derivative of the removed stationary phase distance and
     /// its propagated uncertainty at a three-phase junction.
     pub incident_slope: Option<(f64, f64)>,
@@ -114,12 +105,7 @@ impl SegmentResult {
         {
             event.restart = Some(to);
         }
-        for bracket in self
-            .contacts
-            .iter_mut()
-            .map(|c| &mut c.bracket)
-            .chain(self.appearance.iter_mut().map(|a| &mut a.bracket))
-        {
+        for bracket in self.contacts.iter_mut().map(|c| &mut c.bracket) {
             for id in bracket {
                 if *id == from {
                     *id = to;
@@ -1624,7 +1610,7 @@ fn follow(
                         .as_ref()
                         .is_some_and(|p| p.composition_floor.is_some())
                 {
-                    evidence.appearance = e.appearance.take();
+                    evidence.monitor.appearance = e.appearance.take();
                     evidence.status = Some(EventStatus::CriticalCandidate);
                     return Ok(Stop::Stalled);
                 }
@@ -1901,12 +1887,10 @@ mod tests {
         let bracket = [Record::Accepted(4), Record::Auxiliary(2)];
         let pair = |a, b| bracketed(bracket, &r, &r, 1., &[a], &[b]);
         let mut events = pair(pos.clone(), neg.clone()).unwrap();
-        let mut result = SegmentResult {
-            appearance: events.remove(0).appearance,
-            ..Default::default()
-        };
+        let mut result = SegmentResult::default();
+        result.monitor.appearance = events.remove(0).appearance;
         result.relabel(bracket[0], Record::Auxiliary(3));
-        let w = result.appearance.unwrap();
+        let w = result.monitor.appearance.unwrap();
         assert_eq!(w.bracket, [Record::Auxiliary(3), bracket[1]]);
         assert_eq!(w.lineage, pos.lineage);
         assert_eq!((w.positive.distance, w.negative.distance), (0.2, -0.1));

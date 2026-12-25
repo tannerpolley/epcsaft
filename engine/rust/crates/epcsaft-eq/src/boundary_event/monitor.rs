@@ -27,11 +27,20 @@ pub struct Scan {
     pub lineage: Option<usize>,
     pub report: StabilityReport,
 }
+/// Matched stationary distances for the diagram-specific endpoint solve.
+#[derive(Clone)]
+pub(crate) struct AppearanceWitness {
+    pub(crate) bracket: [Record; 2],
+    pub(crate) lineage: usize,
+    pub(crate) positive: Minimum,
+    pub(crate) negative: Minimum,
+}
 #[derive(Default)]
 pub struct MonitorEvidence {
     pub scans: Vec<Scan>,
     pub retired: Vec<(Record, usize)>,
     pub minima: Vec<(Record, Minimum)>,
+    pub(crate) appearance: Option<AppearanceWitness>,
     next: usize,
     trials: usize,
 }
@@ -106,6 +115,13 @@ impl MonitorEvidence {
         }
         for (r, _) in self.retired.iter_mut().filter(|(r, _)| *r == from) {
             *r = to;
+        }
+        if let Some(a) = &mut self.appearance {
+            for id in &mut a.bracket {
+                if *id == from {
+                    *id = to;
+                }
+            }
         }
     }
     fn scan(

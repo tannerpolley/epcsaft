@@ -856,7 +856,7 @@ impl Builder<'_> {
                     last = Some(k);
                 }
             }
-            if let Some(witness) = &path.appearance {
+            if let Some(witness) = &path.monitor.appearance {
                 let mut a = DiagramSeed::from_result(path.path.result(witness.bracket[0]))?;
                 let trial = &witness.negative.trial;
                 a.phases.push(PhaseSeed {
