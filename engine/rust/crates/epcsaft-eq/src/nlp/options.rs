@@ -19,6 +19,7 @@ pub struct Options {
     pub nonreacting_multiphase: bool,
     pub positive_liquid_restart: bool,
     pub start_with_resto: bool,
+    pub bound_push: Option<f64>,
 }
 
 impl Options {
@@ -28,11 +29,12 @@ impl Options {
         if !positive(self.tol)
             || !positive(self.objective_factor)
             || !positive(dual)
+            || self.bound_push.is_some_and(|k| !positive(k))
             || self.max_iter < 0
             || self.seconds.is_some_and(|s| !positive(s))
         {
             return Err(Cause::InvalidInput(
-                "invalid NLP tolerance, objective factor or budget".into(),
+                "invalid NLP tolerance, bound push, objective factor or budget".into(),
             ));
         }
         Ok(dual)
@@ -92,12 +94,14 @@ impl Options {
         }
         if warm {
             b.warm_start_init_point = true;
-            b.warm.bound_push = 1e-6;
+            b.warm.bound_push = self.bound_push.unwrap_or(1e-6);
             b.warm.bound_frac = 1e-6;
             b.warm.mult_bound_push = 1e-6;
             b.warm.slack_bound_push = 1e-6;
             b.warm.slack_bound_frac = 1e-6;
             b.mu.mu_init = 1e-6;
+        } else if let Some(k) = self.bound_push {
+            b.init.bound_push = k;
         }
         if amounts {
             b.line_search.watchdog_shortened_iter_trigger = 0;
@@ -234,6 +238,14 @@ pub(super) mod tests {
             } else if self.positive_liquid_restart {
                 installed(opts.set_string_value("mu_strategy", "adaptive", true, false))?;
             }
+            if let Some(k) = self.bound_push {
+                let name = if warm {
+                    "warm_start_bound_push"
+                } else {
+                    "bound_push"
+                };
+                installed(opts.set_numeric_value(name, k, true, false))?;
+            }
             app.initialize()
                 .map_err(|e| Cause::Initialization(e.to_string()))?;
             Ok(app)
@@ -251,6 +263,7 @@ pub(super) mod tests {
             nonreacting_multiphase: false,
             positive_liquid_restart: false,
             start_with_resto: false,
+            bound_push: None,
         }
     }
     fn layout(curvature: Curvature) -> Layout {
@@ -283,6 +296,10 @@ pub(super) mod tests {
         for bad in [0., -1., f64::NAN, f64::INFINITY] {
             for opt in [
                 Options { tol: bad, ..base },
+                Options {
+                    bound_push: Some(bad),
+                    ..base
+                },
                 Options {
                     objective_factor: bad,
                     ..base
@@ -346,7 +363,7 @@ pub(super) mod tests {
 
     #[test]
     fn typed_setup_matches_application_for_every_option_combination() {
-        for flags in 0..512 {
+        for flags in 0..1024 {
             let limited = flags & 1 != 0;
             let warm = flags & 2 != 0;
             let mut l = layout(if limited {
@@ -374,6 +391,7 @@ pub(super) mod tests {
                 nonreacting_multiphase: flags & 64 != 0,
                 positive_liquid_restart: flags & 128 != 0,
                 start_with_resto: flags & 256 != 0,
+                bound_push: (flags & 512 != 0).then_some(5e-9),
             };
             let app = opt.application(&l, warm).unwrap();
             let b = app.algorithm_builder_from_options();

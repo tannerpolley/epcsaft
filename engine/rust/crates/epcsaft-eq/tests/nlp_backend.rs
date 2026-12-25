@@ -17,6 +17,7 @@ fn options() -> Options {
         nonreacting_multiphase: false,
         positive_liquid_restart: false,
         start_with_resto: false,
+        bound_push: None,
     }
 }
 

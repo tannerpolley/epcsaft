@@ -620,6 +620,7 @@ impl<F: Formulation> ConstrainedFit<F> {
             nonreacting_multiphase: false,
             positive_liquid_restart: false,
             start_with_resto: false,
+            bound_push: None,
         };
         let problem = Rc::new(RefCell::new(self));
         let result = PounceBackend.solve(
