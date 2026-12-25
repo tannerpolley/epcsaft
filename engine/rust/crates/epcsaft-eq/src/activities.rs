@@ -232,7 +232,10 @@ pub fn solid_log_k_and_slope(
             && positive(p)
             && r.stoichiometry.iter().any(|&v| v != 0.)
             && positive(solid.molar_volume_m3_per_mol)
-            && matches!(solid.amount, AmountKind::Free | AmountKind::Pinned(0.0))
+            && matches!(
+                solid.amount,
+                AmountKind::Free | AmountKind::Pinned(0.0) | AmountKind::Saturated
+            )
             && solid.pressure_min_pa.is_none_or(|v| positive(v) && p >= v)
             && solid.pressure_max_pa.is_none_or(|v| positive(v) && p <= v)
             && r.reference

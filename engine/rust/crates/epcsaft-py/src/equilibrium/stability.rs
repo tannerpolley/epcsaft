@@ -40,6 +40,7 @@ impl View for q::PhaseSpec {
     fn view(&self, py: Python<'_>) -> Output {
         let a = class(py, "AmountSpec")?;
         let amount = match self.amount {
+            q::AmountKind::Saturated => unreachable!("validated fluid"),
             q::AmountKind::Free => a.call_method0("free")?,
             q::AmountKind::Pinned(x) => a.call_method1("pinned", (x,))?,
         };

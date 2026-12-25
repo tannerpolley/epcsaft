@@ -991,6 +991,10 @@ pub(super) fn validate_boundary(
     os: &[SolvedStateObservable],
     ds: &[SolvedStateActionDirection],
 ) -> problem::Result<Vec<Vec<f64>>> {
+    require(
+        !s.system.inputs().saturated(),
+        "solved-state actions unavailable on saturated solid cells",
+    )?;
     s.validate()?;
     require(!ds.is_empty(), "solved-state action order")?;
     for (i, &o) in os.iter().enumerate() {
