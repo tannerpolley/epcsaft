@@ -7,7 +7,7 @@ use epcsaft_core::{
     implicit::Lanes,
     trace::retain_first,
 };
-use epcsaft_eos::{State, association, energy, helmholtz::VolumePath};
+use epcsaft_eos::{State, Terms, association, energy, helmholtz::VolumePath};
 
 #[derive(Clone, Debug)]
 pub struct DensityPressureWitness {
@@ -78,9 +78,11 @@ pub fn pressure_cancellation(p: f64, u: f64) -> bool {
 }
 pub fn pressure_publication_replay(p: &PressurePoint, rt: f64, tol: f64) -> bool {
     let half_step = (p.density.next_up() - p.density) * p.slope.abs() * HALF;
+    let conditioning =
+        policy::DENSITY_STRUCTURE_ROUNDOFF.value * p.density * p.slope.abs() + p.site_uncertainty;
+    let u = p.uncertainty.max(conditioning);
     // Search and state publication each assemble the pressure independently.
-    p.uncertainty + p.uncertainty + half_step
-        >= pressure_limit(p.density, rt, p.pressure.abs(), tol)
+    u + u + half_step >= pressure_limit(p.density, rt, p.pressure.abs(), tol)
 }
 pub fn pressure_closure(
     p: &PressurePoint,
@@ -165,6 +167,20 @@ fn amounts<S: Scalar>(x: &[f64]) -> Vec<S> {
     x.iter().copied().map(S::from_f64).collect()
 }
 
+// Match the seven addends in helmholtz::assemble before cancellation.
+fn residual_volume_terms<B: Base>(t: &Terms<Taylor<B, 4>>) -> [B; 7] {
+    [
+        t.hard_chain,
+        t.dispersion,
+        t.screening,
+        t.charging,
+        t.association,
+        t.dipolar,
+        t.cation_mixing,
+    ]
+    .map(|term| term.derivative(1))
+}
+
 pub(super) fn ordinary(path: &mut VolumePath<Series>, t: f64, rho: f64) -> Result<Sample, Failure> {
     let rt = R * t;
     let e = crate::workspace::with_trace_span("pressure_series_residual", || {
@@ -221,7 +237,11 @@ pub(super) fn ordinary(path: &mut VolumePath<Series>, t: f64, rho: f64) -> Resul
     let uncertainty = if p.fixed.ideal_gas {
         0.
     } else {
-        pressure_roundoff(rt, rho, rho - pressure / rt) + site
+        let scale = scratch.last.as_deref().map_or_else(
+            || (rho - pressure / rt).abs(),
+            |t| residual_volume_terms(t).into_iter().map(f64::abs).sum(),
+        );
+        pressure_roundoff(rt, rho, scale) + site
     };
     Ok(Sample {
         rho,
@@ -523,7 +543,20 @@ pub(super) fn wide(
     let binary = policy::DENSITY_STRUCTURE_ROUNDOFF.value;
     let operations = (binary / (1. + binary) / f64::EPSILON).round();
     let gamma = w(operations) * W::EPSILON;
-    let roundoff = gamma / (W::ONE - gamma) * rt * (rho.abs() + av.abs());
+    let scale = ws.wide.last.as_deref().map_or_else(
+        || av.abs(),
+        |last| {
+            // volume_energy may have added association after the reference EOS.
+            // The wider lane seeds a relative volume increment.
+            let local = (e - last.residual).derivative(1).abs();
+            (residual_volume_terms(last)
+                .into_iter()
+                .fold(W::ZERO, |s, term| s + term.abs())
+                + local)
+                / v
+        },
+    );
+    let roundoff = gamma / (W::ONE - gamma) * rt * (rho.abs() + scale);
     let value = pressure.checked_f64()?;
     let exported = PressurePoint {
         density: rho.checked_f64()?,
@@ -722,7 +755,11 @@ pub fn density_refine_pressure(
 mod tests {
     use super::*;
     use crate::{HelmholtzModel, surface::asl_record::PropertyAslRecord};
-    use epcsaft_core::parameters::PermittivityForm;
+    use epcsaft_core::parameters::{
+        ElectrolyteForm, ElectrostaticMixing, FixedParameters, IonMixing, IonMixingKernel,
+        IonicDispersion, PermittivityForm, PolarFamily,
+    };
+    use std::sync::Arc;
 
     fn brine() -> HelmholtzModel {
         PropertyAslRecord::decode(include_str!(
@@ -732,6 +769,142 @@ mod tests {
         .model
         .build_model()
         .unwrap()
+    }
+
+    fn fluid(charges: &[i32]) -> Parameters {
+        let n = charges.len();
+        Parameters {
+            fixed: Arc::new(FixedParameters {
+                charge_number: charges.to_vec(),
+                molar_mass_kg_per_mol: vec![0.018; n],
+                ..Default::default()
+            }),
+            segment_count: vec![2.; n],
+            sigma_constant: vec![3.8; n],
+            dispersion_energy_over_k: vec![200.; n],
+            k_ij: vec![0.; n * n],
+            l_ij: vec![0.; n * n],
+            packing_diameter_angstrom: vec![0.; n],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn wider_roundoff_includes_local_association() {
+        let mut p = fluid(&[0]);
+        p.segment_count[0] = 1000.;
+        let f = Arc::make_mut(&mut p.fixed);
+        f.site_component = vec![0, 0];
+        f.site_multiplicity = vec![500, 500];
+        f.association_active = vec![0, 1, 1, 0];
+        p.association_energy_over_k = vec![0., 2000., 2000., 0.];
+        p.association_volume = vec![0., 0.02, 0.02, 0.];
+        let t = 450.;
+        let mut ws = DensityWorkspace::default();
+        let rho = density_root(
+            &p,
+            &Default::default(),
+            t,
+            1e5,
+            &[1.],
+            DensityRequest {
+                branch: DensityBranch::Liquid,
+                ..Default::default()
+            },
+            &mut ws,
+        )
+        .unwrap()
+        .molar_density;
+        let mut path = VolumePath::new(Series::from_f64(t), amounts(&[1.]), constants(&p));
+        ordinary(&mut path, t, rho).unwrap();
+        let last = path.scratch().last.as_deref().unwrap();
+        let scale = residual_volume_terms(last)
+            .into_iter()
+            .map(f64::abs)
+            .sum::<f64>();
+        let association = last.association.derivative(1).abs();
+        let q = wider_pressure(&p, t, rho, &[1.], &mut ws).unwrap();
+        let n_eps = 16. * W::EPSILON.checked_f64().unwrap();
+        let factor = n_eps / (1. - n_eps) * R * t;
+        let lower = factor * (rho + scale) * (1. - 1e-6);
+        let half_ulp = (q.pressure.abs().next_up() - q.pressure.abs()) * HALF;
+        println!(
+            "rho={rho} association={} scale={} u={} site={} lower={lower}",
+            R * t * association,
+            R * t * (rho + scale),
+            q.uncertainty,
+            q.site_uncertainty
+        );
+        // The public pressure rounding alone cannot mask a missing site term.
+        assert!(factor * (rho + scale - association) + half_ulp < lower);
+        assert!(q.uncertainty - q.site_uncertainty >= lower);
+    }
+
+    #[test]
+    fn residual_volume_terms_cover_each_assembled_contribution() {
+        let mut seen = [false; 7];
+        let mut check = |name: &str, p: &Parameters, x: &[f64], slots: &[usize]| {
+            let t = 298.15;
+            let mut path = VolumePath::new(Series::from_f64(t), amounts(x), constants(p));
+            ordinary(&mut path, t, 1024.).unwrap();
+            let last = path.scratch().last.as_deref().unwrap();
+            let terms = residual_volume_terms(last);
+            let scale = terms.into_iter().map(f64::abs).sum::<f64>();
+            let bound = policy::DENSITY_STRUCTURE_ROUNDOFF.value * scale;
+            let error = (terms.into_iter().sum::<f64>() - last.residual.derivative(1)).abs();
+            println!("{name}: terms={terms:?} error={error} bound={bound}");
+            assert!(error <= bound, "{name}");
+            for &k in slots {
+                assert!(terms[k].abs() > bound, "{name}: slot {k}");
+                seen[k] = true;
+            }
+        };
+        let salt = brine();
+        let x = [0.98, 0.01, 0.01];
+        check("brine", salt.parameters(), &x, &[0, 1, 2, 4]);
+
+        let mut polar = fluid(&[0]);
+        let f = Arc::make_mut(&mut polar.fixed);
+        f.polar_family = PolarFamily::DipoleDipole.into();
+        f.dipole_count = vec![1.];
+        polar.dipole_moment_dipole_unit = vec![1.];
+        check("dipolar", &polar, &[1.], &[5]);
+
+        let mut born = salt.parameters().clone();
+        let f = Arc::make_mut(&mut born.fixed);
+        f.electrolyte_form = ElectrolyteForm::ScreeningCharging.into();
+        f.permittivity_form = PermittivityForm::DensityTemperature.into();
+        f.solvation_factor = vec![1.; 3];
+        born.ionic_region_relative_permittivity = 15.;
+        born.dielectric_temperature_k = vec![600., 0., 0.];
+        born.dielectric_volume_m3_per_mol = vec![0.0015, 0., 0.];
+        born.charging_diameter_angstrom = vec![0., 3.445, 4.1];
+        check("Born", &born, &x, &[3]);
+
+        let mut mixed = fluid(&[0, 1, 1, -1]);
+        let f = Arc::make_mut(&mut mixed.fixed);
+        f.electrolyte_form = ElectrolyteForm::Screening.into();
+        f.permittivity_form = PermittivityForm::IonSuppression.into();
+        f.relative_permittivity = vec![78., 0., 0., 0.];
+        f.ionic_dispersion = IonicDispersion::AllIonPairs.into();
+        f.cation_mixing.push(IonMixing {
+            participants: [0, 1, 2, -1],
+            kernel: IonMixingKernel::X,
+            form: ElectrostaticMixing::None,
+            reference_density_kg_per_m3: 1024. * 0.75 * f.molar_mass_kg_per_mol[0],
+            ..Default::default()
+        });
+        mixed.packing_diameter_angstrom = vec![0., 2.6, 2.6, 2.6];
+        mixed.screening_diameter_angstrom = vec![0., 2.7, 2.7, 2.7];
+        mixed.ion_suppression_coefficient = vec![0., 1.7, 1.7, 1.7];
+        mixed.cation_pair_mixing = vec![0.4];
+        check(
+            "cation mixing",
+            &mixed,
+            &[0.75, 0.0625, 0.0625, 0.125],
+            &[6],
+        );
+        assert!(seen.into_iter().all(|v| v));
     }
 
     #[test]
