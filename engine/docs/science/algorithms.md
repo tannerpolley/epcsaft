@@ -2364,7 +2364,7 @@ TV adds `extensive_volume_specification` to the same constant-objective feasibil
 
 TV physical admission evaluates the existing Hessian of A+P*V_tot directly on phase primal coordinates at solved P*, retains material and charge multiplier weights and restricts to the material, charge, normalization and total-volume tangent. Pressure and chemical-dual coordinates are excluded; chemical and EOS stationarity rows are excluded from the physical constraint matrix. The existing congruent equilibration, eigensolve and uncertainty band apply. Pure coexistence retains both free amounts and the volume constraint; no ordinary TP compilation or flat-curvature bypass is used. Each phase also receives the existing neutral local phase-matrix and density-branch checks. A nonreacting homogeneous result has rho=N_feed/V_spec and x=z, and represents a locally admitted declared candidate. Exact phase-boundary states use the corresponding single-phase declaration. Neither a declared root nor a finite fixed-T/P tangent-plane search proves global stability. A finite TP donor split need not conserve V and is not TV descent evidence.
 
-The native seed owner evaluates a homogeneous state at its specified density, or reuses one fixed-T/P seed on the declared pair. Pure two-phase starts use the existing fixed-T saturation cell and the volume lever rule. Auxiliary work shares the caller limits and retains its cause. Exterior pure-coexistence targets require a single-phase declaration. Exact first volume-target actions and straight continuation use the same defining rows and control geometry. Actions across phase appearance remain unavailable. UV adds `internal_energy_j` [J] to the existing volume condition with both T and P free (`extensive_internal_energy_specification`). Free fluid phases including reacting and charged phases require consistent thermal completion in a smooth interior of every consumed interval. Missing records, outside-interval temperatures and exact interval endpoints are refused; no extrapolation or displacement supplies an unavailable derivative. H/S targets, pins and solids are excluded. Use fixed-source reaction standards for every V or U row.
+The native seed owner evaluates a homogeneous state at its specified density, or reuses one fixed-T/P seed on the declared pair. Pure two-phase starts use the existing fixed-T saturation cell and the volume lever rule. Auxiliary work shares the caller limits and retains its cause. Exterior pure-coexistence targets require a single-phase declaration. Exact first volume-target actions and straight continuation use the same defining rows and control geometry. A single two-sided action across phase appearance remains unavailable. UV adds `internal_energy_j` [J] to the existing volume condition with both T and P free (`extensive_internal_energy_specification`). Free fluid phases including reacting and charged phases require consistent thermal completion in a smooth interior of every consumed interval. Missing records, outside-interval temperatures and exact interval endpoints are refused; no extrapolation or displacement supplies an unavailable derivative. H/S targets, pins and solids are excluded. Use fixed-source reaction standards for every V or U row.
 
 The shared caloric assembly evaluates u=h_ideal-RT-RT² a_T and the same volume row, including free-T packing derivatives and moving normalizations. The existing constant-objective feasibility driver solves all rows together; there is no outer T/P inversion. The returned physical potential is -S_tot/R. Positive phase isochoric heat capacities, mechanical and neutral local phase checks accompany the reduced entropy Lagrangian curvature. Its physical tangent retains T and the inventory, charge, normalization, U and V constraints with their multiplier curvature, excluding P, chemical duals and stationarity rows. The shared Hessian assembly holds T*, P* and physical chemical potentials fixed, converts the reduced chemical gauge through the record owner, and includes normalization multipliers. Its scaling retains the separate thermodynamic and weighted-constraint magnitudes before cancellation, using the existing eigensolve and rounding band. Pure coexistence has no fixed-TP flat-curvature bypass. This is local declared-phase qualification, not a global entropy certificate.
 
@@ -2440,7 +2440,7 @@ analytically flat: strict curvature and ordinary equilibrium Cp are unavailable.
 Neither qualification establishes global stability. Straight continuation carries
 H/S targets and controls through the same native predictor and corrector.
 
-Declared-branch continuation follows one straight dimensionless path `s` in
+The default `parameterization="natural"` follows one straight dimensionless path `s` in
 `[0, 1]` between two problems with identical declarations. Fixed intensives
 and resolved feed amounts may move, or a parameter-only path moves physical
 EOS/Born coefficients as `theta(s) = theta0 + s (theta1 - theta0)` while T/P/feed
@@ -2454,7 +2454,7 @@ branch check uses that trial model for its complete lifetime. Accepted
 record; the latter must be positive. The tangent includes the full direct,
 packing, association and source-reference parameter chain. A singular tangent
 stops this straight path; it establishes neither a turning point nor absence of
-an endpoint solution. Held-composition charts and arclength are outside this method.
+an endpoint solution.
 The controller snaps a straight-path step to the exact endpoint `1` when
 accumulated floating-point rounding leaves a remainder `1 - q <= 64 * eps`. It predicts each step
 from the implicit tangent (EqID: `implicit_sensitivity`: the first row
@@ -2489,8 +2489,7 @@ the last two accepted states, reaches zero no later than the first failed
 attempt from the last accepted state. Near a quadratic turning point (fold) of
 the declared branch, $w$ is linear in `s` and vanishes at the fold, so the
 accepted prefix ends within one attempted step of it; the message carries the
-extrapolated `s` and the step failure it replaces. The method does not
-pass the fold. Passage through a critical point between consecutive accepted
+extrapolated `s` and the step failure it replaces. In natural mode, passage through a critical point between consecutive accepted
 states, where every nonzero component of a pair's inter-phase difference vector
 (delta ln eta and each delta x_i) changes sign, is that pair's coalescence:
 terminal `phases_coalesced` with the pair named and the swapped state retained
@@ -2499,6 +2498,84 @@ A partial prefix is never target success, a step or budget limit
 is never a topology event, and every attempt is retained by the existing Core
 trace scopes. Reusing only an initial seed is not continuation. The result is
 a declared local branch, not a discovery or global-stability certificate.
+
+### Pseudo-arclength continuation
+
+With `parameterization="arclength"`, compile changing feed amounts and
+extensive targets as affine functions of $q\in[0,1]$. Release each changing
+fixed intensive and tie it by $(c-c_0-q\Delta c)/c_0=0$. A prescribed liquid
+composition may instead move alone on its affine chord. Require compatible
+declarations and unchanged model parameters. Parameter targets stay in
+natural mode. Reject augmented, already sectioned, spinodal and envelope
+endpoints in this straight-cell constructor. The envelope has its own entry.
+
+Use Keller's unit tangent (EqID: `path_tangent`). Give log mole fractions,
+log relative amounts, log densities and log packing fractions weight one,
+physical fluid and solid amounts $N_{\rm feed}^{-2}$, other bounded columns
+the inverse squared interval width and remaining columns zero. Solve the
+equilibrated bordered system and retain component uncertainties and backward
+error. Only a deficient initial border with a one-dimensional QR kernel may
+repivot on the largest metric-scaled component. Refuse a zero physical norm
+or an unresolved solve. Never choose a branch from a multiple kernel.
+
+Correct EqID: `arclength_section` with the shared driver. Limit the initial
+step to 0.9 times the density anchor log window divided by the largest
+absolute log density rate when nonzero. Reapply that cap on each event
+segment step. Clip predictors at the first bound or target. Check the corrected
+chord for earlier crossings and re-solve on the exact section, retaining
+overshoots as auxiliary points. Require positive projected progress, admissible
+bounds and phase identity except for the designated envelope straddle.
+For maximum absolute log density error $e$ against predicted anchors and
+window $W_\rho$, cap the next step at the requested maximum and multiply
+the accepted step by $\min(2,\sqrt{W_\rho/(2e)})$ (two at zero error).
+Halve retryable failures within the retry and minimum-step limits.
+
+For a bounded coordinate whose tangent reverses beyond both uncertainties,
+bisect with corrected sections in the fixed left projection. Retain the
+Hermite extremum, bracket, best slope, width and empirical location error.
+Solve the same bordered system with right side $(-F_{yy}[y',y'],0)$ from
+the exact row series in that projection. Mark a simple fold only when the
+second derivative clears its conditioning and backward-error band and has
+the outgoing slope sign. A regular fold permits onward travel. A determinant
+sign reversal with the same border takes priority. Withdraw the far state
+from the prefix, refine and stop. Only a corrected bracket trial with two
+independent kernel directions records a branch point. An unlocated reversal
+remains a warning.
+
+For ordinary sectioned cells with all fluid amounts free, no prescribed
+composition and no special condition, freeze path controls, recheck the
+physical residual and apply physical reduced-Hessian admission. When bulk
+amounts exceed amount rank without flash targets, form the conservation
+matrix from fluid $Bx_p$ and present solid balance columns. Independently
+compute its SVD null space, lift the physical amount directions through
+variable scaling and project onto the physical constraint null space.
+Require constraint leakage within the action backward-error limit, projected
+Hessian residuals within the curvature band, exactly that many lowest
+eigenvalues in-band and every remaining eigenvalue positive above it.
+Refuse negative transverse curvature or unresolved degeneracy.
+
+### Located phase-set changes
+
+Keep identities and supports fixed within a segment. Correct the common
+boundary on the side containing the phase, pinning its amount at zero.
+Fluid appearance adds the monitored stationary phase at zero distance.
+Fluid disappearance removes the vanishing phase and checks its outgoing
+stationary shadow. Solid appearance releases a zero amount at saturation,
+and exhaustion returns the saturated solid to the absent face. At an
+invariant an amount may replace a released intensive as the path coordinate.
+Require the same conserved basis and resolved, consistent one-sided slopes
+(ALG-ACTIONS). Keep provisional corrections separate until admission.
+
+`EventPolicy::Stop` ends at the located change. `Cross` requires a corrected,
+admissible restart with the expected sign on the new side. Retain grazing,
+inconsistent side, simultaneous events, ambiguous identity, unresolved trial,
+unlocated event and critical candidate separately. None licenses a crossing.
+Share `DriverLimits` across starts, steps, retries, localization, monitor
+trials and restarts. A local optimizer cap may allow a smaller step while
+driver work remains. Preserve the admitted prefix, open bracket and limiting
+resource on exhaustion. `ArcEvidence` links operations and seeds to accepted,
+rejected, auxiliary or critical records, failures, residuals, rank, condition,
+active bounds, work, factorizations, searches, trials and subset counts.
 
 ### Polish and endpoint trace records
 
@@ -2807,7 +2884,25 @@ snapshots release amount pins for a fixed-T/P Gibbs-descent diagnosis, not for
 following the original feasibility path. Only positive amounts supply donors.
 Discovery with free intensives remains outside this method.
 
-Declared solves, continuation, parameter fitting and ASL perform zero trial
+Explicit path monitoring uses Full scans at the seed, requested cadence,
+section hits and final step, and
+restarts individual stationary trials from their previous minima. Require
+distinctness from every present phase, optimizer success, stationarity,
+normalization, charge closure, positive density and finite distance and
+uncertainty (trial plus plane errors). Match kind and support, then compare
+the maximum of absolute log density ratio and composition infinity distance.
+Require motion within the anchor window, no equally close or closer rival
+lineage and no coincident duplicate. Support alone never joins minima.
+A successful return to the parent without descent from a resolved positive
+minimum retires that lineage and forces a Full rescan. Retain distinct new
+minima under new identities. Backtrack a newly negative minimum to a
+positive section, withdrawing intervening states but keeping their records.
+Missing positive history, ambiguous matches and unresolved trials prevent
+admission. A finite-split witness alone cannot locate a stationary zero.
+Opposite resolved distance slopes can indicate grazing even between
+positive samples. Fluid appearance needs monitoring.
+
+Declared solves, unmonitored continuation, parameter fitting and ASL perform zero trial
 solves, except caller-declared stability penalty observations under ALG-FIT and a public fixed-T/P flash without a caller start whose
 first optimizer run ends with coalesced phases runs the Full trial set once on its
 lower-objective single-phase declaration before [neutral recovery](#neutral-recovery)
@@ -3760,6 +3855,16 @@ comparisons establish integration/topology evidence; refined FeOs neutral
 comparisons establish cross-implementation agreement, not physical validation.
 
 ## ALG-ACTIONS
+
+At a located path change retain separate incoming and outgoing first actions
+in their respective declarations. Higher orders return
+`PhaseBoundaryNotDifferentiable`. At fixed T and P eliminate the regular
+variables once for weak solids with amount fractions and duals $-\ln(10)\,SI$.
+Enumerate before and after complementarity supports in that order under one
+subset budget. Report both slopes in the forward external coordinate.
+Only unique transverse sides qualify for handoff. Retain singular or unresolved
+reductions, inconsistent, multiple or grazing sides and truncated enumeration.
+This reduction does not establish a moving-T/P solid action.
 
 An action request identifies observable, independent coordinate order, units,
 directions, derivative order, source domain and branch/support. A successful
@@ -6461,7 +6566,7 @@ distinct saturation state retained; it is not closure on another branch.
 Liquid–liquid, reactive, charged, three-phase and disconnected envelopes,
 critical stability and E6 remain outside this method.
 
-An azeotrope cell (`Problem(azeotrope=True)`, EqID: `azeotrope_condition`) is a
+The homogeneous binary case (`Problem(azeotrope=True)`, EqID: `azeotrope_condition`) uses a
 binary bubble/dew cell on the full support of a positive feed: one free and one
 zero-pinned phase of opposite liquid/vapor kinds, exactly one of T and P free,
 and no other condition, ion or reaction. In the species-identity balance basis
@@ -6473,13 +6578,90 @@ the declared feed composition is only the seed, and the solved feed-phase
 composition is the azeotrope. Published multipliers are in the B' basis. The
 cell is regular at a simple x = y crossing (by Gibbs–Duhem the free T or P
 column lies outside the composition columns' range, Δs_vap or Δv_vap ≠ 0) and
-The optimizer solves it alone (ADR 0009). A refusal means no azeotrope was
+the optimizer solves it alone (ADR 0009). A refusal means no azeotrope was
 reached from this start, not that none exists. Every critical point and
 same-root state also satisfies x = y: the topology predicate refuses
 coincident phases, and local phase stability refuses the near-pseudo-critical
-states it misses. Qualification covers homogeneous binary VLE azeotropes
-against FeOs `binary_azeotrope` (A1); uniqueness, global stability,
-heteroazeotropes, C > 2 and azeotrope-line continuation are outside it.
+states it misses. Qualification against FeOs `binary_azeotrope` (A1) covers
+only homogeneous binary VLE azeotropes and establishes neither uniqueness
+nor global stability. The same independent equalities apply to ternary
+homogeneous points. For a heteroazeotrope use EqID: `heteroazeotrope_condition`.
+Require both liquid amounts above correction uncertainty and, for a binary,
+the vapor composition strictly between the liquid compositions beyond their
+combined errors. Preserve a disappearing-liquid event with the split refusal.
+`azeotrope_line` releases the seed T or P of a homogeneous binary point.
+
+### Mixture critical loci and coexistence
+
+`mixture_critical_point` solves EqID: `critical_equations` for one phase at
+fixed positive composition. An empty mode guess selects the lowest scaled
+eigenvector. Use the live normalized feed for mode scaling and orient the
+mode consistently along a line. For composition loci use neutral,
+nonreacting binary or ternary Helmholtz fluids with full support, amount
+feed, no solids, loading, source reference, compartments, titrants,
+prescribed composition or flash targets. Move the first C − 1 mole fractions
+at fixed total and close the last by difference. Enforce a positive floor
+below 1/C including the dependent ternary edge. Count freed intensives
+plus C − 1 against one condition per incipient phase, two for criticality
+and one if a section is present.
+
+`critical_line` releases binary composition with both intensives free and
+one section (ALG-EQUILIBRIUM). Fixing one intensive instead gives a binary
+critical section. Fixing both in a ternary gives a plait-point candidate.
+For `critical_endpoint` solve binary coexistence and the phase-zero critical
+rows together, with one composition lever, both intensives free and no
+section. Phase zero carries inventory. The distinct zero-amount spectator
+shares pressure and chemical potentials and must pass ordinary branch and
+local stability tests. Only phase zero admits the critical null mode.
+A vapor spectator identifies a liquid–liquid pair and a liquid spectator
+a liquid–vapor pair. This solve differs from the envelope stop of the same
+name. Compare adjacent three-phase temperatures including their errors
+against the endpoint temperature plus or minus the larger of its absolute
+correction and temperature times row tolerance. Resolved neighbors below
+only imply UCEP, above only LCEP. Both or neither leave the side unresolved.
+
+### Phase diagrams and connectivity
+
+`binary_phase_diagram` fixes T for Pxy or P for Txy. Correct positive
+interior lifts from available pure saturation ends and supplied coexistence
+seeds. Search supplied feeds and the equimolar binary at the upper pressure
+or lower temperature bound. `ternary_phase_diagram` fixes T and P, adds
+binary edge midpoints to the discovery feeds and lifts edge splits to the
+ternary floor. Hold the introduced fraction for the first correction.
+Two-phase sections supply tie lines. A binary three-phase point or ternary
+triangle has two zero pins. Trace incident pairs by removing a phase and
+checking the outgoing stationary distance. `three_phase_line` frees both
+intensives for a binary or holds one for a ternary.
+
+Use a binary log K sign crossing at distinct densities to seed an azeotrope,
+a resolved negative monitored minimum to seed three-phase coexistence and
+near-coalescence to seed a ternary critical correction. Require independent
+admission of each point. Mark duplicate branches only when both first and
+second accepted sections match in T, P, phase kinds, densities and compositions
+under one-to-one phase matching, with the corresponding normalized physical
+tangent equal up to overall sign. Retain duplicate links and failures.
+Debit searches, trials, declaration solves, branches and shared driver work
+across the construction.
+
+`global_phase_diagram` assembles binary critical and three-phase edges
+from pure critical lifts, bounded sections and endpoint corrections. Retain
+pure nodes, endpoints, loops, bound exits and unlocated ends. For Scott–van
+Konynenburg I–VI filter compatible types by observed connections and counts
+of upper and lower endpoints. Complete counts are (0,0), (1,0), (1,0),
+(2,1), (1,1), (1,1), respectively. A pure-to-pure critical edge excludes
+III–V. Pure-to-endpoint separation excludes I, II and VI. If both pure
+critical branches reach critical endpoints, III is also excluded. IV and V need
+the two pure branches to meet opposite ends of the same three-phase locus.
+An LL critical connection between distinct endpoints selects VI among
+compatible types. Admitted three-phase evidence excludes I.
+
+Report a unique type only for one compatible type with resolved connectivity
+and no censoring. A pure connection without a lower endpoint cannot exclude
+a low-temperature LL region. Bound exits, including high pressure, censor
+the graph. Exhaustion, unlocated events, unresolved sides, missing pure
+connections, unmonitored critical edges and incomplete section evidence
+leave the result `undetermined`. Finite traces establish neither global
+stability nor completeness.
 
 ### Pure stoichiometric solids
 

@@ -4334,6 +4334,32 @@ $$
 r_S=\frac{\sum_p N_p s_p^{tot}+\sum_s n_s s_s-S_{spec}}{N_{feed}R}.
 $$
 
+## `path_tangent`
+
+- Section: Equilibrium critical and envelope conditions
+- Status: Exact derivation
+- Source: Differentiation of the defining rows along a regular curve, Keller (1977) pseudo-arclength continuation.
+- Description: Remove the section from the square system in y (including duals) to obtain F with one fewer row than columns. Use the signed seed axis or the previous tangent weighted in the current diagonal metric W as border b. The physical norm must be positive.
+- Change note: The border fixes orientation. Zero metric weights exclude auxiliary coordinates from length while retaining their derivatives in the solve.
+
+$$
+\begin{bmatrix}F_y\\ b^T\end{bmatrix}v=
+\begin{bmatrix}0\\1\end{bmatrix},\qquad
+t=v/\sqrt{v^T W v}.
+$$
+
+## `arclength_section`
+
+- Section: Equilibrium critical and envelope conditions
+- Status: Exact derivation
+- Source: Keller (1977) pseudo-arclength continuation, tangent hyperplane through the predictor.
+- Description: At accepted state k freeze its unit tangent and metric. Advance by dimensionless step h and close the defining rows with one affine section.
+- Change note: A bound or target section replaces this row. The affine row contributes no second derivative.
+
+$$
+y_* = y_k + h t_k,\qquad t_k^T W_k(y-y_*)=0.
+$$
+
 ## `critical_equations`
 
 - Section: Equilibrium critical and envelope conditions
@@ -4375,12 +4401,25 @@ $$
 
 - Section: Equilibrium critical and envelope conditions
 - Status: Source equation
-- Source: equal phase compositions at a homogeneous azeotrope (Gibbs–Konovalov); FeOs `PhaseEquilibrium.binary_azeotrope` as the independent implementation
-- Description: The C − 1 rows of a binary azeotrope cell (a free feed phase and an incipient phase pinned at zero amount, exactly one of T and P free) that replace the first C − 1 species balances; the remaining balance is the total amount, and the declared feed composition is only the seed.
+- Source: equal phase compositions at a homogeneous azeotrope (Gibbs–Konovalov); FeOs `PhaseEquilibrium.binary_azeotrope` as the independent implementation for the binary case
+- Description: The C − 1 rows of a binary or ternary homogeneous azeotrope cell (a free feed phase and an incipient phase pinned at zero amount, exactly one of T and P free) that replace the first C − 1 species balances; the remaining balance is the total amount, and the declared feed composition is only the seed.
 - Change note: The rows are affine in the log-composition chart and add no Hessian. The C-th equality follows from the two normalization rows.
 
 $$
 \ln x_k^{inc}-\ln x_k^{feed}=0,\quad k=\text{support}[0..C-2],\qquad \sum_p N_p\sum_i x_{p,i}-N_{feed}=0.
+$$
+
+## `heteroazeotrope_condition`
+
+- Section: Equilibrium critical and envelope conditions
+- Status: Exact derivation
+- Source: Component conservation for vapor with the composition of the combined liquid inventory.
+- Description: Two free liquid amounts N_a and N_b in mol and a zero-pinned vapor v share equilibrium. Retain total amount and replace the independent component balances by log composition differences.
+- Change note: Both liquid amounts must be resolved positive. Normalization supplies the last composition equality.
+
+$$
+\ln x_{v,i}-\ln\left(\frac{N_a x_{a,i}+N_b x_{b,i}}{N_a+N_b}\right)=0,\quad
+i=1,\ldots,C-1,\qquad N_a+N_b=N_{\rm feed}.
 $$
 
 ## `solid_standard_gibbs`
