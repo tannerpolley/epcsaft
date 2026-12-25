@@ -336,6 +336,7 @@ fn solid_standard_volume_pressure_and_unit_activity() {
     let mut r = reaction(&[0., 1., 1., 0.], 2.);
     r.reference = Some(source());
     a.solids.push(SolidSpec {
+        cage: None,
         dissolution: r,
         amount: Free,
         molar_volume_m3_per_mol: 2.7e-5,

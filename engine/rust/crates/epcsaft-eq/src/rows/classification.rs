@@ -123,6 +123,8 @@ pub(crate) fn solid_temperature_slopes(c: &CompiledSystem, at: &PhasePoint) -> R
     let geo = Geometry::new(c, &y, &[])?;
     let mut a = Kernel::new(false, false);
     reaction::standards(c, at, &geo, &[], &mut a.standards)?;
+    a.plane
+        .extend((0..a.standards.len()).map(|i| reaction::species_plane(c, &y, i)));
     reaction::solids(c, at, &geo, &y, &[], &mut a)?;
     Ok(a.solid_gibbs.iter().map(|x| x.mixed()).collect())
 }

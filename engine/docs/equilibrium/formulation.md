@@ -531,6 +531,27 @@ the assembled row errors through the exact endpoint Jacobian in the same
 local branch. A supplied composition error can enter the projection through
 the log pins.
 
+### Zero-pinned cage hydrates
+
+At fixed temperature and pressure, attach a `CageHydrate` to a `Solid`
+with `Pinned(0)`. The dissolution formula contains only one mole of solvent
+water with the `PureLiquid` reference. Supply the empty-lattice dissolution
+law, positive reference pressure and positive absolute lattice molar volume.
+EqID `cage_hydrate_affinity` gives the affinity in the declared fluid state.
+A positive value favors formation under that constraint.
+
+Each `Cage` declares a positive multiplicity per water and exactly one
+`GuestOccupancy` per neutral non-water model species, including zero-feed
+guests. Declare `Excluded()` or `TwoParameter(A, B, Tmin, Tmax)` explicitly.
+Use empty guest mappings for gas-free water and salts. The fixed temperature
+must satisfy the dissolution and occupancy intervals. Read `cage_occupancy`
+in solid order on the result. Each theta row follows its cage's guest order.
+Uptake follows the first cage's order. Hydration number is absent at zero uptake.
+
+This calculation excludes hydrate amounts, calorics, stability searches,
+phase discovery, paths, critical and envelope conditions, azeotropes and ASL
+records. It makes no prediction of the equilibrium hydrate amount.
+
 ### Pure stoichiometric solids
 
 A pure solid s (ADR 0013) is not a fluid phase: it has no composition, density

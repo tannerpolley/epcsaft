@@ -1,7 +1,60 @@
 //! Density-gauge reaction standards, solution plane and S6 solid potentials.
 use super::*;
 use crate::activities::reaction_standard_series;
-use epcsaft_props::reference as refs;
+use epcsaft_props::{CageOccupancyEvaluation, GuestFugacity, reference as refs};
+
+/// Raw conserved plane, before the row output changes to standard minus plane.
+pub(crate) fn cage_saturation<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    solid: usize,
+    t: S,
+    raw_plane: &[S],
+    standards: &[S],
+) -> Result<Option<CageOccupancyEvaluation<S>>> {
+    let spec = c
+        .inputs()
+        .solids
+        .get(solid)
+        .ok_or_else(|| invalid("solid index"))?;
+    let Some(cage) = &spec.cage else {
+        return Ok(None);
+    };
+    let fugacities = cage.cages[0]
+        .guests
+        .iter()
+        .map(|guest| {
+            let j = guest.species_index;
+            if c.removed_species().contains(&j) {
+                GuestFugacity::Absent
+            } else {
+                GuestFugacity::LogFugacity(raw_plane[j] - standards[j] + (S::from_f64(R) * t).log())
+            }
+        })
+        .collect::<Vec<_>>();
+    cage.evaluate(t, &fugacities).map(Some).map_err(invalid)
+}
+
+/// Per-cage fractions and total uptake per mole of lattice water, in declaration order.
+pub fn cage_occupancy(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    solid: usize,
+) -> Result<Option<CageOccupancyEvaluation<f64>>> {
+    if c.inputs()
+        .solids
+        .get(solid)
+        .ok_or_else(|| invalid("solid index"))?
+        .cage
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let standards = &at.standard.derivative[0];
+    let plane = (0..standards.len())
+        .map(|i| species_plane(c, &at.point, i))
+        .collect::<Vec<_>>();
+    cage_saturation(c, solid, at.temperature, &plane, standards)
+}
 
 pub(super) fn species_plane<S: Scalar>(c: &CompiledSystem, y: &[S], i: usize) -> S {
     y[c.layout().primal_size()..]
@@ -401,8 +454,11 @@ pub(super) fn solids<S: Lanes<Real = f64>>(
             + k(spec.molar_volume_m3_per_mol) * (g.p - k(p0)) / (k(R) * g.t)
             + dot(&law.stoichiometry, &out.standards);
         out.solid_gibbs.push(gs);
-        out.affinity
-            .push(dot(&s.balance, &y[c.layout().primal_size()..]) - gs);
+        let mut affinity = dot(&s.balance, &y[c.layout().primal_size()..]) - gs;
+        if let Some(value) = cage_saturation(c, i, g.t, &out.plane, &out.standards)? {
+            affinity += value.saturation_term;
+        }
+        out.affinity.push(affinity);
         if let Some(j) = s.column {
             out.objective += y[j] * gs;
         }
@@ -423,10 +479,14 @@ pub fn solid_gibbs(c: &CompiledSystem, at: &PhasePoint, i: usize) -> Result<f64>
 }
 pub fn solid_affinity(c: &CompiledSystem, at: &PhasePoint, i: usize) -> Result<f64> {
     let gs = solid_gibbs(c, at, i)?;
-    Ok(dot(
+    let mut affinity = dot(
         &c.solids()[i].balance,
         &at.point[c.layout().primal_size()..],
-    ) - gs)
+    ) - gs;
+    if let Some(value) = cage_occupancy(c, at, i)? {
+        affinity += value.saturation_term;
+    }
+    Ok(affinity)
 }
 
 fn correlation<S: Scalar>(poly: &ReactionLogPolynomial, t: S, order: usize) -> Result<S> {

@@ -1637,6 +1637,10 @@ pub(super) fn run(
     discovery_seeds: Option<&[Removed]>,
     prepared: Option<&PreparedSuppliedTrials>,
 ) -> Result<StabilityReport> {
+    require(
+        !c.inputs().solids.iter().any(|s| s.cage.is_some()),
+        "cage hydrate stability tests are unsupported",
+    )?;
     if let Some(d) = &work.first_defect {
         return Err(DeclaredError::DriverDefect(d.clone()));
     }
