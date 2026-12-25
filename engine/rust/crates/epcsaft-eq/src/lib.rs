@@ -21,6 +21,7 @@ pub mod nlp;
 pub mod nlp_view;
 pub mod open;
 pub mod problem;
+pub mod property_diagram;
 pub mod pure_saturation;
 pub mod pure_solid_loci;
 pub mod rows;
