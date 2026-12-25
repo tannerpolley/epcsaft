@@ -1037,7 +1037,6 @@ fn monitored_heavy_critical_interceptions() {
                 .iter()
                 .any(|(_, m)| m.distance < -m.error)
         );
-        assert_eq!(out.graph.edges[0].to, Node::Unlocated);
         let heavy = &out.lines[1];
         assert!(!heavy.path.states.is_empty());
         if a == CO2 {
@@ -1051,24 +1050,44 @@ fn monitored_heavy_critical_interceptions() {
                 let last = line.monitor.scans.last().unwrap();
                 assert!(last.lineage.is_none() && last.report.no_descent_in_trial_set);
             }
+            assert_eq!(out.graph.edges[0].to, Node::Unlocated);
+            assert_eq!(out.graph.edges[1].to, Node::Unlocated);
+            assert!(out.endpoints.is_empty());
         } else {
-            // Both phase labels track the same negative crossing. P3 keeps
-            // their lineages distinct, so there is no unique interception.
-            assert_eq!(heavy.status, Some(EventStatus::Simultaneous));
-            let [left, right] = heavy.path.arc.bracket.unwrap();
-            let [Some(first), Some(second)] = heavy.competing_lineages.as_slice() else {
-                panic!("expected two competing minima");
-            };
-            assert_ne!(first, second);
-            for lineage in [first, second] {
-                for (id, sign) in [(left, 1.), (right, -1.)] {
-                    assert!(heavy.monitor.minima.iter().any(|(r, m)| *r == id
-                        && m.lineage == *lineage
-                        && sign * m.distance > m.error));
+            // Independent FeOs/teqp references, upper then lower (K, Pa).
+            for (i, line, t, p) in [
+                (0, light, 193.34110387, 4_882_692.530),
+                (1, heavy, 189.92947788, 4_385_968.142),
+            ] {
+                assert_eq!(line.status, Some(EventStatus::CriticalCandidate));
+                assert_eq!(out.graph.edges[i].to, Node::Endpoint(i));
+                let ep = &out.endpoints[out.endpoint_nodes[i]];
+                assert!(ep.result.success);
+                assert!(matches!(&ep.result.null_mode, Some(NullMode::Critical(c))
+                    if c.accepted() && c.diagnostics.rank == 14));
+                let state = ep.result.state.as_ref().unwrap();
+                assert!((state.temperature / t - 1.).abs() <= 1e-8);
+                assert!((state.pressure / p - 1.).abs() <= 1e-8);
+                let [left, right] = line.path.arc.bracket.unwrap();
+                for kind in [Liquid, Vapor] {
+                    assert!(line.monitor.minima.iter().any(|(q, m)| {
+                        *q == left
+                            && m.trial.phase.kind == kind
+                            && m.distance > m.error
+                            && line.monitor.minima.iter().any(|(r, n)| {
+                                *r == right
+                                    && n.lineage == m.lineage
+                                    && n.trial.phase.kind == kind
+                                    && n.distance < -n.error
+                            })
+                    }));
                 }
             }
-            let temp = |r| heavy.path.result(r).state.as_ref().unwrap().temperature;
-            assert!(temp(left) > 189.92948 && temp(right) < 189.92948);
+            let ep = &out.endpoints[out.endpoint_nodes[1]];
+            assert_eq!(
+                (ep.spectator, ep.pair, ep.side),
+                (Vapor, [Liquid; 2], EndpointSide::Unresolved)
+            );
         }
         assert_eq!(out.classification().unique, None);
         assert!(
@@ -1078,8 +1097,6 @@ fn monitored_heavy_critical_interceptions() {
                 .iter()
                 .any(|(_, m)| m.distance < -m.error)
         );
-        assert_eq!(out.graph.edges[1].to, Node::Unlocated);
-        assert!(out.endpoints.is_empty());
     }
 }
 
@@ -1180,7 +1197,7 @@ fn global_incident_lines_precede_later_sections() {
     // steps. The downward VLLE edge must already share the heavy endpoint.
     assert!(out.classification().undetermined);
     assert_eq!(out.sections.len(), 2);
-    assert_eq!(out.graph.edges[1].to, Node::Endpoint(0));
+    assert_eq!(out.graph.edges[1].to, Node::Endpoint(1));
     let incident: Vec<_> = out
         .graph
         .edges
@@ -1197,15 +1214,15 @@ fn global_incident_lines_precede_later_sections() {
     );
     assert_eq!(
         incident[0].to,
-        Node::Endpoint(0),
+        Node::Endpoint(1),
         "{:?} {:?} {:?}",
         out.graph.edges,
         out.graph.exhausted,
         out.failures
     );
-    let ep = &out.endpoints[out.endpoint_nodes[0]];
+    let ep = &out.endpoints[out.endpoint_nodes[1]];
     assert_eq!(ep.side, EndpointSide::Lower);
-    assert_eq!(out.graph.sides[0], ep.side);
+    assert_eq!(out.graph.sides[1], ep.side);
     assert!(
         ep.adjacent
             .iter()

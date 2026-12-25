@@ -2904,6 +2904,11 @@ uncertainty (trial plus plane errors). Match kind and support, then compare
 the maximum of absolute log density ratio and composition infinity distance.
 Require motion within the anchor window, no equally close or closer rival
 lineage and no coincident duplicate. Support alone never joins minima.
+Count fluid appearances across phase labels as one onset only when both
+bracket ends agree in support and recorded density side, composition and
+log density differ by at most `PHASE_COINCIDENCE_DISTANCE`, and distances
+agree within their combined uncertainties, preserving all lineages and
+distinct simultaneous events.
 A successful return to the parent without descent from a resolved positive
 minimum retires that lineage and forces a Full rescan. Retain distinct new
 minima under new identities. Backtrack a newly negative minimum to a
