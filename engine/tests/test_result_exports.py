@@ -30,9 +30,20 @@ def brine() -> StateBatch:
 
 
 def test_failed_equilibrium_without_state_exports() -> None:
-    problem = replace(bubble(1.), P=1e5, phases=[eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor")])
-    result = eq.solve_equilibrium(mixture(), problem)
+    problem = replace(bubble(180.), P=1e5, phases=[eq.Phase("V", kind="vapor")])
+    result = eq.solve_equilibrium(mixture(), problem, work_limit=1)
+    assert "work budget exhausted" in result.message
     assert result.success is False and result.solved_feed_mol is None
+    assert record(result)["confined_charge"] == []
+    assert result.to_numpy()["attrs"]["confined_charge"] == []
+
+
+@pytest.mark.parametrize("temperature", [1., 2.5, 5.])
+def test_rejected_liquid_branch_exports_stationary_state(temperature: float) -> None:
+    phases = [eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor")]
+    result = eq.solve_equilibrium(mixture(), replace(bubble(temperature), P=1e5, phases=phases))
+    assert result.success is False and "liquid branch not admitted" in result.message
+    assert result.solved_feed_mol == [0.5, 0.5]
     assert record(result)["confined_charge"] == []
     assert result.to_numpy()["attrs"]["confined_charge"] == []
 
