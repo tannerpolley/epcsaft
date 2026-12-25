@@ -584,7 +584,8 @@ fn quality_start(
         )?;
         let trial = report
             .witnesses()
-            .find(|t| t.phase.kind == PhaseKind::Liquid && !t.split_coordinates.is_empty())
+            .filter(|t| t.phase.kind == PhaseKind::Liquid && !t.split_coordinates.is_empty())
+            .min_by_key(|t| retained(t))
             .ok_or_else(|| invalid("no resolved liquid split"))?;
         let mut extra = trial.phase.clone();
         extra.name = format!("L{}", phases.len() + 1);
@@ -938,9 +939,7 @@ pub(super) fn discover(
             // cannot coexist with the other phases in a free TP cell.
             // Take that conserving split back to the original equations.
             let parent = ctrl.record.candidate.as_ref().unwrap();
-            if let Some(trial) = last.witnesses().min_by(|a, b| {
-                a.quantities["donor_slope_over_rt"].total_cmp(&b.quantities["donor_slope_over_rt"])
-            }) {
+            if let Some(trial) = last.witnesses().min_by(|a, b| addition_order(a, b)) {
                 match addition::add(parent, last, trial, false) {
                     Ok((cell, seed)) => {
                         if let Some(retry) = ctrl.solve(&cell, &seed, "endpoint addition")?
@@ -1022,4 +1021,46 @@ fn reversed_uv_newton_step_recovers_ascent() {
         assert!(corrected.iter().all(|v| v.is_finite()));
         assert!(dot(&corrected, &gradient) > 0.);
     }
+}
+
+#[test]
+fn quality_expansion_prefers_an_endpoint_and_requires_a_decided_final_check() {
+    use crate::nlp::PounceBackend;
+    let r = fold_tests::parent();
+    let c = &r.compiled;
+    let mut report = run(
+        &mut PounceBackend,
+        c,
+        &r,
+        &StabilityOptions {
+            trials: Some(c.phases().to_vec()),
+            ..Default::default()
+        },
+        &mut DriverLimits::default(),
+        Some(&[]),
+        None,
+    )
+    .unwrap();
+    let endpoint = report.witnesses().next().unwrap().clone();
+    let mut candidate = endpoint.clone();
+    candidate.quantities.insert("retained_iterate".into(), 1.);
+    candidate.quantities.insert("optimizer_success".into(), 0.);
+    *candidate.quantities.get_mut("donor_slope_over_rt").unwrap() -= 1.;
+    // Distinguish the two seeds by the new phase's packing fraction.
+    *candidate.split_coordinates.last_mut().unwrap() -= 0.1;
+    report.trials = vec![candidate];
+    assert!(!decided(&report));
+    assert!(quality_start(c, &r, &report, false).is_err());
+    let retained_seed = quality_start(c, &r, &report, true).unwrap().1;
+    report.trials.push(endpoint);
+    let preferred = report
+        .witnesses()
+        .min_by(|a, b| addition_order(a, b))
+        .unwrap();
+    assert!(!retained(preferred));
+    let both = quality_start(c, &r, &report, true).unwrap().1;
+    report.trials.remove(0);
+    let ordinary = quality_start(c, &r, &report, true).unwrap().1;
+    assert_eq!(both.coordinates, ordinary.coordinates);
+    assert_ne!(both.coordinates, retained_seed.coordinates);
 }

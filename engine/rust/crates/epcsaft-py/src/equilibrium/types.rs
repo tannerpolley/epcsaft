@@ -404,6 +404,7 @@ impl Model {
 fn amount(a: AmountSpec) -> q::AmountKind {
     match a.0.kind {
         props::AmountKind::Free => q::AmountKind::Free,
+        props::AmountKind::Saturated => q::AmountKind::Saturated,
         props::AmountKind::Pinned => q::AmountKind::Pinned(a.0.fraction),
     }
 }
@@ -751,7 +752,7 @@ pub fn extensions(p: &Any<'_>) -> PyResult<(Vec<Titrant>, Vec<CompartmentSpec>)>
     Ok((titrants, compartments))
 }
 
-fn condition(p: &Any<'_>) -> PyResult<Option<layout::Condition>> {
+pub(super) fn condition(p: &Any<'_>) -> PyResult<Option<layout::Condition>> {
     use layout::{Condition::*, EnvelopeCoordinate::*};
     let mut conditions = vec![];
     if let Some(v) = get!(p, critical, Option<Any>) {
@@ -1211,6 +1212,7 @@ pub(super) fn declaration(
             "amount",
             AmountSpec(match s.amount {
                 q::AmountKind::Pinned(x) => props::AmountSpec::pinned(x),
+                q::AmountKind::Saturated if s.cage.is_some() => props::AmountSpec::saturated(),
                 q::AmountKind::Saturated => {
                     return Err(ParameterError::new_err(
                         "saturated solid boundary enforces chemical-potential equality at zero amount and cannot be represented as a pinned-zero declaration",
@@ -1275,7 +1277,7 @@ pub(super) fn wrap_state(
         .inputs()
         .solids
         .iter()
-        .any(|s| s.amount == q::AmountKind::Saturated)
+        .any(|s| s.amount == q::AmountKind::Saturated && s.cage.is_none())
     {
         return solve::wrap(py, r.clone(), None);
     }

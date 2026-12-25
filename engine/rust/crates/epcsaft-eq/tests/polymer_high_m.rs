@@ -75,9 +75,24 @@ fn split(r: &EquilibriumResult) -> [f64; 4] {
     [i.amount, f.amount, i.composition[0], f.composition[0]]
 }
 
+fn max_delta(a: &EquilibriumResult, b: &EquilibriumResult) -> f64 {
+    split(a)
+        .into_iter()
+        .zip(split(b))
+        .map(|(x, y)| (x - y).abs())
+        .fold(0., f64::max)
+}
+
 fn report(label: &str, r: &EquilibriumResult) {
     let s = r.state.as_ref().unwrap();
     let policy = &r.compiled.inputs().policy;
+    println!(
+        "{label} work={:?}",
+        r.attempts
+            .iter()
+            .map(|a| (a.kind, a.work.iterations))
+            .collect::<Vec<_>>()
+    );
     println!(
         "{label} minimum_amount/threshold={} norm/row={} reduced_hessian={:?} band={:?}",
         s.phases[0].amount.min(s.phases[1].amount)
@@ -202,21 +217,21 @@ fn qualify(md: &HelmholtzModel, m: f64, t: f64, k: f64, x: f64, rich: f64) -> bo
                 .any(Option::is_some);
     if control {
         ok &= !cold.success
-            && matches!(cold.topology_event, TopologyEvent::PhaseDisappearance(_))
+            && matches!(
+                cold.topology_event,
+                TopologyEvent::PhaseDisappearance(_) | TopologyEvent::Coalescence(..)
+            )
             && matches!(r.topology_event, TopologyEvent::PhaseDisappearance(_));
-    } else if !cold.success {
-        println!("UNRESOLVED start sensitivity {case:?}");
-        ok &= match case {
-            (100., 300., 0.05, 1e-5) => {
-                !cold.reduced_hessian_ok && cold.reduced_hessian_minimum.is_some_and(|v| v < 0.)
-            }
-            (1000., 450., 0.05, _) if x == 1. / (1. + m) => {
-                matches!(cold.topology_event, TopologyEvent::PhaseDisappearance(_))
-            }
-            _ => false,
-        };
     } else {
-        ok &= start_delta.iter().all(|v| v.abs() <= tol);
+        ok &= cold.success && start_delta.iter().all(|v| v.abs() <= tol);
+        if case == (100., 300., 0.05, 1e-5) || case == (1000., 450., 0.05, 1. / 1001.) {
+            let top =
+                DeclaredTopology::new(c.phases()[1].clone(), vec![c.phases()[0].clone()]).unwrap();
+            let reversed = solve_compiled(&gibbs::compile(md, top, c.inputs().clone())).unwrap();
+            let delta = max_delta(&cold, &reversed);
+            println!("reversed_delta={delta:e}");
+            ok &= reversed.success && delta <= tol;
+        }
     }
     if r.success {
         ok &= active != ((m, t, k) == (100., 450., 0.05))
@@ -232,7 +247,19 @@ fn qualify(md: &HelmholtzModel, m: f64, t: f64, k: f64, x: f64, rich: f64) -> bo
                 d.abs() <= tol
             };
         if !control && (active || clamp) {
-            let excluded = coordinate_solve(&system(md, t, x, rich, true), beta);
+            let reduced = system(md, t, x, rich, true);
+            let seed = cold_start(&reduced).unwrap();
+            for (p, w) in [1. - beta, beta].into_iter().enumerate() {
+                let amount = seed[reduced.layout().column(Coordinate::Amount(p)).unwrap()];
+                let error = (amount - reduced.feed_total() * w).abs();
+                println!("excluded_seed_error={error:e}");
+                ok &= error <= 4. * f64::EPSILON * (1. + beta / rich);
+            }
+            let excluded = coordinate_solve(&reduced, beta);
+            let excluded_cold = solve_compiled(&reduced).unwrap();
+            let gap = max_delta(&excluded, &excluded_cold);
+            println!("excluded_cold_delta={gap:e}");
+            ok &= excluded_cold.success && gap <= tol;
             report("excluded", &excluded);
             let delta = delta_from(&excluded);
             let met = delta.iter().all(|v| v.abs() <= tol);

@@ -21,52 +21,78 @@ fn pure(m: f64, sigma: f64, eps: f64) -> HelmholtzModel {
     })
 }
 
+fn two_b(m: f64, sigma: f64, eps: f64, sites: i32, energy: f64, volume: f64) -> HelmholtzModel {
+    common::model(&[0], |p| {
+        p.segment_count[0] = m;
+        p.sigma_constant[0] = sigma;
+        p.dispersion_energy_over_k[0] = eps;
+        let f = Arc::make_mut(&mut p.fixed);
+        f.site_component = vec![0, 0];
+        f.site_multiplicity = vec![sites, sites];
+        f.association_active = vec![0, 1, 1, 0];
+        p.association_energy_over_k = vec![0., energy, energy, 0.];
+        p.association_volume = vec![0., volume, volume, 0.];
+    })
+}
+
+fn liquid_request() -> DensityRequest {
+    DensityRequest {
+        branch: Liquid,
+        ..Default::default()
+    }
+}
+
+// In all four unresolved cases the published density is the lower endpoint.
+fn failed_lower_witness(lo: &PressurePoint, hi: &PressurePoint, rt: f64, target: f64) {
+    assert_eq!(lo.density.next_up(), hi.density);
+    assert!(lo.pressure <= target && hi.pressure >= target);
+    let width = hi.density - lo.density;
+    let curve = lo.curvature.abs().max(hi.curvature.abs());
+    let defect = ((hi.pressure - lo.pressure) - width * (lo.slope + hi.slope) * 0.5).abs()
+        + width * width * curve;
+    let limit = pressure_limit(lo.density, rt, target, TOL.value);
+    let lower = lo.pressure - target + lo.uncertainty + defect;
+    println!(
+        "lower/limit={} defect={defect} upper_r={}",
+        lower / limit,
+        hi.pressure - target
+    );
+    assert!(lower >= -limit);
+}
+
 fn inversion(md: &HelmholtzModel, t: f64, target: f64, replay: Option<f64>) -> Stop {
     let mut ws = DensityWorkspace::default();
     let p = md.parameters();
     let m = p.segment_count[0];
     let opts = md.solver_options();
-    let root = density_root(
-        p,
-        opts,
-        t,
-        target,
-        &[1.],
-        DensityRequest {
-            branch: Liquid,
-            ..Default::default()
-        },
-        &mut ws,
-    )
-    .unwrap();
+    let root = density_root(p, opts, t, target, &[1.], liquid_request(), &mut ws).unwrap();
     let scan =
         density_diagnostics(p, opts, t, target, &[1.], &Default::default(), &mut ws).unwrap();
     let rho = root.molar_density;
     let c = &root.pressure_closure;
     let wide = |rho| wider_pressure(p, t, rho, &[1.], &mut Default::default()).unwrap();
     let direct = wide(rho);
-    let point = if root.pressure_replayed {
-        direct.clone()
-    } else {
-        isothermal_pressure_series(p, t, rho, &[1.], &mut ws).unwrap()
-    };
+    assert!(root.pressure_replayed, "m={m} T={t} P={target}");
+    let ord = isothermal_pressure_series(p, t, rho, &[1.], &mut ws).unwrap();
+    assert!((direct.pressure - ord.pressure).abs() <= ord.uncertainty + direct.uncertainty);
     let rt = R * t;
-    let stop = classify_pressure(&point, c, TOL, rt, false);
+    let stop = classify_pressure(&direct, c, TOL, rt, false);
     let limit = pressure_limit(rho, rt, target, TOL.value);
-    let half = (rho.next_up() - rho) * point.slope / 2.;
-    let total = c.signed_residual_pa.abs() + point.uncertainty;
+    let half = (rho.next_up() - rho) * direct.slope / 2.;
+    let total = c.signed_residual_pa.abs() + direct.uncertainty;
     println!(
-        "A13 root m={m} T={t} P={target} replay={replay:?} rho={rho} stop={stop:?} r={} |r|/P={} half_ulp*dPdrho={half} u_P={} pressure_limit={limit} direct_r={} witness={:?} scan={} roots={:?}",
+        "A13 root m={m} T={t} P={target} replay={replay:?} rho={rho} stop={stop:?} r={} |r|/P={} half_ulp*dPdrho={half} u_P={} pressure_limit={limit} ordinary={} ordinary_u={} witness={:?} scan={} roots={:?}",
         c.signed_residual_pa,
         c.relative_residual,
-        point.uncertainty,
-        direct.pressure - target,
+        direct.uncertainty,
+        ord.pressure,
+        ord.uncertainty,
         c.witness,
         scan.stop,
         scan.pressure_roots
     );
     assert_eq!(root.convergence.stop, stop);
-    assert_eq!(point.pressure, c.achieved_pressure_pa);
+    assert_eq!(direct.pressure, c.achieved_pressure_pa);
     assert_eq!(scan.coverage, DensityDiagnosticCoverage::Complete);
     let liquid = scan
         .pressure_roots
@@ -74,7 +100,7 @@ fn inversion(md: &HelmholtzModel, t: f64, target: f64, replay: Option<f64>) -> S
         .rev()
         .find(|q| q.mechanical_sign > 0)
         .unwrap();
-    assert!((rho / liquid.molar_density - 1.).abs() <= TOL.value && point.slope > 0.);
+    assert!((rho / liquid.molar_density - 1.).abs() <= TOL.value && direct.slope > 0.);
     if let Some(r) = replay {
         assert!((rho / r - 1.).abs() <= TOL.value)
     }
@@ -82,25 +108,7 @@ fn inversion(md: &HelmholtzModel, t: f64, target: f64, replay: Option<f64>) -> S
     match stop {
         Stop::Converged => {
             assert!(total <= limit);
-            let replay_total = (direct.pressure - target).abs() + direct.uncertainty;
-            if replay_total > limit {
-                // Retain a separate miss when the ordinary series accepts a
-                // coordinate whose wider, direct pressure exceeds the limit.
-                let neighbor = wide(if direct.pressure > target {
-                    rho.next_down()
-                } else {
-                    rho.next_up()
-                });
-                let adjacent = pressure_closure(&neighbor, rt, target, TOL.value);
-                println!(
-                    "UNRESOLVED direct replay #471 m={m} T={t} P={target} replay_total/limit={} u_P={} ordinary_to_wide={} adjacent={adjacent:?}",
-                    replay_total / limit,
-                    direct.uncertainty,
-                    direct.pressure - point.pressure
-                );
-                assert_eq!((m, t, target), (1000., 450., 1e5));
-                assert!(!root.pressure_replayed && adjacent.requested_tolerance_met);
-            }
+            assert!((direct.pressure - target).abs() + direct.uncertainty <= limit);
         }
         Stop::ConvergedToFloor => {
             let w = c.witness.as_ref().unwrap();
@@ -125,14 +133,18 @@ fn inversion(md: &HelmholtzModel, t: f64, target: f64, replay: Option<f64>) -> S
                 "UNRESOLVED density follow-up to #471 m={m} T={t} P={target} total/limit={} half_step/limit={} u_P/limit={} cause={}",
                 total / limit,
                 half / limit,
-                point.uncertainty / limit,
+                direct.uncertainty / limit,
                 root.convergence.cause
             );
             assert!(total > limit && c.witness.is_none() && half > limit);
+            failed_lower_witness(&direct, &wide(rho.next_up()), rt, target);
+            if m == 10000. {
+                assert!((direct.pressure.abs().next_up() - direct.pressure.abs()) * 0.5 > limit);
+            }
         }
         other => panic!("{other:?}"),
     }
-    if m == 10000. && !c.requested_tolerance_met {
+    if m == 10000. {
         let reference = md.close_reference(t, target, &[1.], Liquid).unwrap();
         println!(
             "A13 reference m={m} T={t} P={target} {:?} {}",
@@ -149,8 +161,7 @@ fn inversion(md: &HelmholtzModel, t: f64, target: f64, replay: Option<f64>) -> S
 
 #[test]
 fn liquid_density_ladder() {
-    let mut unresolved = vec![];
-    let mut unexpected = vec![];
+    let mut counts = [0; 3];
     for m in [64., 100., 1000., 10000.] {
         let md = pure(m, 3.8, 200.);
         let p = md.parameters();
@@ -178,19 +189,125 @@ fn liquid_density_ladder() {
             }
             for (target, source) in targets {
                 let stop = inversion(&md, t, target, source);
-                if stop == Stop::Stalled {
-                    unresolved.push((m, t, source.is_some(), target));
-                    if !(m == 10000. && source.is_some() || (m, t, target) == (1000., 300., 1e8)) {
-                        unexpected.push((m, t, target, stop));
-                    }
-                } else if stop == Stop::ConvergedToFloor && m != 10000. {
-                    unexpected.push((m, t, target, stop));
+                let expected =
+                    if (m, t, target) == (1000., 300., 1e8) || (m == 10000. && source.is_some()) {
+                        Stop::Stalled
+                    } else if m == 10000. {
+                        Stop::ConvergedToFloor
+                    } else {
+                        Stop::Converged
+                    };
+                assert_eq!(stop, expected, "m={m} T={t} P={target}");
+                match stop {
+                    Stop::Converged => counts[0] += 1,
+                    Stop::ConvergedToFloor => counts[1] += 1,
+                    Stop::Stalled => counts[2] += 1,
+                    _ => unreachable!(),
                 }
             }
         }
     }
-    println!("A13 unresolved={unresolved:?}");
-    assert!(unexpected.is_empty(), "{unexpected:?}");
+    assert_eq!(counts, [23, 6, 3]);
+}
+
+#[test]
+fn high_site_count_cannot_certify_closure_or_floor() {
+    let md = two_b(10000., 3.8, 200., 5000, 2000., 0.02);
+    let (t, target) = (300., 1e5);
+    let root = md.density_root(t, target, &[1.], liquid_request()).unwrap();
+    let rho = root.molar_density;
+    let wide =
+        |rho| wider_pressure(md.parameters(), t, rho, &[1.], &mut Default::default()).unwrap();
+    let direct = wide(rho);
+    let limit = pressure_limit(rho, R * t, target, TOL.value);
+    let residual = direct.pressure - target;
+    println!(
+        "B1 rho={rho} r={residual} u={} limit={limit} stop={:?}",
+        direct.uncertainty, root.convergence.stop
+    );
+    assert!(!root.pressure_closure.requested_tolerance_met);
+    assert!(residual.abs() + direct.uncertainty > limit);
+    failed_lower_witness(&direct, &wide(rho.next_up()), R * t, target);
+    assert_eq!(root.convergence.stop, Stop::Stalled);
+}
+
+#[test]
+fn state_publication_preserves_wider_pressure() {
+    let md = pure(1000., 3.8, 200.);
+    let (t, target) = (450., 1e5);
+    let root = md.density_root(t, target, &[1.], liquid_request()).unwrap();
+    let state = md
+        .state_at_pressure(
+            t,
+            target,
+            &[1.],
+            Liquid,
+            None,
+            false,
+            false,
+            Default::default(),
+        )
+        .unwrap();
+    assert_eq!(state.molar_density, root.molar_density);
+    assert_eq!(state.pressure, root.pressure_closure.achieved_pressure_pa);
+    assert!(
+        state
+            .density_pressure_closure
+            .as_ref()
+            .unwrap()
+            .requested_tolerance_met
+    );
+
+    let old_rho = root.molar_density.next_up().next_up();
+    let mut ws = DensityWorkspace::default();
+    let ord = isothermal_pressure_series(md.parameters(), t, old_rho, &[1.], &mut ws).unwrap();
+    let wide = wider_pressure(md.parameters(), t, old_rho, &[1.], &mut ws).unwrap();
+    assert_ne!(ord.pressure, wide.pressure);
+    let old = md
+        .state(t, old_rho, &[1.], false, Default::default())
+        .unwrap();
+    println!(
+        "state rho={} P={} old_rho={old_rho} ordinary={} wide={} state={}",
+        state.molar_density, state.pressure, ord.pressure, wide.pressure, old.pressure
+    );
+    assert_eq!(old.pressure.to_bits(), wide.pressure.to_bits());
+}
+
+#[test]
+fn low_m_controls_need_no_wider_evaluations() {
+    let water = two_b(1.2047, 2.7927, 353.95, 1, 2425.7, 0.04509);
+    let decane = pure(4.6627, 3.8384, 243.87);
+    let toluene = pure(2.8149, 3.7169, 285.69);
+    for (md, branch, pressures) in [
+        (&water, Liquid, &[1e3, 1e5, 1e7, 1e8][..]),
+        (&decane, Liquid, &[1e5, 1e7]),
+        (&toluene, Liquid, &[1e5, 1e7]),
+        (&water, DensityBranch::Vapor, &[1.]),
+    ] {
+        for &target in pressures {
+            let mut ws = DensityWorkspace::default();
+            let root = density_root(
+                md.parameters(),
+                md.solver_options(),
+                300.,
+                target,
+                &[1.],
+                DensityRequest {
+                    branch,
+                    ..Default::default()
+                },
+                &mut ws,
+            )
+            .unwrap();
+            assert_eq!(
+                ws.wider_evaluations,
+                0,
+                "m={} P={target} {branch:?}",
+                md.parameters().segment_count[0]
+            );
+            assert!(root.pressure_closure.requested_tolerance_met);
+        }
+    }
 }
 
 #[test]

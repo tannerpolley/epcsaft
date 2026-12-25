@@ -412,13 +412,12 @@ fn refuse_inventory_without_guest_support() {
 }
 
 #[test]
-fn refuse_saturated_cage_on_tx_boundary() {
+fn refuse_saturated_cage_at_fixed_tp() {
     let mut a = inputs(CENTER);
-    a.specification.pressure = Intensive::Free(Some(3e6));
     a.solids[0].amount = AmountKind::Saturated;
     let error = DeclaredProblem::new(topology(), a).unwrap_err();
     assert!(
-        format!("{error:?}").contains("Free and Saturated are unsupported"),
+        format!("{error:?}").contains("Saturated cage hydrate requires Px or Tx"),
         "{error:?}"
     );
 }

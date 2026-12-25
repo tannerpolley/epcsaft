@@ -13,7 +13,7 @@ from .._units import TARGET_UNITS, si, values
 from .problem import (
     Fugacity, PartialPressure, WaterActivity, PH, Redox, HalfReaction, LoadingRatio, Titrant,
     Amounts, Discover, Feed, Free, MassFractions, Molalities, MoleFractions,
-    NeutralReference, Phase, Pinned, Problem, Reaction, ReactionLogPolynomial,
+    NeutralReference, Phase, Pinned, Saturated, Problem, Reaction, ReactionLogPolynomial,
     ReactionReference, Cage, CageHydrate, GuestOccupancy, Solid,
 )
 
@@ -140,13 +140,15 @@ def _intensive(value: object, name: str) -> float | Free:
     return _scalar(value, name)
 
 
-def _amount(value: object) -> Free | Pinned:
+def _amount(value: object) -> Free | Pinned | Saturated:
     if value is None:
         return Free()
-    if isinstance(value, Free | Pinned):
+    if isinstance(value, Free | Pinned | Saturated):
         return value
     record = _record(value, "amount")
     status = record.pop("status", None)
+    if status == "saturated":
+        return Saturated(**record)
     if status == "free":
         return Free(**record)
     if status == "pinned":

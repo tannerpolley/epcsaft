@@ -531,7 +531,7 @@ the assembled row errors through the exact endpoint Jacobian in the same
 local branch. A supplied composition error can enter the projection through
 the log pins.
 
-### Zero-pinned cage hydrates
+### Cage hydrate monitors and onset
 
 At fixed temperature and pressure, attach a `CageHydrate` to a `Solid`
 with `Pinned(0)`. The dissolution formula contains only one mole of solvent
@@ -548,7 +548,22 @@ must satisfy the dissolution and occupancy intervals. Read `cage_occupancy`
 in solid order on the result. Each theta row follows its cage's guest order.
 Uptake follows the first cage's order. Hydration number is absent at zero uptake.
 
-This calculation excludes hydrate amounts, calorics, stability searches,
+For onset, declare a single `Saturated()` cage solid and a `Free(guess)`
+temperature or pressure. The hydrate amount stays zero. Its dimensionless
+affinity equality closes the free intensive. Use declared fluid phases
+without reactions, pure solids or caloric targets. The temperature seed
+and solution must lie in the common lattice and guest interval. Solved-state
+actions are unavailable on onset cells.
+
+For competing structures, pass a problem with one `Saturated()` solid per
+candidate to `cage_onsets`. Each returned record contains its own solve,
+selection and the other structures' dimensionless affinities at that state.
+Positive affinity above the row criterion rejects that candidate. Missing
+affinities denote out-of-range competitors and leave an otherwise admissible
+candidate undecided. All coincident admissible structures are selected.
+A failed solve retains its diagnostics and has status `SolveFailed`.
+
+This calculation excludes free hydrate amounts, calorics, stability searches,
 phase discovery, paths, critical and envelope conditions, azeotropes and ASL
 records. It makes no prediction of the equilibrium hydrate amount.
 
@@ -690,8 +705,10 @@ Neither changes `stability_test`, `DiscoveryMode` or `flash`.
 - `stability_test_global(compiled, central, options=None, *, restarts, iterations, evaluations)`
   accepts Full options. Inspect `full` for ordinary trials and witnesses,
   `additional_witnesses` for new resolved descents and `restarts`, `iterations`,
-  `evaluations`, `unresolved` and `exhausted` for extra search work. This
-  finite search cannot certify stability.
+  `evaluations`, `unresolved` and `exhausted` for extra search work. A restart
+  that fails to converge still counts in `unresolved` even when a verified
+  retained iterate enters `additional_witnesses`. This finite search cannot
+  certify stability.
 - `stability_test_certified(model, temperature, pressure, composition, density, *, boxes, candidates=())`
   specifies one exact parent independently of a flash. Supply K, Pa, positive
   mole fractions in component order and a molar density hint in mol/m³.

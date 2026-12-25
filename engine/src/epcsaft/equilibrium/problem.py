@@ -583,6 +583,11 @@ class CageHydrate:
                   for name, law in site.guests.items()]) for site in self.cages]
 
 
+@dataclass(frozen=True, slots=True)
+class Saturated:
+    """Zero solid amount with an affinity equality that determines free T or P."""
+
+
 @dataclass(slots=True, eq=False, repr=False, match_args=False)
 class Solid:
     """Declare a pure stoichiometric solid dissolving into fluid species.
@@ -592,7 +597,7 @@ class Solid:
     name : str
         Solid identifier.
     cage : CageHydrate or None
-        Optional lattice-water cages for a fixed T, P calculation with Pinned(0).
+        Optional lattice-water cages for a fixed T, P monitor or a Saturated onset.
     formula : mapping of str to float
         Dimensionless dissolution coefficients for ``S -> sum_i nu_i A_i``;
         dissolved formula must be charge-neutral.
@@ -610,9 +615,10 @@ class Solid:
     calorics : sequence of IdealInterval
         Pure solid caloric intervals at their source pressures. SolidEnthalpy
         includes the pressure correction and the solved solid amount.
-    amount : Free or Pinned
-        Free solid amount solved in mol of formula units, or ``Pinned(0.0)``
-        for the absent-solid condition; other pins are refused natively.
+    amount : Free or Pinned or Saturated
+        Use ``Free()`` to solve the amount in mol of formula units or
+        ``Pinned(0.0)`` for an absent solid. A cage hydrate with one free
+        intensive uses ``Saturated()`` for onset at zero amount.
 
     Notes
     -----
@@ -634,7 +640,7 @@ class Solid:
     molar_volume_m3_per_mol: float
     equilibrium_constant: float | None = None
     correlation: _core.ReactionLogPolynomial | None = None
-    amount: Free | Pinned = field(default_factory=Free)
+    amount: Free | Pinned | Saturated = field(default_factory=Free)
 
     calorics: Sequence[_core.IdealInterval] = ()
     pressure_min_pa: float | None = None
@@ -1040,7 +1046,8 @@ def problem_from_mapping(mapping: Mapping[str, object]) -> Problem:
         accept a number, a quantity or ``{"value": ...}``. A free intensive uses
         ``{"free": True}`` with an optional ``guess``. Phase and solid amounts use
         ``{"status": "free"}`` or ``{"status": "pinned", "value": ...}``, where the
-        pin is a dimensionless fraction of feed mol.
+        pin is a dimensionless fraction of feed mol. For cage hydrate onset
+        use ``{"status": "saturated"}`` as the solid amount.
 
     Returns
     -------
@@ -1070,7 +1077,9 @@ def _free_value(value: float | Free, unit: str, name: str) -> _core.FreeValue:
     return _core.FreeValue.variable() if value.guess is None else _core.FreeValue.variable(si(value.guess, unit, name))
 
 
-def _amount_spec(value: Free | Pinned, name: str) -> _core.AmountSpec:
+def _amount_spec(value: Free | Pinned | Saturated, name: str) -> _core.AmountSpec:
+    if isinstance(value, Saturated):
+        return _core.AmountSpec.saturated()
     if isinstance(value, Free) and value.guess is not None:
         raise _core.ParameterError(f"phase {name}: phase-amount guesses are not supported; use Free()")
     return _core.AmountSpec.free() if isinstance(value, Free) else _core.AmountSpec.pinned(si(value.value, "", name))
@@ -1092,6 +1101,30 @@ def _native_problem(model: _Species, problem: Problem | _core.EquilibriumProblem
 def _call[R](model: _EquilibriumModel, function: Callable[..., R], *args: object,
              report: bool | None = None, **kwargs: object) -> R:
     return (logged(function, model._model, *args, **kwargs) if report else function(model._model, *args, **kwargs))
+
+
+CageSelection = _core.CageSelection
+
+
+@dataclass(frozen=True, slots=True)
+class CageOnset:
+    """One structure's solve and competitor affinities divided by RT, absent when unavailable."""
+
+    name: str
+    selection: CageSelection
+    competitors: dict[str, float | None]
+    result: _core.EquilibriumResult
+
+
+def cage_onsets(model: _EquilibriumModel, problem: Problem) -> list[CageOnset]:
+    """Solve each Saturated cage independently and compare structures at each onset.
+
+    Supply one free intensive and declared fluid phases. Results follow solid name
+    order. Coincident onsets can both be selected. A missing competitor affinity
+    leaves selection undecided unless another competitor rules the onset out.
+    """
+    rows = _call(model, _core.cage_onsets, problem._native(model), model.component_ids)
+    return [CageOnset(*row) for row in rows]
 
 
 def solve_equilibrium(

@@ -2523,6 +2523,8 @@ class AmountKind:
     """
     Free: AmountKind
     """Phase amount is an unknown."""
+    Saturated: AmountKind
+    """Zero solid amount with a saturation equality."""
     Pinned: AmountKind
     """Phase amount is fixed as a fraction of the resolved feed amount; zero declares an incipient
     phase.
@@ -2549,7 +2551,11 @@ class FeedKind:
     """
 
 class AmountSpec:
-    """Free phase amount or prescribed feed-relative fraction."""
+    """Free phase amount, prescribed feed-relative fraction or saturated solid."""
+    @staticmethod
+    def saturated() -> AmountSpec:
+        """Declare an incipient solid with zero affinity."""
+
     kind: AmountKind
     """Whether to solve the amount or pin its feed-relative fraction."""
     fraction: float
@@ -2916,7 +2922,7 @@ class SolidSpec:
     calorics: list[IdealInterval]
     """Pure solid caloric intervals at their source pressures."""
     amount: AmountSpec
-    """Free solid amount or Pinned(0) absent solid; other pinned fractions are not admitted."""
+    """Free solid amount, Pinned(0) absent solid or Saturated onset."""
     pressure_min_pa: Optional[float]
     """Inclusive lower equilibrium pressure in Pa."""
     pressure_max_pa: Optional[float]
@@ -4287,6 +4293,17 @@ class CoexistenceEnthalpyGap:
     vapor_composition: list[float]
     quantity: str
     unit: str
+
+class CageSelection:
+    """Outcome of one onset solve and the other structures' affinity checks."""
+    Selected: CageSelection
+    Rejected: CageSelection
+    Undecided: CageSelection
+    SolveFailed: CageSelection
+
+def cage_onsets(model: HelmholtzModel, problem: EquilibriumProblem, component_ids: Sequence[str]
+                ) -> list[tuple[str, CageSelection, dict[str, float | None], EquilibriumResult]]:
+    """Solve and compare independent cage structures in name order."""
 
 class EquilibriumResult:
     def base_message(self) -> str: ...

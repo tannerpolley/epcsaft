@@ -115,6 +115,8 @@ impl TpdPoint {
 #[derive(Debug, Default)]
 pub struct TpdSearch {
     pub point: Option<TpdPoint>,
+    /// Lowest accepted TPD before point, on the unlimited shifted plane.
+    pub(super) lowest: Option<TpdPoint>,
     pub iterations: usize,
     pub evaluations: usize,
     pub hessian_calls: usize,
@@ -127,6 +129,14 @@ pub struct TpdSearch {
     pub error: Option<TpdError>,
 }
 impl TpdSearch {
+    pub(super) fn retained(self) -> Option<TpdPoint> {
+        [self.point, self.lowest]
+            .into_iter()
+            .flatten()
+            .filter(|p| p.tpd.is_finite() && p.tpd < 0.)
+            .min_by(|a, b| a.tpd.total_cmp(&b.tpd))
+    }
+
     pub fn converged(&self) -> bool {
         self.error.is_none()
             && self
@@ -478,7 +488,15 @@ impl<'a> TangentPlane<'a> {
                 at(&w, &mut out, anchor)
             })();
             match next {
-                Ok(q) => p = q,
+                Ok(q) => {
+                    let old = std::mem::replace(&mut p, q);
+                    if plane == Plane::Shifted
+                        && limits.is_none()
+                        && out.lowest.as_ref().is_none_or(|v| old.tpd <= v.tpd)
+                    {
+                        out.lowest = Some(old);
+                    }
+                }
                 Err(e) => {
                     out.error = Some(e);
                     break;
