@@ -52,6 +52,10 @@ impl DeclaredTopology {
                 !p.support.is_empty() && p.support.iter().all(|i| seen.insert(i)),
                 "empty or duplicate phase support",
             )?;
+            require(
+                p.amount != AmountKind::Saturated,
+                "Saturated is only valid for solids",
+            )?;
             if let AmountKind::Pinned(x) = p.amount {
                 require((0.0..=1.0).contains(&x), "invalid pinned fraction")?;
             }
@@ -188,6 +192,28 @@ pub struct DeclaredInputs {
     pub loading: Option<AffineLoading>,
     pub policy: EquilibriumPolicy,
     pub limits: EquilibriumWorkLimits,
+}
+
+impl DeclaredInputs {
+    pub(crate) fn saturated(&self) -> bool {
+        self.solids
+            .iter()
+            .any(|s| s.amount == AmountKind::Saturated)
+    }
+    pub(crate) fn admits_solids(&self, spec: &Specification) -> bool {
+        use crate::problem::FlashPair::*;
+        matches!(spec.pair(), Some(Tp | Ph | Ps))
+            || (self.saturated()
+                && self.solids.iter().all(|s| s.amount != AmountKind::Free)
+                && spec.targets.is_empty())
+    }
+    pub(crate) fn freeze_saturation(&mut self) {
+        for s in &mut self.solids {
+            if s.amount == AmountKind::Saturated {
+                s.amount = AmountKind::Pinned(0.);
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -464,16 +490,8 @@ pub(crate) fn validate_common(
         }
     }
     require(
-        a.solids.is_empty()
-            || matches!(
-                spec.pair(),
-                Some(
-                    crate::problem::FlashPair::Tp
-                        | crate::problem::FlashPair::Ph
-                        | crate::problem::FlashPair::Ps
-                )
-            ),
-        "solids require fixed T and P or a PH/PS specification",
+        a.solids.is_empty() || a.admits_solids(spec),
+        "solids require fixed T and P, a PH/PS specification or a saturation boundary",
     )?;
     for (i, (kind, _)) in spec.targets.iter().enumerate() {
         require(
@@ -538,8 +556,11 @@ pub(crate) fn validate_common(
             }
         };
         admit(
-            matches!(solid.amount, AmountKind::Free | AmountKind::Pinned(0.0)),
-            "amount must be Free or Pinned(0)",
+            matches!(
+                solid.amount,
+                AmountKind::Free | AmountKind::Pinned(0.0) | AmountKind::Saturated
+            ),
+            "amount must be Free or Pinned(0) or Saturated",
         )?;
         admit(
             match law.law {
@@ -622,6 +643,28 @@ pub(crate) fn validate_common(
             }
         }
         validate_law(a, law, &covered, true)?;
+        if matches!(&law.law, ReactionLaw::Correlation(c) if c.standard_state_id == crate::solids::PURE_LIQUID_STANDARD)
+        {
+            let reference = a.source_reference.as_ref().unwrap();
+            let mut terms = law
+                .stoichiometry
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| **v != 0.);
+            admit(
+                terms.next().is_some_and(|(i, &v)| {
+                    let basis = reference.species_reference.get(i);
+                    v == 1.
+                        && (basis == Some(&SpeciesReference::PureLiquid)
+                            || (reference.solvent_index == Some(i)
+                                && basis != Some(&SpeciesReference::PureGas)))
+                }) && terms.next().is_none()
+                    && law.reference.is_some_and(|r| {
+                        r.source_basis == ReferenceSourceBasis::RawMoleFractionInfiniteDilution
+                    }),
+                "pure liquid standard requires one unit coefficient and a pure liquid mole fraction reference",
+            )?;
+        }
     }
     let (composition, total) = if let Some(x) = &a.prescribed_liquid_composition {
         check_composition(&a.species, x, tol.composition_sum)?;
