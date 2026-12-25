@@ -1210,7 +1210,11 @@ pub(super) fn declaration(
             "amount",
             AmountSpec(match s.amount {
                 q::AmountKind::Pinned(x) => props::AmountSpec::pinned(x),
-                q::AmountKind::Saturated => props::AmountSpec::pinned(0.),
+                q::AmountKind::Saturated => {
+                    return Err(ParameterError::new_err(
+                        "saturated solid boundary enforces chemical-potential equality at zero amount and cannot be represented as a pinned-zero declaration",
+                    ));
+                }
                 q::AmountKind::Free if !present => props::AmountSpec::pinned(0.),
                 q::AmountKind::Free => props::AmountSpec::free(),
             }),
@@ -1266,6 +1270,14 @@ pub(super) fn wrap_state(
     r: &driver::EquilibriumResult,
     end: Option<&DeclaredInputs>,
 ) -> Output {
+    if r.compiled
+        .inputs()
+        .solids
+        .iter()
+        .any(|s| s.amount == q::AmountKind::Saturated)
+    {
+        return solve::wrap(py, r.clone(), None);
+    }
     solve::wrap(
         py,
         r.clone(),
@@ -1338,5 +1350,88 @@ impl<'a> Domains<'a> {
     pub fn finish(self, py: Python<'_>, value: Object) -> Output {
         solve::warn_domains(py, &self.rows)?;
         Ok(value)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AmountSpec, ParameterError, Python, declaration, driver, props, wrap_state};
+    use AmountKind::{Free, Pinned, Saturated};
+    use PhaseKind::{Liquid, Vapor};
+    use epcsaft_eq::{
+        compile::*,
+        declared::*,
+        solids::{FusionData, fusion_log_k_law},
+    };
+    use epcsaft_props::HelmholtzModel;
+    use pyo3::prelude::*;
+
+    #[allow(dead_code)]
+    mod gibbs {
+        include!("../../../epcsaft-eq/tests/common/gibbs.rs");
+    }
+
+    #[test]
+    fn saturated_solid_cannot_replay_as_pinned_zero() {
+        let m = gibbs::model(&[0]);
+        let mut a = gibbs::inputs(&m, vec![1.]);
+        a.source_reference = Some(NeutralReference {
+            solvent_index: Some(0),
+            solute_molality_ratios: vec![0.],
+            standard_molality_mol_per_kg: 1.,
+            species_reference: vec![SpeciesReference::PureLiquid],
+        });
+        let fusion = FusionData {
+            t_m: 150.,
+            p_m: 5e6,
+            delta_h_m: 1000.,
+            delta_cp: 0.,
+            molar_volume: 1e-5,
+            temperature_range: [120., 180.],
+        };
+        a.specification.temperature = Intensive::Fixed(fusion.t_m);
+        a.solids.push(SolidSpec {
+            cage: None,
+            dissolution: ReactionSpec {
+                name: "solid".into(),
+                stoichiometry: vec![1.],
+                law: ReactionLaw::Correlation(fusion_log_k_law(&fusion).unwrap()),
+                reference: Some(ReactionReference {
+                    reference_pressure_pa: Some(fusion.p_m),
+                    source_basis: ReferenceSourceBasis::RawMoleFractionInfiniteDilution,
+                }),
+            },
+            amount: Pinned(0.),
+            molar_volume_m3_per_mol: fusion.molar_volume,
+            pressure_min_pa: None,
+            pressure_max_pa: None,
+        });
+        let pinned = gibbs::compile(&m, gibbs::one(1), a.clone());
+        a.specification.temperature = Intensive::Free(Some(fusion.t_m));
+        a.solids[0].amount = Saturated;
+        let saturated = gibbs::compile(&m, gibbs::one(1), a);
+        let result = driver::solve_compiled(&saturated).unwrap();
+        crate::equilibrium::binding_test(c"AmountSpec.pinned(0.).kind");
+        Python::attach(|py| -> PyResult<()> {
+            let err = declaration(py, &saturated, None, None).unwrap_err();
+            assert!(err.is_instance_of::<ParameterError>(py));
+            assert!(err.to_string().contains("chemical-potential equality"));
+            assert!(
+                wrap_state(py, &result, None)?
+                    .bind(py)
+                    .getattr("declaration")?
+                    .is_none()
+            );
+            let d = declaration(py, &pinned, None, None)?;
+            let amount = d
+                .bind(py)
+                .getattr("solids")?
+                .get_item(0)?
+                .getattr("amount")?
+                .extract::<AmountSpec>()?;
+            assert_eq!(amount.0, props::AmountSpec::pinned(0.));
+            Ok(())
+        })
+        .unwrap();
     }
 }
