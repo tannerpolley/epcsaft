@@ -600,7 +600,7 @@ pub(crate) fn validate_common(
         if let Some(cage) = &solid.cage {
             admit(
                 solid.amount == AmountKind::Pinned(0.),
-                "cage hydrate requires Pinned(0), Free is unsupported",
+                "cage hydrate requires Pinned(0); Free and Saturated are unsupported",
             )?;
             admit(
                 spec.pair() == Some(crate::problem::FlashPair::Tp),

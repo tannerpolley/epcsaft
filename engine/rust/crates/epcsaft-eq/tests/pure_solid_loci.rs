@@ -82,6 +82,7 @@ fn fluid(components: &[[f64; 4]]) -> HelmholtzModel {
 }
 fn solid(d: FusionData) -> SolidSpec {
     SolidSpec {
+        cage: None,
         dissolution: ReactionSpec {
             name: "s".into(),
             stoichiometry: vec![1.],
