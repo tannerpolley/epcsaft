@@ -957,6 +957,12 @@ fn compile(
     };
     let mut solids = vec![];
     for (i, s) in a.solids.iter().enumerate() {
+        if a.specification.temperature.is_free() && s.amount == AmountKind::Saturated {
+            require(
+                matches!(s.dissolution.law, ReactionLaw::Correlation(_)),
+                "saturated solid requires a temperature correlation",
+            )?;
+        }
         if !fixed && s.amount == AmountKind::Free {
             require(
                 matches!(s.dissolution.law, ReactionLaw::Correlation(_))
@@ -1823,6 +1829,7 @@ impl CompiledSystem {
         a.feed.solvent.clear();
         a.feed.values = at.feed.clone();
         a.specification = path.physical.clone();
+        a.freeze_saturation();
         let s = &mut a.specification;
         for (v, x) in [
             (&mut s.temperature, at.temperature),

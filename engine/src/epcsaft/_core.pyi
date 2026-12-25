@@ -11,6 +11,7 @@ integer code). These introspection properties have no physical unit. Individual
 enum declarations link here rather than duplicating this convention.
 """
 from pathlib import Path as _Path
+from .equilibrium.problem import Phase as _Phase
 from typing import Any, Mapping, Optional, Self, Sequence, TypeAlias, Union, overload
 
 from numpy import float64
@@ -4561,6 +4562,20 @@ class ContinuationOptions:
     """Positive near-critical absolute log-K straddle threshold; requires 2*envelope_straddle <=
     envelope_max_log_step.
     """
+    parameterization: str
+    maximum_step: float | None
+    resolution: float | None
+    max_refinements: int
+    initial_axis: str | None
+    sign: float
+    temperature_bounds: tuple[float, float] | None
+    pressure_bounds: tuple[float, float] | None
+    straddle: bool
+    event_policy: EventPolicy | None
+    monitor: MonitorOptions | None
+    max_branches: int
+    max_subsets: int
+    work_limits: EquilibriumWorkLimits | None
     @overload
     def __init__(self) -> None:
         """Initialize ContinuationOptions from the declared inputs.
@@ -4573,7 +4588,21 @@ class ContinuationOptions:
         ...
     @overload
     def __init__(self, *, initial_step: float, minimum_step: float, max_steps: int, max_retries_per_step: int,
-                 envelope_max_log_step: float = 0.0, envelope_straddle: float = 0.0) -> None:
+                 envelope_max_log_step: float = 0.0, envelope_straddle: float = 0.0,
+                 parameterization: str = "natural",
+                 maximum_step: float | None = None,
+                 resolution: float | None = None,
+                 max_refinements: int = 32,
+                 initial_axis: str | None = None,
+                 sign: float = 1.0,
+                 temperature_bounds: tuple[float, float] | None = None,
+                 pressure_bounds: tuple[float, float] | None = None,
+                 straddle: bool = True,
+                 event_policy: EventPolicy | None = None,
+                 monitor: MonitorOptions | None = None,
+                 max_branches: int = 8,
+                 max_subsets: int = 16,
+                 work_limits: EquilibriumWorkLimits | None = None) -> None:
         """Initialize ContinuationOptions from the declared inputs.
 
         Parameters
@@ -4766,6 +4795,31 @@ class ContinuationResult:
 
     recovered_ipopt_diagnostics: Optional[IpoptDiagnostics]
     """Earliest superseded restoration-bearing attempt."""
+
+    distance: list[float]
+    tangents: list[ArcTangent]
+    turns: list[TurningPoint]
+    auxiliary: list[EquilibriumResult]
+    rejected: list[EquilibriumResult]
+    attempt_log: list[ArcAttempt]
+    exhausted: str | None
+    bracket: list[PathRecord] | None
+    kernel: list[list[float]]
+    branch_point: PathRecord | None
+    lost_minimum: PathRecord | None
+    unlocated: bool
+    events: list[PathEvent]
+    monitor: MonitorEvidence
+    contacts: list[ContactBracket]
+    metastable: list[PathRecord]
+    event_status: EventStatus | None
+    competing: list[tuple[Transition, int]]
+    competing_lineages: list[int | None]
+    incident_slope: tuple[float, float] | None
+    work: PathWork
+
+class SegmentResult(ContinuationResult):
+    path: ContinuationResult
 
 
 def continue_equilibrium(model: HelmholtzModel, request: ContinuationRequest) -> ContinuationResult:
@@ -8434,6 +8488,407 @@ def planar_interface(
     compiled: CompiledSystem, result: EquilibriumResult, phases: list[int],
     tangents: list[tuple[list[float], list[float]]], intervals: int, refinements: int, tail_lengths: float,
 ) -> InterfaceResult: ...
+
+
+class EventPolicy:
+    Stop: EventPolicy
+    Cross: EventPolicy
+
+
+class Transition:
+    FluidAppears: Transition
+    FluidDisappears: Transition
+    SolidAppears: Transition
+    SolidExhausts: Transition
+
+
+class EventStatus:
+    Located: EventStatus
+    Crossed: EventStatus
+    Grazing: EventStatus
+    InconsistentSide: EventStatus
+    Simultaneous: EventStatus
+    AmbiguousIdentity: EventStatus
+    UnresolvedTrial: EventStatus
+    Unlocated: EventStatus
+    CriticalCandidate: EventStatus
+
+
+class SpecialPoint:
+    ThreePhase: SpecialPoint
+    Azeotrope: SpecialPoint
+    Heteroazeotrope: SpecialPoint
+    Plait: SpecialPoint
+
+
+class EndpointSide:
+    Upper: EndpointSide
+    Lower: EndpointSide
+    Unresolved: EndpointSide
+
+
+class PhaseDiagramType:
+    TypeI: PhaseDiagramType
+    TypeII: PhaseDiagramType
+    TypeIII: PhaseDiagramType
+    TypeIV: PhaseDiagramType
+    TypeV: PhaseDiagramType
+    TypeVI: PhaseDiagramType
+
+class MonitorOptions:
+    cadence: int
+    searches: int
+    trials: int
+    phases: Sequence[PhaseSpec | _Phase] | None
+    def __init__(self, *, cadence: int = ..., searches: int = ..., trials: int = ..., phases: Sequence[PhaseSpec | _Phase] | None = ...) -> None: ...
+
+class PhaseSeed:
+    kind: PhaseKind | str
+    composition: Sequence[float]
+    density: float
+    def __init__(self, kind: PhaseKind | str, composition: Sequence[float], density: float) -> None: ...
+
+class DiagramSeed:
+    temperature: float
+    pressure: float
+    phases: Sequence[PhaseSeed]
+    def __init__(self, temperature: float, pressure: float, phases: Sequence[PhaseSeed]) -> None: ...
+
+class CriticalSeed:
+    state: DiagramSeed
+    mode: Sequence[float]
+    def __init__(self, state: DiagramSeed, mode: Sequence[float] = ...) -> None: ...
+
+class AdjacentTemperature:
+    kelvin: float
+    error: float
+    def __init__(self, kelvin: float, error: float = ...) -> None: ...
+
+class LineOptions:
+    arc: ContinuationOptions
+    floor: float
+    monitor: MonitorOptions | None
+    target: tuple[str, float] | None
+    work_limits: EquilibriumWorkLimits | None
+    def __init__(self, *, arc: ContinuationOptions = ..., floor: float = ..., monitor: MonitorOptions | None = ..., target: tuple[str, float] | None = ..., work_limits: EquilibriumWorkLimits | None = ...) -> None: ...
+
+class DiagramOptions:
+    line: LineOptions
+    feeds: Sequence[Sequence[float]]
+    seeds: Sequence[DiagramSeed]
+    discovery: StabilityOptions | None
+    max_searches: int
+    max_branches: int
+    work_limits: EquilibriumWorkLimits | None
+    def __init__(self, *, line: LineOptions = ..., feeds: Sequence[Sequence[float]] = ..., seeds: Sequence[DiagramSeed] = ..., discovery: StabilityOptions | None = ..., max_searches: int = ..., max_branches: int = ..., work_limits: EquilibriumWorkLimits | None = ...) -> None: ...
+
+class PathWork:
+    attempts: int
+    iterations: int
+    evaluations: int
+    hessian_calls: int
+
+class PathRecord:
+    kind: str
+    index: int
+
+class ArcTangent:
+    direction: list[float]
+    metric: list[float]
+    pivot: str | None
+    rank: int
+    backward_error: float
+    uncertainty: list[float]
+
+class TurningPoint:
+    coordinate: str
+    sides: list[PathRecord]
+    best: PathRecord
+    derivative: float
+    extremum: float
+    last_change: float
+    location_error: float
+    width: float
+    second_derivative: float
+    simple: bool
+
+class ArcAttempt:
+    operation: str
+    seed: list[float]
+    coordinate: float
+    result: PathRecord | None
+    status: str | None
+    scaled_residual: float | None
+    failure: str | None
+    work: PathWork
+    factorizations: int
+    searches: int
+    trials: int
+    subsets: int
+    rank: int | None
+    condition: float | None
+    active_bounds: list[str]
+
+class MonitorScan:
+    state: PathRecord
+    lineage: int | None
+    report: StabilityReport
+
+class StationaryMinimum:
+    lineage: int
+    trial: StabilityTrial
+    distance: float
+    error: float
+
+class MonitorEvidence:
+    scans: list[MonitorScan]
+    retired: list[tuple[PathRecord, int]]
+    minima: list[tuple[PathRecord, StationaryMinimum]]
+
+class ContactBracket:
+    lineage: int
+    bracket: list[PathRecord]
+    slopes: list[float]
+    errors: list[float]
+    distance: list[float]
+
+class PathPhase:
+    pressure: float
+    composition: list[float]
+    amount: float
+    volume: float
+    eta: float
+
+class PathCenter:
+    point: list[float]
+    temperature: float
+    pressure: float
+    feed: list[float]
+    feed_total: float
+    phases: list[PathPhase]
+    present: list[bool]
+    clamped: list[int | None]
+    parameter_actions: bool
+
+class EventSide:
+    declaration: EquilibriumProblem
+    tangent: ArcTangent
+    center: PathCenter
+    higher_order: SolvedStateActionStatus
+    value: float
+    slope: float
+    error: float
+
+class PathEvent:
+    transition: Transition
+    ordinal: int
+    lineage: int | None
+    bracket: list[PathRecord]
+    located: PathRecord
+    distance: float
+    before: EventSide
+    after: EventSide
+    status: EventStatus
+    restart: PathRecord | None
+    cause: str | None
+    fixed_fluid: FluidLimitActions | None
+    fixed_solid: SolidLimitActions | None
+
+class LimitAction:
+    actions: LimitBatch
+    tangent: list[float]
+    shadow_distance: float | None
+    path_rate: float | None
+    slope_errors: list[float]
+
+class LimitBatch:
+    order: int
+    results: list[LimitValue]
+    maximum_backward_error: float
+    rank: int | None
+    condition: float | None
+    used_adjoint: bool
+    maximum_energy_order: int
+    linear_solves: int
+
+class LimitValue:
+    observable: str
+    value: float | None
+    action: float | None
+    status: SolvedStateActionStatus
+    diagnostic_message: str | None
+
+class FluidLimitActions:
+    status: str
+    before: LimitAction | None
+    after: LimitAction | None
+
+class SolidLimitActions:
+    event: SolidLimitEvent
+    before_vertices: list[LimitAction]
+    after_vertices: list[LimitAction]
+    before: LimitAction | None
+    after: LimitAction | None
+
+class SolidLimitEvent:
+    status: str
+    forcing_h: list[float]
+    reduced_matrix_m: list[list[float]]
+    before: LimitSide
+    after: LimitSide
+
+class LimitSide:
+    incident: SolidIncident
+    regular_slopes: list[list[float]]
+
+class SolidIncident:
+    status: str
+    branches: list[SolidVertex]
+    unresolved_amounts: list[SolidVertex]
+    families: list[SolidFamily]
+    subsets_examined: int
+    singular_subsets: int
+
+class SolidVertex:
+    entering: list[int]
+    amount_slopes: list[float]
+    dual_slopes: list[float]
+    backward_error: float
+    grazing: bool
+
+class SolidFamily:
+    vertices: list[int]
+    rays: list[list[float]]
+    null_space: list[list[float]]
+    invariants: list[list[float]]
+    totals: list[float]
+
+class DiagramBranch:
+    seed: DiagramSeed
+    sign: float
+    trace: SegmentResult
+    duplicate_of: int | None
+    incident: tuple[int, int] | None
+    work: PathWork
+    states: list[EquilibriumResult]
+
+class DiagramPoint:
+    kind: SpecialPoint
+    seed: DiagramSeed
+    result: EquilibriumResult | None
+    failure: str | None
+    work: PathWork
+
+class DiagramSearch:
+    feed: list[float]
+    result: DiagramDiscovery | None
+    failure: str | None
+    work: PathWork
+
+class DiagramDiscovery:
+    candidate: EquilibriumResult | None
+    declarations: list[EquilibriumResult]
+    declaration_roles: list[str]
+    failures: list[str]
+    unsearched: list[str]
+    descent_after_split: bool
+    declaration_attempt_coordinates: list[list[float]]
+    rounds: list[StabilityReport]
+    outer_points: list[list[float]]
+    final_round: int | None
+    vanished_rounds: list[tuple[int, int]]
+    termination: str
+    message: str
+    declaration_invocations: int
+    trial_invocations: int
+
+class PureDiagramPoint:
+    central: EquilibriumResult
+    temperature: float
+    pressure: float
+    liquid_density: float
+    vapor_density: float
+    gradient: list[float]
+    hessian: list[float]
+    tangent_condition: float
+    backward_error: float
+
+class PureAttempt:
+    component: int
+    result: PureDiagramPoint | None
+    failure: str | None
+    work: PathWork
+
+class PhaseDiagramResult:
+    pure: list[PureAttempt]
+    searches: list[DiagramSearch]
+    branches: list[DiagramBranch]
+    points: list[DiagramPoint]
+    failures: list[str]
+    exhausted: str | None
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+class CriticalEndpointResult:
+    result: EquilibriumResult
+    pair: list[PhaseKind]
+    spectator: PhaseKind
+    adjacent: list[AdjacentTemperature]
+    side: EndpointSide
+    domain_violations: list[OutsideDomain] | None
+
+class DiagramNode:
+    kind: str
+    index: int | None
+    coordinate: str | None
+
+class DiagramEdge:
+    source: DiagramNode
+    to: DiagramNode
+    connection: str
+    pair: list[PhaseKind] | None
+    trace: int
+
+class Connectivity:
+    edges: list[DiagramEdge]
+    sides: list[EndpointSide]
+    exhausted: str | None
+
+class Classification:
+    compatible: list[PhaseDiagramType]
+    unique: PhaseDiagramType | None
+    undetermined: bool
+
+class CriticalLift:
+    component: int
+    fraction: float
+    result: EquilibriumResult | None
+    failure: str | None
+
+class GlobalDiagramResult:
+    pure: list[EquilibriumResult | None]
+    pure_failures: list[str | None]
+    lifts: list[CriticalLift]
+    pure_connections: list[DiagramSeed | None]
+    endpoint_nodes: list[int]
+    sections: list[PhaseDiagramResult]
+    lines: list[SegmentResult]
+    endpoints: list[CriticalEndpointResult]
+    graph: Connectivity
+    classification: Classification
+    failures: list[str]
+    exhausted: str | None
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+def mixture_critical_point(model: HelmholtzModel, seed: CriticalSeed, limits: EquilibriumWorkLimits | None = None, component_ids: Sequence[str] = ...) -> EquilibriumResult: ...
+def binary_phase_diagram(model: HelmholtzModel, *, T: float | None = None, P: float | None = None, options: DiagramOptions | None = None) -> PhaseDiagramResult: ...
+def ternary_phase_diagram(model: HelmholtzModel, *, T: float, P: float, options: DiagramOptions | None = None) -> PhaseDiagramResult: ...
+def critical_line(model: HelmholtzModel, seed: CriticalSeed, *, options: LineOptions | None = None) -> SegmentResult: ...
+def three_phase_line(model: HelmholtzModel, seed: DiagramSeed, *, T: float | None = None, P: float | None = None, options: LineOptions | None = None) -> SegmentResult: ...
+def azeotrope_line(model: HelmholtzModel, seed: DiagramSeed, *, options: LineOptions | None = None) -> SegmentResult: ...
+def critical_endpoint(model: HelmholtzModel, seed: CriticalSeed, pair: Sequence[PhaseKind | str], *, adjacent: Sequence[AdjacentTemperature] = ..., floor: float | None = None, limits: EquilibriumWorkLimits | None = None) -> CriticalEndpointResult: ...
+def global_phase_diagram(model: HelmholtzModel, *, temperatures: Sequence[float] = ..., options: DiagramOptions | None = None) -> GlobalDiagramResult: ...
 
 _PolymerSupport: TypeAlias = tuple[list[float], list[float], list[float], tuple[float, float, float, float],
                                   tuple[float, float, float | None, float, float, float] | None]

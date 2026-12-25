@@ -740,6 +740,7 @@ pub(super) fn discover(
                 && c.phases().iter().any(|p| p.kind == PhaseKind::Liquid)
                 && c.phases().iter().all(|p| match p.amount {
                     AmountKind::Free => true,
+                    AmountKind::Saturated => false,
                     AmountKind::Pinned(x) => {
                         x == 0.
                             || (x < 1. && p.kind == PhaseKind::Vapor && c.conserves_total_moles())
