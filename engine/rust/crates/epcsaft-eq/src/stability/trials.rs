@@ -710,6 +710,10 @@ impl<'a> Parent<'a> {
                 for w in &mut f.composition {
                     *w /= f.amount;
                 }
+            } else {
+                let total = f.composition.iter().sum::<f64>();
+                f.composition = f.normalized_composition()?;
+                f.volume /= total;
             }
             let (mut q, u) = energy(
                 m,

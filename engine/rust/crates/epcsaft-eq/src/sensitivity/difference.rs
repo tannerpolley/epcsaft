@@ -48,6 +48,7 @@ impl RowKind {
             SpinodalMode | SpinodalNormalization => "diffusive_spinodal",
             EnvelopeCondition => "envelope_local_condition",
             AzeotropeCondition => "azeotrope_condition",
+            CageNormalization | CageOccupancy => "cage_hydrate_gibbs",
             SolidAffinity => "solid_saturation_index",
         }
     }

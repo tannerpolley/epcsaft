@@ -44,19 +44,26 @@ fn retain_sides(
             eq::PhaseKind::Liquid => DensityBranch::Liquid,
             eq::PhaseKind::Vapor => DensityBranch::Vapor,
         };
+        let Ok(x) = f.normalized_composition() else {
+            continue;
+        };
+        let rho = f.molar_density();
+        if !rho.is_finite() || rho <= 0. {
+            continue;
+        }
         let Ok(root) = m.density_root(
             at.temperature,
             at.pressure,
-            &f.composition,
+            &x,
             DensityRequest {
                 branch,
-                start: DensityStart::Anchor(f.volume.recip()),
+                start: DensityStart::Anchor(rho),
                 ..Default::default()
             },
         ) else {
             continue;
         };
-        let delta = (root.molar_density * f.volume).ln().abs();
+        let delta = (root.molar_density / rho).ln().abs();
         if !root.regular()
             || delta > epcsaft_core::numerical_policy::DENSITY_ANCHOR_LOG_WINDOW.value
         {

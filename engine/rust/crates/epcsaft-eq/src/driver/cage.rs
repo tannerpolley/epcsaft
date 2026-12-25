@@ -133,3 +133,99 @@ fn bound_record_seed(value: &mut Intensive, lo: f64, hi: f64) -> bool {
     };
     true
 }
+
+pub(super) fn absent_columns(
+    c: &CompiledSystem,
+    i: usize,
+) -> impl Iterator<Item = (usize, &Coordinate)> {
+    c.layout().columns().iter().enumerate().filter(move |&(_, col)| {
+        !matches!(col, Coordinate::SolidAmount(k) | Coordinate::LogCageFraction(k, ..) if *k == i)
+    })
+}
+
+impl EquilibriumResult {
+    /// A solved zero pin already contains the fluid coordinates and material
+    /// multipliers. The driver adds cage coordinates only after reclassification.
+    pub fn absent_hydrate_start(&self, target: &CompiledSystem) -> Option<StartPoint> {
+        let i = target.inputs().free_cage()?;
+        if self.compiled.free_cage_declaration() != Some(i)
+            || self.compiled.solids()[i].column.is_some()
+            || !self.success
+        {
+            return None;
+        }
+        absent_columns(target, i)
+            .map(|(_, col)| col)
+            .eq(self.compiled.layout().columns())
+            .then(|| StartPoint::coordinates(self.coordinates().to_vec()))
+    }
+}
+
+/// Trial fluid inventory after a water-rich liquid has largely entered the
+/// lattice. Retain vapor-level water in the remaining fluid, and extrapolate
+/// each nonwater species' liquid/vapor enrichment once to seed the new liquid.
+pub(super) fn net_inventory(
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    water: usize,
+    uptake: &[f64],
+    cap: f64,
+) -> Result<Option<(CompiledSystem, f64)>> {
+    let [a, b] = c.phases() else { return Ok(None) };
+    if a.kind == b.kind
+        || a.amount != AmountKind::Free
+        || b.amount != AmountKind::Free
+        || !c.topology().compartments().is_empty()
+        || !c.topology().titrants().is_empty()
+    {
+        return Ok(None);
+    }
+    let v = usize::from(b.kind == PhaseKind::Vapor);
+    let y = &at.phases[v].composition;
+    let x = &at.phases[1 - v].composition;
+    let h = (c.n_feed()[water] - y[water] * c.feed_total())
+        / (1. - y[water] * uptake.iter().sum::<f64>());
+    if !(h > 0. && h < cap) {
+        return Ok(None);
+    }
+    let mut inputs = c.inputs().clone();
+    inputs.feed.kind = FeedKind::Amounts;
+    inputs.feed.values = c
+        .n_feed()
+        .iter()
+        .zip(uptake)
+        .map(|(n, q)| n - h * q)
+        .collect();
+    let mut phases = c.phases().to_vec();
+    let support = &phases[1 - v].support;
+    if !support.contains(&water) || support.iter().any(|&j| !positive(y[j])) {
+        return Ok(None);
+    }
+    let mut weights = support
+        .iter()
+        .map(|&j| if j == water { 0. } else { x[j] * x[j] / y[j] })
+        .collect::<Vec<_>>();
+    let sum = weights.iter().sum::<f64>();
+    if !positive(sum) {
+        return Ok(None);
+    }
+    for (&j, w) in support.iter().zip(&mut weights) {
+        *w = if j == water {
+            y[j]
+        } else {
+            *w / sum * (1. - y[water])
+        };
+    }
+    phases[1 - v].composition_guess = weights;
+    phases[v].composition_guess = phases[v].support.iter().map(|&j| y[j]).collect();
+    for phase in &mut phases {
+        phase.packing_guess = None;
+    }
+    let top = DeclaredTopology::new(phases.remove(0), phases)?;
+    let problem =
+        DeclaredProblem::new(top, inputs)?.with_solid_calorics(c.solid_calorics().to_vec())?;
+    Ok(Some((
+        crate::compile::compile_declared(c.model(), &problem)?,
+        h,
+    )))
+}

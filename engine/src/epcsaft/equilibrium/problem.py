@@ -597,7 +597,9 @@ class Solid:
     name : str
         Solid identifier.
     cage : CageHydrate or None
-        Optional lattice-water cages for a fixed T, P monitor or a Saturated onset.
+        Optional lattice-water cages. At fixed T and P, use Free() for the
+        equilibrium amount in mol of lattice water or Pinned(0) for a monitor.
+        Use Saturated() for an onset with one free intensive.
     formula : mapping of str to float
         Dimensionless dissolution coefficients for ``S -> sum_i nu_i A_i``;
         dissolved formula must be charge-neutral.
@@ -1104,6 +1106,7 @@ def _call[R](model: _EquilibriumModel, function: Callable[..., R], *args: object
 
 
 CageSelection = _core.CageSelection
+HydrateRefusal = _core.HydrateRefusal
 
 
 @dataclass(frozen=True, slots=True)

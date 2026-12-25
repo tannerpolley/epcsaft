@@ -304,6 +304,33 @@ struct Curvature {
     magnitude: f64,
     weights: Vec<f64>,
 }
+/// Physical multipliers for the Gibbs constraints in optimizer order.
+pub fn constraint_weights(base: &CompiledSystem, p: &PhasePoint) -> Vec<f64> {
+    base.layout()
+        .constraint_rows()
+        .map(|i| {
+            let row = base.layout().rows()[i];
+            match row.kind {
+                RowKind::CageNormalization => {
+                    let Coordinate::LogCageFraction(s, m, _) = base.layout().columns()[row.index]
+                    else {
+                        unreachable!()
+                    };
+                    let site = &base.inputs().solids[s].cage.as_ref().unwrap().cages[m];
+                    -p.point[base.solids()[s].column.unwrap()]
+                        * site.multiplicity_per_water
+                        * (1. + p.point[row.index])
+                }
+                RowKind::Moiety => -p.feed_total * p.point[base.layout().primal_size() + row.index],
+                RowKind::Electro => {
+                    -p.phases[row.phase].amount
+                        * p.point[base.layout().phases()[row.phase].charge_dual.unwrap()]
+                }
+                _ => 0.,
+            }
+        })
+        .collect::<Vec<_>>()
+}
 fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Result<Curvature> {
     let pair = c.inputs().specification.pair();
     let uv = pair == Some(FlashPair::Uv);
@@ -397,21 +424,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
     let constraints = Matrix::from_fn(indices.len(), n, |i, j| {
         jac[indices[i] * at.point.len() + cols[j]]
     });
-    let weights = base
-        .layout()
-        .constraint_rows()
-        .map(|i| {
-            let row = base.layout().rows()[i];
-            match row.kind {
-                RowKind::Moiety => -p.feed_total * p.point[base.layout().primal_size() + row.index],
-                RowKind::Electro => {
-                    -p.phases[row.phase].amount
-                        * p.point[base.layout().phases()[row.phase].charge_dual.unwrap()]
-                }
-                _ => 0.,
-            }
-        })
-        .collect::<Vec<_>>();
+    let weights = constraint_weights(base, p);
     let (objective, weighted) = if uv {
         (
             rows::entropy_hessian_at(c, at)?,

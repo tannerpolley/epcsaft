@@ -89,6 +89,11 @@ fn physical_bounds(c: &CompiledSystem) -> Vec<(f64, f64)> {
                 )
             }
             Coordinate::Amount(_) | Coordinate::SolidAmount(_) => (0., inf),
+            Coordinate::LogCageFraction(i, m, slot) => {
+                let empty_only = slot == 0 && !l.columns().iter().any(|&v|
+                    matches!(v, Coordinate::LogCageFraction(s, k, j) if s == i && k == m && j > 0));
+                (f64::MIN_POSITIVE.ln(), if empty_only { inf } else { 0. })
+            }
             Coordinate::LogPacking(_) if c.phases().len() > 1 || l.feasibility() => (
                 policy::PACKING_FRACTION_BOX_FLOOR
                     .value

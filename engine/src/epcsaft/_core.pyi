@@ -3793,6 +3793,10 @@ class RowKind:
     PhaseVolume: RowKind
     SolidAffinity: RowKind
     """Present free solid: -A_s/(RT), dimensionless. Absent free solid: n_s, in mol. Pinned(0) solids have no row."""
+    CageNormalization: RowKind
+    """Empty and occupied fractions sum to one for each cage."""
+    CageOccupancy: RowKind
+    """Log occupancy equilibrium for an admitted cage guest."""
 
 class Row:
     """Identity of a defining or classification equation."""
@@ -4294,6 +4298,10 @@ class CoexistenceEnthalpyGap:
     quantity: str
     unit: str
 
+class HydrateRefusal:
+    ExcessPhase: HydrateRefusal
+    Classification: HydrateRefusal
+
 class CageSelection:
     """Outcome of one onset solve and the other structures' affinity checks."""
     Selected: CageSelection
@@ -4397,7 +4405,7 @@ class EquilibriumResult:
     electric_potential_difference_v: float | None
     """Second liquid potential minus first, in volts, when a shared ion determines it."""
     constraint_multipliers: list[float]
-    """Gibbs cells: reconstructed extensive-objective multipliers for rows excluding Chemical, Pressure and SolidAffinity, preserving rows order. Material and charge values are -feed_total*lambda and -phase_amount*phi; other retained rows are zero. Feasibility cells: raw Ipopt constraint multipliers, or zeros for a Newton result.
+    """Gibbs cells: reconstructed extensive-objective multipliers for rows excluding Chemical, Pressure, SolidAffinity and CageOccupancy, preserving row order. Material, charge and cage normalization values are -feed_total*lambda, -phase_amount*phi and -N_H*nu*(1+ln theta_empty). Other retained rows are zero. Feasibility cells: raw Ipopt constraint multipliers, or zeros for a Newton result.
     """
     residuals: list[float]
     """Unclassified defining rows in rows order. Most are dimensionless; an absent free-solid row is its amount in mol."""
@@ -4455,6 +4463,8 @@ class EquilibriumResult:
     solid_diagnostic_coordinates: list[float]
     solid_classification_errors: list[float]
     """Projected amount errors in mol for present solids and log-affinity errors for absent solids. Empty without a projection."""
+    hydrate_refusal: HydrateRefusal | None
+    vanished_hydrate: EquilibriumResult | None
     solid_present: list[bool]
     solid_weak: list[bool]
     tied_with: list[list[str]]
@@ -5093,6 +5103,8 @@ class SolvedStateActionStatus:
     """Requested quantity is available on the admitted branch."""
     CentralSolveUnavailable: SolvedStateActionStatus
     """No admitted central equilibrium state is available."""
+    FreeCageHydrate: SolvedStateActionStatus
+    """Solved-state actions are unavailable for a free cage hydrate declaration."""
     DefiningEquationsNotSatisfied: SolvedStateActionStatus
     """The central defining-row residual fails action admission."""
     PhaseBoundaryNotDifferentiable: SolvedStateActionStatus

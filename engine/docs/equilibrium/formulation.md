@@ -531,7 +531,7 @@ the assembled row errors through the exact endpoint Jacobian in the same
 local branch. A supplied composition error can enter the projection through
 the log pins.
 
-### Cage hydrate monitors and onset
+### Cage hydrate monitors, onset and free amounts
 
 At fixed temperature and pressure, attach a `CageHydrate` to a `Solid`
 with `Pinned(0)`. The dissolution formula contains only one mole of solvent
@@ -563,9 +563,21 @@ affinities denote out-of-range competitors and leave an otherwise admissible
 candidate undecided. All coincident admissible structures are selected.
 A failed solve retains its diagnostics and has status `SolveFailed`.
 
-This calculation excludes free hydrate amounts, calorics, stability searches,
-phase discovery, paths, critical and envelope conditions, azeotropes and ASL
-records. It makes no prediction of the equilibrium hydrate amount.
+For a fixed temperature and pressure, declare one hydrate with `Free()`
+and no free pure solid. Its amount counts moles of lattice water. The
+balance includes both water and the guests in EqID `cage_hydrate_gibbs`.
+Read `solid_amounts`, `solid_present` and `cage_occupancy` in declaration
+order. An absent hydrate reports incipient occupancies. A binary feed
+can support one free fluid alongside the hydrate. If the hydrate would
+exceed the balance rank, `hydrate_refusal` reports `ExcessPhase` and the
+unsuccessful result retains the absent state. A classification conflict
+also retains the present candidate in `vanished_hydrate`.
+
+Solved-state actions on this free declaration return `FreeCageHydrate`
+on both branches. System enthalpy and entropy are unavailable with a
+present hydrate. Hydrate calorics, stability searches, phase discovery,
+paths, critical and envelope conditions, azeotropes and ASL records
+remain outside the admitted scope.
 
 ### Pure stoichiometric solids
 

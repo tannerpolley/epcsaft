@@ -4,8 +4,8 @@ mod attempt;
 mod cage;
 pub use cage::{CageOnset, CageSelection, cage_onsets};
 mod endpoint;
-pub use endpoint::Redistribution;
 pub(crate) use endpoint::orient_result;
+pub use endpoint::{Redistribution, constraint_weights};
 mod polish;
 pub(crate) use polish::classify_boundary;
 mod recovery;
@@ -307,6 +307,8 @@ pub struct EquilibriumResult {
     pub redistribution: Option<Redistribution>,
     pub active_solids: Vec<bool>,
     pub solid_candidate: Option<solids::SolidCandidate>,
+    /// Last finite present candidate when the hydrate vanished during classification.
+    pub vanished_hydrate: Option<Box<EquilibriumResult>>,
     pub clamped_species: Vec<ClampedSpecies>,
     pub(crate) trial_bound_species: Vec<usize>,
     pub reduced_hessian_ok: bool,
@@ -654,6 +656,7 @@ impl EquilibriumResult {
             redistribution: None,
             active_solids: vec![],
             solid_candidate: None,
+            vanished_hydrate: None,
             clamped_species: vec![],
             trial_bound_species: vec![],
             reduced_hessian_ok: false,

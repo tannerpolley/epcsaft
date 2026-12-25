@@ -304,3 +304,41 @@ def test_coexistence_enthalpy_gap_refusals(evidence: Any) -> None:
     single = StatePoint(model, temperature=300.0, pressure=1e5, fraction=(0.5, 0.5), phase="Vapor")
     with pytest.raises(StatePointError, match="unpaired state"):
         _ = single.delta_h_vap
+
+
+def test_incipient_phase_physical_readback() -> None:
+    from dataclasses import replace
+
+    from epcsaft import CaloricBasis, CaloricQuantity, ThermochemistryPacket, planar_interface
+    from tests.packets import PACKETS
+
+    p = Parameters.from_json(parameters_json("gross-2001-methane-ethane", 3), components=("methane", "ethane"))
+    thermal = ThermochemistryPacket(PACKETS / "nasa-glenn-2002-ideal-gas/1/parameters/nasa9-records.json")
+    model = Mixture(p, thermochemistry=thermal.select(p.component_ids))
+    problem = eq.Problem(T=220., P=eq.Free(2e6), row_tolerance=1e-5, feed=eq.Amounts({"ethane": .5, "methane": .5}),
+                         phases=[eq.Phase("L", kind="liquid"), eq.Phase("V", kind="vapor", amount=eq.Pinned(0.))])
+    q = eq.solve_equilibrium(model, problem)
+    assert q.success and q.pressure is not None
+    compiled = eq.compile_problem(model, problem)
+    # Each phase starts with two log fractions. Only the liquid has an amount coordinate.
+    raw = q.coordinates
+    assert max(abs(sum(map(math.exp, raw[i:i+2])) - 1.) for i in (0, 4)) > 1e-12
+    pressures = q.phase_pressures
+    assert len(pressures) == len(q.phase_pressure_closures) == 2
+    for i in range(2):
+        x = q.phase_mole_fractions(i)
+        assert x == q.mole_fractions[2*i:2*i+2]
+        assert abs(sum(x) - 1.) <= len(x) * math.ulp(1.)
+        state = model.state(220., rho=q.molar_densities[i], x=x)
+        assert pressures[i] == pytest.approx(state.pressure, rel=1e-10)
+    assert len(q.identified_phase_states(compiled)) == 2
+    h = q.phase_caloric(compiled, 1, CaloricQuantity.Enthalpy, CaloricBasis.Declared)
+    assert math.isfinite(h) and math.isfinite(q.coexistence_enthalpy_gap(compiled, 0, 1).value)
+    eq.reaction_activities(model, q)
+    assert eq.stability_test(compiled, q).parent_coordinates
+    assert q.to_dict()
+    with pytest.raises(ValueError, match="missing component influence"):
+        planar_interface(model, q, phases=(0, 1))
+    restart = replace(problem, T=eq.Free(220.), P=q.pressure)
+    assert eq.solve_equilibrium(model, restart, start=q).success
+    assert q.coordinates == raw
