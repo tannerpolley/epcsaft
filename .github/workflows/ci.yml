@@ -176,7 +176,12 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     env:
-      BASE: ${{ github.event.pull_request.base.sha }}
+      # Remove after #747 merges. Its base fails to compile in epcsaft-py (E0004), so compare with its parent.
+      BASE: >-
+        ${{ github.event.pull_request.number == 747 &&
+            github.event.pull_request.base.sha == '8a56087fb0dbfa5e318ff627033420d4cbe5ba96' &&
+            github.event.pull_request.head.ref == 'fix/473-py-saturated-match' &&
+            'fc739581dab24ae18e521bc980132d0e4a031b82' || github.event.pull_request.base.sha }}
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       FROZEN: 0c707ccb13c3b8fee9b5277e6d104c4872b834d1
     steps:
