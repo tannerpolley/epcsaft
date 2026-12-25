@@ -299,6 +299,7 @@ fn solid_precipitation_and_tied_copies() {
         rx.name = format!("salt {i}");
         rx.reference = Some(source());
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution: rx,
             amount: Free,
             molar_volume_m3_per_mol: 2.7e-5,
@@ -1121,6 +1122,7 @@ fn solid_caloric_targets_replay_tp_with_temperature_dependent_transfer() {
         standard_state_id: "molality".into(),
     });
     a.solids.push(SolidSpec {
+        cage: None,
         dissolution: rx,
         amount: Free,
         molar_volume_m3_per_mol: 2.7e-5,

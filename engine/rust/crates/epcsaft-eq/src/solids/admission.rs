@@ -1,15 +1,13 @@
 use super::{Result, SolidError, solid_gibbs};
 use crate::{compile::CompiledSystem, problem::FlashPair};
 
-/// Hydrated salts with fixed stoichiometry are pure solids. Guest occupancy
-/// in a cage lattice requires a different set of unknowns and equations.
+/// Cage hydrates use the zero-pinned solid row on the solved fluid state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SolidRequest {
     PureEquilibrium,
     NewtonAttempt,
     SolidSolution,
     Kinetics,
-    CageHydrate,
 }
 
 /// The compiler has already checked charge, support, nonzero stoichiometry,
@@ -20,6 +18,8 @@ pub struct SolidSystem<'a> {
     pub(super) compiled: &'a CompiledSystem,
     pub(super) gibbs: Vec<f64>,
     pub(super) slopes: Vec<f64>,
+    pub(super) temperature: f64,
+    pub(super) standards: Vec<f64>,
 }
 
 pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSystem<'_>> {
@@ -57,6 +57,12 @@ pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSy
         .collect::<Result<_>>()?;
     Ok(SolidSystem {
         compiled: c,
+        temperature: t,
+        standards: c
+            .standard_gibbs()
+            .iter()
+            .map(|g| g / (epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K * t))
+            .collect(),
         slopes: vec![0.; c.solids().len()],
         gibbs,
         feed_total: c.feed_total(),
@@ -65,6 +71,8 @@ pub fn admit_solids(c: &CompiledSystem, request: SolidRequest) -> Result<SolidSy
 
 impl SolidSystem<'_> {
     pub(crate) fn update(&mut self, at: &crate::rows::PhasePoint) -> crate::problem::Result<()> {
+        self.temperature = at.temperature;
+        self.standards.clone_from(&at.standard.derivative[0]);
         if self.compiled.inputs().specification.temperature.is_free() {
             self.slopes = crate::rows::solid_temperature_slopes(self.compiled, at)?;
         }

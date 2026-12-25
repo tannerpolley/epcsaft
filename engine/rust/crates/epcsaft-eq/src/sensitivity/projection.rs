@@ -307,6 +307,9 @@ impl<'a, 's> Projection<'a, 's> {
         let n = self.poly(|j| self.rows.solid_amount[j][s]);
         let spec = &self.qualified.system.inputs().solids[s];
         let v = Poly::constant(spec.molar_volume_m3_per_mol);
+        if k == Kind::SolidEnthalpy && spec.cage.is_some() {
+            return Err(Status::ReferenceUnavailable);
+        }
         if k == Kind::SystemVolume {
             return Ok(n * v);
         }
@@ -495,6 +498,21 @@ impl<'a, 's> Projection<'a, 's> {
             .any(|d| norm(&d[start..start + c.solids().len()]) > 0.)
         {
             return Err(Status::ReferenceUnavailable);
+        }
+        if o.kind == SolidSaturationIndex
+            && let Some(cage) = &c.inputs().solids[o.phase].cage
+            && c.conserved_traces().iter().any(|&(i, _)| {
+                ds.iter().any(|d| d[2 + i] != 0.)
+                    && cage.cages.iter().flat_map(|m| &m.guests).any(|g| {
+                        g.species_index == i
+                            && matches!(
+                                g.occupancy,
+                                epcsaft_props::GuestOccupancy::TwoParameter { .. }
+                            )
+                    })
+            })
+        {
+            return Err(Status::SupportChange);
         }
         if o.kind == SpeciesStandardMinusPlane
             && c.conserved_traces()

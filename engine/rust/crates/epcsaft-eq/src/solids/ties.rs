@@ -68,7 +68,7 @@ impl SolidSystem<'_> {
         present: &[usize],
         controls: SimplexControls,
     ) -> Result<Option<TieGroup>> {
-        if present.is_empty() {
+        if present.is_empty() || self.compiled.inputs().solids[s].cage.is_some() {
             return Ok(None);
         }
         let a = self.columns(present);

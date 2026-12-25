@@ -275,6 +275,7 @@ pub struct ReactionSpec {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct SolidSpec {
+    pub cage: Option<epcsaft_props::CageHydrateSpec>,
     pub dissolution: ReactionSpec,
     pub molar_volume_m3_per_mol: f64,
     pub amount: AmountKind,

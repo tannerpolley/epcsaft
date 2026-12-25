@@ -55,6 +55,7 @@ fn sulfate_input(m: &HelmholtzModel, t: f64) -> DeclaredInputs {
             standard_state_id: "molality-infinite-dilution".into(),
         });
         a.solids.push(SolidSpec {
+            cage: None,
             dissolution: ReactionSpec {
                 name: name.into(),
                 stoichiometry: vec![water, 2., 1.],
@@ -599,6 +600,7 @@ fn evaporation_two_salts() {
         .take(salts)
         {
             a.solids.push(SolidSpec {
+                cage: None,
                 dissolution: ReactionSpec {
                     name: name.into(),
                     stoichiometry,
