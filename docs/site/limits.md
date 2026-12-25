@@ -191,6 +191,20 @@ establishes arbitrary ionic/reacting thermal process derivatives or physical
 process validation. Application acceptance requires its own source-backed
 inputs and independent evidence for the intended operating domain.
 
+## Discrete cloud and shadow curves
+
+`cloud_shadow_curve` requires neutral nonreacting discrete mixtures with
+positive molar masses and caller-supplied two-phase seeds. Unmonitored
+arms may continue into metastable regions. Monitoring requires liquid and
+vapor trials and cannot guarantee discovery of every branch. A lean bound
+records a required log mole fraction below the smallest positive normal
+double's log (about −708.4). The retained prefix does not extend the
+solution beyond that floor.
+
+Synthetic polymer checks establish neither real-polymer validation nor
+high-segment-count qualification. Published benchmarks and molecular
+weight distribution quadrature remain outside this interface (D5b, #468).
+
 ## Fixed-feed property diagrams
 
 The dome follows one connected liquid–vapor branch of a neutral,
@@ -224,5 +238,5 @@ budget exhaustion or unlocated events leave the classification `undetermined`.
 Retain the partial graph and compatible types. No package match is claimed here.
 
 The builders exclude pressure–enthalpy and temperature–entropy diagrams,
-melting, sublimation and triple-point loci, polymer cloud and shadow curves,
+melting, sublimation and triple-point loci, discrete cloud and shadow sections,
 and cage-hydrate continuation.

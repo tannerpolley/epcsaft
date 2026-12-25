@@ -1400,6 +1400,8 @@ def jacobian_table(compiled: _core.CompiledSystem, point: Sequence[float]) -> di
 Continuation = _core.ContinuationOptions
 PhaseSeed = _core.PhaseSeed
 DiagramSeed = _core.DiagramSeed
+CloudSeed = _core.CloudSeed
+CloudOptions = _core.CloudOptions
 CriticalSeed = _core.CriticalSeed
 LineOptions = _core.LineOptions
 DiagramOptions = _core.DiagramOptions
@@ -1916,3 +1918,28 @@ def global_phase_diagram(model: _Model, *, temperatures: Sequence[float] = (),
     """Return observed binary connections and compatible diagram types over bounded sections."""
     return _call(model, _core.global_phase_diagram, temperatures=_values(temperatures, "K", "temperatures"),
                  options=_diagram(model, options, 2), report=True)
+
+
+def cloud_shadow_curve(
+    model: _Model, *, solvent: Mapping[str, float] | Sequence[float], polymer: Mapping[str, float] | Sequence[float],
+    T: float | None = None, P: float | None = None, seeds: Sequence[CloudSeed], options: CloudOptions | None = None,
+) -> _core.CloudCurve:
+    """Trace discrete cloud and shadow states at fixed T (K) or P (Pa).
+
+    Supply disjoint, separately normalized mass distributions covering every species.
+    Each seed specifies the polymer mass fraction and feed then incipient phase in mole fractions.
+    Without a monitor, continuation can follow metastable states.
+    """
+    controls = copy(options) if options is not None else CloudOptions()
+    defaults = CloudOptions().arc
+    for key in CloudOptions._fixed_controls:
+        if hasattr(controls.arc, key) and getattr(controls.arc, key) != getattr(defaults, key, None):
+            raise _core.ParameterError(f"cloud_shadow_curve does not support arc.{key}")
+    controls.arc = _arc(model, controls.arc)
+    controls.xi = _values(controls.xi, "", "xi")
+    controls.monitor = _monitor(model, controls.monitor)
+    values = [_vector(v, model.component_ids) if isinstance(v, Mapping) else _values(v, "", name)
+              for name, v in (("solvent", solvent), ("polymer", polymer))]
+    starts = [CloudSeed(si(s.xi, "", "xi"), _seed_si(s.state)) for s in seeds]
+    return _call(model, _core.cloud_shadow_curve, *values, si(T, "K", "T"), si(P, "Pa", "P"),
+                 starts, controls, report=True)

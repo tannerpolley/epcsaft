@@ -348,6 +348,47 @@ Inspect the returned critical eigenvalues, zero band and residuals. A
 critical-equation candidate cannot certify global stability. See the runnable
 [critical and continuation recipe](../examples/critical-and-continuation.ipynb).
 
+## Discrete cloud and shadow curves
+
+For a synthetic binary with component IDs `s0` and `s1` and molar masses
+0.02 and 0.32 kg/mol, start at 24% polymer by mass. Supply the feed first
+and then the incipient phase. Seed compositions are mole fractions and
+densities are in mol/m³.
+
+```python
+from epcsaft import equilibrium as eq
+
+x = (0.24 / 0.32) / (0.76 / 0.02 + 0.24 / 0.32)
+state = eq.DiagramSeed(423., 5e7, [
+    eq.PhaseSeed("liquid", [1 - x, x], 12000.),
+    eq.PhaseSeed("liquid", [0.93, 0.07], 10000.),
+])
+curve = eq.cloud_shadow_curve(
+    model, T=423., solvent={"s0": 1.}, polymer={"s1": 1.},
+    seeds=[eq.CloudSeed(0.24, state)], options=eq.CloudOptions(xi=(0.185, 0.56)),
+)
+```
+
+Fix either `T` in K or `P` in Pa. Each mass distribution sums to one.
+Omitted species have zero weight. Every species must belong to exactly
+one distribution. Each arm pairs `states` with `points`, whose feed and
+shadow report polymer mass fraction, conditional polymer mass fractions,
+number and weight averages in kg/mol and dimensionless dispersity.
+
+Set `monitor`, `max_branches` and `work_limits` on `CloudOptions`.
+The builder traces both directions from each seed and selects the initial
+axis. Leave `arc.straddle` false. Use `arc` for step sizes, refinement,
+temperature and pressure bounds, and the critical gap scale
+`envelope_straddle`. Targets and event policies are unsupported.
+
+An arm's `thresholds` locate extrema with distinct phases. A binary
+critical extremum belongs in `curve.critical`. Check `far` and `to` for
+an unresolved passage. Inspect `arm.lean` for a shadow species requiring
+a log mole fraction below the numerical floor. Check `failures`,
+`exhausted` and `work` before using a partial curve. Without
+`CloudOptions.monitor`, metastable continuation is possible. Polymer
+verification covers synthetic discrete mixtures only.
+
 ## Pressure–enthalpy and temperature–entropy diagrams
 
 For a pure methane model with ideal thermal data, trace from 150 K and

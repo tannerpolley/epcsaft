@@ -6734,6 +6734,22 @@ Charge one work budget across the dome and ordered lines. Read every
 accepted state even after exhaustion, retaining failed slots and their
 causes. Start no further lines once the budget is exhausted.
 
+### Discrete cloud and shadow curves
+
+At fixed temperature or pressure, pin the incipient phase amount to zero.
+Trace both directions from each feed-first seed along the mass lever in
+EqID `discrete_cloud_shadow`. Read both phases' moments from solved log
+fractions. Retain interior intensive extrema only while phases are distinct.
+At coalescence solve the critical equations on the lever and check a
+reflected two-phase correction before connecting the outgoing arm.
+Keep unresolved passages and the shared work ledger. With monitoring,
+locate three-phase junctions and record their incident arms.
+
+At the normal floating-point floor, report a lean bound only if the
+remaining rows close or a reduced-support correction establishes closure
+and the required log fraction lies below the floor. Use the shadow minus
+feed chemical residual at the floor, preserving the original species index.
+
 ### Phase diagrams and connectivity
 
 `binary_phase_diagram` fixes T for Pxy or P for Txy. Correct positive

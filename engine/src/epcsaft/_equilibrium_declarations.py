@@ -766,3 +766,32 @@ PropertyPhase = _record("PropertyPhase", "kind fraction state composition")
 PropertyCurve = _record("PropertyCurve", "points point_failures path critical critical_failure status failure exhausted "
                                          "work domain_violations")
 PropertyDiagram = _record("PropertyDiagram", "dome lines work domain_violations")
+
+
+@_data()
+class CloudSeed:
+    """Polymer mass fraction and a feed-first two-phase seed."""
+    xi: float
+    state: DiagramSeed
+
+
+@_data(kw_only=True)
+class CloudOptions:
+    """Interior mass-fraction bounds, both trace directions and one shared budget."""
+    arc: ContinuationOptions = _field(default_factory=_line_controls)
+    xi: tuple[float, float] = (1e-6, 1. - 1e-6)
+    monitor: MonitorOptions | None = None
+    max_branches: int = 30
+    work_limits: EquilibriumWorkLimits | None = None
+
+    _fixed_controls = ("straddle", "monitor", "event_policy", "initial_axis", "sign", "parameterization",
+                       "max_branches", "max_subsets", "envelope_max_log_step", "work_limits", "target", "direction")
+
+
+PolymerPhase = _record("PolymerPhase", "xi polymer_mass_fractions mn mw dispersity")
+CloudPoint = _record("CloudPoint", "temperature pressure feed shadow")
+LeanBound = _record("LeanBound", "phase species ln_x bound required residual")
+CloudArm = _record("CloudArm", "seed trace points thresholds lean incident duplicate_of")
+CloudArm.states = property(lambda self: self.trace.states)
+CriticalPassage = _record("CriticalPassage", "from_arm critical xi far to")
+CloudCurve = _record("CloudCurve", "arms critical junctions failures exhausted work domain_violations")

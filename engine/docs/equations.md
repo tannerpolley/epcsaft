@@ -3252,6 +3252,25 @@ M &= (1-\beta)M_L+\beta M_V,\qquad
 \end{aligned}
 $$
 
+## `discrete_cloud_shadow`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Component mass balances and definitions of number and weight averages on discrete support.
+- Description: Solvent and polymer mass distributions $s_i,w_i$ each sum to unity on disjoint supports. For polymer mass fraction $\xi$, amounts per kg are $a_i$. Fix the mass $B$ in kg to give one mole at the seed $\xi_0$ and retain it along the arm.
+- Change note: For either phase evaluate log sums on polymer support $J$ or all species $I$ by subtracting the largest term before exponentiation. Use numerical molar masses $M_i$ in kg/mol.
+
+$$
+\begin{aligned}
+a_i(\xi)&=\frac{(1-\xi)s_i+\xi w_i}{M_i},\quad B=\frac{1\ \mathrm{mol}}{\sum_i a_i(\xi_0)},\quad
+n_i=B a_i,\quad \frac{dn_i}{d\xi}=B\frac{w_i-s_i}{M_i},\\
+L_q(S)&=\log\sum_{i\in S}\exp(\log x_i+q\log M_i),\\
+\xi_{\rm phase}&=\exp[L_1(J)-L_1(I)],\quad
+w_{j\mid J}=\exp[\log x_j+\log M_j-L_1(J)],\\
+M_n&=\exp[L_1(J)-L_0(J)],\quad M_w=\exp[L_2(J)-L_1(J)],\quad \mathcal D=M_w/M_n.
+\end{aligned}
+$$
+
 ## `coexistence_enthalpy_gap`
 
 - Section: Thermodynamic properties

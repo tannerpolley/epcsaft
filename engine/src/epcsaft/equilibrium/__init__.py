@@ -54,6 +54,9 @@ from .problem import (
     Saturation,
     Lever,
     Quality,
+    CloudSeed,
+    CloudOptions,
+    cloud_shadow_curve,
     PropertyDiagramOptions,
     property_diagram,
     property_point,
@@ -129,6 +132,12 @@ WorkLimit = _core.WorkLimit
 PropertyPhase = _core.PropertyPhase
 PropertyPoint = _core.PropertyPoint
 PropertyCurve = _core.PropertyCurve
+PolymerPhase = _core.PolymerPhase
+CloudPoint = _core.CloudPoint
+LeanBound = _core.LeanBound
+CloudArm = _core.CloudArm
+CriticalPassage = _core.CriticalPassage
+CloudCurve = _core.CloudCurve
 PropertyDiagram = _core.PropertyDiagram
 EventPolicy = _core.EventPolicy
 EventStatus = _core.EventStatus
@@ -500,6 +509,15 @@ __all__ = (
     "Saturation",
     "Lever",
     "Quality",
+    "CloudSeed",
+    "CloudOptions",
+    "cloud_shadow_curve",
+    "PolymerPhase",
+    "CloudPoint",
+    "LeanBound",
+    "CloudArm",
+    "CriticalPassage",
+    "CloudCurve",
     "PropertyDiagramOptions",
     "property_diagram",
     "property_point",
