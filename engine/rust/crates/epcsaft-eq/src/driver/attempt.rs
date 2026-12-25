@@ -323,6 +323,13 @@ pub(super) fn seed_with_limits(
         }
         compositions.push(x);
     }
+    if let Some(beta) = declared_liquid_fraction(c, present, &compositions) {
+        let feed = c.feed_total();
+        let b0 = c.layout().phases()[0].amount.unwrap();
+        let b1 = c.layout().phases()[1].amount.unwrap();
+        y[b0] = feed * (1.0 - beta);
+        y[b1] = feed * beta;
+    }
     let mut pressure = c.seed_pressure();
     if present.is_some()
         && let [a, b] = c.phases()
@@ -389,6 +396,109 @@ pub(super) fn seed_with_limits(
     }
     Ok(y)
 }
+fn eligible_declared_liquid_pair(c: &CompiledSystem, present: Option<&PhasePoint>) -> bool {
+    let [first, second] = c.phases() else {
+        return false;
+    };
+    let a = c.inputs();
+    present.is_none()
+        && c.problem().is_some()
+        && c.path.is_none()
+        && c.condition().is_none()
+        && !c.layout().feasibility()
+        && !c.augmented()
+        && c.phases().iter().all(|p| {
+            p.kind == PhaseKind::Liquid
+                && p.amount == AmountKind::Free
+                && !p.composition_guess.is_empty()
+        })
+        && a.reactions.is_empty()
+        && a.species.iter().all(|s| s.charge == 0)
+        && !a.specification.temperature.is_free()
+        && !a.specification.pressure.is_free()
+        && a.specification.targets.is_empty()
+        && c.solids().is_empty()
+        && a.loading.is_none()
+        && a.source_reference.is_none()
+        && a.prescribed_liquid_composition.is_none()
+        && c.feed_composition()
+            .iter()
+            .enumerate()
+            .all(|(i, &z)| (z > 0.) == (first.support.contains(&i) || second.support.contains(&i)))
+}
+
+// Maximize the feed-weighted log likelihood along the declared tie segment.
+// The ratio-free derivative also covers species absent from one phase.
+fn declared_liquid_fraction(
+    c: &CompiledSystem,
+    present: Option<&PhasePoint>,
+    compositions: &[Vec<f64>],
+) -> Option<f64> {
+    if !eligible_declared_liquid_pair(c, present) {
+        return None;
+    }
+    let z = c.feed_composition();
+    let (x1, x2) = (&compositions[0], &compositions[1]);
+    // Every positive-feed species must have positive seed weight in at least one phase.
+    if z.iter()
+        .enumerate()
+        .any(|(i, &zi)| zi > 0.0 && !(x1[i] > 0.0 || x2[i] > 0.0))
+    {
+        return None;
+    }
+    let g = (z.len() + 4) as f64 * f64::EPSILON; // summation roundoff guard
+    let eval = |b: f64| -> Option<(f64, f64)> {
+        let mut f = 0.0;
+        let mut u = 0.0;
+        for (i, &zi) in z.iter().enumerate() {
+            if zi <= 0.0 {
+                continue;
+            }
+            let m = (1.0 - b) * x1[i] + b * x2[i];
+            if m == 0.0 {
+                // Only reachable at b == 0 (x1[i] == 0, x2[i] > 0 => +inf)
+                // or b == 1 (x2[i] == 0, x1[i] > 0 => -inf), or underflow.
+                return if b == 0.0 {
+                    Some((f64::INFINITY, 0.0))
+                } else if b == 1.0 {
+                    Some((f64::NEG_INFINITY, 0.0))
+                } else {
+                    None
+                };
+            }
+            f += zi * (x2[i] - x1[i]) / m;
+            u += zi * (x1[i] + x2[i]) / m;
+        }
+        Some((f, u))
+    };
+    let (f0, u0) = eval(0.0)?;
+    let (f1, u1) = eval(1.0)?;
+    // Strictly interior sign change above summation roundoff; also rejects NaN and non-pole overflow.
+    if !(f0 > g * u0 && f1 < -g * u1) {
+        return None;
+    }
+    let (mut lo, mut hi) = (0.0_f64, 1.0_f64);
+    for _ in 0..f64::MANTISSA_DIGITS {
+        let mid = 0.5 * (lo + hi);
+        let (f, _) = eval(mid)?;
+        if !f.is_finite() {
+            return None;
+        }
+        if f == 0.0 {
+            lo = mid;
+            hi = mid;
+            break;
+        } else if f > 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let beta = 0.5 * (lo + hi);
+    let cutoff = c.inputs().policy.phase_disappearance_amount;
+    (beta.min(1.0 - beta) > cutoff).then_some(beta)
+}
+
 pub(super) fn supplied_liquid_split(c: &CompiledSystem) -> bool {
     let a = c.inputs();
     let [first, second] = c.phases() else {
@@ -866,4 +976,273 @@ pub(super) fn run(
         failure: result.failure.clone(),
     });
     Ok(result)
+}
+
+#[cfg(test)]
+mod liquid_seeds {
+    use super::*;
+    use crate::compile::{CompiledModel, compile_declared};
+    use AmountKind::Free;
+    use PhaseKind::{Liquid, Vapor};
+    use epcsaft_props::HelmholtzModel;
+
+    #[allow(dead_code)]
+    mod gibbs {
+        include!("../../tests/common/gibbs.rs");
+    }
+
+    fn liquid(name: &str, x: &[f64]) -> PhaseSpec {
+        let support = (0..x.len()).filter(|&i| x[i] > 0.).collect::<Vec<_>>();
+        let mut p = gibbs::phase(Liquid, Free, &support);
+        p.name = name.into();
+        p.composition_guess = support.iter().map(|&i| x[i]).collect();
+        p.packing_guess = Some(0.25);
+        p
+    }
+
+    fn pair(z: &[f64], x: &[f64], y: &[f64]) -> CompiledSystem {
+        let m = gibbs::model(&vec![0; z.len()]);
+        let top = DeclaredTopology::new(liquid("a", x), vec![liquid("b", y)]).unwrap();
+        gibbs::compile(&m, top, gibbs::inputs(&m, z.to_vec()))
+    }
+    fn amounts(c: &CompiledSystem) -> [f64; 2] {
+        let seed = cold_start(c).unwrap();
+        [0, 1].map(|p| seed[c.layout().phases()[p].amount.unwrap()])
+    }
+    fn binary(x: f64) -> [f64; 2] {
+        [1. - x, x]
+    }
+
+    #[test]
+    fn binary_lever_including_excluded_support() {
+        for m in [100., 1000., 10000.] {
+            let rich = 0.6 / m / (0.6 / m + 0.4 / 3.0576);
+            for z in [1e-5, 1. / (1. + m)] {
+                for lean in [1e-8, 0.] {
+                    let beta = amounts(&pair(&binary(z), &binary(lean), &binary(rich)))[1];
+                    let lever = (z - lean) / (rich - lean);
+                    let bound = 4. * f64::EPSILON * (1. + beta / (rich - lean).abs());
+                    println!(
+                        "beta={beta} lever_error_ratio={}",
+                        (beta - lever).abs() / bound
+                    );
+                    assert!((beta - lever).abs() <= bound);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn off_segment_trace_inventory_and_symmetries() {
+        let x = [0.6, 0.4 - 1e-8, 1e-8];
+        let y = [0.5, 0.46, 0.04];
+        let z = [0.56 - 1e-5, 0.44, 1e-5];
+        let beta = amounts(&pair(&z, &x, &y))[1];
+        let inventory = ((1. - beta) * x[2] + beta * y[2]) / z[2];
+        println!("trace inventory ratio={inventory}");
+        assert!(inventory < 2.);
+        let permute = |a: [f64; 3]| [a[2], a[0], a[1]];
+        let roundoff = 4. * f64::EPSILON;
+        assert!((amounts(&pair(&z, &y, &x))[1] - (1. - beta)).abs() <= roundoff);
+        assert!(
+            (amounts(&pair(&permute(z), &permute(x), &permute(y)))[1] - beta).abs() <= roundoff
+        );
+        let disjoint = pair(&[0.6, 0.1, 0.3], &[1., 0., 0.], &[0., 0.25, 0.75]);
+        assert!((amounts(&disjoint)[1] - 0.4).abs() <= roundoff);
+    }
+
+    #[test]
+    fn no_resolved_interior_split_keeps_equal_amounts() {
+        for (x, y, z) in [
+            (0.25, 0.25, 0.25),
+            (0.25, 0.25_f64.next_up(), 0.25),
+            (0.25, 0.75, 0.25),
+            (0.25, 0.75, 0.875),
+            (1e-8, 0.75, 1e-12),
+            (0., 0.75, 1e-9),
+        ] {
+            assert_eq!(amounts(&pair(&binary(z), &binary(x), &binary(y))), [0.5; 2]);
+        }
+    }
+
+    #[test]
+    fn only_amounts_scale_with_feed() {
+        let seed = |n: f64| {
+            let m = gibbs::model(&[0, 0]);
+            let mut a = gibbs::inputs(&m, vec![0.625 * n, 0.375 * n]);
+            a.specification.temperature = Intensive::Fixed(150.);
+            let mut left = liquid("a", &binary(0.25));
+            let mut right = liquid("b", &binary(0.75));
+            left.packing_guess = None;
+            right.packing_guess = None;
+            let c = gibbs::compile(&m, DeclaredTopology::new(left, vec![right]).unwrap(), a);
+            let mut y = cold_start(&c).unwrap();
+            for j in c.layout().free_amounts() {
+                y[j] /= n;
+            }
+            y.into_iter().map(f64::to_bits).collect::<Vec<_>>()
+        };
+        assert_eq!(seed(1.), seed(1024.));
+    }
+
+    // With exact binary fractions and prescribed packing, all coordinates
+    // outside the phase blocks should retain the compiled generic values.
+    fn check_default(c: CompiledSystem, amount: f64) {
+        let mut base = c.generic_point().unwrap();
+        for (p, b) in c.phases().iter().zip(c.layout().phases()) {
+            if let Some(j) = b.amount {
+                base[j] = amount;
+            }
+            base[b.volume.unwrap()] = p.packing_guess.unwrap().ln();
+            let x = if p.composition_guess.is_empty() {
+                c.feed_composition()
+            } else {
+                &p.composition_guess
+            };
+            for (j, v) in b.composition.clone().zip(x) {
+                base[j] = v.ln();
+            }
+        }
+        let seed = cold_start(&c).unwrap();
+        assert_eq!(
+            seed.iter().map(|v| v.to_bits()).collect::<Vec<_>>(),
+            base.iter().map(|v| v.to_bits()).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn other_phase_and_inventory_owners_keep_their_seeds() {
+        let m = gibbs::model(&[0, 0, 0]);
+        let a = gibbs::inputs(&m, vec![0.5, 0.375, 0.125]);
+        let first = liquid("a", &[0.625, 0.25, 0.125]);
+        let second = liquid("b", &[0.125, 0.75, 0.125]);
+        let top = |rest| DeclaredTopology::new(first.clone(), rest).unwrap();
+        let two = top(vec![second.clone()]);
+        let mut v = second.clone();
+        v.kind = Vapor;
+        check_default(gibbs::compile(&m, top(vec![v]), a.clone()), 0.5);
+        let mut single = second.clone();
+        single.composition_guess.clear();
+        check_default(gibbs::compile(&m, top(vec![single]), a.clone()), 0.5);
+        check_default(
+            gibbs::compile(
+                &m,
+                top(vec![second.clone(), liquid("c", &[0.25, 0.25, 0.5])]),
+                a.clone(),
+            ),
+            1. / 3.,
+        );
+        let mut pin = second;
+        pin.amount = AmountKind::Pinned(0.25);
+        let mut free = a.clone();
+        free.specification.temperature = Intensive::Free(Some(280.));
+        check_default(gibbs::compile(&m, top(vec![pin]), free), 0.75);
+        let mut reacting = a.clone();
+        reacting.reactions.push(gibbs::reaction(&[-1., 1., 0.], 2.));
+        check_default(gibbs::compile(&m, two.clone(), reacting), 0.5);
+        let c = gibbs::compile(&m, two.clone(), a.clone());
+        check_default(
+            crate::continuation::release_intensive(&c, Coordinate::Temperature).unwrap(),
+            0.5,
+        );
+        let dose = Titrant {
+            name: "dose".into(),
+            direction: vec![0., 1., 0.],
+            lower: 0.,
+            upper: 0.2,
+            seed: 0.03,
+            phase: 0,
+            condition: OpenCondition::Fugacity {
+                species: 1,
+                target_pa: 1e5,
+            },
+        };
+        for problem in [
+            DeclaredProblem::with_titrants(two.clone(), a.clone(), vec![dose]),
+            DeclaredProblem::with_compartments(two, a, vec![CompartmentSpec::default(); 2]),
+        ] {
+            let augmented = compile_declared(c.model(), &problem.unwrap()).unwrap();
+            let half = augmented.feed_total() / 2.;
+            check_default(augmented, half);
+        }
+    }
+
+    #[test]
+    fn electrolyte_and_solid_defaults() {
+        let m = gibbs::model(&[0, 1, -1]);
+        let mut a = gibbs::inputs(&m, vec![0.75, 0.125, 0.125]);
+        let top = DeclaredTopology::new(
+            liquid("a", &[0.875, 0.0625, 0.0625]),
+            vec![liquid("b", &[0.5, 0.25, 0.25])],
+        )
+        .unwrap();
+        let charged = gibbs::compile(&m, top.clone(), a.clone());
+        assert!(supplied_liquid_split(&charged));
+        check_default(charged, 1.);
+        a.source_reference = Some(NeutralReference {
+            solvent_index: Some(0),
+            solute_molality_ratios: vec![0., 1., 1.],
+            standard_molality_mol_per_kg: 1.,
+            species_reference: vec![],
+        });
+        let mut dissolution = gibbs::reaction(&[0., 1., 1.], 0.01);
+        dissolution.reference = Some(ReactionReference {
+            reference_pressure_pa: Some(5e6),
+            source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
+        });
+        a.solids.push(SolidSpec {
+            dissolution,
+            amount: Free,
+            molar_volume_m3_per_mol: 2.7e-5,
+            pressure_min_pa: Some(1e5),
+            pressure_max_pa: Some(6e6),
+        });
+        check_default(gibbs::compile(&m, top, a), 0.5);
+    }
+
+    #[test]
+    fn ordered_user_amounts_override_the_lever() {
+        // Read the initial physical material balances before Pounce moves.
+        #[derive(Default)]
+        struct Observe(Vec<f64>);
+        impl NlpBackend for Observe {
+            fn solve(
+                &mut self,
+                p: Rc<RefCell<dyn NlpProblem>>,
+                s: &nlp::Start,
+                o: &nlp::Options,
+            ) -> std::result::Result<SolveOutcome, nlp::DriverDefect> {
+                self.0.resize(p.borrow().layout().g_bounds.len(), 0.);
+                assert!(matches!(
+                    p.borrow_mut().g(&s.x, &mut self.0)?,
+                    nlp::TrialOutcome::Accept(())
+                ));
+                PounceBackend.solve(p, s, o)
+            }
+        }
+        let c = pair(&binary(0.375), &binary(0.125), &binary(0.875));
+        for (amounts, error) in [(vec![], 0.), (vec![0.25, 0.75], 0.25)] {
+            let start = EquilibriumStart {
+                compositions: vec![binary(0.25).to_vec(), binary(0.75).to_vec()],
+                amounts,
+                ..Default::default()
+            };
+            let mut obs = Observe::default();
+            solve_equilibrium_starts(&mut obs, &c, &[start], &c.inputs().limits).unwrap();
+            let balances = c
+                .layout()
+                .constraint_rows()
+                .zip(obs.0)
+                .filter(|(i, _)| c.layout().rows()[*i].kind == RowKind::Moiety)
+                .map(|(_, v)| v.abs())
+                .collect::<Vec<_>>();
+            assert_eq!(balances.len(), 2);
+            assert!(
+                balances
+                    .iter()
+                    .all(|v| (v - error).abs() <= 4. * f64::EPSILON),
+                "{balances:?}"
+            );
+        }
+    }
 }

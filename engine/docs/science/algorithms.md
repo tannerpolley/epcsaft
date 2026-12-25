@@ -6049,24 +6049,58 @@ the bounded pure recovery below after refusal. The witness rule was qualified on
 alcohol saturation states of the Gross 2002 reproduction (private research repository)
 . Final residual and stability checks are unchanged.
 
+#### Declared neutral liquid pair
+
+For a fixed-temperature, fixed-pressure declared split of two free liquids,
+use both supplied composition guesses to estimate the initial amounts. This
+requires neutral species, no reactions, and the union of the effective supports
+equal to the positive feed support. Exclude nested starts, paths, special
+conditions, feasibility layouts, titrants, compartments, targets, solids,
+loading, source references and prescribed liquid compositions.
+
+Let $z$ be the feed mole fractions and $x^1,x^2$ the normalized seed fractions
+after applying the composition box, with zero outside each support. Choose the
+second liquid fraction $\beta$ that maximizes $\sum_{z_i>0}z_i\ln m_i$ along
+the guessed tie segment. Its derivative is
+
+$$
+m_i=(1-\beta)x_i^1+\beta x_i^2,\qquad
+F(\beta)=\sum_{z_i>0}z_i\frac{x_i^2-x_i^1}{m_i}.
+$$
+
+This decreasing Rachford–Rice function avoids forming ratios of phase
+fractions. A fed species absent from one liquid gives a signed pole at that
+endpoint. If absent from both, keep the default amounts. Require
+$F(0)>gU(0)$ and $F(1)<-gU(1)$ at finite endpoints, where
+$U=\sum_{z_i>0}z_i(x_i^1+x_i^2)/m_i$ and $g=(|z|+4)\epsilon$ accounts for
+summation roundoff with $|z|$ species. Bisect on $[0,1]$ for up to 53 binary64
+mantissa bits, stopping at an exact zero. Use the bracket midpoint only if
+the interior evaluations are finite and both fractions strictly exceed the
+phase disappearance threshold. Otherwise retain the default without clamping.
+
+The amounts $N(1-\beta),N\beta$ leave compositions and density seeds unchanged.
+For a binary mixture the root gives the lever rule. For disjoint supports it
+assigns each phase its feed share. For off-segment multicomponent feeds the
+optimizer must still close the remaining component balances. Explicit caller
+amounts take precedence. Solver admission and recovery are unchanged.
+
 #### Default amounts
 
-With more than one free phase, every free amount that no start owner estimates (no
-Rachford–Rice or true-species split, speciated total, or caller or previous amount)
-starts at the feed amount $N$ instead of $N/k$ for $k$ free phases. This is an
-infeasible default starting amount, not a material allocation: the starts hold $kN$ and
-do not satisfy $Bn=b$, and the optimizer restores the balance. The [start-amount scale definition](#equilibrium-start-amount-scaling) is
-unchanged, so these phases take $S_p=N$. The optimizer starts each bound multiplier at $z_y=1$,
-and the feed-relative amount bound multiplier is $z_q=(N/S_p)z_y$: $k$ from the old
-default, 1 from the new. That argument holds only for default-started free amounts of a
-Gibbs minimization; in pinned, caloric or critical feasibility problems, whose
-coordinates keep unit one, the change is only a different infeasible start. The
-$\kappa_N$ first-step retention in the [amount step rule](#equilibrium-amount-step-retention) becomes $0.1N$ per phase instead of $0.1N/k$; it is
-recomputed at every iterate, so it is no permanent floor. From $N/k$ the declared
-esterification liquid pairs of the Ascani 2023 reproduction (private research repository)
-lost their minor liquid at 1, 100 and 10,000 mol; from $N$ they return the lower-G distinct
-liquids. This is an empirically qualified initialization convention, not a
-convergence guarantee.
+The charged supplied liquid split, a guessed reacting liquid–vapor pair
+eligible for the declared reactive start, and a reactive feed-fugacity split
+each start both free phases at $N$. This infeasible start holds $2N$ until
+the optimizer restores balance. For other free amounts without an estimate,
+divide the unpinned feed equally, $N(1-f_{\rm pinned})/k$, where
+$f_{\rm pinned}$ is the sum of the pinned fractions and $k$ counts free phases.
+The [start-amount scale](#equilibrium-start-amount-scaling) and
+[amount step rule](#equilibrium-amount-step-retention) use the resulting amounts.
+
+**Open divergence.** In the Ascani 2023 esterification reproduction, reacting
+liquid pairs lost their minor liquid from $N/k$ at 1, 100 and 10,000 mol.
+Starting each at $N$ returned the lower-G distinct liquids. The current
+`declared_pair` predicate requires opposite phase kinds, so guessed reacting
+liquid–liquid pairs still receive $N/k$ in the absence of another estimate.
+The neutral initialization leaves this divergence unresolved.
 
 ### Neutral recovery
 
