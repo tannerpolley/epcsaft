@@ -670,6 +670,24 @@ pub struct PropertyAslRecord {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
+pub struct PhaseMarginAslRecord {
+    pub model: ModelRecord,
+    pub parent: usize,
+    pub trial: usize,
+    pub support: Vec<usize>,
+    pub composition: Vec<f64>,
+}
+
+impl PhaseMarginAslRecord {
+    pub fn decode(input: &str) -> Result<Self> {
+        decode(input, Archive::phase_margin)
+    }
+    pub fn encode(self) -> Result<String> {
+        encode(self, Archive::phase_margin)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct IonicReferenceAslRecord {
     pub model: ModelRecord,
     pub solvent_fractions: Vec<f64>,
@@ -836,6 +854,19 @@ impl Archive<'_> {
             }
         }
         Ok(())
+    }
+
+    fn phase_margin(&mut self, r: &mut PhaseMarginAslRecord) -> Result<()> {
+        self.tag("epcsaft.asl.phase_margin.v1")?;
+        self.model(&mut r.model)?;
+        self.tag("parent")?;
+        self.whole(&mut r.parent, 1)?;
+        self.tag("trial")?;
+        self.whole(&mut r.trial, 1)?;
+        self.tag("support")?;
+        self.list(&mut r.support, |a, i| a.whole(i, usize::MAX))?;
+        self.tag("composition")?;
+        self.list(&mut r.composition, Self::number)
     }
 
     fn ionic(&mut self, r: &mut IonicReferenceAslRecord) -> Result<()> {
@@ -1070,4 +1101,23 @@ pub fn transport_rows(
         }
     }
     rows
+}
+
+#[test]
+fn phase_margin_wire_order_and_phase_codes() {
+    let property = include_str!("../../../../../tests/fixtures/asl/property.v5.txt");
+    let model = property
+        .strip_prefix("23:epcsaft.asl.property.v5,1:0,")
+        .unwrap()
+        .strip_suffix("6:solids,1:0,")
+        .unwrap();
+    let wire = format!(
+        "27:epcsaft.asl.phase_margin.v1,{model}6:parent,1:1,5:trial,1:0,7:support,1:1,1:0,11:composition,1:1,6:0x1p+1,"
+    );
+    let record = PhaseMarginAslRecord::decode(&wire).unwrap();
+    assert_eq!((record.parent, record.trial), (1, 0));
+    assert_eq!(record.support, [0]);
+    assert_eq!(record.composition, [2.]);
+    assert_eq!(record.encode().unwrap(), wire);
+    assert!(PhaseMarginAslRecord::decode(&wire.replace("5:trial,1:0,", "5:trial,1:2,")).is_err());
 }

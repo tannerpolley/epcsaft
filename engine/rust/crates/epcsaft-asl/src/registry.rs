@@ -5,6 +5,7 @@ use crate::{
     equilibrium::Equilibrium,
     ffi::{self, Callback},
     ionic::Ionic,
+    phase_margin::Margin,
     pressure::Property,
     saturation::Saturation,
 };
@@ -40,6 +41,7 @@ pub(crate) enum Family {
     Caloric,
     Saturation,
     Ionic,
+    PhaseMargin,
 }
 impl Family {
     pub fn strings(self) -> c_int {
@@ -52,6 +54,7 @@ impl Family {
     pub fn name(self) -> &'static str {
         match self {
             Self::Property | Self::Caloric => "property",
+            Self::PhaseMargin => "phase_margin",
             Self::Ionic => "ionic_reference",
             Self::Saturation => "pure_saturation",
             _ => "equilibrium",
@@ -274,12 +277,23 @@ pub(crate) const FUNCTIONS: &[Registration] = &[
         callback: ffi::PotentialDifference::<0>,
         nargs: -4,
     },
+    Registration {
+        name: c"epcsaft_phase_margin",
+        callback: ffi::PhaseMargin::<2>,
+        nargs: -6,
+    },
+    Registration {
+        name: c"epcsaft_phase_margin_first_order",
+        callback: ffi::PhaseMargin::<1>,
+        nargs: -6,
+    },
 ];
 static EQUILIBRIUM: Registry<Equilibrium> = OnceLock::new();
 static SATURATION: Registry<Saturation> = OnceLock::new();
 
 type Registry<T> = OnceLock<Mutex<HashMap<Vec<u8>, T>>>;
 static PROPERTY: Registry<Property> = OnceLock::new();
+static MARGIN: Registry<Margin> = OnceLock::new();
 static IONIC: Registry<Ionic> = OnceLock::new();
 
 fn prepared<T>(
@@ -321,6 +335,13 @@ pub(crate) fn evaluate(
             request.record,
             Saturation::prepare,
             |s| s.evaluate(request),
+        ),
+        Family::PhaseMargin => prepared(
+            &MARGIN,
+            family.name(),
+            request.record,
+            |raw| Margin::prepare(raw, request.selector),
+            |context| context.evaluate(request),
         ),
         Family::Ionic => prepared(
             &IONIC,

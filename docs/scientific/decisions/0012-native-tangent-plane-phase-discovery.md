@@ -358,3 +358,24 @@ plane. Stability requires a lower bound on the whole domain with its stated
 allowance. Certified instability requires a negative upper bound at a point.
 Keep a numerical witness distinct from proof. Open boxes at the work limit
 leave the result undecided with the remaining count and lower bound.
+
+## Addendum on a declared phase margin (2026-12-23, #726)
+
+The owner approved D1 and D2 of [#726](https://github.com/tannerpolley/epcsaft/issues/726)
+for `epcsaft_phase_margin` and `epcsaft_phase_margin_first_order` alone.
+
+**D1.** Minimize one declared neutral trial against the frozen plane of any
+admitted homogeneous parent, including an electrolyte liquid. Start cold from
+the supplied composition and perform no phase search. Refuse a failed or
+capped trial without fallback to the shared equilibrium driver. For a reacting
+parent the caller's process rows must hold reaction equilibrium. Exclude
+reaction-coupled trials and claim no reacting qualification.
+
+**D2.** Version 1 refuses any charged trial support as `charged_trial_support`.
+This excludes ionic liquid–liquid onset pending [#727](https://github.com/tannerpolley/epcsaft/issues/727).
+
+D6/D7 and D9/D10 stand. Existing discovery, stability, ASL, declared solves,
+continuation and fitting retain their procedures and work counts. A positive
+margin certifies neither other trials nor global stability. Cold starts make
+each point reproducible, but the stationary composition can jump between
+basins as the inputs vary. Derivatives apply within one regular basin.

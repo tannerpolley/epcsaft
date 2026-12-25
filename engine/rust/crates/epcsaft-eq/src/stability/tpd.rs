@@ -136,6 +136,25 @@ impl TpdSearch {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Plane {
+    Feed,
+    Shifted,
+    Margin,
+}
+
+pub(crate) struct MarginMinimum {
+    pub point: TpdPoint,
+    pub saddle: bool,
+    pub first_factor_error: Option<MathError>,
+}
+
+enum NewtonOutcome {
+    Step(Vec<f64>),
+    NotPositiveDefinite,
+    StepRejected,
+}
+
 impl<'a> TangentPlane<'a> {
     /// T in K, P in Pa. The trial branch can differ from the parent branch.
     pub fn from_feed(
@@ -164,12 +183,12 @@ impl<'a> TangentPlane<'a> {
     }
 
     pub fn evaluate(&self, w: &[f64]) -> Result<TpdPoint, TpdError> {
-        self.evaluate_plane(w, false, None, DensityStart::Automatic)
+        self.evaluate_plane(w, Plane::Feed, None, DensityStart::Automatic)
     }
     fn evaluate_plane(
         &self,
         w: &[f64],
-        shifted: bool,
+        plane: Plane,
         initial: Option<f64>,
         start: DensityStart,
     ) -> Result<TpdPoint, TpdError> {
@@ -208,13 +227,20 @@ impl<'a> TangentPlane<'a> {
             .map_err(TpdError::Density)?;
             (root.molar_density, root.first_numerical_failure)
         };
+        if plane == Plane::Margin && support.iter().any(|&i| x[i] == 0.) {
+            return Err(TpdError::InvalidAmounts);
+        }
         let f = self
             .model
             .evaluate(
                 self.temperature,
                 1.0 / density,
                 &x,
-                DerivativeOrder::FixedParameterGradient,
+                if plane == Plane::Margin {
+                    DerivativeOrder::IsothermalPhaseGradient
+                } else {
+                    DerivativeOrder::FixedParameterGradient
+                },
             )
             .map_err(TpdError::Model)?;
         let ln_z = (self.pressure / (density * R * self.temperature)).ln();
@@ -223,7 +249,7 @@ impl<'a> TangentPlane<'a> {
         let mut tpd = 0.0;
         for &i in &support {
             let ln_phi = f.gradient[2 + i] - ln_z;
-            let g = if shifted {
+            let g = if plane == Plane::Shifted {
                 w[i].ln() + f.gradient[2 + i] + density.ln() + self.d[i]
             } else {
                 w[i].ln() + ln_phi - self.d[i]
@@ -231,7 +257,7 @@ impl<'a> TangentPlane<'a> {
             gradient.push(g);
             dot += w[i] * g;
             tpd += x[i]
-                * if shifted {
+                * if plane == Plane::Shifted {
                     g - total.ln()
                 } else {
                     x[i].ln() + ln_phi - self.d[i]
@@ -253,7 +279,7 @@ impl<'a> TangentPlane<'a> {
         })
     }
 
-    fn newton(&self, p: &TpdPoint, out: &mut TpdSearch) -> Result<Option<Vec<f64>>, TpdError> {
+    fn newton(&self, p: &TpdPoint, out: &mut TpdSearch) -> Result<NewtonOutcome, TpdError> {
         out.hessian_calls += 1;
         let v = 1.0 / p.density;
         let f = self
@@ -298,7 +324,11 @@ impl<'a> TangentPlane<'a> {
             Ok(l) => l,
             Err(e) => {
                 out.first_factor_error.get_or_insert(e);
-                return Ok(None);
+                return Ok(if e == MathError::NotPositiveDefinite {
+                    NewtonOutcome::NotPositiveDefinite
+                } else {
+                    NewtonOutcome::StepRejected
+                });
             }
         };
         let mut y = vec![0.0; n];
@@ -312,15 +342,48 @@ impl<'a> TangentPlane<'a> {
             let half = root[i] - 0.5 * y[i];
             if !half.is_finite() || half <= 0.0 || half * half == 0.0 {
                 out.rejected_alpha += 1;
-                return Ok(None);
+                return Ok(NewtonOutcome::StepRejected);
             }
             w[p.support[i]] = half * half;
         }
-        Ok(Some(w))
+        Ok(NewtonOutcome::Step(w))
     }
 
     pub fn minimize(&self, seed: &[f64]) -> TpdSearch {
-        self.search(seed, false, None, None)
+        self.search(seed, Plane::Feed, None, None)
+    }
+    /// One cold stationary trial. Only the final curvature decides saddle
+    /// status. An earlier rejected Newton step remains search history.
+    pub(crate) fn minimize_margin(&self, seed: &[f64]) -> Result<MarginMinimum, TpdError> {
+        let mut out = self.search(seed, Plane::Margin, None, None);
+        if let Some(e) = out.error.take() {
+            return Err(e);
+        }
+        let mut result = MarginMinimum {
+            point: out.point.take().ok_or(TpdError::InvalidPlane)?,
+            saddle: false,
+            first_factor_error: out.first_factor_error,
+        };
+        if result.point.residual() <= EQUILIBRIUM_ROW_RESIDUAL.value {
+            // Keep failed intermediate factorizations separate from the final test.
+            let mut polish = TpdSearch::default();
+            let mut curvature = self.newton(&result.point, &mut polish)?;
+            if let NewtonOutcome::Step(w) = &curvature {
+                let q = self.evaluate_plane(w, Plane::Margin, None, DensityStart::Automatic)?;
+                if q.residual() < result.point.residual() {
+                    result.point = q;
+                    curvature = self.newton(&result.point, &mut polish)?;
+                }
+            }
+            match curvature {
+                NewtonOutcome::NotPositiveDefinite => result.saddle = true,
+                NewtonOutcome::StepRejected if polish.first_factor_error.is_some() => {
+                    return Err(TpdError::NonFinite);
+                }
+                NewtonOutcome::Step(_) | NewtonOutcome::StepRejected => {}
+            }
+        }
+        Ok(result)
     }
     // The equilibrium driver has the density-gauge offset (standard minus
     // plane) directly. Avoid subtracting and restoring ln(P/RT) in each trial.
@@ -335,7 +398,7 @@ impl<'a> TangentPlane<'a> {
         // only be used as an anchor, never as the new pressure root.
         self.search(
             seed,
-            true,
+            Plane::Shifted,
             (limits.is_some() || seed.len() == 2).then_some(density),
             limits,
         )
@@ -343,7 +406,7 @@ impl<'a> TangentPlane<'a> {
     fn search(
         &self,
         seed: &[f64],
-        shifted: bool,
+        plane: Plane,
         initial: Option<f64>,
         limits: Option<&crate::driver::DriverLimits>,
     ) -> TpdSearch {
@@ -355,9 +418,9 @@ impl<'a> TangentPlane<'a> {
             out.evaluations += 1;
             let first = initial.filter(|_| out.evaluations == 1);
             let p = if limits.is_some() {
-                self.evaluate_plane(w, shifted, None, first.map_or(anchor, DensityStart::Anchor))?
+                self.evaluate_plane(w, plane, None, first.map_or(anchor, DensityStart::Anchor))?
             } else {
-                self.evaluate_plane(w, shifted, first, anchor)?
+                self.evaluate_plane(w, plane, first, anchor)?
             };
             if out.first_numerical_failure.is_none() {
                 out.first_numerical_failure = p.first_numerical_failure.clone();
@@ -393,7 +456,7 @@ impl<'a> TangentPlane<'a> {
             last = Some(p.density);
             let next = (|| {
                 if out.iterations > TANGENT_PLANE_SUBSTITUTIONS.value as usize
-                    && let Some(w) = self.newton(&p, &mut out)?
+                    && let NewtonOutcome::Step(w) = self.newton(&p, &mut out)?
                 {
                     let q = at(&w, &mut out, anchor)?;
                     if q.tm <= p.tm {
@@ -405,6 +468,9 @@ impl<'a> TangentPlane<'a> {
                 let mut w = p.w.clone();
                 for (&i, g) in p.support.iter().zip(&p.gradient) {
                     w[i] *= (-g).exp();
+                    if plane == Plane::Margin && !w[i].is_finite() {
+                        return Err(TpdError::NonFinite);
+                    }
                     if w[i] <= 0.0 {
                         return Err(TpdError::InvalidAmounts);
                     }
@@ -433,8 +499,8 @@ impl<'a> TangentPlane<'a> {
             } else {
                 out.evaluations += 1;
                 match self.newton(&p, &mut out) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => out.error = Some(TpdError::InvalidPlane),
+                    Ok(NewtonOutcome::Step(_)) => {}
+                    Ok(_) => out.error = Some(TpdError::InvalidPlane),
                     Err(e) => out.error = Some(e),
                 }
             }

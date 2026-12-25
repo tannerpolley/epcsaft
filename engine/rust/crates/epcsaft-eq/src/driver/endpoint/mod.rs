@@ -314,6 +314,7 @@ fn curvature(c: &CompiledSystem, at: &PhasePoint, frozen: Option<&[f64]>) -> Res
     let state;
     let (base, p) = if c.layout().feasibility() && !volume && c.path.is_none() {
         let mut inputs = c.inputs().clone();
+        inputs.freeze_saturation();
         inputs.specification = Specification {
             temperature: Intensive::Fixed(at.temperature),
             pressure: Intensive::Fixed(at.pressure),
@@ -594,7 +595,8 @@ fn certify(c: &CompiledSystem, p: &Point, r: &mut EquilibriumResult) -> Result<(
             )));
         }
     }
-    let required_rank = c.topology().rigid_count() > 0
+    let required_rank = c.inputs().saturated()
+        || c.topology().rigid_count() > 0
         || r.active_solids.iter().any(|x| *x)
         || c.inputs().model.is_ideal_solution()
         || c.inputs().prescribed_liquid_composition.is_some()
