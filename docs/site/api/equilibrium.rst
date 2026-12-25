@@ -126,6 +126,65 @@ epcsaft.equilibrium.problem
 
 .. autoapifunction:: epcsaft.equilibrium.problem.critical_point
 
+.. autoapifunction:: epcsaft.equilibrium.problem.property_diagram
+
+Property diagrams reject ``arc.monitor`` and ``arc.event_policy``. Only mixtures
+accept explicit ``arc.temperature_bounds`` and ``arc.pressure_bounds``.
+
+``PropertyCurve.domain_violations`` indexes path states or batch points from
+zero within each curve, including failed batch positions. Path rows follow
+accepted states, critical points, auxiliary states and rejected states in
+that order. Derived pure
+``Lever`` and ``Quality`` lines report ``None`` because the dome already accounts
+for those nodes. ``diagram.domain_violations`` indexes the concatenated rows
+of the dome and non-derived lines in request order.
+
+.. autoapifunction:: epcsaft.equilibrium.problem.property_point
+
+.. autoapiclass:: epcsaft._core.PropertyQuantity
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.LineStatus
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.Homogeneous
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.Saturation
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.Lever
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.Quality
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PropertyDiagramOptions
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PropertyPhase
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PropertyPoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PropertyCurve
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PropertyDiagram
+   :members:
+   :undoc-members:
+
 .. autoapiclass:: epcsaft._core.PhaseSeed
    :members:
    :undoc-members:
@@ -414,6 +473,18 @@ Re-exported names
 * ``epcsaft.equilibrium.DiagramSeed`` → :py:obj:`epcsaft._core.DiagramSeed`
 * ``epcsaft.equilibrium.CriticalSeed`` → :py:obj:`epcsaft._core.CriticalSeed`
 * ``epcsaft.equilibrium.LineOptions`` → :py:obj:`epcsaft._core.LineOptions`
+* ``epcsaft.equilibrium.PropertyQuantity`` → :py:obj:`epcsaft._core.PropertyQuantity`
+* ``epcsaft.equilibrium.LineStatus`` → :py:obj:`epcsaft._core.LineStatus`
+* ``epcsaft.equilibrium.Homogeneous`` → :py:obj:`epcsaft._core.Homogeneous`
+* ``epcsaft.equilibrium.Saturation`` → :py:obj:`epcsaft._core.Saturation`
+* ``epcsaft.equilibrium.Lever`` → :py:obj:`epcsaft._core.Lever`
+* ``epcsaft.equilibrium.Quality`` → :py:obj:`epcsaft._core.Quality`
+* ``epcsaft.equilibrium.PropertyDiagramOptions`` → :py:obj:`epcsaft._core.PropertyDiagramOptions`
+* ``epcsaft.equilibrium.PropertyPhase`` → :py:obj:`epcsaft._core.PropertyPhase`
+* ``epcsaft.equilibrium.PropertyPoint`` → :py:obj:`epcsaft._core.PropertyPoint`
+* ``epcsaft.equilibrium.PropertyCurve`` → :py:obj:`epcsaft._core.PropertyCurve`
+* ``epcsaft.equilibrium.PropertyDiagram`` → :py:obj:`epcsaft._core.PropertyDiagram`
+* ``epcsaft.equilibrium.WorkLimit`` → :py:obj:`epcsaft._core.WorkLimit`
 * ``epcsaft.equilibrium.DiagramOptions`` → :py:obj:`epcsaft._core.DiagramOptions`
 * ``epcsaft.equilibrium.MonitorOptions`` → :py:obj:`epcsaft._core.MonitorOptions`
 * ``epcsaft.equilibrium.AdjacentTemperature`` → :py:obj:`epcsaft._core.AdjacentTemperature`

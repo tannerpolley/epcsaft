@@ -50,6 +50,13 @@ from .problem import (
     flash,
     tp_flash,
     critical_point,
+    Homogeneous,
+    Saturation,
+    Lever,
+    Quality,
+    PropertyDiagramOptions,
+    property_diagram,
+    property_point,
     PhaseSeed,
     DiagramSeed,
     CriticalSeed,
@@ -116,6 +123,13 @@ CharacteristicLevel = _core.CharacteristicLevel
 CharacteristicPoint = _core.CharacteristicPoint
 CharacteristicTrace = _core.CharacteristicTrace
 PhaseKind = _core.PhaseKind
+PropertyQuantity = _core.PropertyQuantity
+LineStatus = _core.LineStatus
+WorkLimit = _core.WorkLimit
+PropertyPhase = _core.PropertyPhase
+PropertyPoint = _core.PropertyPoint
+PropertyCurve = _core.PropertyCurve
+PropertyDiagram = _core.PropertyDiagram
 EventPolicy = _core.EventPolicy
 EventStatus = _core.EventStatus
 TriplePoint = _core.TriplePoint
@@ -482,6 +496,20 @@ __all__ = (
     "flash",
     "tp_flash",
     "critical_point",
+    "Homogeneous",
+    "Saturation",
+    "Lever",
+    "Quality",
+    "PropertyDiagramOptions",
+    "property_diagram",
+    "property_point",
+    "PropertyQuantity",
+    "LineStatus",
+    "WorkLimit",
+    "PropertyPhase",
+    "PropertyPoint",
+    "PropertyCurve",
+    "PropertyDiagram",
     "bubble_point",
     "compile_problem",
     "feed_composition",

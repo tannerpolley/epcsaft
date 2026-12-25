@@ -1323,19 +1323,30 @@ impl<'a> Domains<'a> {
                 x.extend_from_slice(&f.composition);
             }
         }
-        for (i, f) in at.phases.iter().enumerate() {
+        self.phases(&x, at.temperature, at.phases.iter().map(|f| f.pressure))
+    }
+    pub fn phases(
+        &mut self,
+        x: &[f64],
+        temperature: f64,
+        pressures: impl Iterator<Item = f64>,
+    ) -> PyResult<()> {
+        for (i, pressure) in pressures.enumerate() {
             solve::phase_domains(
                 self.model,
                 &mut self.rows,
                 self.row,
                 i,
-                &x,
-                at.temperature,
-                f.pressure,
+                x,
+                temperature,
+                pressure,
             )?;
         }
         self.row += 1;
         Ok(())
+    }
+    pub fn skip(&mut self) {
+        self.row += 1;
     }
     pub fn mark(&self) -> (usize, usize) {
         (self.rows.len(), self.row)
