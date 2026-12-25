@@ -20,7 +20,7 @@ commit=$(sed -n 's/^REPO, COMMIT, TREE = "[^"]*", "\([0-9a-f]*\)".*/\1/p' data/t
 downloads=$(mktemp -d)
 trap 'rm -rf "$downloads"' EXIT
 for name in "${files[@]}"; do
-    curl -fsSL -o "$downloads/$name.json" \
+    curl --retry 3 -fsSL -o "$downloads/$name.json" \
         "https://raw.githubusercontent.com/feos-org/feos/$commit/parameters/pcsaft/$name.json"
 done
 python3 data/tools/import_feos.py "$downloads"

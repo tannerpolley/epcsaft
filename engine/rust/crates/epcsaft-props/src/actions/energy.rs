@@ -45,7 +45,7 @@ pub fn site_conditioning(point: &[f64], amplification: f64, iterations: usize) -
     rank
 }
 
-pub(super) fn classify(e: Failure) -> PropertyActionStatus {
+pub fn classify(e: Failure) -> PropertyActionStatus {
     match e {
         Failure::Unavailable { cause, .. } => match cause.as_str() {
             "EnergyOrderUnavailable" => EnergyOrderUnavailable,

@@ -1,5 +1,6 @@
 //! Solver-independent ASL snapshots. The shared codec owns wire order and validation.
 use super::*;
+use epcsaft_eq::{problem::PhaseKind, stability::margin::PhaseMargin};
 use errors::ParameterError;
 use model::HelmholtzModel;
 use parameters::{IdealInterval, ParameterDocument};
@@ -380,6 +381,27 @@ fn property_asl_record(
         .map_err(ParameterError::new_err)
 }
 #[pyfunction]
+fn phase_margin_asl_record(
+    document: ParameterDocument,
+    model: &HelmholtzModel,
+    parent: Arg<PhaseKind>,
+    trial: Arg<PhaseKind>,
+    support: Vec<usize>,
+    composition: Vec<f64>,
+) -> PyResult<String> {
+    PhaseMargin::trial_seed(&model.inner, &support, &composition)
+        .map_err(|e| ParameterError::new_err(e.message(0)))?;
+    asl::PhaseMarginAslRecord {
+        model: snapshot(document, model)?,
+        parent: usize::from(parent.0 == PhaseKind::Vapor),
+        trial: usize::from(trial.0 == PhaseKind::Vapor),
+        support,
+        composition,
+    }
+    .encode()
+    .map_err(ParameterError::new_err)
+}
+#[pyfunction]
 fn ionic_reference_asl_record(
     document: ParameterDocument,
     model: &HelmholtzModel,
@@ -418,6 +440,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
         caloric_asl_rows,
         property_asl_rows,
         property_asl_record,
+        phase_margin_asl_record,
         ionic_reference_asl_record
     );
     Ok(())

@@ -4,6 +4,7 @@
 mod equilibrium;
 pub mod ffi;
 mod ionic;
+mod phase_margin;
 mod pressure;
 mod registry;
 mod saturation;

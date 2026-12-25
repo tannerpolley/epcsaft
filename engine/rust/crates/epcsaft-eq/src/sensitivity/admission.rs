@@ -229,7 +229,7 @@ impl<'a> QualifiedState<'a> {
         Ok(())
     }
 }
-pub(super) fn policy_for(n: usize) -> SensitivityPolicy {
+pub(crate) fn policy_for(n: usize) -> SensitivityPolicy {
     let error = policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value;
     SensitivityPolicy {
         lu: LuControls {
