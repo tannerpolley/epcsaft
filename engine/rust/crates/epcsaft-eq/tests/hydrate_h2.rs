@@ -340,10 +340,23 @@ fn monitor_matches_the_onset_kernel_away_from_zero() {
 
 #[test]
 fn nested_failure_preserves_the_fluid_candidate() {
-    let mut a = inputs(Fixed(278.), Free(Some(3e6)));
-    a.limits.iterations = Some(1);
-    let r = solve(a);
-    assert!(!r.success && r.failure.is_some() && r.state.is_some());
+    use epcsaft_eq::{
+        driver::{DriverLimits, StartPoint, continue_compiled},
+        nlp::PounceBackend,
+    };
+    let run = |a| {
+        let c = compile_declared(&model(), &DeclaredProblem::new(topology(), a).unwrap()).unwrap();
+        let mut limits = DriverLimits::default();
+        limits.remaining.evaluations = 1;
+        continue_compiled(&c, &StartPoint::default(), &mut PounceBackend, &mut limits).unwrap()
+    };
+    let mut fixed = inputs(Fixed(278.), Fixed(3e6));
+    fixed.solids[0].amount = AmountKind::Pinned(0.);
+    let expected = run(fixed);
+    let r = run(inputs(Fixed(278.), Free(Some(3e6))));
+    assert!(!r.success && matches!(r.failure, Some(DeclaredError::Budget(_))));
+    assert!(!r.coordinates().is_empty());
+    assert_eq!(r.coordinates(), expected.coordinates());
+    assert_eq!(r.work_consumed, expected.work_consumed);
     assert_eq!(r.compiled.inputs().solids[0].amount, AmountKind::Pinned(0.));
-    assert_eq!(r.work_consumed.iterations, 1);
 }
