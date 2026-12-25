@@ -3556,7 +3556,7 @@ $$
 - Status: Source equation
 - Source: [Michelsen1982] Part I Eqs. 13–19 and 25–27; T,P Jacobian derived from the IsothermalPhaseHessian columns
 - Description: Michelsen's modified tangent-plane objective g* over positive trial mole numbers W on support S, at fixed T/P and the frozen shift s = standard − plane of `tangent_plane_distance`; w = W/ΣW and v is the trial label's density-owner molar volume (m³/mol). ψᵢ = Fᵢ − ln v = ln φᵢ + ln(P/RT), with F the residual reduced Helmholtz energy at unit amount (Fᵢ dimensionless, F_iV in m⁻³, F_VV in mol m⁻⁶, and Fᵢⱼ in mol⁻¹, using SI derivative columns). Jᵢⱼ = n ∂ln φᵢ/∂nⱼ at fixed T,P is dimensionless and symmetric with Σᵢ wᵢJᵢⱼ = 0.
-- Change note: All-neutral, non-reacting systems only. A stationary point has tpd = k = −ln ΣW; the shared tail reevaluates tpd and keeps every acceptance check.
+- Change note: In search, restrict to all-neutral, non-reacting systems. At stationarity tpd = k = −ln ΣW. The shared search tail reevaluates tpd and keeps every acceptance check. ADR 0012 D1 (2026-12-23, #726) also admits one neutral trial against any admitted homogeneous frozen parent plane, including an electrolyte liquid, only for explicit epcsaft_phase_margin and its first-order variant. No phase search or driver fallback applies there.
 
 $$
 \begin{aligned}
@@ -3566,6 +3566,35 @@ g^*(\mathbf W)&=1+\sum_{i\in S}W_i\left(\ln W_i+\psi_i(\mathbf w)+s_i-1\right),\
 \alpha_i=2\sqrt{W_i},\qquad
 H_{ij}=\delta_{ij}+\frac{\sqrt{W_iW_j}}{\sum_l W_l}J_{ij}+\tfrac12\delta_{ij}g_i\quad\text{(Eqs. 25–27)},\\
 J_{ij}&=F_{ij}+1+\frac{p_ip_j}{p_V},\qquad p_i=\frac1v-F_{iV},\qquad p_V=-F_{VV}-\frac1{v^2}.
+\end{aligned}
+$$
+
+## `declared_trial_phase_margin`
+
+- Section: Equilibrium / Tangent-plane testing
+- Status: Exact derivation
+- Source: Stationarity of `tangent_plane_distance` with the Jacobian of `michelsen_modified_tangent_plane`, differentiated on fixed support ([#726](https://github.com/tannerpolley/epcsaft/issues/726) §§1–3).
+- Description: Dimensionless margin τ and normalized stationary trial fractions w = w* on m neutral species S. The homogeneous parent α and trial β share T (K), P (Pa) and active parameters θ, so ln(P/RT) cancels. Parent fractions x are normalized and charge projected. Both fractions are positive on S, and w vanishes elsewhere. All sums and arrays below are restricted to S.
+- Change note: Use straight directions a,b in (T,P,x,θ) on regular branches. Write ℓ = ln φ. Trial Hessian contractions use the first trial responses in u, excluding w_ab. Products of vectors are componentwise. The log-ratio derivatives k and r avoid subtracting large ideal trace terms. ALG-STABILITY owns raw-weight curvature and admission.
+
+$$
+\begin{aligned}
+d_i&=\ln x_i+\ell_i^\alpha,\qquad
+\ln w_i+\ell_i^\beta-d_i=\tau=\frac{\mathrm{TPD}^*}{RT},\qquad \sum_i w_i=1,\\
+J_{ij}&=D_w\ell_i^\beta[e_j-w],\qquad W=\operatorname{diag}(w),\qquad
+B=\begin{pmatrix}I+JW&-\mathbf 1\\w^\top&0\end{pmatrix},\\
+y_{i,a}&=x_{i,a}/x_i,\qquad E_a=\left.\partial_a\ell^\beta\right|_w-D_a\ell^\alpha,\qquad
+k_{i,a}=\partial_a\ln(w_i/x_i),\\
+B\binom{k_a}{\tau_a}&=\binom{-E_a-JW y_a}{-w^\top y_a},\qquad
+s_a=y_a+k_a,\qquad w_a=W s_a,\qquad \tau_a=w^\top(E_a-y_a),\\
+u_a&=(T_a,P_a,w_a,\theta_a),\qquad
+F=D^2\ell^\beta[u_a,u_b]-D^2\ell^\alpha[a,b],\\
+c&=k_a s_b+y_a k_b=s_a s_b-y_a y_b,\qquad r=\partial_b k_a,\\
+B\binom{r}{\tau_{ab}}&=\binom{-F-JWc}{-w^\top c},\qquad
+w_{ab}=W(r+c),\qquad \tau_{ab}=w^\top(F-c),\\
+L&=\operatorname{diag}(W^{1/2},1),\qquad H=I+W^{1/2}JW^{1/2},\\
+LBL^{-1}&=\begin{pmatrix}H&-\sqrt w\\(\sqrt w)^\top&0\end{pmatrix},\qquad
+H\sqrt w=\sqrt w\quad(Jw=0),\qquad \det B=\det H .
 \end{aligned}
 $$
 

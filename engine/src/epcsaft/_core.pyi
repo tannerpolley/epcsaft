@@ -5388,6 +5388,11 @@ def caloric_asl_rows() -> dict[str, int]:
 def property_asl_rows(model: HelmholtzModel, solid_count: int) -> dict[str, int]:
     """Return the native property selectors, including reserved rows."""
     ...
+def phase_margin_asl_record(document: ParameterDocument, model: HelmholtzModel, parent: PhaseKind, trial: PhaseKind,
+                            support: Sequence[int], composition: Sequence[float]) -> str:
+    """Serialize a declared neutral trial with positive starting amounts in support order."""
+    ...
+
 def ionic_reference_asl_record(document: ParameterDocument, model: HelmholtzModel, solvent_fractions: Sequence[float],
                                ions: tuple[int, int], stoichiometry: tuple[int, int]) -> str:
     """Serialize the model snapshot and ion-free solvent declaration for ASL."""

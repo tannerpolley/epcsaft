@@ -29,7 +29,7 @@ class Boundary(unittest.TestCase):
         self.assertTrue({"EquilibriumProblem", "Superancillary", "ContinuationResult"} <= names)
         for name in ("AmountKind", "AmountSpec", "SolidSpec", "SpeciesReference", "ReferenceSourceBasis",
                      "ReactionReference", "NeutralReferenceDeclaration", "property_asl_record",
-                     "caloric_asl_rows", "property_asl_rows", "ionic_reference_asl_record"):
+                     "caloric_asl_rows", "property_asl_rows", "phase_margin_asl_record", "ionic_reference_asl_record"):
             self.assertIn(name, names)
             self.assertTrue(hasattr(core, name), name)
 

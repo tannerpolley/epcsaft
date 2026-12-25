@@ -60,7 +60,7 @@ def probe(library, directory):
         check=True,
     )
     prop = (RUST.parent / "tests/fixtures/asl/property.v5.txt").read_text()
-    # Use the same serialized model for the two wire envelopes.
+    # Use the same serialized model for all three wire envelopes.
     model = prop.removeprefix("23:epcsaft.asl.property.v5,1:0,").removesuffix("6:solids,1:0,")
     ionic = (
         "30:epcsaft.asl.ionic_reference.v1," + model
@@ -68,7 +68,11 @@ def probe(library, directory):
         "4:ions,1:2,1:1,1:2,13:stoichiometry,1:2,1:1,1:1,"
     )
     equilibrium = (RUST.parent / "tests/fixtures/asl/equilibrium.v9.txt").read_text()
-    rows = output(binary, library, prop, ionic, equilibrium).splitlines()
+    margin = (
+        "27:epcsaft.asl.phase_margin.v1," + model
+        + "6:parent,1:0,5:trial,1:1,7:support,1:1,1:0,11:composition,1:1,6:0x1p+0,"
+    )
+    rows = output(binary, library, prop, ionic, equilibrium, margin).splitlines()
     # Compile C's measured sizes, alignments and offsets as Rust const assertions.
     checks = ["use epcsaft_asl::ffi::{AmplExports, Arglist as arglist};"]
     for row in rows:
@@ -99,7 +103,7 @@ def probe(library, directory):
         text=True,
         check=True,
     )
-    print("dlopen/dlsym/funcadd_ASL: PASS (43 registrations and live equilibrium, pressure and ionic calls)")
+    print("dlopen/dlsym/funcadd_ASL: PASS (45 registrations and live equilibrium, pressure, ionic and margin calls)")
     for name in ("AmplExports", "arglist"):
         layout = [row.split() for row in rows if row.startswith(name + " ")]
         _, size, alignment = layout[0]
