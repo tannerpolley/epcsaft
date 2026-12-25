@@ -25,6 +25,18 @@ pub struct PhaseEvaluation {
     pub eta: f64,
     pub derivative: HelmholtzDerivatives,
 }
+impl PhaseEvaluation {
+    /// The log-composition chart represents amounts on a common volume basis.
+    pub fn normalized_composition(&self) -> Result<Vec<f64>> {
+        let total = self.composition.iter().sum::<f64>();
+        require(positive(total), "invalid composition sum")?;
+        Ok(self.composition.iter().map(|x| x / total).collect())
+    }
+
+    pub fn molar_density(&self) -> f64 {
+        self.composition.iter().sum::<f64>() / self.volume
+    }
+}
 #[derive(Clone, Debug)]
 pub struct PhasePoint {
     pub point: Vec<f64>,
