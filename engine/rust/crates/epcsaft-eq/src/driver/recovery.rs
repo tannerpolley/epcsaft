@@ -728,7 +728,13 @@ fn local(
         if let Some(previous) = nested {
             let preferred = previous.success;
             result = combine(previous, result);
-            if preferred && !result.success && !limits.exhausted() {
+            // An unpartitioned feed restart can leave the fluid branch and
+            // overwrite a cage-onset refusal at the limiting guest interval.
+            if preferred
+                && c.inputs().cage_onset().is_none()
+                && !result.success
+                && !limits.exhausted()
+            {
                 result = combine(
                     result,
                     attempt::run(

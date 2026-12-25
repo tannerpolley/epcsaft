@@ -251,11 +251,16 @@ fn inverse_onsets_and_actions() {
 #[test]
 fn guest_limit() {
     let mut a = inputs(Free(Some(280.)), Fixed(4e6));
+    let baseline = solve(a.clone());
+    assert!(baseline.success && baseline.state.unwrap().temperature < 279.);
     if let GuestOccupancy::TwoParameter {
-        temperature_min_k, ..
+        temperature_min_k,
+        temperature_max_k,
+        ..
     } = &mut a.solids[0].cage.as_mut().unwrap().cages[0].guests[0].occupancy
     {
         *temperature_min_k = 279.;
+        *temperature_max_k = 290.;
     }
     let r = solve(a);
     eprintln!(
@@ -266,7 +271,7 @@ fn guest_limit() {
     );
     assert!(
         !r.success
-            && matches!(r.failure,Some(DeclaredError::RefusedOperation{operation:RefusedOperation::CentralSolve,detail}) if detail.contains("guest methane") && detail.contains("[279, 300]"))
+            && matches!(r.failure,Some(DeclaredError::RefusedOperation{operation:RefusedOperation::CentralSolve,detail}) if detail.contains("guest methane") && detail.contains("[279, 290]"))
     );
 }
 
@@ -299,4 +304,46 @@ fn refused_declarations() {
         |a| a.solids.push(a.solids[0].clone()),
         "exactly one Saturated",
     );
+}
+
+#[test]
+fn monitor_matches_the_onset_kernel_away_from_zero() {
+    let mut a = inputs(Fixed(278.), Fixed(3e6));
+    a.solids[0].amount = AmountKind::Pinned(0.);
+    let monitor = solve(a);
+    assert!(monitor.success, "{:?}", monitor.failure);
+    let at = monitor.state.as_ref().unwrap();
+    let reported = rows::solid_affinity(&monitor.compiled, at, 0).unwrap();
+    assert!(
+        rows::cage_occupancy(&monitor.compiled, at, 0)
+            .unwrap()
+            .unwrap()
+            .saturation_term
+            > 0.
+    );
+    let tx = inputs(Fixed(278.), Free(Some(3e6)));
+    let c = compile_declared(&model(), &DeclaredProblem::new(topology(), tx).unwrap()).unwrap();
+    let y = c
+        .layout()
+        .columns()
+        .iter()
+        .map(|&col| match col {
+            Coordinate::Pressure => at.pressure,
+            _ => at.point[monitor.compiled.layout().column(col).unwrap()],
+        })
+        .collect::<Vec<_>>();
+    let row = c.layout().row_index(RowKind::SolidAffinity, 0).unwrap();
+    let kernel = -rows::evaluate(&c, &y).unwrap().values[row];
+    eprintln!("monitor affinity={reported}, kernel={kernel}");
+    assert!(reported.abs() > ROW && (kernel - reported).abs() <= ROW * reported.abs());
+}
+
+#[test]
+fn nested_failure_preserves_the_fluid_candidate() {
+    let mut a = inputs(Fixed(278.), Free(Some(3e6)));
+    a.limits.iterations = Some(1);
+    let r = solve(a);
+    assert!(!r.success && r.failure.is_some() && r.state.is_some());
+    assert_eq!(r.compiled.inputs().solids[0].amount, AmountKind::Pinned(0.));
+    assert_eq!(r.work_consumed.iterations, 1);
 }
