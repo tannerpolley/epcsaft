@@ -1009,10 +1009,10 @@ interval, last attempted cell count, stable count, enumeration evaluations and
 remaining cause. Ordinary single-loop rows retain the sole-root polishing path.
 
 After a curvature contradiction in an associating fluid, an adjacent rising
-bracket with either endpoint inside the reduced pressure tolerance is not
-ordered by its ordinary signs. Connected wider refinement must prove closure
-or a coordinate floor; otherwise the search refuses. A certified wider witness
-replaces ordinary signs it contradicts.
+bracket that has not met ordinary closure with either endpoint inside the
+reduced pressure tolerance is not ordered by its ordinary signs. Connected
+wider refinement must prove closure or a coordinate floor; otherwise the search
+refuses. A certified wider witness replaces ordinary signs it contradicts.
 
 Cold Vapor and Liquid requests select the lowest and highest admitted stable
 roots; multiple admitted roots make Unspecified ambiguous. A sole root retains
