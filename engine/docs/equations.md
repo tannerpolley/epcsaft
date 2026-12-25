@@ -4434,6 +4434,24 @@ $$
 g_s(T,P)=\sum_i\nu_{s,i}\,g_i(T)+RT\ln K_s^{\rho}(T,P^\circ)+V_s\,(P-P^\circ).
 $$
 
+## `cage_hydrate_affinity`
+
+- Section: Equilibrium cage hydrates
+- Status: Exact derivation
+- Source: Independent single-occupancy cages of van der Waals and Platteeuw (1959), two-parameter guest law and liquid reference of Antunes et al. (2018), Eq. 4 and Table 2, and ADR 0013.
+- Description: Per mole of lattice water, $g_\beta$ is the empty-lattice potential from `solid_standard_gibbs` with water coefficient +1, pure-liquid reference at positive $P^\circ$ and absolute molar volume $V_\beta$. The water chemical potential includes $+RT\ln a_w$. Each cage family has multiplicity $\nu_m$ per water. Use fugacity in Pa, $A$ in K/Pa, and $B,T$ in K. The solution plane $\lambda B_j$ and species standard $g_j^\rho/(RT)$ share the density gauge with unit reference density in mol/m³.
+- Change note: An excluded guest or a species removed by inventory has zero weight. Empty cages give zero saturation contribution. Hydration number is undefined at zero total uptake. The fixed-TP zero pin leaves fluid balances unchanged.
+
+$$
+\begin{aligned}
+\ln(f_j/\mathrm{Pa}) &= \lambda B_j-g_j^\rho/(RT)+\ln(RT\rho^\circ/\mathrm{Pa}),\qquad f_j=x_j\phi_jP,\\
+C_{mj} &= (A_{mj}/T)\exp(B_{mj}/T),\qquad Z_m=1+\sum_j C_{mj}f_j,\\
+\theta_{m0}&=1/Z_m,\qquad \theta_{mj}=C_{mj}f_j/Z_m,\qquad q_j=\sum_m\nu_m\theta_{mj},\\
+n_{\rm hyd}&=1/\sum_j q_j\quad(\sum_j q_j>0),\qquad \Delta_H=\sum_m\nu_m\ln Z_m,\\
+A_H/(RT)&=(\mu_w-g_\beta)/(RT)+\Delta_H,\qquad \mathrm{SI}_H=A_H/(RT\ln 10).
+\end{aligned}
+$$
+
 ## `fusion_log_k_law`
 
 - Section: Equilibrium pure stoichiometric solids

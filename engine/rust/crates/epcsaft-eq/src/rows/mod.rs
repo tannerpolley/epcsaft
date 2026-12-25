@@ -11,7 +11,7 @@ pub use classification::*;
 pub use phase::{PhaseEvaluation, PhasePoint, PrepareOptions, prepare_point};
 mod loci;
 mod segments;
-pub use reaction::{solid_affinity, solid_gibbs};
+pub use reaction::{cage_occupancy, solid_affinity, solid_gibbs};
 pub(crate) use segments::prescribed;
 pub use series::{
     RowSeries, control_width, evaluate_row_series, extended_control_width, target_control,

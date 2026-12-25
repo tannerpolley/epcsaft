@@ -157,6 +157,10 @@ pub fn discover_with_solid_calorics(
     options: &StabilityOptions,
     work: &mut DriverLimits,
 ) -> Result<DiscoveryResult> {
+    require(
+        !input.solids.iter().any(|s| s.cage.is_some()),
+        "cage hydrate discovery is unsupported",
+    )?;
     let feed = resolve_feed(&input.species, &input.feed, &input.policy.tolerances)?;
     let s = (0..feed.len())
         .filter(|&i| {
@@ -235,6 +239,10 @@ pub fn discover_from(
     if let Some(d) = &work.first_defect {
         return Err(DeclaredError::DriverDefect(d.clone()));
     }
+    require(
+        !c.inputs().solids.iter().any(|s| s.cage.is_some()),
+        "cage hydrate discovery is unsupported",
+    )?;
     require(
         !c.augmented() && initial.is_none_or(|r| !r.compiled.augmented()),
         "discovery excludes titrants and compartments",

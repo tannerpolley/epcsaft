@@ -241,6 +241,7 @@ fn reject_mobile_reactive_or_uncompensated_carrier_and_lost_phase() {
         source_basis: ReferenceSourceBasis::CommonMolalityInfiniteDilution,
     });
     solid.solids.push(SolidSpec {
+        cage: None,
         dissolution,
         molar_volume_m3_per_mol: 1e-5,
         amount: Free,

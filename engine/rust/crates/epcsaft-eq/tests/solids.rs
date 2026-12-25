@@ -36,6 +36,7 @@ fn close(a: f64, b: f64) {
 }
 fn salt(name: &str, nu: [f64; 4]) -> SolidSpec {
     SolidSpec {
+        cage: None,
         dissolution: ReactionSpec {
             name: name.into(),
             stoichiometry: nu.to_vec(),
@@ -203,7 +204,6 @@ fn pressure_closure_and_classified_rows() {
         SolidRequest::NewtonAttempt,
         SolidRequest::SolidSolution,
         SolidRequest::Kinetics,
-        SolidRequest::CageHydrate,
     ] {
         assert!(admit_solids(&c, request).is_err());
     }

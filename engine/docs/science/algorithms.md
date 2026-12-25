@@ -6663,6 +6663,23 @@ connections, unmonitored critical edges and incomplete section evidence
 leave the result `undetermined`. Finite traces establish neither global
 stability nor completeness.
 
+### Fixed-TP cage saturation
+
+For EqID `cage_hydrate_affinity`, read the conserved plane before forming
+the output difference between standard and plane. Subtract each guest's
+dimensionless density standard and add the logarithm of the ideal pressure
+at unit molar density. For inventory-removed guests pass absence directly.
+Evaluate the empty and occupied log weights with a common maximum shift,
+including the empty site's zero log weight. Accumulate the multiplicity-weighted
+log partitions in the solid affinity. The row, solved-state actions and
+occupancy readback use the same native evaluation.
+
+Keep the zero pin out of S6 entry, ties and weak-solid classification even
+at zero affinity. A direction inserting a removed, conserved trace with
+a two-parameter law in any cage changes support for the saturation index.
+Apply this check to each axis of a mixed action. Explicit exclusion in every
+cage preserves the ordinary conserved-trace actions.
+
 ### Pure stoichiometric solids
 
 **Pure melting, sublimation and triple points.** For one neutral component,

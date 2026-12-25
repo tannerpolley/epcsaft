@@ -123,6 +123,13 @@ fn no_continuation_budget_preserves_the_direct_phase_refusal() {
     assert!(message.contains("phase L1 vanished"));
 }
 
+#[test]
+fn encoder_refuses_cage_even_on_a_free_solid() {
+    let mut record = salt(0.);
+    record.solids[0].solid.cage = Some(epcsaft_props::CageHydrateSpec { cages: vec![] });
+    assert!(record.encode().unwrap_err().contains("cage"));
+}
+
 fn salt(log_k: f64) -> Record {
     let mut model = fixture().model;
     // Isolate the solid complementarity chart from site-association refinement.
@@ -165,6 +172,7 @@ fn salt(log_k: f64) -> Record {
         }),
         solids: vec![AslSolid {
             solid: SolidSpec {
+                cage: None,
                 dissolution: ReactionSpec {
                     name: "salt".into(),
                     stoichiometry: vec![0., 1., 1.],
