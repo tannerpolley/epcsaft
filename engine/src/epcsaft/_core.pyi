@@ -9102,3 +9102,67 @@ def property_point(result: EquilibriumResult) -> PropertyPoint: ...
 def property_diagram(model: HelmholtzModel, feed: Sequence[float], t: float | None, p: float | None,
                      guess: float | None, isolines: Sequence[Homogeneous | Saturation | Lever | Quality],
                      options: PropertyDiagramOptions) -> PropertyDiagram: ...
+
+class CloudSeed:
+    xi: float
+    state: DiagramSeed
+    def __init__(self, xi: float, state: DiagramSeed) -> None: ...
+
+class CloudOptions:
+    _fixed_controls: tuple[str, ...]
+    arc: ContinuationOptions
+    xi: tuple[float, float]
+    monitor: MonitorOptions | None
+    max_branches: int
+    work_limits: EquilibriumWorkLimits | None
+    def __init__(self, *, arc: ContinuationOptions = ..., xi: tuple[float, float] = ..., monitor: MonitorOptions | None = ..., max_branches: int = ..., work_limits: EquilibriumWorkLimits | None = ...) -> None: ...
+
+class PolymerPhase:
+    xi: float
+    polymer_mass_fractions: list[float]
+    mn: float
+    mw: float
+    dispersity: float
+
+class CloudPoint:
+    temperature: float
+    pressure: float
+    feed: PolymerPhase
+    shadow: PolymerPhase
+
+class LeanBound:
+    phase: int
+    species: int
+    ln_x: float
+    bound: float
+    required: float
+    residual: float
+
+class CloudArm:
+    seed: CloudSeed
+    trace: SegmentResult
+    states: list[EquilibriumResult]
+    points: list[CloudPoint]
+    thresholds: list[TurningPoint]
+    lean: LeanBound | None
+    incident: int | None
+    duplicate_of: int | None
+
+class CriticalPassage:
+    from_arm: int
+    critical: EquilibriumResult
+    xi: float
+    far: EquilibriumResult | None
+    to: int | None
+
+class CloudCurve:
+    arms: list[CloudArm]
+    critical: list[CriticalPassage]
+    junctions: list[EquilibriumResult]
+    failures: list[str]
+    exhausted: str | None
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+def cloud_shadow_curve(model: HelmholtzModel, solvent: Sequence[float], polymer: Sequence[float],
+                       t: float | None, p: float | None, seeds: Sequence[CloudSeed], options: CloudOptions) -> CloudCurve: ...

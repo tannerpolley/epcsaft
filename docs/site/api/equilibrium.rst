@@ -185,6 +185,47 @@ of the dome and non-derived lines in request order.
    :members:
    :undoc-members:
 
+.. autoapifunction:: epcsaft.equilibrium.problem.cloud_shadow_curve
+
+Cloud seeds use K, Pa, mole fractions and mol/m³. The section bounds
+and ``xi`` are dimensionless polymer mass fractions. Polymer weights
+follow positive polymer support in model order. Both ``mn`` and ``mw``
+use kg/mol. Dispersity, natural log mole fractions and the lean chemical
+residual are dimensionless. Phase, species and arm indices start at zero.
+``from_arm`` identifies the incoming arm and ``to`` the optional outgoing arm.
+
+.. autoapiclass:: epcsaft._core.CloudSeed
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CloudOptions
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.PolymerPhase
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CloudPoint
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.LeanBound
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CloudArm
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CriticalPassage
+   :members:
+   :undoc-members:
+
+.. autoapiclass:: epcsaft._core.CloudCurve
+   :members:
+   :undoc-members:
+
 .. autoapiclass:: epcsaft._core.PhaseSeed
    :members:
    :undoc-members:
@@ -479,6 +520,15 @@ Re-exported names
 * ``epcsaft.equilibrium.Saturation`` → :py:obj:`epcsaft._core.Saturation`
 * ``epcsaft.equilibrium.Lever`` → :py:obj:`epcsaft._core.Lever`
 * ``epcsaft.equilibrium.Quality`` → :py:obj:`epcsaft._core.Quality`
+* ``epcsaft.equilibrium.CloudSeed`` → :py:obj:`epcsaft._core.CloudSeed`
+* ``epcsaft.equilibrium.CloudOptions`` → :py:obj:`epcsaft._core.CloudOptions`
+* ``epcsaft.equilibrium.PolymerPhase`` → :py:obj:`epcsaft._core.PolymerPhase`
+* ``epcsaft.equilibrium.CloudPoint`` → :py:obj:`epcsaft._core.CloudPoint`
+* ``epcsaft.equilibrium.LeanBound`` → :py:obj:`epcsaft._core.LeanBound`
+* ``epcsaft.equilibrium.CloudArm`` → :py:obj:`epcsaft._core.CloudArm`
+* ``epcsaft.equilibrium.CriticalPassage`` → :py:obj:`epcsaft._core.CriticalPassage`
+* ``epcsaft.equilibrium.CloudCurve`` → :py:obj:`epcsaft._core.CloudCurve`
+
 * ``epcsaft.equilibrium.PropertyDiagramOptions`` → :py:obj:`epcsaft._core.PropertyDiagramOptions`
 * ``epcsaft.equilibrium.PropertyPhase`` → :py:obj:`epcsaft._core.PropertyPhase`
 * ``epcsaft.equilibrium.PropertyPoint`` → :py:obj:`epcsaft._core.PropertyPoint`
