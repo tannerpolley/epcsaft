@@ -2904,6 +2904,11 @@ uncertainty (trial plus plane errors). Match kind and support, then compare
 the maximum of absolute log density ratio and composition infinity distance.
 Require motion within the anchor window, no equally close or closer rival
 lineage and no coincident duplicate. Support alone never joins minima.
+Count fluid appearances across phase labels as one onset only when both
+bracket ends agree in support and recorded density side, composition and
+log density differ by at most `PHASE_COINCIDENCE_DISTANCE`, and distances
+agree within their combined uncertainties, preserving all lineages and
+distinct simultaneous events.
 A successful return to the parent without descent from a resolved positive
 minimum retires that lineage and forces a Full rescan. Retain distinct new
 minima under new identities. Backtrack a newly negative minimum to a
@@ -3340,11 +3345,11 @@ reports trial-budget exhaustion and keeps the completed trials.
 In search, for systems whose fed-plus-participant species are all neutral and that declare no reactions, minimize each
 enumerated distinct start natively with Michelsen's modified tangent-plane objective (EqID:
 `michelsen_modified_tangent_plane`). Take `TANGENT_PLANE_SUBSTITUTIONS` direct substitutions (Michelsen 1982 eq.
-19), then second-order steps in αᵢ = 2√Wᵢ with the exact T,P Jacobian (eqs. 25–27). Take a step when its
-Cholesky factor exists, α stays positive and g* does not increase; otherwise take a substitution step.
-Each objective point requests the shared Helmholtz gradient. Only an attempted second-order step
-requests the exact isothermal phase Hessian at that current composition and volume, without another
-density solve. The first objective point reuses its seed's density root only when the full normalized
+19), then second-order steps in αᵢ = 2√Wᵢ with the exact T,P Jacobian (eqs. 25–27). Ordinary searches
+take a step when its Cholesky factor exists, α stays positive and g* does not increase. Otherwise take
+one substitution. Each objective point requests the shared Helmholtz gradient. Second-order proposals
+and curvature checks use the exact isothermal phase Hessian at the current composition and volume,
+without another density solve. The first objective point reuses its seed's density root only when the full normalized
 composition is exactly equal. The density owner closes each changed composition on the trial label.
 After an admitted K-value addition, when the last two trial iterates differ in log density by at most
 `DENSITY_ANCHOR_LOG_WINDOW`, anchor at the last iterate. A failed anchor or a wrong density side
@@ -3363,6 +3368,30 @@ EqID: `tangent_plane_shift_log_curvature` at arbitrary points. Exact weighted
 curvature, box admission, polish and local inertia remain shared. The normalized
 trial affinity follows EqID: `normalized_trial_reaction_affinity`; the trial is
 not required to satisfy the original zero-affinity rows.
+
+### Monitored path trials
+
+On the shifted plane with shared path limits, try the unshifted Cholesky step first. If H is
+indefinite or singular, use its symmetric eigendecomposition to solve with H + μI, where
+μ = max(|λₘᵢₙ|, √ε maxᵢⱼ|Hᵢⱼ|) − λₘᵢₙ and ε is machine epsilon. For either direction try the full
+step and up to `TANGENT_PLANE_STEP_HALVINGS` successive halvings. Accept the first finite,
+positive α and W with a successful evaluation and no increase in the computed modified objective.
+An invalid candidate costs a reduction. A failed direction or exhausted reduction sequence leads
+to one substitution. Shared budget exhaustion stops the trial immediately.
+`tangent_plane_shifted_steps` counts accepted shifted steps and `tangent_plane_step_reductions`
+counts all halvings. Only an unshifted Cholesky factorization tests final positive curvature.
+That test requires no feasible next step.
+
+If minimization fails, reaches the cap or ends at a saddle, a generated Full seed starts the
+shared driver from its original point on the frozen plane with the remaining work. A tracked
+minimum stays unresolved on failure to preserve lineage. A failed driver attempt leaves both
+causes recorded and cannot admit a path minimum. For a successful driver endpoint (x, v), close
+the cold pressure root on the matching present phase, or on the trial label when none matches.
+Record |ln(ρ_c v)|. With g evaluated at x, require maxᵢ|gᵢ − k| ≤ `EQUILIBRIUM_ROW_RESIDUAL`
+for k = Σᵢ xᵢ gᵢ, then test unshifted curvature at Wᵢ = xᵢ exp(−k). Charge one evaluation for
+the cold point and one evaluation and Hessian call for curvature. Reuse this root in ordinary
+admission, including binary reclosure and the critical-copy check. Reacting, charged, reservoir
+and refinement trials retain their existing driver route.
 
 ### Retained iterates after a failed trial
 
