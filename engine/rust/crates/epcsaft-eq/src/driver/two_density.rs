@@ -60,8 +60,11 @@ impl EquilibriumResult {
             .enumerate()
             .map(|(i, f)| {
                 let target = f.pressure;
-                let rho = f.composition.iter().sum::<f64>() / f.volume;
-                let point = wider_pressure(m.parameters(), t, rho, &f.composition, &mut ws)?;
+                let rho = f.molar_density();
+                let x = f
+                    .normalized_composition()
+                    .map_err(|e| epcsaft_core::Failure::Domain(format!("{e:?}")))?;
+                let point = wider_pressure(m.parameters(), t, rho, &x, &mut ws)?;
                 let mut closure = pressure_closure(&point, R * t, target, tol);
                 if eligible(c) && !closure.requested_tolerance_met && point.uncertainty.is_finite()
                 {

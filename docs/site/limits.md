@@ -191,6 +191,37 @@ establishes arbitrary ionic/reacting thermal process derivatives or physical
 process validation. Application acceptance requires its own source-backed
 inputs and independent evidence for the intended operating domain.
 
+## Discrete cloud and shadow curves
+
+`cloud_shadow_curve` requires neutral nonreacting discrete mixtures with
+positive molar masses and caller-supplied two-phase seeds. Unmonitored
+arms may continue into metastable regions. Monitoring requires liquid and
+vapor trials and cannot guarantee discovery of every branch. A lean bound
+records a required log mole fraction below the smallest positive normal
+double's log (about −708.4). The retained prefix does not extend the
+solution beyond that floor.
+
+Synthetic polymer checks establish neither real-polymer validation nor
+high-segment-count qualification. Published benchmarks and molecular
+weight distribution quadrature remain outside this interface (D5b, #468).
+
+## Fixed-feed property diagrams
+
+The dome follows one connected liquid–vapor branch of a neutral,
+nonreacting fluid with positive feed fractions. Full discovery checks
+the start. Later points carry no global stability guarantee against
+other liquids. Homogeneous rows describe the requested density branch.
+Pure lever lines end at admitted nodes without interpolating crossings.
+For mixture saturation or bulk-property constraints use
+`continue_equilibrium` or `trace_segments` and read each result with
+`property_point`. This readback accepts only fluid results without declared solids.
+
+Missing ideal thermal records prevent a diagram from starting. Outside a
+record's temperature interval, phase compositions, volume, temperature
+and pressure remain available. Enthalpy and entropy refuse extrapolation
+and affected lever nodes are omitted with a partial status. Missing molar
+masses prevent mass conversions only.
+
 ## Phase diagrams and critical candidates
 
 Finite stability and discovery searches establish evidence only for their
@@ -207,5 +238,5 @@ budget exhaustion or unlocated events leave the classification `undetermined`.
 Retain the partial graph and compatible types. No package match is claimed here.
 
 The builders exclude pressure–enthalpy and temperature–entropy diagrams,
-melting, sublimation and triple-point loci, polymer cloud and shadow curves,
+melting, sublimation and triple-point loci, discrete cloud and shadow sections,
 and cage-hydrate continuation.

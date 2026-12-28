@@ -104,8 +104,10 @@ pub(crate) mod types {
 pub(crate) mod solve;
 use solve::{CompiledSystem, EquilibriumResult};
 mod actions;
+mod cloud;
 mod diagrams;
 mod paths;
+mod property_diagram;
 mod records;
 mod solid_loci;
 pub(crate) mod stability;
@@ -125,6 +127,8 @@ pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     actions::register(m)?;
     records::register(m)?;
     paths::register(m)?;
+    cloud::register(m)?;
+    property_diagram::register(m)?;
     diagrams::register(m)?;
     solid_loci::register(m)?;
     stability::register(m)?;

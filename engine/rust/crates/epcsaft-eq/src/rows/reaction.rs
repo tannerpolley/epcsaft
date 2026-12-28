@@ -419,6 +419,72 @@ fn reference_action<S: Lanes<Real = f64>>(
     }
     Ok(v)
 }
+/// Conserved inventory per mole of solid (lattice water for a hydrate).
+pub(crate) fn solid_balance<S: Scalar>(c: &CompiledSystem, y: &[S], solid: usize, row: usize) -> S {
+    let mut value = S::from_f64(c.solids()[solid].balance[row]);
+    if let Some(h) = &c.inputs().solids[solid].cage {
+        for (j, &col) in c.layout().columns().iter().enumerate() {
+            if let Coordinate::LogCageFraction(i, m, slot) = col
+                && i == solid
+                && slot > 0
+            {
+                let site = &h.cages[m];
+                let species = site.guests[slot - 1].species_index;
+                value +=
+                    y[j].exp() * S::from_f64(site.multiplicity_per_water * c.b()[(row, species)]);
+            }
+        }
+    }
+    value
+}
+
+/// Guest free energy on the same density standard as the fluid.
+/// The empty slot has only its mixing term.
+fn slot_energy<S: Scalar<Real = f64>>(
+    site: &epcsaft_props::CageSpec,
+    slot: usize,
+    u: S,
+    t: S,
+    standards: &[S],
+) -> S {
+    if slot == 0 {
+        return u;
+    }
+    let guest = site.guests[slot - 1];
+    u + standards[guest.species_index]
+        - guest.occupancy.log_constant(t).unwrap()
+        - (S::from_f64(R) * t).log()
+}
+
+pub(super) fn cage_row<S: Lanes<Real = f64>>(
+    c: &CompiledSystem,
+    y: &[S],
+    j: usize,
+    t: S,
+    out: &Kernel<S>,
+) -> S {
+    let Coordinate::LogCageFraction(i, m, slot) = c.layout().columns()[j] else {
+        unreachable!()
+    };
+    if slot == 0 {
+        return c.layout().columns()[j..]
+            .iter()
+            .zip(&y[j..])
+            .take_while(
+                |&(&col, _)| matches!(col, Coordinate::LogCageFraction(s, k, _) if s == i && k == m),
+            )
+            .fold(-S::ONE, |sum, (_, &u)| sum + u.exp());
+    }
+    let site = &c.inputs().solids[i].cage.as_ref().unwrap().cages[m];
+    let empty = c
+        .layout()
+        .column(Coordinate::LogCageFraction(i, m, 0))
+        .unwrap();
+    slot_energy(site, slot, y[j], t, &out.standards)
+        - y[empty]
+        - out.plane[site.guests[slot - 1].species_index]
+}
+
 pub(super) fn solids<S: Lanes<Real = f64>>(
     c: &CompiledSystem,
     at: &PhasePoint,
@@ -460,7 +526,20 @@ pub(super) fn solids<S: Lanes<Real = f64>>(
         }
         out.affinity.push(affinity);
         if let Some(j) = s.column {
-            out.objective += y[j] * gs;
+            let mut energy = gs;
+            if let Some(h) = &spec.cage {
+                for (k, &col) in c.layout().columns().iter().enumerate() {
+                    if let Coordinate::LogCageFraction(s, m, slot) = col
+                        && s == i
+                    {
+                        let site = &h.cages[m];
+                        energy += S::from_f64(site.multiplicity_per_water)
+                            * y[k].exp()
+                            * slot_energy(site, slot, y[k], g.t, &out.standards);
+                    }
+                }
+            }
+            out.objective += y[j] * energy;
         }
     }
     Ok(())

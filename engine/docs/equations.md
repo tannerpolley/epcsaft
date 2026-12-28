@@ -3235,6 +3235,42 @@ $$
 h^r=RT\left[-Ta_T+(Z-1)\right].
 $$
 
+## `coexistence_quality`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Molar amount and extensive property balances for a liquid–vapor pair, total_enthalpy, total_entropy, homogeneous_mass_basis.
+- Description: With vapor mole fraction $\beta=n_V/(n_L+n_V)$ and phase molar properties $q_i$ at their own compositions, form bulk molar volume, enthalpy or entropy before converting to mass units.
+- Change note: Invert the lever only for pure, noncritical ties with distinct property values. At an interior quality, vapor mass and mole fractions agree only for equal phase molar masses.
+
+$$
+\begin{aligned}
+q &= (1-\beta)q_L+\beta q_V,\qquad q\in\{v,h,s\},\\
+\beta &= \frac{q^*-q_L}{q_V-q_L},\qquad q_V\ne q_L,\quad 0\le\beta\le1,\\
+M &= (1-\beta)M_L+\beta M_V,\qquad
+\hat q=\frac{q}{M},\qquad w_V=\frac{\beta M_V}{M}.
+\end{aligned}
+$$
+
+## `discrete_cloud_shadow`
+
+- Section: Thermodynamic properties
+- Status: Exact derivation
+- Source: Component mass balances and definitions of number and weight averages on discrete support.
+- Description: Solvent and polymer mass distributions $s_i,w_i$ each sum to unity on disjoint supports. For polymer mass fraction $\xi$, amounts per kg are $a_i$. Fix the mass $B$ in kg to give one mole at the seed $\xi_0$ and retain it along the arm.
+- Change note: For either phase evaluate log sums on polymer support $J$ or all species $I$ by subtracting the largest term before exponentiation. Use numerical molar masses $M_i$ in kg/mol.
+
+$$
+\begin{aligned}
+a_i(\xi)&=\frac{(1-\xi)s_i+\xi w_i}{M_i},\quad B=\frac{1\ \mathrm{mol}}{\sum_i a_i(\xi_0)},\quad
+n_i=B a_i,\quad \frac{dn_i}{d\xi}=B\frac{w_i-s_i}{M_i},\\
+L_q(S)&=\log\sum_{i\in S}\exp(\log x_i+q\log M_i),\\
+\xi_{\rm phase}&=\exp[L_1(J)-L_1(I)],\quad
+w_{j\mid J}=\exp[\log x_j+\log M_j-L_1(J)],\\
+M_n&=\exp[L_1(J)-L_0(J)],\quad M_w=\exp[L_2(J)-L_1(J)],\quad \mathcal D=M_w/M_n.
+\end{aligned}
+$$
+
 ## `coexistence_enthalpy_gap`
 
 - Section: Thermodynamic properties
@@ -4449,6 +4485,23 @@ C_{mj} &= (A_{mj}/T)\exp(B_{mj}/T),\qquad Z_m=1+\sum_j C_{mj}f_j,\\
 \theta_{m0}&=1/Z_m,\qquad \theta_{mj}=C_{mj}f_j/Z_m,\qquad q_j=\sum_m\nu_m\theta_{mj},\\
 n_{\rm hyd}&=1/\sum_j q_j\quad(\sum_j q_j>0),\qquad \Delta_H=\sum_m\nu_m\ln Z_m,\\
 A_H/(RT)&=(\mu_w-g_\beta)/(RT)+\Delta_H,\qquad \mathrm{SI}_H=A_H/(RT\ln 10).
+\end{aligned}
+$$
+
+## `cage_hydrate_gibbs`
+
+- Section: Equilibrium cage hydrates
+- Status: Exact derivation
+- Source: Independent single-occupancy partition function in `cage_hydrate_affinity` and constrained Gibbs minimization under ADR 0013.
+- Description: $N_H$ counts moles of lattice water. Each occupied slot carries the guest standard on the fluid density gauge. $B_{ri}$ is conserved quantity $r$ per mole of species $i$. The sums include only admitted guests on the active support.
+- Change note: The present phase has independent log fractions $u_{ms}=\ln\theta_{ms}$ including the empty slot. Stationarity under the balances and cage normalizations recovers the occupancy law and zero affinity.
+
+$$
+\begin{aligned}
+\frac{G_H}{RT}&=N_H\left[\frac{g_\beta}{RT}+\sum_m\nu_m\left(\theta_{m0}u_{m0}+
+\sum_j\theta_{mj}\left[\frac{g_j^\rho}{RT}-\ln(C_{mj}RT\rho^\circ)+u_{mj}\right]\right)\right],\\
+b_{r,H}&=N_H\left(B_{rw}+\sum_m\nu_m\sum_j\theta_{mj}B_{rj}\right),\\
+1&=\theta_{m0}+\sum_j\theta_{mj},\qquad u_{mj}-u_{m0}=\ln(C_{mj}f_j).
 \end{aligned}
 $$
 

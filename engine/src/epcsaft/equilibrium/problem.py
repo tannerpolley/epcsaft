@@ -597,7 +597,9 @@ class Solid:
     name : str
         Solid identifier.
     cage : CageHydrate or None
-        Optional lattice-water cages for a fixed T, P monitor or a Saturated onset.
+        Optional lattice-water cages. At fixed T and P, use Free() for the
+        equilibrium amount in mol of lattice water or Pinned(0) for a monitor.
+        Use Saturated() for an onset with one free intensive.
     formula : mapping of str to float
         Dimensionless dissolution coefficients for ``S -> sum_i nu_i A_i``;
         dissolved formula must be charge-neutral.
@@ -1104,6 +1106,7 @@ def _call[R](model: _EquilibriumModel, function: Callable[..., R], *args: object
 
 
 CageSelection = _core.CageSelection
+HydrateRefusal = _core.HydrateRefusal
 
 
 @dataclass(frozen=True, slots=True)
@@ -1397,9 +1400,16 @@ def jacobian_table(compiled: _core.CompiledSystem, point: Sequence[float]) -> di
 Continuation = _core.ContinuationOptions
 PhaseSeed = _core.PhaseSeed
 DiagramSeed = _core.DiagramSeed
+CloudSeed = _core.CloudSeed
+CloudOptions = _core.CloudOptions
 CriticalSeed = _core.CriticalSeed
 LineOptions = _core.LineOptions
 DiagramOptions = _core.DiagramOptions
+Homogeneous = _core.Homogeneous
+Saturation = _core.Saturation
+Lever = _core.Lever
+Quality = _core.Quality
+PropertyDiagramOptions = _core.PropertyDiagramOptions
 MonitorOptions = _core.MonitorOptions
 AdjacentTemperature = _core.AdjacentTemperature
 
@@ -1739,6 +1749,78 @@ def _line(model: _Model, options: LineOptions | None) -> LineOptions | None:
     return result
 
 
+def _isoline(line: Homogeneous | Saturation | Lever | Quality) -> Homogeneous | Saturation | Lever | Quality:
+    if isinstance(line, Homogeneous):
+        return Homogeneous(temperature=_values(line.temperature, "K", "temperature"),
+                           pressure=_values(line.pressure, "Pa", "pressure"),
+                           molar_density=_values(line.molar_density, "mol/m**3", "molar_density"),
+                           branch=line.branch)
+    if isinstance(line, Saturation):
+        return Saturation(T=si(line.T, "K", "T"), P=si(line.P, "Pa", "P"))
+    if isinstance(line, Lever):
+        units = {_core.PropertyQuantity.MolarVolume: "m**3/mol", _core.PropertyQuantity.Enthalpy: "J/mol",
+                 _core.PropertyQuantity.Entropy: "J/(mol*K)"}
+        return Lever(line.quantity, si(line.value, units[line.quantity], "value"))
+    if isinstance(line, Quality):
+        return Quality(si(line.beta, "", "beta"))
+    raise TypeError("expected Homogeneous, Saturation, Lever or Quality")
+
+
+def property_diagram(
+    model: Mixture, *, feed: Feed | Mapping[str, float] | Sequence[float] | None = None,
+    T: float | None = None, P: float | None = None, guess: float | None = None,
+    isolines: Sequence[Homogeneous | Saturation | Lever | Quality] = (),
+    options: PropertyDiagramOptions | None = None,
+) -> _core.PropertyDiagram:
+    """Trace a fixed-feed liquid–vapor dome and ordered property lines.
+
+    Fix T (K) or P (Pa). The optional guess supplies the other intensive.
+    Pure fluids default to one mole. Mixtures require a positive composition.
+    The arc controls monitor and event_policy are unsupported. Only mixtures
+    accept explicit temperature_bounds and pressure_bounds.
+    Inspect each curve's status and point failures before projecting P–h or T–s.
+    """
+    from ..eos import Mixture, Pure
+
+    if (T is None) == (P is None):
+        raise _core.ParameterError("fix exactly one of T or P")
+    if isinstance(model, Pure) and feed is None:
+        feed = [1.]
+    if not isinstance(model, Mixture) or feed is None:
+        raise _core.ParameterError("property_diagram requires a Pure model or a Mixture with feed")
+    if isinstance(feed, Mapping):
+        feed = MoleFractions(feed)
+    composition = feed_composition(model, feed) if isinstance(feed, Feed) else _values(feed, "", "feed")
+    controls = copy(options) if options is not None else PropertyDiagramOptions()
+    for control in ("monitor", "event_policy", "temperature_bounds", "pressure_bounds"):
+        if (isinstance(model, Pure) or not control.endswith("_bounds")) and getattr(controls.arc, control) is not None:
+            raise _core.ParameterError(f"property_diagram does not support arc.{control} for this model")
+    controls.arc = _arc(model, controls.arc)
+    if controls.target is not None:
+        axis, value = controls.target
+        if axis not in ("temperature", "pressure"):
+            raise _core.ParameterError("property target must specify temperature or pressure")
+        controls.target = axis, si(value, "K" if axis == "temperature" else "Pa", "target")
+    if controls.discovery is not None and controls.discovery.mode != _core.DiscoveryMode.Full:
+        raise _core.ParameterError("Full stability search required")
+    try:
+        return _call(model, _core.property_diagram, composition, si(T, "K", "T"), si(P, "Pa", "P"),
+                     si(guess, "Pa" if T is not None else "K", "guess"), [_isoline(line) for line in isolines],
+                     controls, report=True)
+    except _core.EosError as exc:
+        # Native section declarations can use ordinal species IDs (s0, s1, …).
+        exc.add_note(", ".join(f"species {i} = {name}" for i, name in enumerate(model.component_ids)))
+        raise
+
+
+def property_point(result: _core.EquilibriumResult) -> _core.PropertyPoint:
+    """Read the stored phase state directly from a fluid-only result without declared solids.
+
+    Check result.success before relying on the bulk properties.
+    """
+    return _core.property_point(result)
+
+
 def _diagram(model: _Model, options: DiagramOptions | None, count: int) -> DiagramOptions | None:
     if len(model.component_ids) != count:
         raise _core.ParameterError(f"phase diagram requires exactly {count} components")
@@ -1836,3 +1918,28 @@ def global_phase_diagram(model: _Model, *, temperatures: Sequence[float] = (),
     """Return observed binary connections and compatible diagram types over bounded sections."""
     return _call(model, _core.global_phase_diagram, temperatures=_values(temperatures, "K", "temperatures"),
                  options=_diagram(model, options, 2), report=True)
+
+
+def cloud_shadow_curve(
+    model: _Model, *, solvent: Mapping[str, float] | Sequence[float], polymer: Mapping[str, float] | Sequence[float],
+    T: float | None = None, P: float | None = None, seeds: Sequence[CloudSeed], options: CloudOptions | None = None,
+) -> _core.CloudCurve:
+    """Trace discrete cloud and shadow states at fixed T (K) or P (Pa).
+
+    Supply disjoint, separately normalized mass distributions covering every species.
+    Each seed specifies the polymer mass fraction and feed then incipient phase in mole fractions.
+    Without a monitor, continuation can follow metastable states.
+    """
+    controls = copy(options) if options is not None else CloudOptions()
+    defaults = CloudOptions().arc
+    for key in CloudOptions._fixed_controls:
+        if hasattr(controls.arc, key) and getattr(controls.arc, key) != getattr(defaults, key, None):
+            raise _core.ParameterError(f"cloud_shadow_curve does not support arc.{key}")
+    controls.arc = _arc(model, controls.arc)
+    controls.xi = _values(controls.xi, "", "xi")
+    controls.monitor = _monitor(model, controls.monitor)
+    values = [_vector(v, model.component_ids) if isinstance(v, Mapping) else _values(v, "", name)
+              for name, v in (("solvent", solvent), ("polymer", polymer))]
+    starts = [CloudSeed(si(s.xi, "", "xi"), _seed_si(s.state)) for s in seeds]
+    return _call(model, _core.cloud_shadow_curve, *values, si(T, "K", "T"), si(P, "Pa", "P"),
+                 starts, controls, report=True)

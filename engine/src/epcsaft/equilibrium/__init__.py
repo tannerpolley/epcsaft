@@ -46,10 +46,20 @@ from .problem import (
     Problem,
     Reaction,
     SolvedStateActionDirection,
-    Cage, CageHydrate, CageOnset, CageSelection, GuestOccupancy, Saturated, Solid, cage_onsets,
+    Cage, CageHydrate, CageOnset, CageSelection, HydrateRefusal, GuestOccupancy, Saturated, Solid, cage_onsets,
     flash,
     tp_flash,
     critical_point,
+    Homogeneous,
+    Saturation,
+    Lever,
+    Quality,
+    CloudSeed,
+    CloudOptions,
+    cloud_shadow_curve,
+    PropertyDiagramOptions,
+    property_diagram,
+    property_point,
     PhaseSeed,
     DiagramSeed,
     CriticalSeed,
@@ -116,6 +126,19 @@ CharacteristicLevel = _core.CharacteristicLevel
 CharacteristicPoint = _core.CharacteristicPoint
 CharacteristicTrace = _core.CharacteristicTrace
 PhaseKind = _core.PhaseKind
+PropertyQuantity = _core.PropertyQuantity
+LineStatus = _core.LineStatus
+WorkLimit = _core.WorkLimit
+PropertyPhase = _core.PropertyPhase
+PropertyPoint = _core.PropertyPoint
+PropertyCurve = _core.PropertyCurve
+PolymerPhase = _core.PolymerPhase
+CloudPoint = _core.CloudPoint
+LeanBound = _core.LeanBound
+CloudArm = _core.CloudArm
+CriticalPassage = _core.CriticalPassage
+CloudCurve = _core.CloudCurve
+PropertyDiagram = _core.PropertyDiagram
 EventPolicy = _core.EventPolicy
 EventStatus = _core.EventStatus
 TriplePoint = _core.TriplePoint
@@ -457,7 +480,7 @@ __all__ = (
     "ReactionLogPolynomial",
     "ReactionReference",
     "ReferenceSourceBasis",
-    "Cage", "CageHydrate", "CageOnset", "CageSelection", "GuestOccupancy", "Saturated", "Solid", "cage_onsets",
+    "Cage", "CageHydrate", "CageOnset", "CageSelection", "HydrateRefusal", "GuestOccupancy", "Saturated", "Solid", "cage_onsets",
     "SolvedStateActionBatch",
     "SolvedStateActionDiagnostics",
     "SolvedStateActionDirection",
@@ -482,6 +505,29 @@ __all__ = (
     "flash",
     "tp_flash",
     "critical_point",
+    "Homogeneous",
+    "Saturation",
+    "Lever",
+    "Quality",
+    "CloudSeed",
+    "CloudOptions",
+    "cloud_shadow_curve",
+    "PolymerPhase",
+    "CloudPoint",
+    "LeanBound",
+    "CloudArm",
+    "CriticalPassage",
+    "CloudCurve",
+    "PropertyDiagramOptions",
+    "property_diagram",
+    "property_point",
+    "PropertyQuantity",
+    "LineStatus",
+    "WorkLimit",
+    "PropertyPhase",
+    "PropertyPoint",
+    "PropertyCurve",
+    "PropertyDiagram",
     "bubble_point",
     "compile_problem",
     "feed_composition",

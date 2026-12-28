@@ -2907,6 +2907,11 @@ uncertainty (trial plus plane errors). Match kind and support, then compare
 the maximum of absolute log density ratio and composition infinity distance.
 Require motion within the anchor window, no equally close or closer rival
 lineage and no coincident duplicate. Support alone never joins minima.
+Count fluid appearances across phase labels as one onset only when both
+bracket ends agree in support and recorded density side, composition and
+log density differ by at most `PHASE_COINCIDENCE_DISTANCE`, and distances
+agree within their combined uncertainties, preserving all lineages and
+distinct simultaneous events.
 A successful return to the parent without descent from a resolved positive
 minimum retires that lineage and forces a Full rescan. Retain distinct new
 minima under new identities. Backtrack a newly negative minimum to a
@@ -3343,11 +3348,11 @@ reports trial-budget exhaustion and keeps the completed trials.
 In search, for systems whose fed-plus-participant species are all neutral and that declare no reactions, minimize each
 enumerated distinct start natively with Michelsen's modified tangent-plane objective (EqID:
 `michelsen_modified_tangent_plane`). Take `TANGENT_PLANE_SUBSTITUTIONS` direct substitutions (Michelsen 1982 eq.
-19), then second-order steps in αᵢ = 2√Wᵢ with the exact T,P Jacobian (eqs. 25–27). Take a step when its
-Cholesky factor exists, α stays positive and g* does not increase; otherwise take a substitution step.
-Each objective point requests the shared Helmholtz gradient. Only an attempted second-order step
-requests the exact isothermal phase Hessian at that current composition and volume, without another
-density solve. The first objective point reuses its seed's density root only when the full normalized
+19), then second-order steps in αᵢ = 2√Wᵢ with the exact T,P Jacobian (eqs. 25–27). Ordinary searches
+take a step when its Cholesky factor exists, α stays positive and g* does not increase. Otherwise take
+one substitution. Each objective point requests the shared Helmholtz gradient. Second-order proposals
+and curvature checks use the exact isothermal phase Hessian at the current composition and volume,
+without another density solve. The first objective point reuses its seed's density root only when the full normalized
 composition is exactly equal. The density owner closes each changed composition on the trial label.
 After an admitted K-value addition, when the last two trial iterates differ in log density by at most
 `DENSITY_ANCHOR_LOG_WINDOW`, anchor at the last iterate. A failed anchor or a wrong density side
@@ -3366,6 +3371,30 @@ EqID: `tangent_plane_shift_log_curvature` at arbitrary points. Exact weighted
 curvature, box admission, polish and local inertia remain shared. The normalized
 trial affinity follows EqID: `normalized_trial_reaction_affinity`; the trial is
 not required to satisfy the original zero-affinity rows.
+
+### Monitored path trials
+
+On the shifted plane with shared path limits, try the unshifted Cholesky step first. If H is
+indefinite or singular, use its symmetric eigendecomposition to solve with H + μI, where
+μ = max(|λₘᵢₙ|, √ε maxᵢⱼ|Hᵢⱼ|) − λₘᵢₙ and ε is machine epsilon. For either direction try the full
+step and up to `TANGENT_PLANE_STEP_HALVINGS` successive halvings. Accept the first finite,
+positive α and W with a successful evaluation and no increase in the computed modified objective.
+An invalid candidate costs a reduction. A failed direction or exhausted reduction sequence leads
+to one substitution. Shared budget exhaustion stops the trial immediately.
+`tangent_plane_shifted_steps` counts accepted shifted steps and `tangent_plane_step_reductions`
+counts all halvings. Only an unshifted Cholesky factorization tests final positive curvature.
+That test requires no feasible next step.
+
+If minimization fails, reaches the cap or ends at a saddle, a generated Full seed starts the
+shared driver from its original point on the frozen plane with the remaining work. A tracked
+minimum stays unresolved on failure to preserve lineage. A failed driver attempt leaves both
+causes recorded and cannot admit a path minimum. For a successful driver endpoint (x, v), close
+the cold pressure root on the matching present phase, or on the trial label when none matches.
+Record |ln(ρ_c v)|. With g evaluated at x, require maxᵢ|gᵢ − k| ≤ `EQUILIBRIUM_ROW_RESIDUAL`
+for k = Σᵢ xᵢ gᵢ, then test unshifted curvature at Wᵢ = xᵢ exp(−k). Charge one evaluation for
+the cold point and one evaluation and Hessian call for curvature. Reuse this root in ordinary
+admission, including binary reclosure and the critical-copy check. Reacting, charged, reservoir
+and refinement trials retain their existing driver route.
 
 ### Retained iterates after a failed trial
 
@@ -6731,6 +6760,47 @@ against the endpoint temperature plus or minus the larger of its absolute
 correction and temperature times row tolerance. Resolved neighbors below
 only imply UCEP, above only LCEP. Both or neither leave the side unresolved.
 
+### Fixed-feed property diagrams
+
+Use one connected liquid–vapor branch for both P–h and T–s. Require a
+positive neutral feed, one fixed intensive and ideal thermal records for
+all species before spending solver work. Require completed Full discovery
+at zero molar vapor fraction and a liquid–vapor pair. For a pure pressure
+start without a temperature estimate, seed with inverse saturation.
+
+Trace the pure envelope to its separate critical endpoint. For mixtures,
+release the fixed intensive, trace in the positive direction through one
+critical passage and require a return to the start section on the dew
+side. Read the free phase opposite the zero pin as the feed phase on
+both sides. Keep turns separately from accepted states.
+
+Evaluate homogeneous nodes in one native state batch per line. Solve pure
+saturation ties directly. Apply EqID `coexistence_quality` at noncritical
+pure nodes for fixed quality or a molar lever target. Skip unspanned
+targets and mark missing caloric reads as partial. For mixture quality,
+repeat Full discovery at the requested pin and trace toward the specified
+section without critical switching. Branch loss leaves a partial trace.
+
+Charge one work budget across the dome and ordered lines. Read every
+accepted state even after exhaustion, retaining failed slots and their
+causes. Start no further lines once the budget is exhausted.
+
+### Discrete cloud and shadow curves
+
+At fixed temperature or pressure, pin the incipient phase amount to zero.
+Trace both directions from each feed-first seed along the mass lever in
+EqID `discrete_cloud_shadow`. Read both phases' moments from solved log
+fractions. Retain interior intensive extrema only while phases are distinct.
+At coalescence solve the critical equations on the lever and check a
+reflected two-phase correction before connecting the outgoing arm.
+Keep unresolved passages and the shared work ledger. With monitoring,
+locate three-phase junctions and record their incident arms.
+
+At the normal floating-point floor, report a lean bound only if the
+remaining rows close or a reduced-support correction establishes closure
+and the required log fraction lies below the floor. Use the shadow minus
+feed chemical residual at the floor, preserving the original species index.
+
 ### Phase diagrams and connectivity
 
 `binary_phase_diagram` fixes T for Pxy or P for Txy. Correct positive
@@ -6806,6 +6876,43 @@ cell for each in-range competitor and charge one evaluation per monitor.
 Select the candidate if every competitor affinity divided by $RT$ is at
 most the row criterion. Any larger value rejects it. Otherwise an unavailable
 range leaves selection undecided. Preserve every selected coincident onset.
+
+For a free hydrate at fixed $T,P$, first solve the zero pin on the same
+work budget. Retain absence if $A_H/(RT)$ is at most the row criterion.
+Otherwise check the balance rank before adding one phase to the free fluids.
+An excess phase leaves the absent candidate available for diagnosis.
+Reuse a previous zero pin on the absent chart, including the material
+multipliers. Reserve complete present coordinates for the present chart.
+Otherwise transfer the fluid coordinates, seed cage fractions at their incipient
+values and start the amount at the inventory box fraction of the minimum
+of available water and each positive-uptake guest inventory divided by
+its uptake per water.
+
+If this lift fails for a liquid and vapor, allow one nested flash and
+one new present attempt on the same ledger. With incipient inventory
+$q$ per lattice water ($q_w=1$), choose $h$ so that the net feed
+$n-hq$ has the absent vapor's water fraction. Require $0<h$ below
+the inventory cap. Start the vapor at its absent composition and give
+the liquid that same water fraction, distributing its nonwater fraction
+in proportion to $x_i^2/y_i$ to extrapolate the absent liquid/vapor
+enrichment once. Lift the solved net fluid coordinates and multipliers
+with $h$ and the incipient cage fractions into the full-feed problem.
+Use the driver's bounded Newton correction on this lift and on complete
+caller-supplied present coordinates, with the same endpoint qualification.
+
+Only a candidate meeting the row criterion with intact fluid topology
+and $|N_H|/n_{feed}$ at or below the free-phase disappearance threshold
+triggers one absence recheck. Retain both candidates and report a
+classification conflict if affinity remains positive.
+
+Minimize EqID `cage_hydrate_gibbs` with balances and cage normalizations.
+Bound log fractions below by the log of the smallest positive normal
+floating-point value and above by zero. An empty-only cage has no upper
+bound because its normalization fixes the empty fraction to one. Polish
+with the unscaled log occupancy equations and affinity. In the reduced
+Hessian of $G/(RT)+w^\mathsf{T}c$, use the cage normalization multiplier
+$-N_H\nu_m(1+u_{m0})$. The slot diagonal is then $N_H\nu_m\theta_{ms}$,
+positive on the present branch.
 
 ### Pure stoichiometric solids
 

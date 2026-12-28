@@ -50,7 +50,7 @@ pub const fn derived(
 macro_rules! registry {
 ($( $id:ident = $entry:expr; )*) => {
 $(pub const $id:Tolerance=$entry;)*
-pub static ENTRIES:[Tolerance;91]=[$($id),*];
+pub static ENTRIES:[Tolerance;92]=[$($id),*];
 };
 }
 registry! {
@@ -145,6 +145,7 @@ registry! {
     DIFFUSION_LOCATION = root("DIFFUSION_LOCATION", 1.0e-12, Category::AlgorithmTolerance, "ALG-TRANSPORT maximum remaining Newton correction in log temperature at a stationary minimum");
     DIFFUSION_DESCENT = root("DIFFUSION_DESCENT", 1.0e-4, Category::AlgorithmTolerance, "ALG-TRANSPORT sufficient decrease as a fraction of predicted local collision descent");
     DIFFUSION_EXP_SWITCH = root("DIFFUSION_EXP_SWITCH", 0.5, Category::AlgorithmTolerance, "ALG-TRANSPORT evaluate the small logarithmic correction with expm1 near unity");
+    TANGENT_PLANE_STEP_HALVINGS = root("TANGENT_PLANE_STEP_HALVINGS", 15.0, Category::AlgorithmTolerance, "count; ALG-STABILITY path trial work limit from the #758 halving probe");
 }
 pub const EQUILIBRIUM_DENSE_KKT_MAX_DIMENSION: usize = 131;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

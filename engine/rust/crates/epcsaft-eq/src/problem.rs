@@ -392,6 +392,8 @@ pub struct StabilityTrial {
 pub enum RefusedOperation {
     Declaration,
     CentralSolve,
+    ExcessHydratePhase,
+    HydrateClassification,
     SourceRecovery,
     LoadingSearch,
     SearchNodeSolve,
@@ -452,6 +454,7 @@ pub enum SolvedStateObservableKind {
 pub enum SolvedStateActionStatus {
     Available,
     CentralSolveUnavailable,
+    FreeCageHydrate,
     DefiningEquationsNotSatisfied,
     PhaseBoundaryNotDifferentiable,
     NonuniqueCoalescedPhases,
@@ -476,6 +479,7 @@ pub enum SolvedStateActionStatus {
 }
 pub fn solved_state_status_name(status: SolvedStateActionStatus) -> &'static str {
     match status {
+        SolvedStateActionStatus::FreeCageHydrate => "free_cage_hydrate",
         SolvedStateActionStatus::Available => "available",
         SolvedStateActionStatus::CentralSolveUnavailable => "central_solve_unavailable",
         SolvedStateActionStatus::DefiningEquationsNotSatisfied => {

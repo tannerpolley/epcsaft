@@ -3793,6 +3793,10 @@ class RowKind:
     PhaseVolume: RowKind
     SolidAffinity: RowKind
     """Present free solid: -A_s/(RT), dimensionless. Absent free solid: n_s, in mol. Pinned(0) solids have no row."""
+    CageNormalization: RowKind
+    """Empty and occupied fractions sum to one for each cage."""
+    CageOccupancy: RowKind
+    """Log occupancy equilibrium for an admitted cage guest."""
 
 class Row:
     """Identity of a defining or classification equation."""
@@ -4294,6 +4298,10 @@ class CoexistenceEnthalpyGap:
     quantity: str
     unit: str
 
+class HydrateRefusal:
+    ExcessPhase: HydrateRefusal
+    Classification: HydrateRefusal
+
 class CageSelection:
     """Outcome of one onset solve and the other structures' affinity checks."""
     Selected: CageSelection
@@ -4397,7 +4405,7 @@ class EquilibriumResult:
     electric_potential_difference_v: float | None
     """Second liquid potential minus first, in volts, when a shared ion determines it."""
     constraint_multipliers: list[float]
-    """Gibbs cells: reconstructed extensive-objective multipliers for rows excluding Chemical, Pressure and SolidAffinity, preserving rows order. Material and charge values are -feed_total*lambda and -phase_amount*phi; other retained rows are zero. Feasibility cells: raw Ipopt constraint multipliers, or zeros for a Newton result.
+    """Gibbs cells: reconstructed extensive-objective multipliers for rows excluding Chemical, Pressure, SolidAffinity and CageOccupancy, preserving row order. Material, charge and cage normalization values are -feed_total*lambda, -phase_amount*phi and -N_H*nu*(1+ln theta_empty). Other retained rows are zero. Feasibility cells: raw Ipopt constraint multipliers, or zeros for a Newton result.
     """
     residuals: list[float]
     """Unclassified defining rows in rows order. Most are dimensionless; an absent free-solid row is its amount in mol."""
@@ -4455,6 +4463,8 @@ class EquilibriumResult:
     solid_diagnostic_coordinates: list[float]
     solid_classification_errors: list[float]
     """Projected amount errors in mol for present solids and log-affinity errors for absent solids. Empty without a projection."""
+    hydrate_refusal: HydrateRefusal | None
+    vanished_hydrate: EquilibriumResult | None
     solid_present: list[bool]
     solid_weak: list[bool]
     tied_with: list[list[str]]
@@ -5093,6 +5103,8 @@ class SolvedStateActionStatus:
     """Requested quantity is available on the admitted branch."""
     CentralSolveUnavailable: SolvedStateActionStatus
     """No admitted central equilibrium state is available."""
+    FreeCageHydrate: SolvedStateActionStatus
+    """Solved-state actions are unavailable for a free cage hydrate declaration."""
     DefiningEquationsNotSatisfied: SolvedStateActionStatus
     """The central defining-row residual fails action admission."""
     PhaseBoundaryNotDifferentiable: SolvedStateActionStatus
@@ -8994,3 +9006,163 @@ def melting_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tu
                  options: LineOptions) -> PureSolidPath: ...
 def sublimation_line(model: HelmholtzModel, spec: SolidSpec, start: TriplePoint | tuple[float, float],
                      options: LineOptions) -> PureSolidPath: ...
+
+class PropertyQuantity:
+    """Bulk property, averaged on a molar basis before any conversion to mass."""
+    MolarVolume: PropertyQuantity
+    Enthalpy: PropertyQuantity
+    Entropy: PropertyQuantity
+
+class LineStatus:
+    """Completion of an individual requested curve, including readback."""
+    NotStarted: LineStatus
+    Complete: LineStatus
+    Partial: LineStatus
+    Refused: LineStatus
+
+class Homogeneous:
+    """Temperature nodes (K) with pressure (Pa) or density (mol/m³) of length one or matching."""
+    temperature: Sequence[float]
+    pressure: Sequence[float] | None
+    molar_density: Sequence[float] | None
+    branch: DensityBranch
+    def __init__(self, *, temperature: Sequence[float], pressure: Sequence[float] | None = None,
+                 molar_density: Sequence[float] | None = None, branch: DensityBranch = DensityBranch.Unspecified) -> None: ...
+
+class Saturation:
+    """Pure saturation tie at exactly one of T (K) or P (Pa)."""
+    T: float | None
+    P: float | None
+    def __init__(self, *, T: float | None = None, P: float | None = None) -> None: ...
+
+class Lever:
+    """Pure lever target in m³/mol, J/mol or J/(mol K), on the declared basis."""
+    quantity: PropertyQuantity
+    value: float
+    def __init__(self, quantity: PropertyQuantity, value: float) -> None: ...
+
+class Quality:
+    """Molar vapor fraction strictly between zero and one."""
+    beta: float
+    def __init__(self, beta: float) -> None: ...
+
+class PropertyDiagramOptions:
+    """Controls for the dome and lines. Target applies to mixture quality traces."""
+    arc: ContinuationOptions
+    target: tuple[str, float] | None
+    discovery: StabilityOptions | None
+    work_limits: EquilibriumWorkLimits | None
+    def __init__(self, *, arc: ContinuationOptions = ..., target: tuple[str, float] | None = None,
+                 discovery: StabilityOptions | None = None, work_limits: EquilibriumWorkLimits | None = None) -> None: ...
+
+class PropertyPhase:
+    """Phase label when known, mole fraction of the feed, state and species mole fractions."""
+    kind: PhaseKind | None
+    fraction: float
+    state: State
+    composition: list[float]
+
+class PropertyPoint:
+    """Native readback at a common temperature (K) and pressure (Pa)."""
+    temperature: float
+    pressure: float
+    phases: list[PropertyPhase]
+    feed_phase: int | None
+    """Index of the free phase when every other phase has a zero pin."""
+    def phase(self, kind: PhaseKind) -> PropertyPhase: ...
+    def molar_mass(self) -> float:
+        """Return kg/mol for the bulk mixture."""
+    def bulk(self, quantity: PropertyQuantity, *, basis: CaloricBasis = CaloricBasis.Declared,
+             mass: bool = False) -> float:
+        """Return volume, enthalpy or entropy per mole or per kg in SI units."""
+    def vapor_mole_fraction(self) -> float: ...
+    def vapor_mass_fraction(self) -> float: ...
+
+class PropertyCurve:
+    """Ordered rows with aligned failure messages and a separate critical point."""
+    points: list[PropertyPoint | None]
+    point_failures: list[str | None]
+    path: SegmentResult
+    critical: PropertyPoint | None
+    critical_failure: str | None
+    status: LineStatus
+    failure: str | None
+    exhausted: WorkLimit | None
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+class PropertyDiagram:
+    """One liquid–vapor dome, isolines in declaration order and aggregate work."""
+    dome: PropertyCurve
+    lines: list[PropertyCurve]
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+def property_point(result: EquilibriumResult) -> PropertyPoint: ...
+def property_diagram(model: HelmholtzModel, feed: Sequence[float], t: float | None, p: float | None,
+                     guess: float | None, isolines: Sequence[Homogeneous | Saturation | Lever | Quality],
+                     options: PropertyDiagramOptions) -> PropertyDiagram: ...
+
+class CloudSeed:
+    xi: float
+    state: DiagramSeed
+    def __init__(self, xi: float, state: DiagramSeed) -> None: ...
+
+class CloudOptions:
+    _fixed_controls: tuple[str, ...]
+    arc: ContinuationOptions
+    xi: tuple[float, float]
+    monitor: MonitorOptions | None
+    max_branches: int
+    work_limits: EquilibriumWorkLimits | None
+    def __init__(self, *, arc: ContinuationOptions = ..., xi: tuple[float, float] = ..., monitor: MonitorOptions | None = ..., max_branches: int = ..., work_limits: EquilibriumWorkLimits | None = ...) -> None: ...
+
+class PolymerPhase:
+    xi: float
+    polymer_mass_fractions: list[float]
+    mn: float
+    mw: float
+    dispersity: float
+
+class CloudPoint:
+    temperature: float
+    pressure: float
+    feed: PolymerPhase
+    shadow: PolymerPhase
+
+class LeanBound:
+    phase: int
+    species: int
+    ln_x: float
+    bound: float
+    required: float
+    residual: float
+
+class CloudArm:
+    seed: CloudSeed
+    trace: SegmentResult
+    states: list[EquilibriumResult]
+    points: list[CloudPoint]
+    thresholds: list[TurningPoint]
+    lean: LeanBound | None
+    incident: int | None
+    duplicate_of: int | None
+
+class CriticalPassage:
+    from_arm: int
+    critical: EquilibriumResult
+    xi: float
+    far: EquilibriumResult | None
+    to: int | None
+
+class CloudCurve:
+    arms: list[CloudArm]
+    critical: list[CriticalPassage]
+    junctions: list[EquilibriumResult]
+    failures: list[str]
+    exhausted: str | None
+    work: PathWork
+    domain_violations: list[OutsideDomain] | None
+
+def cloud_shadow_curve(model: HelmholtzModel, solvent: Sequence[float], polymer: Sequence[float],
+                       t: float | None, p: float | None, seeds: Sequence[CloudSeed], options: CloudOptions) -> CloudCurve: ...

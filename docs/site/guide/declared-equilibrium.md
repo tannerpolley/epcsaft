@@ -348,6 +348,98 @@ Inspect the returned critical eigenvalues, zero band and residuals. A
 critical-equation candidate cannot certify global stability. See the runnable
 [critical and continuation recipe](../examples/critical-and-continuation.ipynb).
 
+## Discrete cloud and shadow curves
+
+For a synthetic binary with component IDs `s0` and `s1` and molar masses
+0.02 and 0.32 kg/mol, start at 24% polymer by mass. Supply the feed first
+and then the incipient phase. Seed compositions are mole fractions and
+densities are in mol/m³.
+
+```python
+from epcsaft import equilibrium as eq
+
+x = (0.24 / 0.32) / (0.76 / 0.02 + 0.24 / 0.32)
+state = eq.DiagramSeed(423., 5e7, [
+    eq.PhaseSeed("liquid", [1 - x, x], 12000.),
+    eq.PhaseSeed("liquid", [0.93, 0.07], 10000.),
+])
+curve = eq.cloud_shadow_curve(
+    model, T=423., solvent={"s0": 1.}, polymer={"s1": 1.},
+    seeds=[eq.CloudSeed(0.24, state)], options=eq.CloudOptions(xi=(0.185, 0.56)),
+)
+```
+
+Fix either `T` in K or `P` in Pa. Each mass distribution sums to one.
+Omitted species have zero weight. Every species must belong to exactly
+one distribution. Each arm pairs `states` with `points`, whose feed and
+shadow report polymer mass fraction, conditional polymer mass fractions,
+number and weight averages in kg/mol and dimensionless dispersity.
+
+Set `monitor`, `max_branches` and `work_limits` on `CloudOptions`.
+The builder traces both directions from each seed and selects the initial
+axis. Leave `arc.straddle` false. Use `arc` for step sizes, refinement,
+temperature and pressure bounds, and the critical gap scale
+`envelope_straddle`. Targets and event policies are unsupported.
+
+An arm's `thresholds` locate extrema with distinct phases. A binary
+critical extremum belongs in `curve.critical`. Check `far` and `to` for
+an unresolved passage. Inspect `arm.lean` for a shadow species requiring
+a log mole fraction below the numerical floor. Check `failures`,
+`exhausted` and `work` before using a partial curve. Without
+`CloudOptions.monitor`, metastable continuation is possible. Polymer
+verification covers synthetic discrete mixtures only.
+
+## Pressure–enthalpy and temperature–entropy diagrams
+
+For a pure methane model with ideal thermal data, trace from 150 K and
+read both projections from the same points.
+
+```python
+from epcsaft import equilibrium as eq
+
+diagram = eq.property_diagram(
+    methane, T=150., isolines=[eq.Quality(0.4), eq.Saturation(T=160.)]
+)
+quality = diagram.lines[0]
+if quality.status == eq.LineStatus.Complete:
+    ph = [(p.bulk(eq.PropertyQuantity.Enthalpy), p.pressure) for p in quality.points]
+    ts = [(p.bulk(eq.PropertyQuantity.Entropy), p.temperature) for p in quality.points]
+```
+
+Fix one of T (K) or P (Pa) and give the other as an optional guess.
+For a mixture supply a positive feed. On the dome use
+`p.phases[p.feed_phase]` to follow the feed from bubble to dew and
+`p.phase(eq.PhaseKind.Vapor)` to inspect the vapor. The critical point
+is separate. Use `eq.property_point(result)` only for fluid results without
+declared solids. It reads the stored phase state directly, so check
+`result.success` before using bulk properties.
+
+`Homogeneous` accepts temperature nodes and either pressure or molar
+density (one value or one per node) with a density branch. `Lever`
+takes a pure molar target in m³/mol, J/mol or J/(mol K). `Quality`
+takes a vapor mole fraction strictly between zero and one. For a mixture
+set the initial axis, direction and bounds on `PropertyDiagramOptions.arc`
+and give a target such as `("pressure", 1e6)` for the quality line.
+Without a target, a mixture `Quality` line ends with status `Partial`.
+Property diagrams reject `arc.monitor` and `arc.event_policy`. Only mixtures
+accept `arc.temperature_bounds` and `arc.pressure_bounds`.
+
+Bulk calorics default to the declared reference. Use `mass=True` for
+per-kg properties and `vapor_mass_fraction()` for mass quality.
+
+Check each curve's status. Match a missing point to `point_failures` at
+the same index. A partial trace keeps its accepted prefix and path
+diagnostics. The dome and lines share the work limits, so an exhausted
+budget can leave later lines unstarted.
+
+`PropertyCurve.domain_violations` uses zero-based rows in the curve's path
+for traces or its points for batches. Traces count accepted states, critical
+points, auxiliary states and rejected states in that order. Failed batch
+nodes keep their positions.
+Pure `Lever` and `Quality` lines reuse the dome and report `None` to avoid
+counting its nodes twice. `diagram.domain_violations` numbers rows across the
+dome followed by non-derived lines in request order.
+
 ## Phase diagrams and critical loci
 
 These functions live in `epcsaft.equilibrium`. Supply neutral, nonreacting

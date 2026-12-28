@@ -37,6 +37,8 @@ named!(
     EnvelopeCondition,
     AzeotropeCondition,
     SolidAffinity,
+    CageNormalization,
+    CageOccupancy,
     Fugacity,
     PartialPressure,
     WaterActivity,
@@ -104,6 +106,7 @@ named!(
     "SolvedStateActionStatus",
     Available,
     CentralSolveUnavailable,
+    FreeCageHydrate,
     DefiningEquationsNotSatisfied,
     PhaseBoundaryNotDifferentiable,
     NonuniqueCoalescedPhases,
@@ -150,7 +153,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "RowKind",
-        "ReactionMolarity ReactionMassAction Chemical Pressure SaturationPressure Moiety Electro Normalization PrescribedComposition Enthalpy InternalEnergy Entropy Volume CriticalMode CriticalNormalization SpinodalMode SpinodalNormalization CriticalCubic EnvelopeCondition AzeotropeCondition SolidAffinity Fugacity PartialPressure WaterActivity PH Redox LoadingRatio PhaseVolume",
+        "ReactionMolarity ReactionMassAction Chemical Pressure SaturationPressure Moiety Electro Normalization PrescribedComposition Enthalpy InternalEnergy Entropy Volume CriticalMode CriticalNormalization SpinodalMode SpinodalNormalization CriticalCubic EnvelopeCondition AzeotropeCondition SolidAffinity CageNormalization CageOccupancy Fugacity PartialPressure WaterActivity PH Redox LoadingRatio PhaseVolume",
     )?;
     enumeration(
         m,
@@ -192,7 +195,7 @@ pub fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     enumeration(
         m,
         "SolvedStateActionStatus",
-        "Available CentralSolveUnavailable DefiningEquationsNotSatisfied PhaseBoundaryNotDifferentiable NonuniqueCoalescedPhases RankDeficient NonfiniteJacobian LinearSolveResidual SupportChange IonicInsertion EnergyOrderUnavailable DensityUnavailable PressureSingular AssociationSingular AssociationIllConditioned AssociationResidual MissingThermochemistry ReferenceUnavailable OutsideInterval ThermalBoundary CentralPropertyUnavailable Nonfinite IllConditioned",
+        "Available CentralSolveUnavailable FreeCageHydrate DefiningEquationsNotSatisfied PhaseBoundaryNotDifferentiable NonuniqueCoalescedPhases RankDeficient NonfiniteJacobian LinearSolveResidual SupportChange IonicInsertion EnergyOrderUnavailable DensityUnavailable PressureSingular AssociationSingular AssociationIllConditioned AssociationResidual MissingThermochemistry ReferenceUnavailable OutsideInterval ThermalBoundary CentralPropertyUnavailable Nonfinite IllConditioned",
     )?;
     enumeration(
         m,
@@ -1320,19 +1323,30 @@ impl<'a> Domains<'a> {
                 x.extend_from_slice(&f.composition);
             }
         }
-        for (i, f) in at.phases.iter().enumerate() {
+        self.phases(&x, at.temperature, at.phases.iter().map(|f| f.pressure))
+    }
+    pub fn phases(
+        &mut self,
+        x: &[f64],
+        temperature: f64,
+        pressures: impl Iterator<Item = f64>,
+    ) -> PyResult<()> {
+        for (i, pressure) in pressures.enumerate() {
             solve::phase_domains(
                 self.model,
                 &mut self.rows,
                 self.row,
                 i,
-                &x,
-                at.temperature,
-                f.pressure,
+                x,
+                temperature,
+                pressure,
             )?;
         }
         self.row += 1;
         Ok(())
+    }
+    pub fn skip(&mut self) {
+        self.row += 1;
     }
     pub fn mark(&self) -> (usize, usize) {
         (self.rows.len(), self.row)

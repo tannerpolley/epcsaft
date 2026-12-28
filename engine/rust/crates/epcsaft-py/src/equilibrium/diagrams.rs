@@ -228,7 +228,7 @@ fn kind(v: &Any<'_>) -> PyResult<q::PhaseKind> {
         Ok(v.extract::<Arg<q::PhaseKind>>()?.0)
     }
 }
-fn seed(s: &Any<'_>) -> PyResult<eq::DiagramSeed> {
+pub(super) fn seed(s: &Any<'_>) -> PyResult<eq::DiagramSeed> {
     Ok(eq::DiagramSeed {
         temperature: get!(s, temperature),
         pressure: get!(s, pressure),
@@ -348,7 +348,7 @@ fn diagram_options(
         l,
     ))
 }
-fn fixed(T: Option<f64>, P: Option<f64>, allow_neither: bool) -> PyResult<FixedSection> {
+pub(super) fn fixed(T: Option<f64>, P: Option<f64>, allow_neither: bool) -> PyResult<FixedSection> {
     match (T, P) {
         (Some(t), None) if t.is_finite() && t > 0. => Ok(FixedSection::Temperature(t)),
         (None, Some(p)) if p.is_finite() && p > 0. => Ok(FixedSection::Pressure(p)),

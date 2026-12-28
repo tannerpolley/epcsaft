@@ -56,6 +56,18 @@ pub struct CageOccupancyEvaluation<S> {
     pub hydration_number: Option<S>,
 }
 
+impl GuestOccupancy {
+    /// ln(C / Pa⁻¹) on an admitted temperature interval.
+    pub fn log_constant<S: Scalar<Real = f64>>(self, t: S) -> Option<S> {
+        match self {
+            Self::Excluded => None,
+            Self::TwoParameter {
+                a_k_per_pa, b_k, ..
+            } => Some(S::constant(a_k_per_pa.ln()) - t.log() + S::constant(b_k) / t),
+        }
+    }
+}
+
 impl CageHydrateSpec {
     fn guest_positions(&self) -> Result<BTreeMap<usize, usize>, Failure> {
         require(!self.cages.is_empty(), "hydrate requires cages")?;
@@ -165,7 +177,7 @@ impl CageHydrateSpec {
         let mut saturation_term = S::ZERO;
         let mut trapped = vec![S::ZERO; positions.len()];
         let mut cages = Vec::with_capacity(self.cages.len());
-        let log_t = temperature_k.log();
+
         for cage in &self.cages {
             let multiplicity = S::constant(cage.multiplicity_per_water);
             // The empty site has log weight zero. Factor out the largest weight
@@ -175,16 +187,9 @@ impl CageHydrateSpec {
             let mut logs = Vec::with_capacity(cage.guests.len());
             for (j, guest) in cage.guests.iter().enumerate() {
                 let f = fugacities[positions[&guest.species_index]];
-                let log_weight = match (guest.occupancy, f) {
-                    (
-                        GuestOccupancy::TwoParameter {
-                            a_k_per_pa, b_k, ..
-                        },
-                        GuestFugacity::LogFugacity(log_f),
-                    ) => {
-                        let u = S::constant(a_k_per_pa.ln()) - log_t
-                            + S::constant(b_k) / temperature_k
-                            + log_f;
+                let log_weight = match (guest.occupancy.log_constant(temperature_k), f) {
+                    (Some(log_c), GuestFugacity::LogFugacity(log_f)) => {
+                        let u = log_c + log_f;
                         require(u.is_finite(), "nonfinite cage log weight")?;
                         if u.center() > shift.center() {
                             shift = u;

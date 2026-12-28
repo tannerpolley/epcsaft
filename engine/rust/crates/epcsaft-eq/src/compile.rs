@@ -144,6 +144,8 @@ pub struct CompiledSystem {
     log_charge_rows: Vec<(usize, usize)>,
     charge_row: Vec<Option<usize>>,
     solids: Vec<CompiledSolid>,
+    /// Retained on the pinned chart too, for solved-state action admission.
+    pub(crate) free_cage_declaration: Option<usize>,
     solid_calorics: SolidCalorics,
     standard_gibbs: Vec<f64>,
     fixed_standard: Option<StandardTerm>,
@@ -1002,7 +1004,7 @@ fn compile(
             balance: product(&b, &s.dissolution.stoichiometry),
             log_k: law.log_k,
             log_k_slope: law.log_k_slope,
-            present: false,
+            present: s.cage.is_some() && s.amount == AmountKind::Free,
             reference: law.reference,
         });
     }
@@ -1013,6 +1015,7 @@ fn compile(
         path,
         model: model.clone(),
         problem: problem.cloned(),
+        free_cage_declaration: a.free_cage(),
         inputs: a,
         topology,
         condition: condition.cloned(),
@@ -1123,6 +1126,10 @@ impl CompiledSystem {
             Coordinate::Amount(_) | Coordinate::SolidAmount(_) => self.feed_total,
             _ => 1.,
         }
+    }
+    /// Index in the caller's declaration, including a classified absent hydrate.
+    pub fn free_cage_declaration(&self) -> Option<usize> {
+        self.free_cage_declaration
     }
     pub fn model(&self) -> &CompiledModel {
         &self.model
@@ -1286,6 +1293,7 @@ impl CompiledSystem {
                 Amount(i) => format!("n[{}] / mol", name(i)),
                 LogPacking(i) => format!("ln eta[{}]", name(i)),
                 LogDensity(i) => format!("ln rho[{}] / (mol/m3)", name(i)),
+                LogCageFraction(i, m, s) => format!("ln theta[{i},{m},{s}]"),
                 SolidAmount(i) => {
                     format!("n_solid[{}] / mol", self.inputs.solids[i].dissolution.name)
                 }
@@ -1391,6 +1399,7 @@ impl CompiledSystem {
             Amount(_) => 1.,
             LogPacking(j) => packing[j],
             LogDensity(j) => self.phase_seed_pressure(j) / (R * t),
+            LogCageFraction(..) => 1.,
             SolidAmount(_) | MoietyDual(_) | ChargeDual(_) => 0.,
             Mode(i) => (1. + 0.29 * i as f64) / (n + 1) as f64,
             Titrant(i) => self.extent_seed[i],

@@ -463,6 +463,24 @@ fn predicted(c: &CompiledSystem, at: &PhasePoint, t: &ArcTangent, h: f64) -> Vec
     candidates
 }
 
+fn coincident(a: &Minimum, b: &Minimum) -> bool {
+    let (x, y) = (&a.trial, &b.trial);
+    let tol = policy::PHASE_COINCIDENCE_DISTANCE.value;
+    x.phase.support == y.phase.support
+        && x.quantities
+            .get("density_side")
+            .is_some_and(|side| y.quantities.get("density_side") == Some(side))
+        && (a.distance - b.distance).abs() <= a.error + b.error
+        && x.composition
+            .iter()
+            .zip(&y.composition)
+            .all(|(u, v)| (u - v).abs() <= tol)
+        && (x.quantities["molar_density_mol_m3"] / y.quantities["molar_density_mol_m3"])
+            .ln()
+            .abs()
+            <= tol
+}
+
 fn bracketed(
     bracket: [Record; 2],
     left: &EquilibriumResult,
@@ -490,6 +508,8 @@ fn bracketed(
     }
     for m in new {
         require(m.distance.abs() > m.error, "unresolved_trial")?;
+    }
+    for m in new {
         if m.distance < 0. {
             let a = old
                 .iter()
@@ -501,13 +521,30 @@ fn bracketed(
                 positive: a.clone(),
                 negative: m.clone(),
             };
-            candidates.push(Candidate {
+            let existing = candidates.iter_mut().find(|candidate| {
+                candidate.appearance.as_ref().is_some_and(|w| {
+                    w.positive.trial.phase.kind != a.trial.phase.kind
+                        && coincident(&w.positive, a)
+                        && coincident(&w.negative, m)
+                })
+            });
+            let candidate = Candidate {
                 kind: Transition::FluidAppears,
                 ordinal: c.phases().len(),
                 step: h * witness.positive.distance
                     / (witness.positive.distance - witness.negative.distance),
                 appearance: Some(witness),
-            });
+            };
+            if let Some(previous) = existing {
+                if matches!(
+                    (a.trial.phase.kind, a.trial.quantities["density_side"]),
+                    (PhaseKind::Liquid, 1.) | (PhaseKind::Vapor, -1.)
+                ) {
+                    *previous = candidate;
+                }
+            } else {
+                candidates.push(candidate);
+            }
         }
     }
     Ok(candidates)
@@ -1864,20 +1901,117 @@ mod tests {
         include!("../../tests/common/gibbs.rs");
     }
 
-    #[test]
-    fn appearance_requires_two_resolved_signs_on_the_same_lineage() {
+    fn appearance_fixture() -> EquilibriumResult {
         let m = fixture::model(&[0, 0]);
         let mut inputs = fixture::inputs(&m, vec![0.5, 0.5]);
         inputs.specification.temperature = Intensive::Free(Some(120.));
         inputs.specification.pressure = Intensive::Fixed(1e5);
         let c = fixture::compile(&m, fixture::vle(2, Pinned(0.)), inputs);
-        let r = correct(
+        correct(
             &mut PounceBackend,
             &c,
             &boundary_start(&c).unwrap(),
             &mut DriverLimits::default(),
         )
-        .unwrap();
+        .unwrap()
+    }
+
+    #[test]
+    fn bracketed_coincident_labels_prefer_the_density_side() {
+        let r = appearance_fixture();
+        for (side, preferred) in [(1., Some(Liquid)), (-1., Some(Vapor)), (0., None)] {
+            for kinds in [[Liquid, Vapor], [Vapor, Liquid]] {
+                let [old, new] = crossing(&r, kinds, side);
+                let events = bracketed(
+                    [Record::Accepted(0), Record::Auxiliary(0)],
+                    &r,
+                    &r,
+                    1.,
+                    &old,
+                    &new,
+                )
+                .unwrap();
+                assert_eq!(events.len(), 1);
+                assert_eq!(
+                    events[0].minimum().unwrap().trial.phase.kind,
+                    preferred.unwrap_or(kinds[0])
+                );
+            }
+        }
+    }
+
+    fn crossing(r: &EquilibriumResult, kinds: [PhaseKind; 2], side: f64) -> [[Minimum; 2]; 2] {
+        let mut monitor = MonitorEvidence::default();
+        let old = kinds.map(|kind| {
+            let mut m = monitor.departing(r, 1).unwrap();
+            m.trial.phase.kind = kind;
+            m.trial.quantities.insert("density_side".into(), side);
+            m.distance = 0.2;
+            m.error = 0.01;
+            m
+        });
+        let new = old.clone().map(|mut m| {
+            m.distance = -0.1;
+            m
+        });
+        [old, new]
+    }
+
+    #[test]
+    fn bracketed_requires_coincidence_at_both_ends() {
+        let r = appearance_fixture();
+        let pair = crossing(&r, [Liquid, Vapor], 1.);
+        let distinct = |[old, new]: [[Minimum; 2]; 2]| {
+            assert_eq!(
+                bracketed(
+                    [Record::Accepted(0), Record::Auxiliary(0)],
+                    &r,
+                    &r,
+                    1.,
+                    &old,
+                    &new
+                )
+                .unwrap()
+                .len(),
+                2
+            );
+        };
+        for end in 0..2 {
+            for label in 0..2 {
+                let mut split = pair.clone();
+                split[end][label].trial.quantities.remove("density_side");
+                distinct(split);
+            }
+            for side in [-1., 0.] {
+                let mut split = pair.clone();
+                split[end][1]
+                    .trial
+                    .quantities
+                    .insert("density_side".into(), side);
+                distinct(split);
+            }
+            let mut split = pair.clone();
+            split[end][1].trial.phase.support.pop();
+            distinct(split);
+            let mut split = pair.clone();
+            split[end][1].distance += 0.021;
+            distinct(split);
+            let mut split = pair.clone();
+            split[end][1].trial.composition[0] += 2e-6;
+            distinct(split);
+            let mut split = pair.clone();
+            *split[end][1]
+                .trial
+                .quantities
+                .get_mut("molar_density_mol_m3")
+                .unwrap() *= 1.000002;
+            distinct(split);
+        }
+    }
+
+    #[test]
+    fn appearance_requires_two_resolved_signs_on_the_same_lineage() {
+        let r = appearance_fixture();
         // Keep the phase fixed and vary the monitor evidence independently.
         let mut pos = MonitorEvidence::default().departing(&r, 1).unwrap();
         pos.distance = 0.2;

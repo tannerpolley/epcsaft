@@ -716,3 +716,82 @@ ReferenceUnavailable = _record("ReferenceUnavailable", "bracket status cause")
 PureSolidPath = _record("PureSolidPath", "path points end domain_violations")
 PureSolidPath.work = property(lambda self: self.path.work)
 PureSolidPath.states = property(lambda self: self.path.states)
+
+
+@_data(kw_only=True)
+class Homogeneous:
+    """Temperature nodes with pressure or molar density, optionally broadcast."""
+    temperature: list
+    pressure: list | None = None
+    molar_density: list | None = None
+    branch: DensityBranch = DensityBranch.Unspecified
+
+
+@_data(kw_only=True)
+class Saturation:
+    """Pure saturation tie at fixed temperature or pressure."""
+    T: float | None = None
+    P: float | None = None
+
+
+@_data()
+class Lever:
+    """Pure two-phase line at a fixed molar property value."""
+    quantity: PropertyQuantity
+    value: float
+
+
+@_data()
+class Quality:
+    """Fixed molar vapor fraction strictly between zero and one."""
+    beta: float
+
+
+def _property_controls():
+    arc = _line_controls()
+    arc.max_steps = 600
+    return arc
+
+
+@_data(kw_only=True)
+class PropertyDiagramOptions:
+    """Arclength, fixed-quality target, Full discovery and shared work limits."""
+    arc: ContinuationOptions = _field(default_factory=_property_controls)
+    target: tuple[str, float] | None = None
+    discovery: StabilityOptions | None = None
+    work_limits: EquilibriumWorkLimits | None = None
+
+
+PropertyPhase = _record("PropertyPhase", "kind fraction state composition")
+PropertyCurve = _record("PropertyCurve", "points point_failures path critical critical_failure status failure exhausted "
+                                         "work domain_violations")
+PropertyDiagram = _record("PropertyDiagram", "dome lines work domain_violations")
+
+
+@_data()
+class CloudSeed:
+    """Polymer mass fraction and a feed-first two-phase seed."""
+    xi: float
+    state: DiagramSeed
+
+
+@_data(kw_only=True)
+class CloudOptions:
+    """Interior mass-fraction bounds, both trace directions and one shared budget."""
+    arc: ContinuationOptions = _field(default_factory=_line_controls)
+    xi: tuple[float, float] = (1e-6, 1. - 1e-6)
+    monitor: MonitorOptions | None = None
+    max_branches: int = 30
+    work_limits: EquilibriumWorkLimits | None = None
+
+    _fixed_controls = ("straddle", "monitor", "event_policy", "initial_axis", "sign", "parameterization",
+                       "max_branches", "max_subsets", "envelope_max_log_step", "work_limits", "target", "direction")
+
+
+PolymerPhase = _record("PolymerPhase", "xi polymer_mass_fractions mn mw dispersity")
+CloudPoint = _record("CloudPoint", "temperature pressure feed shadow")
+LeanBound = _record("LeanBound", "phase species ln_x bound required residual")
+CloudArm = _record("CloudArm", "seed trace points thresholds lean incident duplicate_of")
+CloudArm.states = property(lambda self: self.trace.states)
+CriticalPassage = _record("CriticalPassage", "from_arm critical xi far to")
+CloudCurve = _record("CloudCurve", "arms critical junctions failures exhausted work domain_violations")
