@@ -793,20 +793,49 @@ fn solved_pair(m: &HelmholtzModel) -> EquilibriumResult {
 
 #[test]
 fn one_step_toward_critical_loses_the_two_phase_minimum() {
-    let r = solved_pair(&gibbs::model(&[0, 0]));
+    let m = gibbs::model(&[0, 0]);
+    let seed = DiagramSeed {
+        temperature: 220.,
+        pressure: 6203607.079953076,
+        phases: vec![
+            phase(Liquid, 0.8394362573425762, 10264.994529973024),
+            phase(Vapor, 0.8397532852758542, 10243.772370585057),
+        ],
+    };
+    let c = coexistence_cell(
+        &m,
+        &seed,
+        FixedSection::Temperature(seed.temperature),
+        1e-5,
+        Some(Lever(0)),
+    )
+    .unwrap();
+    // Use the solved physical pair with generic multipliers. A separate
+    // cold solve can select a different near-critical pair.
+    let mut y = c.generic_point().unwrap();
+    for (f, p) in c.layout().phases().iter().zip(c.phases()) {
+        for (j, x) in f.composition.clone().zip(&p.composition_guess) {
+            y[j] = x.ln();
+        }
+        y[f.volume.unwrap()] = p.packing_guess.unwrap().ln();
+    }
     let mut arc = diagram_options(false).line.arc;
+    arc.temperature = [80., 800.];
+    arc.sign = 1.;
     arc.options.initial_step = 0.01;
-    arc.options.max_steps = 1;
+    arc.maximum_step = arc.options.initial_step;
     let path = continuation::trace_arclength(
         &mut PounceBackend,
-        &r.compiled,
-        &r.warm_start(),
+        &c,
+        &StartPoint::coordinates(y),
         &arc,
         &mut DriverLimits::default(),
     )
     .unwrap();
     assert_eq!(path.stop, characteristic::ContinuationStop::BranchLost);
     assert_eq!(path.states.len(), 1);
+    let first = &path.states[0];
+    assert!(first.success && first.residual_norm <= c.inputs().policy.tolerances.row);
     assert_eq!(path.rejected.len(), 1);
     assert_stop_evidence(&path);
 }
