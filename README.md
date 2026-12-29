@@ -14,8 +14,11 @@ inputs and reads results from the Rust Engine.
 
 ## Install
 
+Use these commands once the 0.3.0 conda package is published. Until then,
+follow the [0.2.2 installation instructions](https://github.com/tannerpolley/epcsaft/blob/v0.2.2/README.md#install).
+
 ```bash
-conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.2
+conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.3.0
 conda activate epcsaft
 ```
 
@@ -25,13 +28,17 @@ for supported platforms and source installation.
 ## Aqueous NaCl activity
 
 <!-- nacl-example-start -->
+Use this example once the 0.3.0 source archive is published. Until then,
+follow the [0.2.2 NaCl example](https://github.com/tannerpolley/epcsaft/blob/v0.2.2/README.md#aqueous-nacl-activity).
+
 From an empty directory, download and extract the Held, Cameretti and
-Sadowski (2008) parameter packet from the **0.2.2** source release. The conda
-package includes two neutral-fluid packets.
+Sadowski (2008) parameter packet from the **0.3.0** source release. The 0.3.0
+packages bundle 21 neutral-fluid, thermochemistry and mineral packets.
+Held electrolyte parameters are excluded.
 
 ```bash
-curl -fLO https://github.com/tannerpolley/epcsaft/releases/download/v0.2.2/epcsaft-0.2.2.tar.gz
-tar -xzf epcsaft-0.2.2.tar.gz --strip-components=1 epcsaft-0.2.2/data/packets/held-cameretti-sadowski-2008/4
+curl -fLO https://github.com/tannerpolley/epcsaft/releases/download/v0.3.0/epcsaft-0.3.0.tar.gz
+tar -xzf epcsaft-0.3.0.tar.gz --strip-components=1 epcsaft-0.3.0/data/packets/held-cameretti-sadowski-2008/4
 ```
 
 In Python, calculate the molality-scale mean ionic activity coefficient

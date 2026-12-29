@@ -15,7 +15,8 @@ conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft
 See [GitHub Releases](https://github.com/tannerpolley/epcsaft/releases) for
 source archives and any wheels attached to a release.
 
-On x86-64 Linux with glibc 2.39 or newer (including Ubuntu 24.04+),
+Release 0.3.0 targets Linux x86-64 and ARM64 (`manylinux_2_28`, glibc 2.28
+or newer), Windows x86-64, and macOS on Apple silicon and Intel.
 `python -m pip install epcsaft` selects a public release wheel for CPython
 3.12, 3.13 or 3.14 when available. PyPI also carries the source distribution.
 Building this source distribution requires Python 3.12 or later, Rust 1.96.1,
