@@ -3023,9 +3023,8 @@ class StabilityTrial:
     """In declaration order on explicit indeterminate trials; empty on internal searches."""
     diagnostic_cause: str
     """Original density refusal/exception cause; empty when diagnostics complete or not requested.
-    Diagnostic root retention adds density_side, raw root_density_side (0 unspecified, 1 vapor,
-    2 liquid), identity_root_log_displacement and identity_root_residual to quantities.
-    No side is written on anchor refusal; partial identity quantities survive.
+    Diagnostic root retention adds equal density_side and root_density_side values (-1 vapor,
+    0 unspecified or unresolved, +1 liquid) to quantities; neither is written on anchor refusal.
     This reporting changes neither trial evidence nor measure availability.
     """
     seed: str
