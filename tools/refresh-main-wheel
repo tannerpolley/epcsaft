@@ -29,68 +29,80 @@ def conflict(local, remote):
                      f'retained/remote={json.dumps(remote, sort_keys=True)}')
 
 
+def require_clean_main(expected_commit=None):
+    if command('git', 'branch', '--show-current') != 'main' or command('git', 'status', '--porcelain'):
+        raise SystemExit(f'the canonical main checkout must be clean: {Path.cwd()}')
+    head = command('git', 'rev-parse', 'HEAD')
+    if expected_commit is not None and head != expected_commit:
+        conflict({'commit': head}, {'commit': expected_commit})
+    return head
+
+
 os.chdir(main_checkout(Path(__file__).resolve().parent))
-if command('git', 'branch', '--show-current') != 'main' or command('git', 'status', '--porcelain'):
-    raise SystemExit(f'the canonical main checkout must be clean: {Path.cwd()}')
-commit = command('git', 'rev-parse', 'HEAD')
-short = command('git', 'rev-parse', '--short=8', 'HEAD')
+commit = require_clean_main()
+short = command('git', 'rev-parse', '--short=8', commit)
 folder = Path(f'build/wheels/main-{short}')
 folder.mkdir(parents=True, exist_ok=True)
 # Acquire the host timing gate before the revision lock. A caller may already hold
 # the gate, so pass its file description through to the timing subprocess.
 timing_fd = acquire() if sys.platform == 'linux' else None
-lock = (folder / 'refresh.lock').open('w')
-fcntl.flock(lock, fcntl.LOCK_EX)
-record_path = folder / 'release.json'
-wheels = list(folder.glob('epcsaft-*.whl'))
-if record_path.exists():
-    record = json.loads(record_path.read_text())
-    actual = {'commit': commit, 'wheel': wheels[0].name if len(wheels) == 1 else None,
-                  'sha256': sha(wheels[0]) if len(wheels) == 1 else None}
-    if any(record.get(key) != value for key, value in actual.items()):
-        conflict(actual, record)
-    wheel = wheels[0]
-else:
-    if wheels:
-        raise SystemExit(f'unrecorded retained wheel; inspect before reuse: {wheels}')
-    subprocess.run(['bash', 'tools/setup.sh'], check=True)
-    evidence = os.environ.get('EPCSAFT_NUMERICAL_EVIDENCE', '').split()
-    if not evidence or any(not Path(path).exists() for path in evidence):
-        raise SystemExit('set EPCSAFT_NUMERICAL_EVIDENCE to existing numerical evidence paths')
-    if list(Path('build/wheels/main-current').glob('epcsaft-*.whl')):
-        previous = os.environ['EPCSAFT_PREVIOUS_PREPARED']
-        comparison = f'build/wheels/key-solves-{short}-{command("date", "+%Y%m%dT%H%M%S")}'
-        compared = run_timed(['tools/time-key-solves', previous, '.venv',
-                              '--pairs', '1', '--out', comparison], timing_fd)
-        if compared.returncode and 'gate_failures' not in json.loads(Path(comparison + '/summary.json').read_text()):
-            raise SystemExit(compared.returncode)
-        evidence.append(comparison + '/summary.json')
-    identity = json.loads(command('.venv/bin/python', 'tools/engine_identity.py'))
-    if identity['source_revision'] != commit:
-        conflict({'commit': commit}, identity)
-    with tempfile.TemporaryDirectory(prefix='.staging-', dir=folder) as staging:
-        built = Path(command('bash', 'tools/build-engine.sh', '--wheel', staging))
-        subprocess.run(['bash', 'tools/check-wheel-container.sh', str(built)], check=True)
-        wheel = folder / built.name
-        shutil.move(str(built), wheel)
-    with ZipFile(wheel) as archive:
-        metadata = next(name for name in archive.namelist() if name.endswith('.dist-info/WHEEL'))
-        tags = [line[5:] for line in archive.read(metadata).decode().splitlines() if line.startswith('Tag: ')]
-    record = {'commit': commit, 'wheel': wheel.name, 'sha256': sha(wheel), 'tags': tags,
-                  'prepared_identity': identity, 'numerical_evidence': evidence,
-                  'toolchain': identity['toolchain']}
-    record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
-if timing_fd is not None:
-    os.close(timing_fd)
-checksum = folder / (wheel.name + '.sha256')
-expected_checksum = f'{record["sha256"]}  {wheel.name}\n'
-if checksum.exists() and checksum.read_text() != expected_checksum:
-    conflict(expected_checksum, checksum.read_text())
-checksum.write_text(expected_checksum)
-current = Path('build/wheels/main-current')
-if current.exists() and not any(sha(path) == record['sha256'] for path in current.glob('*.whl')):
-    shutil.move(str(current), folder / 'previous-main-current')
-current.mkdir(exist_ok=True)
-if not (current / wheel.name).exists():
-    shutil.copy2(wheel, current / wheel.name)
-(current / 'README').write_text(f'Wheel from main {commit}, sha256 {record["sha256"]}.\nRecord/evidence: {record_path}\n')
+try:
+    lock = (folder / 'refresh.lock').open('w')
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    require_clean_main(commit)
+    record_path = folder / 'release.json'
+    wheels = list(folder.glob('epcsaft-*.whl'))
+    if record_path.exists():
+        record = json.loads(record_path.read_text())
+        actual = {'commit': commit, 'wheel': wheels[0].name if len(wheels) == 1 else None,
+                      'sha256': sha(wheels[0]) if len(wheels) == 1 else None}
+        if any(record.get(key) != value for key, value in actual.items()):
+            conflict(actual, record)
+        wheel = wheels[0]
+    else:
+        if wheels:
+            raise SystemExit(f'unrecorded retained wheel; inspect before reuse: {wheels}')
+        subprocess.run(['bash', 'tools/setup.sh'], check=True)
+        evidence = os.environ.get('EPCSAFT_NUMERICAL_EVIDENCE', '').split()
+        if not evidence or any(not Path(path).exists() for path in evidence):
+            raise SystemExit('set EPCSAFT_NUMERICAL_EVIDENCE to existing numerical evidence paths')
+        if list(Path('build/wheels/main-current').glob('epcsaft-*.whl')):
+            previous = os.environ['EPCSAFT_PREVIOUS_PREPARED']
+            comparison = f'build/wheels/key-solves-{short}-{command("date", "+%Y%m%dT%H%M%S")}'
+            compared = run_timed(['tools/time-key-solves', previous, '.venv',
+                                  '--pairs', '1', '--out', comparison], timing_fd)
+            if compared.returncode and 'gate_failures' not in json.loads(Path(comparison + '/summary.json').read_text()):
+                raise SystemExit(compared.returncode)
+            evidence.append(comparison + '/summary.json')
+        identity = json.loads(command('.venv/bin/python', 'tools/engine_identity.py'))
+        if identity['source_revision'] != commit:
+            conflict({'commit': commit}, identity)
+        with tempfile.TemporaryDirectory(prefix='.staging-', dir=folder) as staging:
+            built = Path(command('bash', 'tools/build-engine.sh', '--wheel', staging))
+            subprocess.run(['bash', 'tools/check-wheel-container.sh', str(built)], check=True)
+            wheel = folder / built.name
+            with ZipFile(built) as archive:
+                metadata = next(name for name in archive.namelist() if name.endswith('.dist-info/WHEEL'))
+                tags = [line[5:] for line in archive.read(metadata).decode().splitlines() if line.startswith('Tag: ')]
+            record = {'commit': commit, 'wheel': wheel.name, 'sha256': sha(built), 'tags': tags,
+                          'prepared_identity': identity, 'numerical_evidence': evidence,
+                          'toolchain': identity['toolchain']}
+            require_clean_main(commit)
+            shutil.move(str(built), wheel)
+        record_path.write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
+    checksum = folder / (wheel.name + '.sha256')
+    expected_checksum = f'{record["sha256"]}  {wheel.name}\n'
+    if checksum.exists() and checksum.read_text() != expected_checksum:
+        conflict(expected_checksum, checksum.read_text())
+    require_clean_main(commit)
+    checksum.write_text(expected_checksum)
+    current = Path('build/wheels/main-current')
+    if current.exists() and not any(sha(path) == record['sha256'] for path in current.glob('*.whl')):
+        shutil.move(str(current), folder / 'previous-main-current')
+    current.mkdir(exist_ok=True)
+    if not (current / wheel.name).exists():
+        shutil.copy2(wheel, current / wheel.name)
+    (current / 'README').write_text(f'Wheel from main {commit}, sha256 {record["sha256"]}.\nRecord/evidence: {record_path}\n')
+finally:
+    if timing_fd is not None:
+        os.close(timing_fd)
