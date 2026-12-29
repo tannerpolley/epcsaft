@@ -688,6 +688,32 @@ pub(super) fn correct(status: Status) -> bool {
     )
 }
 
+// Pounce 0.20's cold bound push and relative distance from a bound.
+const COLD_PUSH: f64 = 1e-2;
+
+fn seed_push(c: &CompiledSystem, seed: &[f64], tol: f64, default: f64) -> Option<f64> {
+    let eligible = c
+        .path
+        .as_ref()
+        .is_some_and(|p| p.composition_floor.is_some())
+        || matches!(
+            c.condition(),
+            Some(crate::layout::Condition::Critical { .. })
+        );
+    if !eligible {
+        return None;
+    }
+    let smallest = c
+        .layout()
+        .columns()
+        .iter()
+        .zip(seed)
+        .filter(|(col, _)| matches!(col, Coordinate::LogMoleFraction { .. }))
+        .map(|(_, y)| y.exp())
+        .fold(f64::INFINITY, f64::min);
+    Some(default.min(tol.max(COLD_PUSH * smallest)))
+}
+
 pub(super) fn run(
     c: &CompiledSystem,
     seed: &[f64],
@@ -765,15 +791,15 @@ pub(super) fn run(
                 }
                 options.seconds = Some(options.seconds.map_or(seconds, |s| s.min(seconds)));
             }
-            // Pounce 0.20's default cold bound_push. Options installs the
-            // matching warm settings and both amount watchdog safeguards.
+            let default = if warm.is_some() {
+                policy::EQUILIBRIUM_WARM_PUSH.value
+            } else {
+                COLD_PUSH
+            };
+            options.bound_push = seed_push(c, seed, options.tol, default);
             result.solver_settings = Some(SolverSettings {
                 options: options.clone(),
-                bound_push: if warm.is_some() {
-                    policy::EQUILIBRIUM_WARM_PUSH.value
-                } else {
-                    1e-2
-                },
+                bound_push: options.bound_push.unwrap_or(default),
                 warm_mu: warm.map(|_| policy::EQUILIBRIUM_WARM_MU.value),
             });
             let cell = Rc::new(RefCell::new(BoundedView {
@@ -1023,6 +1049,63 @@ mod liquid_seeds {
     }
     fn binary(x: f64) -> [f64; 2] {
         [1. - x, x]
+    }
+
+    #[test]
+    fn push_uses_the_smallest_fraction_across_phases_and_respects_both_limits() {
+        use crate::{DiagramSeed, FixedSection, PhaseSeed, coexistence_cell};
+        let m = gibbs::model(&[0, 0, 0]);
+        let seed = DiagramSeed {
+            temperature: 280.,
+            pressure: 1e5,
+            phases: vec![
+                PhaseSeed {
+                    kind: Liquid,
+                    composition: vec![0.5, 0.49999, 1e-5],
+                    density: 10000.,
+                },
+                PhaseSeed {
+                    kind: Vapor,
+                    composition: vec![0.6, 1e-6, 0.399999],
+                    density: 40.,
+                },
+            ],
+        };
+        let c = coexistence_cell(
+            &m,
+            &seed,
+            FixedSection::Both(280., 1e5),
+            1e-5,
+            Some(Coordinate::Lever(0)),
+        )
+        .unwrap();
+        let mut y = c.generic_point().unwrap();
+        for (phase, f) in c.layout().phases().iter().enumerate() {
+            for (j, x) in f.composition.clone().zip(&seed.phases[phase].composition) {
+                y[j] = x.ln();
+            }
+        }
+        for default in [COLD_PUSH, policy::EQUILIBRIUM_WARM_PUSH.value] {
+            let k = seed_push(&c, &y, 1e-10, default).unwrap();
+            assert!((k / 1e-8 - 1.).abs() < 8. * f64::EPSILON);
+            assert_eq!(seed_push(&c, &y, 1e-7, default), Some(1e-7));
+            assert_eq!(seed_push(&c, &y, 1., default), Some(default));
+        }
+    }
+
+    #[test]
+    fn pure_critical_keeps_defaults_and_ordinary_split_has_no_override() {
+        let m = gibbs::model(&[0]);
+        let c = crate::pure_saturation::critical_system(&m, 190., 4e6, 9000.).unwrap();
+        let y = c.generic_point().unwrap();
+        for default in [COLD_PUSH, policy::EQUILIBRIUM_WARM_PUSH.value] {
+            assert_eq!(seed_push(&c, &y, 1e-10, default), Some(default));
+        }
+        let ordinary = pair(&binary(0.25), &binary(1e-6), &binary(0.5));
+        assert_eq!(
+            seed_push(&ordinary, &cold_start(&ordinary).unwrap(), 1e-10, COLD_PUSH),
+            None
+        );
     }
 
     #[test]

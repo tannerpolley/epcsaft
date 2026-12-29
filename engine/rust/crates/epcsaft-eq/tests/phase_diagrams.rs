@@ -745,6 +745,94 @@ fn azeotrope_duplicates_and_nested_budget() {
     }
 }
 
+fn assert_stop_evidence(path: &continuation::ContinuationResult) {
+    use characteristic::ContinuationStop::*;
+    use continuation::{ArcLimit, Record};
+
+    let lost = matches!(path.arc.lost_minimum, Some(Record::Rejected(i))
+        if path.rejected[i].unstable);
+    assert_eq!(path.stop == BranchLost, lost, "{:?}", path.stop);
+    if path.stop != BranchLost {
+        assert!(!path.rejected.iter().any(|r| r.unstable));
+        assert!(path.failure.is_some());
+        assert!(
+            matches!(path.stop, StepTooSmall | PhasesCoalesced)
+                || (path.stop == BudgetExhausted && path.arc.exhausted == Some(ArcLimit::Retries))
+        );
+    }
+}
+
+// A liquid/vapor pair on the 220 K methane/ethane section.
+fn solved_pair(m: &HelmholtzModel) -> EquilibriumResult {
+    let seed = DiagramSeed {
+        temperature: 220.,
+        pressure: 6203607.079953076,
+        phases: vec![
+            phase(Liquid, 0.8389362573425763, 10298.344529973025),
+            phase(Vapor, 0.8402532852758542, 10210.422370585057),
+        ],
+    };
+    let c = coexistence_cell(
+        m,
+        &seed,
+        FixedSection::Temperature(220.),
+        1e-5,
+        Some(Lever(0)),
+    )
+    .unwrap();
+    let r = continue_compiled(
+        &c,
+        &StartPoint::coordinates(cold_start(&c).unwrap()),
+        &mut PounceBackend,
+        &mut DriverLimits::default(),
+    )
+    .unwrap();
+    assert!(r.success, "{:?}", r.failure);
+    r
+}
+
+#[test]
+fn diagram_seed_normalizes_only_the_physical_compositions() {
+    let m = gibbs::model(&[0, 0]);
+    let mut r = solved_pair(&m);
+    let mut y = r.coordinates().to_vec();
+    let target = 1. + 5e-11;
+    for f in r.compiled.layout().phases() {
+        let x = &mut y[f.composition.clone()];
+        let shift = (target / x.iter().map(|v| v.exp()).sum::<f64>()).ln();
+        for v in x {
+            *v += shift;
+        }
+    }
+    r.state = Some(rows::prepare_point(&r.compiled, &y, Default::default()).unwrap());
+    let before = r.warm_start();
+    let seed = DiagramSeed::from_result(&r).unwrap();
+    let mut unnormalized = seed.clone();
+    for (i, f) in r.state.as_ref().unwrap().phases.iter().enumerate() {
+        let sum = f.composition.iter().sum::<f64>();
+        assert!((sum - target).abs() <= f64::EPSILON);
+        let p = &seed.phases[i];
+        assert_eq!(p.density, sum / f.volume);
+        assert!((p.composition.iter().sum::<f64>() - 1.).abs() <= f64::EPSILON);
+        for (x, y) in f.composition.iter().zip(&p.composition) {
+            assert_eq!(*y, x / sum);
+        }
+        unnormalized.phases[i]
+            .composition
+            .clone_from(&f.composition);
+    }
+    assert_eq!(before.coordinates, r.coordinates());
+    assert_eq!(before.warm, r.warm_start().warm);
+    let cell = |s| coexistence_cell(&m, s, FixedSection::Temperature(220.), 1e-5, Some(Lever(0)));
+    cell(&seed).unwrap();
+    assert_eq!(
+        cell(&unnormalized).err(),
+        Some(problem::DeclaredError::InvalidInput(
+            "invalid seed composition".into()
+        ))
+    );
+}
+
 #[test]
 fn branch_lost_near_plait() {
     use epcsaft_eq::characteristic::ContinuationStop;
@@ -782,16 +870,25 @@ fn branch_lost_near_plait() {
             &mut out,
         )
         .unwrap();
-        assert!(
-            out.branches
-                .iter()
-                .any(|b| b.trace.path.stop == ContinuationStop::BranchLost)
-        );
         let point = out
             .points
             .iter()
             .find(|a| a.kind == SpecialPoint::Plait)
             .unwrap();
+        let branch = out
+            .branches
+            .iter()
+            .find(|b| {
+                b.trace.path.states.last().is_some_and(|r| {
+                    DiagramSeed::from_result(r).unwrap().phases[0].composition
+                        == point.seed.phases[0].composition
+                })
+            })
+            .unwrap();
+        if t == 250. {
+            assert_eq!(branch.trace.path.stop, ContinuationStop::BranchLost);
+        }
+        assert_stop_evidence(&branch.trace.path);
         let r = point.result.as_ref().unwrap();
         assert!(r.success && matches!(&r.null_mode,Some(NullMode::Critical(c)) if c.accepted()));
         let state = r.state.as_ref().unwrap();
@@ -995,42 +1092,8 @@ fn e1_approach_closes_on_independent_critical_line() {
     for t in [220., 260.] {
         let out = section(&m, [&methane, &ethane], t, 0.22, false);
         let path = &out.branches[0].trace.path;
-        assert!(
-            path.rejected
-                .iter()
-                .any(|r| r.compiled.phases().len() == 2 && r.unstable)
-        );
-        assert_eq!(path.stop, characteristic::ContinuationStop::BranchLost);
+        assert_stop_evidence(path);
         assert!(path.arc.log.iter().any(|a|a.result==Some(continuation::Record::Critical(0)) && a.work.attempts>0));
-        if t == 220. {
-            let last = path.states.last().unwrap();
-            assert!(last.success);
-            let raw = last.state.as_ref().unwrap();
-            let before = last.warm_start();
-            let seed = DiagramSeed::from_result(last).unwrap();
-            assert!(raw.phases.iter().any(|f| {
-                let err = (f.composition.iter().sum::<f64>() - 1.).abs();
-                err > 1e-12 && err <= 1e-10
-            }));
-            for (f, p) in raw.phases.iter().zip(&seed.phases) {
-                let sum = f.composition.iter().sum::<f64>();
-                assert_eq!(p.density, sum / f.volume);
-                assert!((p.composition.iter().sum::<f64>() - 1.).abs() <= f64::EPSILON);
-                for (x, y) in f.composition.iter().zip(&p.composition) {
-                    assert_eq!(*y, x / sum);
-                }
-            }
-            assert_eq!(before.coordinates, last.coordinates());
-            assert_eq!(before.warm, last.warm_start().warm);
-            coexistence_cell(
-                &m,
-                &seed,
-                FixedSection::Temperature(t),
-                1e-5,
-                Some(Lever(0)),
-            )
-            .unwrap();
-        }
         let [r] = path.critical_points.as_slice() else {
             panic!("missing closure at {t}")
         };

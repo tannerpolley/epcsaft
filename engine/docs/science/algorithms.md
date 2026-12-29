@@ -1616,8 +1616,11 @@ primal point. With $a=1/N_{feed}$ and amount chart $S_i$, equality multipliers
 are stored as $a\lambda$ and bound multipliers as $a u_i z_i/S_i$, where
 $u_i=N_{feed}$ for phase-amount coordinates and one otherwise; the next solve
 reverses these transformations using its own feed total and chart.
-Warm initialization uses primal and multiplier pushes of
-`EQUILIBRIUM_WARM_PUSH` and monotone barrier `EQUILIBRIUM_WARM_MU`.
+Warm initialization uses the monotone barrier `EQUILIBRIUM_WARM_MU` and
+a multiplier push of `EQUILIBRIUM_WARM_PUSH` ($10^{-6}$). The primal push
+is the same except for critical cells and composition-floor loci, where
+it is $\min(10^{-6},\max(\mathrm{tol},10^{-2}e))$ with $e$ defined under
+[Mixture critical loci and coexistence](#mixture-critical-loci-and-coexistence).
 Nonfinite operands, changed layouts, fixed bounds or multipliers above the
 effective scaled cap refuse transfer. Restoration or a failed warm attempt permits one primal-only
 fallback within the same iteration/time budget; all attempted work is retained.
@@ -5627,8 +5630,10 @@ coverage. [Andrews 2000](https://doi.org/10.1111/1468-0262.00114)
 
 ### Composition bounds in cold attempts
 
-A cold stability-trial attempt uses the optimizer's `bound_push` and
-`bound_frac`. If the optimizer ends optimal and the Engine classifies the attempt as
+Ordinary cold solves, including declared Gibbs minimizations and stability
+trials, keep the optimizer defaults of $10^{-2}$ for both `bound_push` and
+`bound_frac`, even for nearly pure phases. If the optimizer ends optimal
+and the Engine classifies a stability-trial attempt as
 stalled, list species whose end-point log fraction is within
 $\kappa\max(1, |\ell_i|)$ of the lower log bound $\ell_i$, where $\kappa$ is the
 consumed `bound_push`, and whose returned classified chemical row exceeds
@@ -6722,6 +6727,23 @@ at fixed total and close the last by difference. Enforce a positive floor
 below 1/C including the dependent ternary edge. Count freed intensives
 plus C − 1 against one condition per incipient phase, two for criticality
 and one if a section is present.
+
+For a critical condition (including a pure-component lift) or a path with
+a composition floor, preserve the supplied seed when initializing Pounce.
+Let $e=\min_j \exp(y_j)$ over all log mole fractions in the physical
+seed, across all phases. Use the attempt's row tolerance $\mathrm{tol}$
+and the default primal push $k_0$ ($10^{-2}$ cold, $10^{-6}$ warm) to set
+
+$$
+k=\min(k_0,\max(\mathrm{tol},10^{-2}e)).
+$$
+
+This applies Pounce's relative bound distance to the smallest composition
+scale. It limits the initial shift at a unit-scale bound, including a
+composition lever, to 1% of that fraction unless the tolerance dominates.
+Recompute the primal push for each attempt, including a cold fallback.
+The bounds, `bound_frac` and multiplier settings are unchanged. Azeotrope
+points and lines have no such composition floor and keep the defaults.
 
 `critical_line` releases binary composition with both intensives free and
 one section (ALG-EQUILIBRIUM). Fixing one intensive instead gives a binary

@@ -242,6 +242,7 @@ impl EquilibriumNlpView {
             nonreacting_multiphase: a.reactions.is_empty() && c.phases().len() > 1,
             positive_liquid_restart: false,
             start_with_resto: false,
+            bound_push: None,
         }
     }
     pub fn physical_point(&self, x: &[f64]) -> Result<Vec<f64>> {
