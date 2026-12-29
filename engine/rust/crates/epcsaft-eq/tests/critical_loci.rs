@@ -996,15 +996,21 @@ const TRIDECANE: (f64, f64, f64) = (5.6877, 3.9143, 249.78);
 #[test]
 fn monitored_heavy_critical_interceptions() {
     use epcsaft_core::numerical_policy::EQUILIBRIUM_MAX_ITERATIONS;
-    for (a, b) in [
-        ((1., 3.7039, 150.03), (3.0576, 3.7983, 236.77)),
-        (CO2, TRIDECANE),
+    let methane = (1., 3.7039, 150.03);
+    let mut coarse = None;
+    for (a, b, cadence, step, branches) in [
+        (methane, (3.0576, 3.7983, 236.77), 10, 0.2, 2),
+        (CO2, TRIDECANE, 10, 0.2, 2),
+        (methane, (2.6896, 3.7729, 231.2), 10, 0.2, 1),
+        (CO2, TRIDECANE, 1, 0.05, 1),
     ] {
         let mut o = diagram_options(true);
-        o.line.monitor.as_mut().unwrap().cadence = 10;
+        o.line.monitor.as_mut().unwrap().cadence = cadence;
+        o.line.arc.maximum_step = step;
+        assert!(o.seeds.is_empty());
         o.line.arc.temperature = [100., 1000.];
         o.line.arc.pressure = [1., 2e8];
-        o.max_branches = 2;
+        o.max_branches = branches;
         let out = global(
             &chains(&[a, b], 0.),
             [&chains(&[a], 0.), &chains(&[b], 0.)],
@@ -1037,23 +1043,51 @@ fn monitored_heavy_critical_interceptions() {
                 .iter()
                 .any(|(_, m)| m.distance < -m.error)
         );
-        let heavy = &out.lines[1];
-        assert!(!heavy.path.states.is_empty());
-        if a == CO2 {
-            for line in [light, heavy] {
-                assert_eq!(line.status, Some(EventStatus::UnresolvedTrial));
-                assert!(matches!(&line.path.failure,
-                    Some(DeclaredError::RefusedOperation { detail, .. })
-                    if detail.contains("lost backtracked minimum")));
-                // Backtracking retired the tracked minimum as a critical
-                // copy. A completed rescan could not recover that lineage.
-                let last = line.monitor.scans.last().unwrap();
-                assert!(last.lineage.is_none() && last.report.no_descent_in_trial_set);
+        if a == CO2 || branches == 1 {
+            for (i, line) in out.lines.iter().enumerate() {
+                let (t, p) = if a == methane {
+                    (195.751270, 5.145829)
+                } else if i == 0 {
+                    (312.897872, 8.445611)
+                } else {
+                    (312.655014, 8.399775)
+                };
+                assert_eq!(
+                    line.status,
+                    Some(EventStatus::CriticalCandidate),
+                    "{:?}",
+                    line.path.failure
+                );
+                assert_eq!(out.graph.edges[i].to, Node::Endpoint(i));
+                let ep = &out.endpoints[out.endpoint_nodes[i]];
+                assert!(ep.result.success);
+                assert!(
+                    matches!(&ep.result.null_mode, Some(NullMode::Critical(c)) if c.accepted())
+                );
+                let state = ep.result.state.as_ref().unwrap();
+                let (temperature, pressure) = (state.temperature, state.pressure);
+                // Independently solved from the opposite-sign sections (K, MPa).
+                assert_eq!(format!("{temperature:.6}"), format!("{t:.6}"));
+                assert_eq!(format!("{:.6}", pressure / 1e6), format!("{p:.6}"));
+                if a == CO2 {
+                    if i == 0 && cadence == 10 {
+                        coarse = Some((temperature, pressure));
+                    } else {
+                        let (reference_t, reference_p) = if i == 1 {
+                            (312.6550138198952, 8399774.77695539)
+                        } else {
+                            coarse.unwrap()
+                        };
+                        assert!((temperature / reference_t - 1.).abs() <= 1e-8);
+                        assert!((pressure / reference_p - 1.).abs() <= 1e-8);
+                    }
+                }
+                if cadence == 10 {
+                    check_fold_witness(line);
+                }
             }
-            assert_eq!(out.graph.edges[0].to, Node::Unlocated);
-            assert_eq!(out.graph.edges[1].to, Node::Unlocated);
-            assert!(out.endpoints.is_empty());
         } else {
+            let heavy = &out.lines[1];
             // Independent FeOs/teqp references, upper then lower (K, Pa).
             for (i, line, t, p) in [
                 (0, light, 193.34110387, 4_882_692.530),
@@ -1090,14 +1124,84 @@ fn monitored_heavy_critical_interceptions() {
             );
         }
         assert_eq!(out.classification().unique, None);
+        if branches == 2 {
+            assert!(
+                out.lines[1]
+                    .monitor
+                    .minima
+                    .iter()
+                    .any(|(_, m)| m.distance < -m.error)
+            );
+        }
+    }
+}
+
+fn check_fold_witness(line: &SegmentResult) {
+    use continuation::Record::Accepted;
+    let path = &line.path;
+    let n = path.states.len();
+    assert_eq!(path.arc.tangents.len(), n);
+    assert_eq!(path.arc.distance.len(), n);
+    assert_eq!(path.path_values.len(), n);
+    assert!(path.arc.distance.windows(2).all(|s| s[0] < s[1]));
+    assert!(line.metastable.iter().all(|r| !matches!(r, Accepted(_))));
+    let [Accepted(left), right] = path.arc.bracket.unwrap() else {
+        panic!("expected accepted left section")
+    };
+    let evidence = &line.monitor;
+    let &(retirement, retired) = evidence.retired.last().unwrap();
+    // Count only scans after the retirement trial. The old forward pass
+    // may already have made a cadence scan at the restart anchor.
+    let at = evidence
+        .scans
+        .iter()
+        .rposition(|s| s.state == retirement && s.lineage == Some(retired))
+        .unwrap();
+    let scans = &evidence.scans[at + 1..];
+    assert_eq!(scans[0].state, retirement);
+    assert!(scans[0].lineage.is_none() && scans[0].report.completed);
+    let anchor = scans
+        .iter()
+        .find_map(|s| match s.state {
+            Accepted(i) => Some(i),
+            _ => None,
+        })
+        .unwrap();
+    assert!(anchor < left);
+    for id in (anchor..=left).map(Accepted).chain([right]) {
         assert!(
-            heavy
-                .monitor
-                .minima
+            scans
                 .iter()
-                .any(|(_, m)| m.distance < -m.error)
+                .any(|s| s.state == id && s.lineage.is_none() && s.report.completed),
+            "missing Full scan at {id:?}"
         );
     }
+    // Coincident liquid and vapor labels can represent one appearance.
+    let mut crossings = 0;
+    for (_, m) in evidence
+        .minima
+        .iter()
+        .filter(|(id, m)| *id == right && m.distance < -m.error)
+    {
+        crossings += 1;
+        assert!(!evidence.retired.iter().any(|(_, l)| *l == m.lineage));
+        assert!(
+            !evidence
+                .minima
+                .iter()
+                .any(|(id, n)| *id == Accepted(anchor) && n.lineage == m.lineage)
+        );
+        for k in anchor + 1..=left {
+            assert!(
+                evidence.minima.iter().any(|(id, n)| *id == Accepted(k)
+                    && n.lineage == m.lineage
+                    && n.distance > n.error),
+                "missing positive lineage {} at section {k}",
+                m.lineage
+            );
+        }
+    }
+    assert!(crossings > 0);
 }
 
 #[test]
