@@ -973,6 +973,29 @@ fn section(
     out
 }
 
+fn a1_spectrum(m: &HelmholtzModel, f: &PhaseSeed) -> spinodal::HelmholtzSpectrum {
+    let x = &f.composition;
+    let h = m
+        .evaluate(
+            343.15,
+            1. / f.density,
+            x,
+            epcsaft_props::DerivativeOrder::IsothermalPhaseHessian,
+        )
+        .unwrap();
+    spinodal::HelmholtzSpectrum::from_hessian(
+        &h,
+        x,
+        x,
+        None,
+        math::JacobiControls {
+            tolerance: f64::EPSILON,
+            max_sweeps: 100,
+        },
+    )
+    .unwrap()
+}
+
 #[test]
 fn unseeded_a1_gap_requires_matched_appearance() {
     let m = gross(&[0, 1]);
@@ -994,16 +1017,23 @@ fn unseeded_a1_gap_requires_matched_appearance() {
             .chain(&on.branches)
             .all(|b| b.trace.path.critical_points.is_empty())
     );
-    let mut gap =
-        off.branches
-            .iter()
-            .map(|b| {
-                let p = &b.trace.path;
-                assert!(p.rejected.iter().any(|r| r.unstable
-                    && format!("{:?}", r.failure).contains("local phase instability")));
-                DiagramSeed::from_result(p.states.last().unwrap()).unwrap()
-            })
-            .collect::<Vec<_>>();
+    let mut gap = off
+        .branches
+        .iter()
+        .map(|b| {
+            let p = &b.trace.path;
+            let mut unstable = p.rejected.iter().filter(|r| r.unstable).peekable();
+            assert!(unstable.peek().is_some());
+            for r in unstable {
+                assert!(format!("{:?}", r.failure).contains("local phase instability"));
+                assert!(DiagramSeed::from_result(r).unwrap().phases.iter().any(|f| {
+                    let h = a1_spectrum(&m, f);
+                    h.lowest_eigenvalue() < -h.band
+                }));
+            }
+            DiagramSeed::from_result(p.states.last().unwrap()).unwrap()
+        })
+        .collect::<Vec<_>>();
     gap.sort_by(|a, b| a.phases[0].composition[0].total_cmp(&b.phases[0].composition[0]));
     assert!(gap[0].phases[0].composition[0] < 0.13 && gap[1].phases[0].composition[0] > 0.24);
     // The initial metastable tie has a negative minimum but no positive
@@ -1064,8 +1094,49 @@ fn unseeded_a1_gap_requires_matched_appearance() {
     let r = triples[0].result.as_ref().unwrap();
     assert!(r.success);
     let mut q = DiagramSeed::from_result(r).unwrap();
+    let at = r.state.as_ref().unwrap();
+    for f in &at.phases {
+        assert!((f.composition.iter().sum::<f64>() - 1.).abs() <= 1e-12);
+    }
+    for (i, z) in at.feed.iter().enumerate() {
+        let total = at
+            .phases
+            .iter()
+            .map(|f| f.amount * f.composition[i])
+            .sum::<f64>();
+        assert!((total - z).abs() <= 1e-12);
+    }
+    assert_eq!(q.temperature, 343.15);
+    assert_eq!(q.phases.iter().filter(|f| f.kind == Liquid).count(), 2);
+    let mut fugacities: Vec<[f64; 2]> = vec![];
+    for f in &q.phases {
+        let state = m
+            .state(
+                q.temperature,
+                f.density,
+                &f.composition,
+                false,
+                Default::default(),
+            )
+            .unwrap();
+        assert!((state.pressure / q.pressure - 1.).abs() <= 1e-10);
+        let phi = state.log_fugacity_coefficient.unwrap();
+        let log_f = std::array::from_fn(|i| phi[i].unwrap() + f.composition[i].ln());
+        for other in &fugacities {
+            assert!((0..2).all(|i| (log_f[i] - other[i]).abs() <= 1e-10));
+        }
+        fugacities.push(log_f);
+        if f.kind == Liquid {
+            assert!(a1_spectrum(&m, f).lowest_eigenvalue() > 0.);
+        }
+    }
     q.phases
         .sort_by(|a, b| a.composition[0].total_cmp(&b.composition[0]));
+    assert!(
+        q.phases
+            .windows(2)
+            .all(|p| p[1].composition[0] - p[0].composition[0] > 0.1)
+    );
     assert_eq!((q.pressure * 1e4).round(), 682756752.);
     for (p, x) in q.phases.iter().zip([113988., 278183., 558561.]) {
         assert_eq!((p.composition[0] * 1e6).round(), x);
@@ -1122,4 +1193,142 @@ fn e1_approach_closes_on_independent_critical_line() {
         same(a.phases[0].density, q.phases[0].density);
         same(a.phases[0].composition[0], q.phases[0].composition[0]);
     }
+}
+
+#[test]
+fn a1_incident_coverage() {
+    let m = gross(&[0, 1]);
+    let mut o = diagram_options(true);
+    o.max_branches = 6;
+    o.line.arc.maximum_step = 0.1;
+    let mut out = PhaseDiagram::default();
+    binary_phase_diagram(
+        &mut PounceBackend,
+        &m,
+        [&gross(&[0]), &gross(&[1])],
+        FixedSection::Temperature(343.15),
+        &o,
+        &mut DriverLimits::default(),
+        &mut out,
+    )
+    .unwrap();
+    use continuation::{
+        Operation,
+        Record::{Accepted, Auxiliary},
+    };
+    assert_eq!(out.branches.len(), 5);
+    for b in &out.branches {
+        let t = &b.trace;
+        assert!(!t.path.states.is_empty());
+        for (i, r) in t.path.states.iter().enumerate() {
+            let s = DiagramSeed::from_result(r).unwrap();
+            assert!(
+                s.phases
+                    .iter()
+                    .all(|f| a1_spectrum(&m, f).lowest_eigenvalue() > 0.),
+                "unstable {:?} state {i}",
+                b.incident
+            );
+            assert!(t.monitor.scans.iter().any(|scan| scan.state == Accepted(i)));
+        }
+        for scan in &t.monitor.scans {
+            if matches!(scan.state, Accepted(_)) {
+                assert!(scan.report.completed && scan.report.undecided().is_empty());
+                assert!(scan.report.witnesses().next().is_none());
+            }
+        }
+        assert!(
+            t.monitor
+                .minima
+                .iter()
+                .all(|(id, a)| !matches!(id, Accepted(_)) || a.distance >= -a.error)
+        );
+    }
+    // Identify the incident arms by their physical seeds, independently of queue order.
+    let mut lv = out
+        .branches
+        .iter()
+        .filter(|b| {
+            matches!(b.seed.phases.as_slice(),
+        [l,v] if l.kind == Liquid && v.kind == Vapor)
+        })
+        .collect::<Vec<_>>();
+    lv.sort_by(|a, b| a.seed.phases[0].composition[0].total_cmp(&b.seed.phases[0].composition[0]));
+    let [reverse, water, ethanol, initial] = lv.as_slice() else {
+        panic!("expected four LV arms")
+    };
+    assert!(initial.incident.is_none() && initial.seed.phases[0].composition[0] > 0.99);
+    assert!(reverse.incident.is_none() && reverse.seed.phases[0].composition[0] < 0.01);
+    let (parent, removed) = water.incident.unwrap();
+    assert_eq!(out.points[parent].kind, SpecialPoint::ThreePhase);
+    let ll = out
+        .branches
+        .iter()
+        .find(|b| matches!(b.seed.phases.as_slice(),[a,b] if a.kind==Liquid && b.kind==Liquid))
+        .unwrap();
+    assert!(ll.incident.is_some_and(|(i, _)| i == parent));
+    assert!(ethanol.incident.is_some_and(|(i, _)| i == parent));
+    assert!(water.seed.phases[0].composition[0] < ethanol.seed.phases[0].composition[0]);
+    let [r] = ll.trace.path.critical_points.as_slice() else {
+        panic!("missing LL closure")
+    };
+    assert!(
+        r.success
+            && r.residual_norm <= 1e-12
+            && matches!(&r.null_mode, Some(NullMode::Critical(c)) if c.accepted())
+    );
+    let s = DiagramSeed::from_result(r).unwrap();
+    assert!((s.pressure - 85.847e6).abs() < 500.);
+    assert!((s.phases[0].composition[0] - 0.181615).abs() < 5e-7);
+    assert!((s.phases[0].density - 38128.1).abs() < 0.05);
+
+    let t = &water.trace;
+    let p = &t.path;
+    assert_eq!(p.stop, characteristic::ContinuationStop::LeftDomain);
+    assert!(t.status.is_none() && p.cause.is_none());
+    assert!(
+        (p.states.last().unwrap().state.as_ref().unwrap().phases[0].composition[0] - 1e-5).abs()
+            < 1e-12
+    );
+    assert!(
+        matches!(&p.failure, Some(problem::DeclaredError::InvalidInput(msg)) if msg.starts_with("ambiguous minimum identity: displacement"))
+    );
+    // The initial lever coordinate is zero, so the projected coordinates
+    // measure the ratio of attempted arclengths.
+    let mut steps = p.arc.log.iter().filter(|a| a.operation == Operation::Step);
+    let rejected = steps.next().unwrap();
+    let accepted = steps.next().unwrap();
+    assert_eq!(rejected.result, Some(Auxiliary(0)));
+    assert_eq!(accepted.result, Some(Accepted(1)));
+    assert!((accepted.coordinate / rejected.coordinate - 0.5).abs() < 1e-12);
+    let pin = DiagramSeed::from_result(out.points[parent].result.as_ref().unwrap()).unwrap();
+    let old = &pin.phases[removed];
+    assert_eq!(old.kind, Liquid);
+    same(old.composition[0], ethanol.seed.phases[0].composition[0]);
+    let [(retired, lineage)] = t.monitor.retired.as_slice() else {
+        panic!("missing retirement")
+    };
+    let displacement = |id| {
+        let scan = t
+            .monitor
+            .scans
+            .iter()
+            .find(|s| s.state == id && s.lineage == Some(*lineage))
+            .unwrap();
+        let trial = &scan.report.trials[0];
+        let dx = (trial.composition[0] - old.composition[0]).abs();
+        let drho = (trial.quantities["molar_density_mol_m3"] / old.density)
+            .ln()
+            .abs();
+        dx.max(drho)
+    };
+    assert!(displacement(Auxiliary(0)) > 1.01_f64.ln());
+    assert!(displacement(Accepted(1)) <= 1.01_f64.ln());
+    assert!(
+        matches!(retired, Accepted(_))
+            && t.monitor
+                .scans
+                .iter()
+                .any(|s| s.state == *retired && s.lineage.is_none() && s.report.completed)
+    );
 }

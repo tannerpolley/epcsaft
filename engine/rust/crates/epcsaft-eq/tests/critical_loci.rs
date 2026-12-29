@@ -1265,3 +1265,83 @@ fn methane_dodecane_ucep() {
         (EndpointSide::Upper, Liquid, [Liquid, Vapor])
     );
 }
+
+#[test]
+fn methane_nonane_fold_preserves_supplied_mode() {
+    // Gross and Sadowski (2001), Table 2. Both basins occur at the same feed.
+    let m = chains(&[(1., 3.7039, 150.03), (4.2079, 3.8448, 244.51)], 0.);
+    let methane = 0.9310002674988992;
+    let solve = |scale: f64, mode| {
+        let seed = CriticalSeed {
+            state: DiagramSeed {
+                temperature: 231.691714 * scale,
+                pressure: 23.330324e6 * scale,
+                phases: vec![phase(Liquid, methane, 16973.737 * scale)],
+            },
+            mode,
+        };
+        let r = mixture_critical_point(&mut PounceBackend, &m, &seed, &mut DriverLimits::default())
+            .unwrap();
+        assert!(r.success, "{:?}", r.failure);
+        let Some(NullMode::Critical(c)) = &r.null_mode else {
+            panic!("missing critical mode")
+        };
+        assert!(c.accepted());
+        (
+            DiagramSeed::from_result(&r).unwrap(),
+            c.diagnostics.mode.clone(),
+        )
+    };
+    let (upper, mode) = solve(1., vec![]);
+    let (lower, _) = solve(1.01, vec![]);
+    for (s, t, p, rho) in [
+        (&upper, 231.6917, 23.3303e6, 16973.74),
+        (&lower, 213.9572, 19.2010e6, 17636.85),
+    ] {
+        let f = &s.phases[0];
+        assert!(
+            (s.temperature - t).abs() < 1e-4
+                && (s.pressure - p).abs() < 100.
+                && (f.density - rho).abs() < 0.01,
+            "{} {} {}",
+            s.temperature,
+            s.pressure,
+            f.density
+        );
+        let x = &f.composition;
+        assert!((x[0] - methane).abs() <= 1e-12);
+        let v = 1. / f.density;
+        // Reconstruct sqrt(x) H sqrt(x) and its null direction independently
+        // of the solved mode. The ideal term contributes the identity.
+        let h = m
+            .evaluate(s.temperature, v, x, epcsaft_props::DerivativeOrder::Hessian)
+            .unwrap();
+        // The derivative axes are (T, V, n_methane, n_nonane).
+        let amount = |i: usize, j: usize| h.hessian[(i + 2) * h.gradient.len() + j + 2];
+        let a = 1. + x[0] * amount(0, 0);
+        let b = (x[0] * x[1]).sqrt() * amount(0, 1);
+        let d = 1. + x[1] * amount(1, 1);
+        assert!((a * d - b * b).abs() <= 1e-10 && a + d > 0.);
+        let norm = a.hypot(b);
+        let u = [0., 0., -b * x[0].sqrt() / norm, a * x[1].sqrt() / norm];
+        let w = [0., 0., a * x[0].sqrt() / norm, b * x[1].sqrt() / norm];
+        let residual = |dirs: &[&[f64]]| m.residual_contraction(s.temperature, v, x, dirs).unwrap();
+        // Add ideal amount derivatives at fixed T,V before relaxing the
+        // transverse mode, whose eigenvalue is the trace at det(H) = 0.
+        let cubic = |z: &[f64]| {
+            residual(&[&u, &u, z])
+                - (0..2)
+                    .map(|i| (u[i + 2] / x[i]).powi(2) * z[i + 2])
+                    .sum::<f64>()
+        };
+        let fourth = residual(&[&u, &u, &u, &u])
+            + 2. * (0..2).map(|i| u[i + 2].powi(4) / x[i].powi(3)).sum::<f64>();
+        assert!(cubic(&u).abs() <= 1e-10);
+        assert!(fourth - 3. * cubic(&w).powi(2) / (a + d) > 1.);
+    }
+    for (s, _) in [solve(1.001, vec![]), solve(1.01, mode)] {
+        assert!((s.temperature / upper.temperature - 1.).abs() <= 1e-10);
+        assert!((s.pressure / upper.pressure - 1.).abs() <= 1e-10);
+        assert!((s.phases[0].density / upper.phases[0].density - 1.).abs() <= 1e-10);
+    }
+}
