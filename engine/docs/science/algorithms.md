@@ -2916,6 +2916,14 @@ A successful return to the parent without descent from a resolved positive
 minimum retires that lineage and forces a Full rescan. Retain distinct new
 minima under new identities. Backtrack a newly negative minimum to a
 positive section, withdrawing intervening states but keeping their records.
+If a resolved positive minimum disappears by a clean return to the parent
+before the accepted section is reached, do not assign its distance to that
+section. Require completed Full scans at the retirement section and at the
+accepted section, and follow any earlier negative minimum first. Then
+restart forward to the last positive section, using its trial only as a
+search seed under a new identity, and only for that section's first attempt.
+Run Full scans at each section until the known negative section is reached.
+Only that forward trace admits sections and selects an event.
 Missing positive history, ambiguous matches and unresolved trials prevent
 admission. A finite-split witness alone cannot locate a stationary zero.
 Opposite resolved distance slopes can indicate grazing even between

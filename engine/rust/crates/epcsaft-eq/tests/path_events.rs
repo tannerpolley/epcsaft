@@ -2042,6 +2042,91 @@ fn sparse_critical_monitor_refines_after_withdrawing_a_negative_section() {
 }
 
 #[test]
+fn interrupted_fold_scans_cannot_admit_an_appearance() {
+    use epcsaft_eq::{CriticalSeed, DiagramSeed, critical_line};
+    // Methane/n-pentane C1, started from the methane-rich critical lift.
+    let mut p = model(&[0, 0]).parameters().clone();
+    p.segment_count[1] = 2.6896;
+    p.sigma_constant[1] = 3.7729;
+    p.dispersion_energy_over_k[1] = 231.2;
+    let m = HelmholtzModel::new(p, vec![]).unwrap();
+    let seed = CriticalSeed {
+        state: DiagramSeed {
+            temperature: 191.41520496312805,
+            pressure: 4676465.24620068,
+            phases: vec![epcsaft_eq::PhaseSeed {
+                kind: Liquid,
+                composition: vec![1. - 1e-5, 1e-5],
+                density: 9232.394095411426,
+            }],
+        },
+        mode: vec![],
+    };
+    let mut o = diagrams::diagram_options(true).line;
+    o.arc.temperature = [100., 1000.];
+    o.arc.pressure = [1., 2e8];
+    o.arc.sign = -1.;
+    o.monitor.as_mut().unwrap().cadence = 10;
+    let run = |trials| {
+        let mut request = o.clone();
+        request.monitor.as_mut().unwrap().trials = trials;
+        let mut line = SegmentResult::default();
+        critical_line(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            &request,
+            &mut DriverLimits::default(),
+            &mut line,
+        )
+        .unwrap();
+        line
+    };
+    let complete = run(o.monitor.as_ref().unwrap().trials);
+    assert_eq!(complete.status, Some(EventStatus::CriticalCandidate));
+    let [Record::Accepted(left), right] = complete.path.arc.bracket.unwrap() else {
+        panic!("missing positive section")
+    };
+    let retirement = complete.monitor.retired.last().unwrap().0;
+    let scans = &complete.monitor.scans;
+    let anchor = scans
+        .iter()
+        .skip_while(|s| s.state != retirement)
+        .find_map(|s| match s.state {
+            Record::Accepted(i) => Some(i),
+            _ => None,
+        })
+        .unwrap();
+    assert!(anchor < left);
+    for id in [
+        retirement,
+        Record::Accepted(anchor),
+        Record::Accepted(anchor + 1),
+        right,
+    ] {
+        let index = scans
+            .iter()
+            .rposition(|s| s.state == id && s.lineage.is_none())
+            .unwrap();
+        // End the actual trial budget one invocation short of this Full scan.
+        let trials = scans[..=index]
+            .iter()
+            .map(|s| s.report.trial_invocations)
+            .sum::<usize>();
+        let limited = run(trials - 1);
+        assert_eq!(limited.path.arc.exhausted, Some(ArcLimit::Trials));
+        assert_ne!(limited.status, Some(EventStatus::CriticalCandidate));
+        assert!(limited.events.is_empty());
+        let last = limited.monitor.scans.last().unwrap();
+        assert!(last.lineage.is_none() && !last.report.completed);
+        assert_eq!(
+            last.report.parent_coordinates,
+            scans[index].report.parent_coordinates
+        );
+    }
+}
+
+#[test]
 fn sparse_scan_with_two_liquid_onsets() {
     let m = vlle::c4();
     let mut a = inputs(&m, vec![0.95, 0.05]);

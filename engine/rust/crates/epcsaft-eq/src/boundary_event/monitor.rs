@@ -35,12 +35,16 @@ pub(crate) struct AppearanceWitness {
     pub(crate) positive: Minimum,
     pub(crate) negative: Minimum,
 }
+#[cfg(test)]
+type TrialControl = Box<dyn FnMut(Record, Option<&Minimum>, &mut StabilityReport)>;
 #[derive(Default)]
 pub struct MonitorEvidence {
     pub scans: Vec<Scan>,
     pub retired: Vec<(Record, usize)>,
     pub minima: Vec<(Record, Minimum)>,
     pub(crate) appearance: Option<AppearanceWitness>,
+    #[cfg(test)]
+    pub(super) control: Option<TrialControl>,
     next: usize,
     trials: usize,
 }
@@ -60,6 +64,9 @@ fn displacement(a: &StabilityTrial, b: &StabilityTrial) -> (f64, f64) {
 fn separation(a: &StabilityTrial, b: &StabilityTrial) -> f64 {
     let (dx, drho) = displacement(a, b);
     dx.max(drho)
+}
+pub(super) fn same_minimum(a: &StabilityTrial, b: &StabilityTrial) -> bool {
+    same(a, b) && separation(a, b) <= policy::PHASE_COINCIDENCE_DISTANCE.value
 }
 fn returned(t: &StabilityTrial) -> bool {
     t.disposition == TrialDisposition::ReturnedToParent
@@ -95,12 +102,15 @@ fn minimum(t: &StabilityTrial, tol: f64, lineage: usize) -> Option<Minimum> {
 }
 
 impl MonitorEvidence {
-    pub(super) fn departing(&mut self, pin: &EquilibriumResult, ordinal: usize) -> Result<Minimum> {
-        let trial = stability::removed_seed(pin, ordinal)?;
+    pub(super) fn fresh_lineage(&mut self) -> usize {
         let lineage = self.next;
         self.next += 1;
+        lineage
+    }
+    pub(super) fn departing(&mut self, pin: &EquilibriumResult, ordinal: usize) -> Result<Minimum> {
+        let trial = stability::removed_seed(pin, ordinal)?;
         Ok(Minimum {
-            lineage,
+            lineage: self.fresh_lineage(),
             trial,
             distance: 0.,
             error: pin.residual_norm,
@@ -187,6 +197,10 @@ impl MonitorEvidence {
             lineage: old.map(|m| m.lineage),
             report,
         });
+        #[cfg(test)]
+        if let Some(control) = &mut self.control {
+            control(id, old, &mut self.scans.last_mut().unwrap().report);
+        }
         let report = &self.scans.last().unwrap().report;
         if run.w.exhausted() || (!report.completed && self.trials >= o.trials) {
             run.out.arc.exhausted = Some(if run.w.exhausted() {
@@ -241,10 +255,7 @@ impl MonitorEvidence {
                 "ambiguous minimum identity: equally close or closer previous lineage",
             )?;
             require(
-                !next.iter().any(|p: &Minimum| {
-                    same(&p.trial, trial)
-                        && separation(&p.trial, trial) <= policy::PHASE_COINCIDENCE_DISTANCE.value
-                }),
+                !next.iter().any(|p: &Minimum| same_minimum(&p.trial, trial)),
                 "ambiguous minimum identity: duplicate assigned minimum",
             )?;
             next.push(m);
@@ -269,18 +280,13 @@ impl MonitorEvidence {
                 trials.push(m);
             }
             for mut m in trials {
-                if let Some(tracked) = next.iter().find(|p| {
-                    same(&p.trial, &m.trial)
-                        && separation(&p.trial, &m.trial)
-                            <= policy::PHASE_COINCIDENCE_DISTANCE.value
-                }) {
+                if let Some(tracked) = next.iter().find(|p| same_minimum(&p.trial, &m.trial)) {
                     require(
                         m.distance >= -m.error || tracked.distance < -tracked.error,
                         "unresolved minimum sign",
                     )?;
                 } else {
-                    m.lineage = self.next;
-                    self.next += 1;
+                    m.lineage = self.fresh_lineage();
                     next.push(m);
                 }
             }

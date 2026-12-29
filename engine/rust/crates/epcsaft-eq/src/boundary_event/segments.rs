@@ -960,6 +960,38 @@ fn restart(
     Ok(None)
 }
 
+enum Interval {
+    Reached(Minimum, f64),
+    Fold {
+        seed: Minimum,
+        step: f64,
+        negative: f64,
+        scanned_left: Option<Vec<Minimum>>,
+    },
+}
+
+fn strongest_negative(found: &[Minimum]) -> Option<usize> {
+    found
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| m.distance < -m.error)
+        .min_by(|(_, a), (_, b)| a.distance.total_cmp(&b.distance))
+        .map(|(i, _)| i)
+}
+
+// A missing lineage after a successful update means positive retirement
+// and a completed Full scan. Only a clean scan permits a forward restart.
+fn backtracked(found: &[Minimum], lineage: usize) -> Result<Option<usize>> {
+    require(
+        found.iter().all(|m| m.distance.abs() > m.error),
+        "unresolved backtrack",
+    )?;
+    Ok(found
+        .iter()
+        .position(|p| p.lineage == lineage)
+        .or_else(|| strongest_negative(found)))
+}
+
 /// Keep the projection of the accepted interval fixed while approaching the
 /// earlier section from the known lineage. A positive intermediate sample
 /// does not qualify the accepted state at the other end of the interval.
@@ -970,7 +1002,7 @@ fn track_interval(
     i: usize,
     mut right: Record,
     mut m: Minimum,
-) -> Result<(Minimum, f64)> {
+) -> Result<Interval> {
     let left = Record::Accepted(i);
     let state = run.out.states[i].clone();
     let at = point(&state);
@@ -1012,20 +1044,24 @@ fn track_interval(
         };
         let tracked = trial.and_then(|id| {
             let r = run.out.result(id).clone();
-            let found =
+            let mut found =
                 evidence
                     .monitor
                     .update(run, options, id, &r, std::slice::from_ref(&m), false)?;
-            let next = found
-                .into_iter()
-                .find(|p| p.lineage == m.lineage)
-                .ok_or_else(|| refused("lost backtracked minimum"))?;
-            require(next.distance.abs() > next.error, "unresolved backtrack")?;
-            Ok((id, next))
+            let next = backtracked(&found, m.lineage)?.map(|index| found.swap_remove(index));
+            Ok((id, next, found))
         });
         match tracked {
-            Ok((Record::Accepted(_), next)) => return Ok((next, step)),
-            Ok((id, next)) => {
+            Ok((id, None, found)) => {
+                return Ok(Interval::Fold {
+                    seed: m,
+                    step: end,
+                    negative: project(run.out.result(right).coordinates(), &at.point, &normal),
+                    scanned_left: (id == left).then_some(found),
+                });
+            }
+            Ok((Record::Accepted(_), Some(next), _)) => return Ok(Interval::Reached(next, step)),
+            Ok((id, Some(next), _)) => {
                 if next.distance < -next.error {
                     evidence.metastable.push(id);
                     right = id;
@@ -1077,6 +1113,17 @@ fn track_interval(
     }
 }
 
+struct Restart {
+    seed: Minimum,
+    through: f64,
+}
+
+struct Backtrack {
+    minima: Vec<Minimum>,
+    step: f64,
+    restart: Option<Restart>,
+}
+
 /// Withdraw every accepted negative section before restarting on the positive side.
 fn backtrack(
     run: &mut Run<'_>,
@@ -1084,7 +1131,8 @@ fn backtrack(
     options: &MonitorOptions,
     mut right: Record,
     negative: &Minimum,
-) -> Result<(Vec<Minimum>, f64)> {
+    current: &[Minimum],
+) -> Result<Backtrack> {
     let start = match evidence.events.last().and_then(|e| e.restart) {
         Some(Record::Accepted(i)) => i,
         _ => 0,
@@ -1093,34 +1141,64 @@ fn backtrack(
     let mut m = negative.clone();
     let mut width = f64::INFINITY;
     for i in (start..end).rev() {
-        let (next, step) = track_interval(run, evidence, options, i, right, m)?;
-        if next.distance > next.error {
-            if i + 1 == end {
-                return Ok((vec![next], step));
+        let left = Record::Accepted(i);
+        let (mut minima, step, restart) = match track_interval(run, evidence, options, i, right, m)?
+        {
+            Interval::Fold {
+                seed,
+                step,
+                negative,
+                scanned_left,
+            } => {
+                let previous = if i + 1 == end { current } else { &[] };
+                let minima =
+                    if let Some(found) = scanned_left {
+                        let mut minima = previous.to_vec();
+                        minima.extend(found.into_iter().filter(|m| {
+                            !previous.iter().any(|p| same_minimum(&p.trial, &m.trial))
+                        }));
+                        minima
+                    } else {
+                        let parent = run.out.states[i].clone();
+                        evidence
+                            .monitor
+                            .update(run, options, left, &parent, previous, true)?
+                    };
+                (
+                    minima,
+                    step,
+                    Some(Restart {
+                        seed,
+                        through: run.out.arc.distance[i] + negative,
+                    }),
+                )
             }
-            width = width.min(step);
-            // Another minimum can cross earlier even if its descent was
-            // weaker at the original scan. Resume only after a full rescan.
-            let parent = run.out.states[i].clone();
-            let minima = evidence.monitor.update(
-                run,
-                options,
-                Record::Accepted(i),
-                &parent,
-                &[next],
-                true,
-            )?;
-            let Some(negative) = minima
-                .iter()
-                .filter(|m| m.distance < -m.error)
-                .min_by(|a, b| a.distance.total_cmp(&b.distance))
-            else {
-                return Ok((minima, width));
-            };
-            m = negative.clone();
-        } else {
-            m = next;
-        }
+            Interval::Reached(next, step) if next.distance > next.error => {
+                if i + 1 == end {
+                    return Ok(Backtrack {
+                        minima: vec![next],
+                        step,
+                        restart: None,
+                    });
+                }
+                width = width.min(step);
+                // A weaker descent at the original scan can cross earlier.
+                let parent = run.out.states[i].clone();
+                let minima = evidence
+                    .monitor
+                    .update(run, options, left, &parent, &[next], true)?;
+                (minima, width, None)
+            }
+            Interval::Reached(next, _) => (vec![next], width, None),
+        };
+        let Some(negative) = strongest_negative(&minima) else {
+            return Ok(Backtrack {
+                minima,
+                step,
+                restart,
+            });
+        };
+        m = minima.swap_remove(negative);
         right = run.demote_last();
         evidence.metastable.push(right);
         evidence.relabel(Record::Accepted(i), right);
@@ -1381,6 +1459,10 @@ fn follow(
         return Err(refused("initial stationary distance not positive"));
     }
     let mut step = run.o.options.initial_step.min(run.o.maximum_step);
+    // The trial is a seed for one attempt only. The obligation to scan
+    // through the known descent survives both retries and accepted steps.
+    let mut restart_seed = None;
+    let mut through: f64 = 0.;
     'steps: for _ in 0..run.o.options.max_steps {
         run.check()?;
         let index = run.out.states.len() - 1;
@@ -1400,8 +1482,11 @@ fn follow(
             let rate = |axis| l.column(axis).map_or(0., |j| t.direction[j] / at.point[j]);
             speed = speed.max((rate(Pressure) - rate(Temperature)).abs());
         }
-        step = step.min(0.9 * policy::DENSITY_ANCHOR_LOG_WINDOW.value / speed);
         for retry in 0..=run.o.options.max_retries_per_step {
+            let seed = restart_seed.take();
+            if seed.is_none() {
+                step = step.min(0.9 * policy::DENSITY_ANCHOR_LOG_WINDOW.value / speed);
+            }
             let (mut h, mut hit) = run.o.step_limit(c, at, &t, step);
             if h == 0. {
                 return Ok(Stop::LeftDomain);
@@ -1457,13 +1542,22 @@ fn follow(
                     run.out.arc.bracket = Some([Record::Accepted(index), id]);
                     let progress = project(r.coordinates(), &at.point, &border(&t));
                     let scan = if let Some(m) = &o.monitor {
+                        let mut previous;
+                        let tracked = if let Some(seed) = seed {
+                            previous = minima.clone();
+                            previous.push(seed);
+                            &previous
+                        } else {
+                            &minima
+                        };
                         evidence.monitor.update(
                             run,
                             m,
                             id,
                             &r,
-                            &minima,
-                            hit.is_some()
+                            tracked,
+                            run.out.arc.distance[index] < through
+                                || hit.is_some()
                                 || (index + 1).is_multiple_of(m.cadence)
                                 || index + 1 == run.o.options.max_steps,
                         )
@@ -1481,16 +1575,30 @@ fn follow(
                         for m in descending {
                             if !minima.iter().any(|p| p.lineage == m.lineage) {
                                 let monitor = o.monitor.as_ref().unwrap();
-                                let (back, width) = backtrack(run, evidence, monitor, id, m)
+                                let back = backtrack(run, evidence, monitor, id, m, &minima)
                                     .inspect_err(|_| evidence.metastable.push(id))?;
+                                if let Some(Restart {
+                                    mut seed,
+                                    through: limit,
+                                }) = back.restart
+                                {
+                                    evidence.metastable.push(id);
+                                    seed.lineage = evidence.monitor.fresh_lineage();
+                                    restart_seed = Some(seed);
+                                    through = limit;
+                                    step = back.step;
+                                    minima = back.minima;
+                                    return Ok((vec![], vec![]));
+                                }
                                 if run.out.states.len() <= index {
                                     evidence.metastable.push(id);
-                                    step = step.min((width / 2.).max(run.o.options.minimum_step));
-                                    minima = back;
+                                    step =
+                                        step.min((back.step / 2.).max(run.o.options.minimum_step));
+                                    minima = back.minima;
                                     return Ok((vec![], vec![]));
                                 }
                                 run.out.arc.bracket = Some([Record::Accepted(index), id]);
-                                minima.extend(back);
+                                minima.extend(back.minima);
                             }
                         }
                         if let Some(turn) =
@@ -1523,7 +1631,9 @@ fn follow(
                             new,
                         ))
                     }) {
-                        Ok(_) if run.out.states.len() <= index => continue 'steps,
+                        Ok(_) if restart_seed.is_some() || run.out.states.len() <= index => {
+                            continue 'steps;
+                        }
                         Err(e)
                             if run.out.states.len() <= index
                                 || run.out.arc.exhausted.is_some()
@@ -1577,6 +1687,12 @@ fn follow(
                                                 .sqrt(),
                                         ),
                                     );
+                                    let distance = run.out.arc.distance[index + 1];
+                                    if distance < through {
+                                        step = step.min(
+                                            (through - distance).max(run.o.options.minimum_step),
+                                        );
+                                    }
                                     continue 'steps;
                                 }
                             }
@@ -1914,6 +2030,253 @@ mod tests {
             &mut DriverLimits::default(),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn retirement_requires_resolved_signs_and_follows_the_strongest_descent() {
+        let [positive, mut negative] = crossing(&appearance_fixture(), [Liquid, Vapor], 1.);
+        let retired = 2;
+        assert!(backtracked(&[], retired).unwrap().is_none());
+        assert!(backtracked(&positive, retired).unwrap().is_none());
+        negative[1].distance = -0.2;
+        assert_eq!(backtracked(&negative, retired).unwrap(), Some(1));
+        negative[0].distance = negative[0].error;
+        assert!(backtracked(&negative, retired).is_err());
+    }
+
+    // Neutral trial minimization bypasses NlpBackend. Control its reports
+    // at the scan boundary, retaining real section solves and monitor checks.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Scenario {
+        Earlier,
+        RefuseOnce,
+        NegativeReturn,
+    }
+
+    struct SectionBackend(std::rc::Rc<std::cell::Cell<bool>>);
+    impl NlpBackend for SectionBackend {
+        fn solve(
+            &mut self,
+            problem: std::rc::Rc<std::cell::RefCell<dyn crate::nlp::NlpProblem>>,
+            start: &crate::nlp::Start,
+            options: &crate::nlp::Options,
+        ) -> std::result::Result<crate::nlp::SolveOutcome, crate::nlp::DriverDefect> {
+            if self.0.replace(false) {
+                return Ok(crate::nlp::SolveOutcome {
+                    status: crate::nlp::Status::UserRequestedStop,
+                    stop: Some(crate::nlp::Stop::Cancelled),
+                    evidence: Default::default(),
+                });
+            }
+            PounceBackend.solve(problem, start, options)
+        }
+    }
+
+    fn controlled_fold(case: Scenario) -> SegmentResult {
+        use crate::{CriticalSeed, DiagramSeed, FixedSection, PhaseSeed, critical_cell};
+        use Record::Accepted;
+        let model = fixture::model(&[0, 0]);
+        let seed = CriticalSeed {
+            state: DiagramSeed {
+                temperature: 265.,
+                pressure: 6e6,
+                phases: vec![PhaseSeed {
+                    kind: Liquid,
+                    composition: vec![0.5, 0.5],
+                    density: 7500.,
+                }],
+            },
+            mode: vec![],
+        };
+        let c = critical_cell(&model, &seed, FixedSection::Neither, 1e-5, Some(Lever(0))).unwrap();
+        let o = SegmentRequest {
+            arc: ArclengthRequest {
+                options: crate::characteristic::ContinuationOptions {
+                    initial_step: 0.01,
+                    minimum_step: 1e-6,
+                    max_steps: 10,
+                    max_retries_per_step: if case == Scenario::NegativeReturn {
+                        0
+                    } else {
+                        10
+                    },
+                    envelope_max_log_step: 0.05,
+                    envelope_straddle: 0.01,
+                },
+                maximum_step: 0.01,
+                resolution: 1e-6,
+                max_refinements: 32,
+                initial_axis: Lever(0),
+                sign: 1.,
+                temperature: [100., 1000.],
+                pressure: [1., 2e8],
+                target: None,
+                straddle: false,
+            },
+            policy: EventPolicy::Stop,
+            max_branches: 1,
+            max_subsets: 0,
+            monitor: Some(MonitorOptions {
+                cadence: if case == Scenario::RefuseOnce { 3 } else { 2 },
+                searches: 100,
+                trials: 1000,
+                phases: None,
+            }),
+        };
+        let mut out = SegmentResult::default();
+        let refuse = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut backend = SectionBackend(refuse.clone());
+        let mut trial = crossing(&appearance_fixture(), [Vapor, Liquid], 1.)[0][0]
+            .trial
+            .clone();
+        trial.phase.amount = Free;
+        trial.disposition = TrialDisposition::Distinct;
+        trial.evidence = "evaluated".into();
+        trial
+            .present_phase_comparisons
+            .push(StabilityPhaseComparison {
+                phase: 0,
+                added_species: vec![],
+                missing_species: vec![],
+                volume_log_distance: 1.,
+                composition_max_distance: 0.1,
+            });
+        for key in [
+            "reconstructed_stationarity_residual",
+            "charge_residual",
+            "normalization_residual",
+            "tpd_error_estimate_over_rt",
+            "plane_value_error_estimate_over_rt",
+        ] {
+            trial.quantities.insert(key.into(), 0.);
+        }
+        trial.quantities.insert("optimizer_success".into(), 1.);
+        let minimum = move |x: f64, d: f64| {
+            let mut t = trial.clone();
+            t.composition = vec![x, 1. - x];
+            t.quantities.insert("tpd_over_rt".into(), d);
+            t
+        };
+        let mut full = 0;
+        out.monitor.control = Some(Box::new(move |id, old, report| {
+            report.trials = if let Some(m) = old {
+                let x = m.trial.composition[0];
+                let mut t = minimum(x, 0.1);
+                if x == 0.5 {
+                    match id {
+                        Accepted(2) => t = minimum(x, -0.1),
+                        Accepted(1) if m.distance < 0. && case != Scenario::NegativeReturn => {
+                            // The first jump exceeds the identity window. Subdivide.
+                            t = minimum(0.55, 0.1);
+                        }
+                        Accepted(1) => t.disposition = TrialDisposition::ReturnedToParent,
+                        _ if case == Scenario::RefuseOnce && full == 3 => {
+                            // A stale trial on the halved section finds a rival.
+                            t = minimum(0.7, 0.1);
+                        }
+                        _ if case == Scenario::RefuseOnce && full >= 5 => t = minimum(x, -0.1),
+                        _ => {}
+                    }
+                }
+                vec![t]
+            } else {
+                full += 1;
+                match (case, full) {
+                    (Scenario::Earlier, 1) => vec![minimum(0.1, 0.1), minimum(0.2, 0.1)],
+                    (_, 1) => vec![],
+                    (_, 2) => vec![minimum(0.5, -0.1)],
+                    (Scenario::Earlier, 3) => vec![minimum(0.2, 0.1), minimum(0.3, 0.1)],
+                    (Scenario::Earlier, 4) => vec![minimum(0.8, -0.1)],
+                    (Scenario::RefuseOnce, 3) => {
+                        refuse.set(true);
+                        vec![]
+                    }
+                    (Scenario::RefuseOnce, 4) => vec![],
+                    (Scenario::RefuseOnce, 5) => vec![minimum(0.5, 0.1)],
+                    (Scenario::RefuseOnce, 6) => vec![minimum(0.5, -0.1)],
+                    _ => panic!("unexpected Full scan {full} at {id:?}"),
+                }
+            };
+        }));
+        let mut work = DriverLimits::default();
+        let start = crate::phase_diagram::start(&c, &mut work).unwrap();
+        let mut run = Run {
+            b: &mut backend,
+            w: &mut work,
+            o: &o.arc,
+            out: Default::default(),
+        };
+        let stop = follow(&mut run, &c, &start, &o, &mut out, None).unwrap();
+        out.path = run.out;
+        out.path.stop = stop;
+        out
+    }
+
+    #[test]
+    fn retirement_at_the_current_section_preserves_lineages_and_finds_the_earlier_onset() {
+        use Record::Accepted;
+        let out = controlled_fold(Scenario::Earlier);
+        let monitor = &out.monitor;
+        let witness = monitor.appearance.as_ref().unwrap();
+        assert_eq!(witness.negative.trial.composition[0], 0.8);
+        assert_eq!(witness.bracket[0], Accepted(1));
+        let full: Vec<_> = monitor
+            .scans
+            .iter()
+            .filter(|s| s.state == Accepted(1) && s.lineage.is_none())
+            .collect();
+        assert_eq!(full.len(), 1);
+        assert!(full[0].report.completed);
+        let tracked: Vec<_> = monitor
+            .scans
+            .iter()
+            .filter(|s| s.state == witness.bracket[1] && s.lineage.is_some())
+            .map(|s| (s.report.trials[0].composition[0], s.lineage.unwrap()))
+            .collect();
+        // The finite rescan missed the first minimum and duplicated the second.
+        assert_eq!(&tracked[..2], &[(0.1, 0), (0.2, 1)]);
+        assert_eq!(tracked.iter().filter(|(x, _)| *x == 0.2).count(), 1);
+        assert!(tracked.iter().any(|(x, _)| *x == 0.3));
+    }
+
+    #[test]
+    fn refused_restart_drops_seed_but_scans_the_halved_section() {
+        use Record::Accepted;
+        let out = controlled_fold(Scenario::RefuseOnce);
+        assert_eq!(out.path.rejected.len(), 1);
+        assert!(out.path.arc.exhausted.is_none());
+        let scans = &out.monitor.scans;
+        let retirement = scans
+            .iter()
+            .position(|s| s.state == Accepted(1) && s.lineage.is_none())
+            .unwrap();
+        // With an empty left scan there are no live lineages. Even a failed
+        // stale trial before the halved section would appear in this log.
+        let half = &scans[retirement + 1];
+        assert_eq!(half.state, Accepted(2));
+        assert!(half.lineage.is_none() && half.report.completed);
+        let distance = &out.path.arc.distance;
+        let rejected = &out.path.rejected[0];
+        assert_eq!(
+            rejected.optimizer_outcome.as_ref().unwrap().stop,
+            Some(crate::nlp::Stop::Cancelled)
+        );
+        assert!(
+            (distance[2] - distance[1] - 0.01 / 4.).abs()
+                < out.path.states[1].compiled.inputs().policy.tolerances.row
+        );
+        let witness = out.monitor.appearance.unwrap();
+        assert_eq!(witness.bracket[0], Accepted(3));
+        assert_eq!(witness.negative.trial.composition[0], 0.5);
+        assert!(witness.positive.distance > 0. && witness.negative.distance < 0.);
+    }
+
+    #[test]
+    fn negative_return_to_parent_cannot_restart() {
+        let out = controlled_fold(Scenario::NegativeReturn);
+        assert_eq!(out.status, Some(EventStatus::UnresolvedTrial));
+        assert!(out.monitor.retired.is_empty() && out.monitor.appearance.is_none());
+        assert!(out.events.is_empty());
     }
 
     #[test]
