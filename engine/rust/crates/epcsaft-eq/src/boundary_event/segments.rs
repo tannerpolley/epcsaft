@@ -1124,6 +1124,16 @@ struct Backtrack {
     restart: Option<Restart>,
 }
 
+// A reverse scan can rediscover a minimum already tracked at the left
+// section. Keep the original lineage for the next forward trial.
+fn merge_minima(minima: &mut Vec<Minimum>, found: Vec<Minimum>) {
+    for m in found {
+        if !minima.iter().any(|p| same_minimum(&p.trial, &m.trial)) {
+            minima.push(m);
+        }
+    }
+}
+
 /// Withdraw every accepted negative section before restarting on the positive side.
 fn backtrack(
     run: &mut Run<'_>,
@@ -1151,19 +1161,16 @@ fn backtrack(
                 scanned_left,
             } => {
                 let previous = if i + 1 == end { current } else { &[] };
-                let minima =
-                    if let Some(found) = scanned_left {
-                        let mut minima = previous.to_vec();
-                        minima.extend(found.into_iter().filter(|m| {
-                            !previous.iter().any(|p| same_minimum(&p.trial, &m.trial))
-                        }));
-                        minima
-                    } else {
-                        let parent = run.out.states[i].clone();
-                        evidence
-                            .monitor
-                            .update(run, options, left, &parent, previous, true)?
-                    };
+                let minima = if let Some(found) = scanned_left {
+                    let mut minima = previous.to_vec();
+                    merge_minima(&mut minima, found);
+                    minima
+                } else {
+                    let parent = run.out.states[i].clone();
+                    evidence
+                        .monitor
+                        .update(run, options, left, &parent, previous, true)?
+                };
                 (
                     minima,
                     step,
@@ -1598,7 +1605,7 @@ fn follow(
                                     return Ok((vec![], vec![]));
                                 }
                                 run.out.arc.bracket = Some([Record::Accepted(index), id]);
-                                minima.extend(back.minima);
+                                merge_minima(&mut minima, back.minima);
                             }
                         }
                         if let Some(turn) =
@@ -2049,6 +2056,7 @@ mod tests {
     #[derive(Clone, Copy, PartialEq)]
     enum Scenario {
         Earlier,
+        TrackedCompetitor,
         RefuseOnce,
         NegativeReturn,
     }
@@ -2162,8 +2170,22 @@ mod tests {
             report.trials = if let Some(m) = old {
                 let x = m.trial.composition[0];
                 let mut t = minimum(x, 0.1);
-                if x == 0.5 {
+                if case == Scenario::TrackedCompetitor
+                    && x == 0.1
+                    && m.distance == 0.1
+                    && !matches!(id, Accepted(_))
+                {
+                    // A crosses between the accepted left section and the midpoint.
+                    t = minimum(x, -0.05);
+                } else if x == 0.5 {
                     match id {
+                        Record::Auxiliary(1) if case == Scenario::TrackedCompetitor => {
+                            // Refine once more so B retires at an intermediate section.
+                            t = minimum(0.55, 0.1);
+                        }
+                        _ if case == Scenario::TrackedCompetitor && m.distance > 0. => {
+                            t.disposition = TrialDisposition::ReturnedToParent;
+                        }
                         Accepted(2) => t = minimum(x, -0.1),
                         Accepted(1) if m.distance < 0. && case != Scenario::NegativeReturn => {
                             // The first jump exceeds the identity window. Subdivide.
@@ -2183,6 +2205,8 @@ mod tests {
                 full += 1;
                 match (case, full) {
                     (Scenario::Earlier, 1) => vec![minimum(0.1, 0.1), minimum(0.2, 0.1)],
+                    (Scenario::TrackedCompetitor, 1) => vec![minimum(0.1, 0.2)],
+                    (Scenario::TrackedCompetitor, 3 | 4) => vec![minimum(0.1, -0.05)],
                     (_, 1) => vec![],
                     (_, 2) => vec![minimum(0.5, -0.1)],
                     (Scenario::Earlier, 3) => vec![minimum(0.2, 0.1), minimum(0.3, 0.1)],
@@ -2237,6 +2261,47 @@ mod tests {
         assert_eq!(&tracked[..2], &[(0.1, 0), (0.2, 1)]);
         assert_eq!(tracked.iter().filter(|(x, _)| *x == 0.2).count(), 1);
         assert!(tracked.iter().any(|(x, _)| *x == 0.3));
+    }
+
+    #[test]
+    fn retirement_rediscovering_a_tracked_competitor_keeps_one_live_lineage() {
+        let out = controlled_fold(Scenario::TrackedCompetitor);
+        let monitor = &out.monitor;
+        let left = Record::Accepted(1);
+        let original = monitor.minima[0].1.lineage;
+        let retirement = monitor.retired[0].0;
+        assert!(matches!(retirement, Record::Auxiliary(_)));
+        let (_, rival) = monitor
+            .minima
+            .iter()
+            .find(|(id, m)| *id == retirement && m.distance < -m.error)
+            .unwrap();
+        assert_ne!(rival.lineage, original);
+        // The reverse scan remains in the ledger, but only the original A
+        // should be tracked from the left section on the halved step.
+        assert!(
+            monitor
+                .minima
+                .iter()
+                .any(|(id, m)| *id == left && m.lineage == rival.lineage && m.distance > m.error)
+        );
+        assert_eq!(
+            out.status,
+            Some(EventStatus::CriticalCandidate),
+            "{:?}",
+            out.path.failure
+        );
+        let witness = monitor.appearance.as_ref().unwrap();
+        assert_eq!(witness.bracket[0], left);
+        assert_eq!(witness.lineage, original);
+        assert_eq!(witness.negative.trial.composition[0], 0.1);
+        let tracked: Vec<_> = monitor
+            .scans
+            .iter()
+            .filter(|s| s.state == witness.bracket[1])
+            .filter_map(|s| s.lineage)
+            .collect();
+        assert_eq!(tracked, [original]);
     }
 
     #[test]
