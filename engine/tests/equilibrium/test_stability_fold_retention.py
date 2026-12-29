@@ -46,17 +46,31 @@ def test_retained_descent_cannot_publish_a_flash() -> None:
 
 def test_global_fold_and_off_pressure_control() -> None:
     model = mixture()
-    for z in (.5, .8):
+    for temp, pressure, z, kind in ((100., 1e7, .5, "liquid"), (100., 1e7, .8, "liquid"), (110., 2e8, .8, "vapor")):
         feed = eq.Amounts({"s0": z, "s1": 1. - z})
-        problem = eq.Problem(T=100., P=1e7, feed=feed, phases=[eq.Phase("L", kind="liquid")])
+        problem = eq.Problem(T=temp, P=pressure, feed=feed, phases=[eq.Phase("parent", kind=kind)])
         parent = eq.solve_equilibrium(model, problem)
         report = eq.stability_test_global(eq.compile_problem(model, problem), parent,
                                           restarts=8, iterations=2048, evaluations=4096)
         assert report.full.descent == "undecided"
-        if z == .5:
+        reasons = report.full.unresolved_reasons
+        assert "" not in reasons and sum(reasons.values()) == len(report.full.undecided)
+        if temp == 110.:
+            assert sum(n for reason, n in reasons.items() if "no stable density root" in reason) == 4
+        elif z == .5:
+            assert sum(n for reason, n in reasons.items() if "no stable density root" in reason) == 2
+            assert sum(n for reason, n in reasons.items() if "outside packing domain" in reason) == 1
             assert report.unresolved == 2
             witness, = report.additional_witnesses
             assert witness.quantities["retained_iterate"] == 1. and witness.resolved_descent
+            optimizer = witness.optimizer
+            assert isinstance(optimizer, eq.EquilibriumResult) and not optimizer.success
+            q = witness.quantities
+            assert optimizer.iterations > int(q["tangent_plane_iterations"])
+            assert optimizer.evaluations > int(q["tangent_plane_evaluations"])
+            assert optimizer.residuals == witness.raw_residuals
+            assert optimizer.convergence.residual == max(map(abs, optimizer.classified_residuals))
+            assert optimizer.convergence.residual > q["reconstructed_stationarity_residual"]
         else:
             assert not report.additional_witnesses
             assert not any(key.startswith("retained_") for t in report.full.trials for key in t.quantities)

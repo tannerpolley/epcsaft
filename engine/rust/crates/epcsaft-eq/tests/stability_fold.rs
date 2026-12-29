@@ -148,9 +148,40 @@ fn global_reports_descent_without_a_stationary_pole() {
         assert!(!g.exhausted && g.unresolved > 0);
         if id == 1 {
             assert_eq!(g.unresolved, 2);
-            assert_eq!(g.additional_witnesses.len(), 1);
         }
-        for t in &g.additional_witnesses {
+        let reasons = g.full.unresolved_reasons();
+        assert!(!reasons.contains_key(""));
+        assert_eq!(reasons.values().sum::<usize>(), g.full.undecided().len());
+        let count = |reason: &str| {
+            reasons
+                .iter()
+                .filter(|(key, _)| key.contains(reason))
+                .map(|(_, n)| n)
+                .sum::<usize>()
+        };
+        assert_eq!(
+            count("no stable density root"),
+            if id == 14 { 4 } else { 2 }
+        );
+        assert_eq!(count("outside packing domain"), usize::from(id == 1));
+        assert_eq!(g.additional_witnesses.len(), 1);
+        for (i, t) in g.additional_witnesses.iter().enumerate() {
+            let solve = g.additional_witness_optimizer(i).unwrap();
+            let q = &t.quantities;
+            assert_eq!(solve.raw_residuals, t.raw_residuals);
+            assert_eq!(
+                solve.residual_norm,
+                solve
+                    .classified_residuals
+                    .iter()
+                    .copied()
+                    .map(f64::abs)
+                    .fold(0., f64::max)
+            );
+            assert!(solve.residual_norm > q["reconstructed_stationarity_residual"]);
+            assert!(!solve.success);
+            assert!(solve.work_consumed.iterations > q["tangent_plane_iterations"] as usize);
+            assert!(solve.work_consumed.evaluations > q["tangent_plane_evaluations"] as usize);
             assert_eq!(t.seed, "pole-deflated");
             verified(id, t);
         }
@@ -168,6 +199,7 @@ fn no_retention(t: &StabilityTrial) {
 fn off_pressure_and_stationary_controls() {
     let off = global(&parent(2));
     assert_eq!(off.full.descent(), StabilityDescent::Undecided);
+    assert!(!off.full.unresolved_reasons().contains_key(""));
     assert!(off.additional_witnesses.is_empty());
     off.full.trials.iter().for_each(no_retention);
     let stationary = full(&parent(4), &Default::default());

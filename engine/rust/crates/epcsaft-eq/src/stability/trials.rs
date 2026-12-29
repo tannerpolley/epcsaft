@@ -75,6 +75,17 @@ impl PreparedSuppliedTrials {
 }
 #[derive(Default)]
 pub(super) struct TrialSolves(BTreeMap<usize, EquilibriumResult>);
+impl TrialSolves {
+    pub(super) fn get(&self, index: usize) -> Option<&EquilibriumResult> {
+        self.0.get(&index)
+    }
+    pub(super) fn insert(&mut self, index: usize, solve: EquilibriumResult) {
+        self.0.insert(index, solve);
+    }
+    pub(super) fn take(&mut self, index: usize) -> Option<EquilibriumResult> {
+        self.0.remove(&index)
+    }
+}
 impl std::fmt::Debug for TrialSolves {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_set().entries(self.0.keys()).finish()
@@ -112,7 +123,7 @@ pub struct StabilityReport {
 impl StabilityReport {
     /// Only shared-driver trials have a native equilibrium endpoint.
     pub fn optimizer(&self, trial: usize) -> Option<&EquilibriumResult> {
-        self.optimizers.0.get(&trial)
+        self.optimizers.get(trial)
     }
     pub fn split_refinements(&mut self, index: usize) -> Self {
         let optimizers = self
@@ -173,6 +184,22 @@ impl StabilityReport {
                 .then_some(j)
             })
             .collect()
+    }
+    pub fn unresolved_reasons(&self) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for i in self.undecided() {
+            let t = &self.trials[i];
+            let reason = [
+                t.diagnostic_cause.trim(),
+                t.message.trim(),
+                t.evidence.trim(),
+            ]
+            .into_iter()
+            .find(|s| !s.is_empty())
+            .unwrap_or("unresolved");
+            *counts.entry(reason.to_owned()).or_default() += 1;
+        }
+        counts
     }
     /// True only when the complete caller bank has evaluated evidence.
     pub fn supplied_available(&self, expected: usize) -> bool {
@@ -2358,6 +2385,27 @@ pub(super) mod fold_tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/common/gibbs.rs"
         ));
+    }
+
+    #[test]
+    fn unresolved_reason_precedence() {
+        let mut report = StabilityReport::default();
+        for (cause, message) in [(" cause ", "ignored"), (" ", " message "), ("", " ")] {
+            let mut t = blank(gibbs::phase(Liquid, Free, &[0, 1]), "seed".into());
+            t.diagnostic_cause = cause.into();
+            t.message = message.into();
+            t.evidence = " evidence ".into();
+            report.trials.push(t);
+        }
+        assert_eq!(
+            report.unresolved_reasons(),
+            [
+                ("cause".into(), 1),
+                ("message".into(), 1),
+                ("evidence".into(), 1)
+            ]
+            .into()
+        );
     }
 
     // The two-liquid control from stability_global_certified gives a

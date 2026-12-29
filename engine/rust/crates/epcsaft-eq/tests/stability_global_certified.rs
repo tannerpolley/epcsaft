@@ -358,7 +358,8 @@ fn finite_global_recovers_refined_basin_from_the_central_start() {
         (recovered.quantities["tpd_over_rt"] - best.quantities["tpd_over_rt"]).abs()
             <= 1e-10 * best.quantities["tpd_over_rt"].abs()
     );
-    for v in &global.additional_witnesses {
+    for (i, v) in global.additional_witnesses.iter().enumerate() {
+        assert!(global.additional_witness_optimizer(i).is_none());
         assert!(
             v.resolved_descent
                 && v.quantities["split_delta_g_over_rt"]
