@@ -57,10 +57,10 @@ Pin the exact saved filename in the application's `pyproject.toml`, for example:
 dependencies = ["epcsaft"]
 
 [tool.uv.sources]
-epcsaft = { path = "build/engine-wheels/v<version>/epcsaft-<version>-cp313-cp313-manylinux_2_39_x86_64.whl" }
+epcsaft = { path = "build/engine-wheels/v<version>/epcsaft-<version>-cp313-cp313-manylinux_2_28_x86_64.whl" }
 ```
 
-Public Linux wheels require glibc 2.39 or newer on x86-64.
+The 0.3.0 Linux wheels target glibc 2.28 or newer on x86-64 and ARM64.
 
 Each application's own thread edits its dependency declaration, regenerates its
 lock with `uv lock`, and runs its existing acceptance checks. Subsequent setup

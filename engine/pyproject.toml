@@ -19,7 +19,7 @@ include = [
 
 [project]
 name = "epcsaft"
-version = "0.2.2"
+version = "0.3.0"
 description = "Unified ePC-SAFT engine for EOS, equilibrium, and regression"
 # Keep engine/README.md out of wheel metadata so edits there preserve the wheel SHA-256 (#355).
 readme = "PYPI_README.md"

@@ -10,9 +10,11 @@ an installation with a native pressure closure.
 
 ## Conda package
 
-Install release 0.2.2 from the `tannerwpolley` channel. Conda is the
-recommended route. On x86-64 Linux with glibc 2.39 or newer (including
-Ubuntu 24.04+), `python -m pip install epcsaft` can select a prebuilt wheel.
+Install release 0.3.0 from the `tannerwpolley` channel when available.
+Conda is the recommended route. The 0.2.2 wheel requires glibc 2.39 or newer
+on x86-64 Linux. The 0.3.0 Linux wheels target `manylinux_2_28` (glibc 2.28
+or newer) on x86-64 and ARM64. Run `python -m pip install epcsaft` to
+install a compatible wheel when available.
 PyPI also carries the source distribution.
 
 The table separates release 0.2.2 from the targets under qualification.
@@ -32,7 +34,7 @@ Replace `python=3.13` below with `python=3.12` or `python=3.14` to choose
 another supported version:
 
 ```bash
-conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.2.2
+conda create -n epcsaft -c conda-forge -c tannerwpolley python=3.13 epcsaft=0.3.0
 conda activate epcsaft
 python -c 'import epcsaft; print(epcsaft.__file__)'
 ```
