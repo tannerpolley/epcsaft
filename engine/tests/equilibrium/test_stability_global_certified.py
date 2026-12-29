@@ -2,7 +2,7 @@
 
 import math
 
-from epcsaft import Mixture, Pure, equilibrium as eq
+from epcsaft import Mixture, Pure, _core, equilibrium as eq
 from tests.native_inputs import ETHANE, parameters
 
 
@@ -45,6 +45,10 @@ def test_global_recovers_liquid_descent_from_one_full_start() -> None:
     assert search.additional_witnesses
     for trial in search.additional_witnesses:
         assert trial.resolved_descent and trial.quantities["tpd_over_rt"] < 0
+        optimizer = trial.optimizer
+        assert isinstance(optimizer, _core.StabilityOptimizer) and optimizer.success
+        assert optimizer.iterations == trial.quantities["tangent_plane_iterations"]
+        assert optimizer.evaluations == trial.quantities["tangent_plane_evaluations"]
 
 
 def test_interval_proof_requires_complete_coverage() -> None:

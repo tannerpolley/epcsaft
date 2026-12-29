@@ -21,12 +21,27 @@ pub struct GlobalStabilityOptions {
 pub struct GlobalStabilityReport {
     /// The raw Full evidence is preserved, including unresolved trials.
     pub full: StabilityReport,
+    pub(super) optimizers: TrialSolves,
     pub additional_witnesses: Vec<StabilityTrial>,
     pub restarts: usize,
     pub iterations: usize,
     pub evaluations: usize,
     pub unresolved: usize,
     pub exhausted: bool,
+}
+
+impl GlobalStabilityReport {
+    pub fn additional_witness_optimizer(&self, witness: usize) -> Option<&EquilibriumResult> {
+        self.optimizers.get(witness)
+    }
+
+    fn push_witness(&mut self, trial: StabilityTrial, optimizer: Option<EquilibriumResult>) {
+        if let Some(solve) = optimizer {
+            self.optimizers
+                .insert(self.additional_witnesses.len(), solve);
+        }
+        self.additional_witnesses.push(trial);
+    }
 }
 
 fn stationary(t: &StabilityTrial) -> bool {
@@ -66,6 +81,7 @@ pub fn stability_test_global(
     let z = &model(c)?.parameters().fixed.charge_number;
     let mut report = GlobalStabilityReport {
         full,
+        optimizers: TrialSolves::default(),
         additional_witnesses: vec![],
         restarts: 0,
         iterations: 0,
@@ -213,7 +229,8 @@ pub fn stability_test_global(
             work.remaining.evaluations += remaining.evaluations - evaluations;
             report.iterations += used_iterations;
             report.evaluations += used_evaluations;
-            let restarted = restarted?;
+            let mut restarted = restarted?;
+            let optimizer = restarted.optimizers.take(0);
             match restarted.trials.into_iter().next() {
                 Some(mut trial) if stationary(&trial) => {
                     best = best.min(trial.quantities["tpd_over_rt"]);
@@ -221,7 +238,7 @@ pub fn stability_test_global(
                         trial.seed = "pole-deflated".into();
                         poles.push(trial.clone());
                         if trial.resolved_descent && trial.quantities["tpd_over_rt"] < 0. {
-                            report.additional_witnesses.push(trial);
+                            report.push_witness(trial, optimizer);
                         }
                     }
                 }
@@ -235,7 +252,7 @@ pub fn stability_test_global(
                             .any(|w| coincident(w, &trial))
                     {
                         trial.seed = "pole-deflated".into();
-                        report.additional_witnesses.push(trial);
+                        report.push_witness(trial, optimizer);
                     }
                 }
             }

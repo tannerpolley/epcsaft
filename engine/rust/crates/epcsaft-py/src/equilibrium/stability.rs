@@ -74,6 +74,7 @@ record!(
 #[derive(Clone)]
 enum TrialView {
     Report(ReportOwner, usize),
+    Global(Arc<st::GlobalStabilityReport>, usize),
     Detached(Arc<q::StabilityTrial>),
 }
 impl View for q::StabilityTrial {
@@ -86,6 +87,7 @@ impl std::ops::Deref for TrialView {
     fn deref(&self) -> &Self::Target {
         match self {
             Self::Report(report, index) => &report.trials[*index],
+            Self::Global(g, index) => &g.additional_witnesses[*index],
             Self::Detached(trial) => trial,
         }
     }
@@ -97,7 +99,12 @@ record!(StabilityTrial,TrialView,[phase,present_phase_comparisons,diagnostic_cau
     }
     #[getter]
     fn optimizer(&self, py: Python<'_>) -> Output {
-        if let TrialView::Report(report,index) = &self.0 && let Some(result) = report.optimizer(*index) {
+        let optimizer = match &self.0 {
+            TrialView::Report(r, i) => r.optimizer(*i),
+            TrialView::Global(g, i) => g.additional_witness_optimizer(*i),
+            TrialView::Detached(_) => None,
+        };
+        if let Some(result) = optimizer {
             return result.view(py);
         }
         let t = &self.0;
@@ -168,6 +175,7 @@ fn report_work(report: &st::StabilityReport) -> BTreeMap<&'static str, usize> {
 pub(crate) struct StabilityReport(ReportOwner);
 #[derive(Clone)]
 enum ReportOwner {
+    Global(Arc<st::GlobalStabilityReport>),
     Report(Arc<st::StabilityReport>),
     Measure(Arc<st::StabilityMeasure>),
 }
@@ -177,6 +185,7 @@ impl std::ops::Deref for ReportOwner {
         match self {
             Self::Report(r) => r,
             Self::Measure(m) => &m.report,
+            Self::Global(g) => &g.full,
         }
     }
 }
@@ -319,13 +328,7 @@ impl StabilityReport {
     }
     #[getter]
     fn unresolved_reasons(&self) -> BTreeMap<String, usize> {
-        let mut counts = BTreeMap::new();
-        for i in self.undecided() {
-            *counts
-                .entry(self.0.trials[i].diagnostic_cause.clone())
-                .or_default() += 1
-        }
-        counts
+        self.0.unresolved_reasons()
     }
     #[pyo3(signature=(multiplicities=Vec::new()))]
     fn evidence_counts(&self, multiplicities: Vec<usize>) -> PyResult<BTreeMap<String, usize>> {
@@ -431,11 +434,15 @@ fn stability_test_global(
             &mut DriverLimits::default(),
         )
     })?;
+    let r = Arc::new(r);
+    let additional_witnesses = (0..r.additional_witnesses.len())
+        .map(|i| StabilityTrial(TrialView::Global(r.clone(), i)))
+        .collect::<Vec<_>>();
     output!(
         py,
         GlobalStabilityReport,
-        full = StabilityReport::from(r.full),
-        additional_witnesses = r.additional_witnesses.view(py)?,
+        full = StabilityReport(ReportOwner::Global(r.clone())),
+        additional_witnesses = additional_witnesses.into_py_any(py)?,
         restarts = r.restarts,
         iterations = r.iterations,
         evaluations = r.evaluations,
