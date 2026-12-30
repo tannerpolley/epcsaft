@@ -7,7 +7,8 @@ use epcsaft_core::{
     Failure,
     convergence::Convergence,
     numerical_policy::{
-        EQUILIBRIUM_MAX_ITERATIONS, EQUILIBRIUM_ROW_RESIDUAL, TANGENT_PLANE_STEP_HALVINGS,
+        DENSITY_ANCHOR_LOG_WINDOW, EQUILIBRIUM_MAX_ITERATIONS, EQUILIBRIUM_POLISH_CORRECTION,
+        EQUILIBRIUM_POLISH_STEPS, EQUILIBRIUM_ROW_RESIDUAL, TANGENT_PLANE_STEP_HALVINGS,
         TANGENT_PLANE_SUBSTITUTIONS,
     },
     physical_constants::GAS_CONSTANT_J_PER_MOL_K as R,
@@ -635,7 +636,69 @@ impl<'a> TangentPlane<'a> {
                 out.error = Some(TpdError::Budget);
             } else {
                 out.evaluations += 1;
-                out.error = self.curvature(&p, &mut out).err();
+                match self.newton(&p, &mut out, false) {
+                    Err(e) => out.error = Some(e),
+                    Ok(Err(_)) => out.error = Some(TpdError::InvalidPlane),
+                    Ok(Ok(mut step)) => {
+                        // Small gradients can still leave a large position error near
+                        // criticality. Retain the last verified minimum on any refusal.
+                        let window = DENSITY_ANCHOR_LOG_WINDOW.value;
+                        let cap = l
+                            .remaining
+                            .iterations
+                            .min(EQUILIBRIUM_MAX_ITERATIONS.value as usize);
+                        for _ in 0..EQUILIBRIUM_POLISH_STEPS.value as usize {
+                            // Preserve a clearly negative basin's endpoint. It also
+                            // seeds the three-phase solve at a bracketed appearance.
+                            let uncertainty = p.residual().max(64. * f64::EPSILON);
+                            if p.tpd < -uncertainty {
+                                break;
+                            }
+                            let Some(w) = step.amounts(&p, 1.) else { break };
+                            let relative = p
+                                .support
+                                .iter()
+                                .map(|&i| (w[i] - p.w[i]).abs() / p.w[i])
+                                .fold(0., f64::max);
+                            if !relative.is_finite()
+                                || relative <= EQUILIBRIUM_POLISH_CORRECTION.value
+                            {
+                                break;
+                            }
+                            let total = w.iter().sum::<f64>();
+                            if !w
+                                .iter()
+                                .zip(&p.x)
+                                .all(|(wi, xi)| (wi / total - xi).abs() <= window)
+                                || l.expired()
+                                || out.iterations >= cap
+                                || out.evaluations + 2 > l.remaining.evaluations
+                                || out.hessian_calls >= l.remaining.hessian_calls
+                            {
+                                break;
+                            }
+                            let Ok(q) = at(&w, &mut out, DensityStart::Anchor(p.density)) else {
+                                break;
+                            };
+                            if (q.density / p.density).ln().abs() > window
+                                || q.residual() >= p.residual()
+                                || (p.tpd < 0. && q.tpd - p.tpd > uncertainty)
+                            {
+                                break;
+                            }
+                            out.evaluations += 1;
+                            let previous = out.first_factor_error;
+                            let Ok(Ok(next)) = self.newton(&q, &mut out, false) else {
+                                out.first_factor_error = previous;
+                                break;
+                            };
+                            out.iterations += 1;
+                            out.accepted_newton += 1;
+                            p = q;
+                            step = next;
+                        }
+                    }
+                }
             }
         }
         out.point = Some(p);
