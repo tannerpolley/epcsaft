@@ -48,7 +48,7 @@ def test_retained_descent_cannot_publish_a_flash() -> None:
         assert any("9 finite splits" in report.trials[i].message for i in report.undecided)
 
 
-def global_report(model: Mixture, temp: float, pressure: float, feed: eq.Amounts, kind: str):
+def global_report(model: Mixture, temp: float, pressure: float, feed: eq.Amounts, kind: str) -> eq.GlobalStabilityReport:
     problem = eq.Problem(T=temp, P=pressure, feed=feed, phases=[eq.Phase("parent", kind=kind)])
     parent = eq.solve_equilibrium(model, problem)
     return eq.stability_test_global(eq.compile_problem(model, problem), parent,
