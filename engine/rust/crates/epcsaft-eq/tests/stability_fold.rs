@@ -5,9 +5,15 @@ use epcsaft_core::numerical_policy::EQUILIBRIUM_ROW_RESIDUAL;
 use epcsaft_eq::{
     compile::*,
     declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology},
-    driver::{DriverLimits, EquilibriumResult, solve_compiled},
-    nlp::PounceBackend,
+    driver::{
+        DriverLimits, EquilibriumResult, EquilibriumStart, TopologyEvent, solve_compiled,
+        solve_equilibrium_starts,
+    },
+    layout::{Coordinate, RowKind},
+    nlp::{PounceBackend, Status},
+    nlp_view::EquilibriumNlpView,
     problem::*,
+    rows,
     stability::*,
 };
 use epcsaft_props::HelmholtzModel;
@@ -97,8 +103,8 @@ fn verified(id: usize, t: &StabilityTrial) {
     assert_eq!(q["split_delta_g_over_rt"], last["delta_g_over_rt"]);
 }
 
-fn discover(o: &StabilityOptions) -> DiscoveryResult {
-    let (m, a) = case(17);
+fn discover(id: usize, o: &StabilityOptions) -> DiscoveryResult {
+    let (m, a) = case(id);
     discover_phases(&mut PounceBackend, &m, &a, o, &mut DriverLimits::default()).unwrap()
 }
 
@@ -123,7 +129,7 @@ fn descent_at_failed_start_is_not_an_equilibrium_split() {
     assert!(report.optimizer(i).is_some() && !report.undecided().contains(&i));
     assert_eq!(t.split_checks.len(), 2);
     assert!(t.split_checks[0]["delta_g_over_rt"] > 0.);
-    let d = discover(&Default::default());
+    let d = discover(17, &Default::default());
     assert_eq!(d.termination, DiscoveryTermination::Incomplete);
     assert!(d.declaration().is_err());
     assert_eq!(
@@ -242,7 +248,7 @@ fn uncertain_slope_and_failed_finite_splits_stay_undecided() {
                 t.message
                     .contains("no resolved decrease in 9 finite splits")
             );
-            let d = discover(&o);
+            let d = discover(17, &o);
             assert_eq!(d.termination, DiscoveryTermination::NoAdmittedSplit);
             assert_eq!(d.rounds[0].descent(), StabilityDescent::Undecided);
             assert!(
@@ -292,5 +298,158 @@ fn fitting_fast_and_ionic_searches_do_not_retain() {
     for t in &g.additional_witnesses {
         no_retention(t);
         assert_eq!(t.quantities["optimizer_success"], 1.);
+    }
+}
+
+#[test]
+fn open_pressure_fold_brackets() {
+    for (id, x) in [
+        (1, 0.218595893),
+        (10, 0.198870009),
+        (14, 0.572272383),
+        (4, 0.389663187),
+    ] {
+        let (m, a) = case(id);
+        let t = a.specification.temperature.seed().unwrap();
+        let p = a.specification.pressure.seed().unwrap();
+        for (z, count) in [(x, 0), (x + 1e-9, 1)] {
+            let d = m
+                .density_diagnostics(t, p, &[z, 1. - z], &Default::default())
+                .unwrap();
+            // Local mechanical admissibility does not certify global branch screening.
+            let roots: Vec<_> = d
+                .pressure_roots
+                .iter()
+                .filter(|r| r.pressure_density_derivative > 0. && r.packing_fraction < 0.74)
+                .collect();
+            assert_eq!(
+                roots.len(),
+                count,
+                "case {id} x={z}: {:?}",
+                d.pressure_roots
+            );
+            if count == 0 {
+                let peak = d
+                    .spinodals
+                    .iter()
+                    .map(|s| s.pressure)
+                    .reduce(f64::max)
+                    .unwrap();
+                assert!(peak < p, "case {id}: {peak}");
+            } else {
+                let root = roots[0];
+                assert!((root.pressure - p).abs() / p <= 1e-10);
+            }
+        }
+    }
+}
+
+fn packing_stop(r: &EquilibriumResult, start: &[f64]) {
+    use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
+    assert!(matches!(r.failure, Some(DeclaredError::NumericalStop(_))));
+    let outcome = r.optimizer_outcome.as_ref().unwrap();
+    assert_eq!(outcome.status, Status::SolveSucceeded);
+    let end = outcome.evidence.endpoint.as_ref().unwrap();
+    let c = &r.compiled;
+    let view = EquilibriumNlpView::new(c, start, false).unwrap();
+    let mut point = view.physical_point(&end.x).unwrap();
+    let bounds = view.physical_bounds();
+    let active: Vec<_> = (0..2)
+        .filter_map(|phase| {
+            let j = c.layout().column(Coordinate::LogPacking(phase)).unwrap();
+            ((point[j] - bounds[j].1).abs() <= 1e-12).then_some((phase, j))
+        })
+        .collect();
+    assert_eq!(active.len(), 1);
+    let (phase, j) = active[0];
+    let dual = end.dual.z_u[j] / view.chart()[j];
+    assert!(dual > 30.);
+    // Chemical multipliers do not enter the pressure or balance rows.
+    point.resize(c.layout().unknown_count(), 0.);
+    let at = rows::prepare_point(c, &point, Default::default()).unwrap();
+    let raw = rows::evaluate_at(c, &at).unwrap().values;
+    let classified = rows::classified_residuals(c, &at, &raw);
+    let mut pressure = None;
+    for (row, v) in c.layout().rows().iter().zip(classified) {
+        match row.kind {
+            RowKind::Moiety | RowKind::Normalization => assert!(v.abs() <= 1e-10),
+            RowKind::Pressure if row.phase == phase => pressure = Some(v),
+            _ => {}
+        }
+    }
+    let f = &at.phases[phase];
+    assert!((f.eta - 0.74).abs() <= 1e-12);
+    let state = c
+        .model()
+        .helmholtz()
+        .unwrap()
+        .state(
+            at.temperature,
+            f.molar_density(),
+            &f.normalized_composition().unwrap(),
+            false,
+            Default::default(),
+        )
+        .unwrap();
+    let slope = state.pressure_density_derivative / (R * at.temperature);
+    assert!((pressure.unwrap() + dual).abs() <= 1e-9);
+    assert!(state.pressure < -1e9 && slope < -2000.);
+}
+
+#[test]
+fn witness_addition_does_not_admit_a_split() {
+    for id in [1, 10, 14, 4] {
+        let d = discover(id, &Default::default());
+        let round = &d.rounds[0];
+        let coordinates = if id == 4 {
+            assert_eq!(d.termination, DiscoveryTermination::Incomplete);
+            assert_eq!(
+                d.message,
+                "resolved descent without admitted lower-G declaration"
+            );
+            assert_eq!(round.descent(), StabilityDescent::ResolvedDescent);
+            round.witnesses().next().unwrap().split_coordinates.clone()
+        } else {
+            assert_eq!(d.termination, DiscoveryTermination::NoAdmittedSplit);
+            assert_eq!(round.descent(), StabilityDescent::Undecided);
+            assert!(!round.undecided().is_empty());
+            global(&parent(id)).additional_witnesses[0]
+                .split_coordinates
+                .clone()
+        };
+        assert_eq!(coordinates.len(), 8);
+        let mut start = EquilibriumStart {
+            coordinates,
+            ..Default::default()
+        };
+        start.coordinates.extend([0.; 2]);
+        let (m, a) = case(id);
+        for (first, second) in [
+            (Liquid, Liquid),
+            (Liquid, Vapor),
+            (Vapor, Liquid),
+            (Vapor, Vapor),
+        ] {
+            let mut trial = gibbs::phase(second, Free, &[0, 1]);
+            trial.name = "trial".into();
+            let topology =
+                DeclaredTopology::new(gibbs::phase(first, Free, &[0, 1]), vec![trial]).unwrap();
+            let c = gibbs::compile(&m, topology, a.clone());
+            let attempts = solve_equilibrium_starts(
+                &mut PounceBackend,
+                &c,
+                std::slice::from_ref(&start),
+                &Default::default(),
+            )
+            .unwrap();
+            let r = attempts.results[0].as_ref().unwrap();
+            assert!(!r.success, "case {id}: {first:?}/{second:?}");
+            if id == 1 {
+                assert_eq!(r.topology_event, TopologyEvent::Coalescence(0, 1));
+                assert!(r.residual_norm <= EQUILIBRIUM_ROW_RESIDUAL.value);
+            } else {
+                packing_stop(r, &start.coordinates);
+            }
+        }
     }
 }
