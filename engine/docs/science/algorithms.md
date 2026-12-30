@@ -3396,9 +3396,9 @@ Reuse the final unshifted solve for up to `EQUILIBRIUM_POLISH_STEPS` full Newton
 Stop when the largest relative amount correction is at most `EQUILIBRIUM_POLISH_CORRECTION`.
 Require positive amounts, composition and log-density changes within
 `DENSITY_ANCHOR_LOG_WINDOW`, strictly smaller stationarity residual and positive unshifted
-curvature at the anchored root. For a negative TPD/RT, retain the original three-phase
-seed if its magnitude exceeds max(previous residual, 64ε). Otherwise limit any increase
-to that same bound. Keep the last verified minimum if a correction fails or the
+curvature at the anchored root. If TPD/RT is below −max(residual, 64ε), stop and keep
+the current endpoint. Otherwise limit any increase of a negative value to that same
+bound. Keep the last verified minimum if a correction fails or the
 remaining budget cannot cover the candidate and its curvature check.
 
 If minimization fails, reaches the cap or ends at a saddle, a generated Full seed starts the

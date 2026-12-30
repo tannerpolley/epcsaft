@@ -550,6 +550,8 @@ fn bracketed(
     Ok(candidates)
 }
 fn record(run: &mut Run<'_>, r: EquilibriumResult) -> Record {
+    // A converged section supersedes any earlier corrector rejection.
+    run.out.cause = None;
     let id = Record::Auxiliary(run.out.arc.auxiliary.len());
     run.out.arc.auxiliary.push(r);
     run.out.arc.log.last_mut().unwrap().result = Some(id);
@@ -953,7 +955,6 @@ fn restart(
                         qualified = false;
                         unresolved_trial = true;
                         event.cause = Some(e.clone());
-                        run.out.cause = None;
                         run.out.failure = Some(e);
                     }
                 }
@@ -1764,7 +1765,6 @@ fn follow(
                             } else {
                                 trial_status(&e)
                             });
-                            run.out.cause = None;
                             run.out.failure = Some(e);
                         }
                     }
@@ -2104,6 +2104,7 @@ mod tests {
         TrackedCompetitor,
         RefuseOnce,
         Superseded,
+        AmbiguousRetry,
         NegativeReturn,
     }
 
@@ -2151,7 +2152,7 @@ mod tests {
                     max_steps: 10,
                     max_retries_per_step: match case {
                         Scenario::NegativeReturn => 0,
-                        Scenario::Superseded => 1,
+                        Scenario::Superseded | Scenario::AmbiguousRetry => 1,
                         _ => 10,
                     },
                     envelope_max_log_step: 0.05,
@@ -2171,7 +2172,11 @@ mod tests {
             max_branches: 1,
             max_subsets: 0,
             monitor: Some(MonitorOptions {
-                cadence: if case == Scenario::RefuseOnce { 3 } else { 2 },
+                cadence: match case {
+                    Scenario::AmbiguousRetry => 1,
+                    Scenario::RefuseOnce => 3,
+                    _ => 2,
+                },
                 searches: 100,
                 trials: 1000,
                 phases: None,
@@ -2216,7 +2221,10 @@ mod tests {
             report.trials = if let Some(m) = old {
                 let x = m.trial.composition[0];
                 let mut t = minimum(x, 0.1);
-                if case == Scenario::Superseded {
+                if case == Scenario::AmbiguousRetry {
+                    // Every backward section jumps outside the identity window.
+                    t = minimum(0.55, 0.1);
+                } else if case == Scenario::Superseded {
                     t.evidence = "unresolved".into();
                 } else if case == Scenario::TrackedCompetitor
                     && x == 0.1
@@ -2252,6 +2260,10 @@ mod tests {
             } else {
                 full += 1;
                 match (case, full) {
+                    (Scenario::AmbiguousRetry, 1) => {
+                        refuse.set(true);
+                        vec![]
+                    }
                     (Scenario::Superseded, 1) => {
                         // Reject the first section, then refuse the tracked scan on retry.
                         refuse.set(true);
@@ -2400,6 +2412,24 @@ mod tests {
             matches!(&out.path.failure, Some(DeclaredError::RefusedOperation { detail, .. })
             if detail.contains("unresolved_trial"))
         );
+        assert_cancelled_attempt(&out);
+    }
+
+    #[test]
+    fn ambiguous_backtrack_supersedes_the_corrector_stop() {
+        let out = controlled_fold(Scenario::AmbiguousRetry);
+        assert_eq!(out.path.stop, Stop::BudgetExhausted);
+        assert_eq!(out.path.arc.exhausted, Some(ArcLimit::Retries));
+        assert_eq!(out.status, Some(EventStatus::AmbiguousIdentity));
+        assert!(
+            matches!(&out.path.failure, Some(DeclaredError::InvalidInput(detail))
+            if detail.contains("ambiguous minimum identity"))
+        );
+        assert!(out.path.cause.is_none());
+        assert_cancelled_attempt(&out);
+    }
+
+    fn assert_cancelled_attempt(out: &SegmentResult) {
         let rejected = &out.path.rejected[0];
         assert_eq!(
             rejected.optimizer_outcome.as_ref().unwrap().stop,
