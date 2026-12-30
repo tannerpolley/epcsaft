@@ -856,6 +856,29 @@ fn within_bounds(o: &ArclengthRequest, c: &CompiledSystem, at: &PhasePoint) -> b
         })
 }
 
+// A converged section can still be unusable for a restart or a reverse step.
+fn section_refusal(
+    o: &ArclengthRequest,
+    c: &CompiledSystem,
+    at: &PhasePoint,
+    next: &PhasePoint,
+) -> Result<Option<&'static str>> {
+    Ok(if swapped(at, next) {
+        Some("swapped phases")
+    } else if !within_bounds(o, c, next) {
+        Some("outside bounds")
+    } else if !admissible(c, next)? {
+        Some("inadmissible solid affinity")
+    } else {
+        None
+    })
+}
+
+fn refuse_geometry(r: &mut EquilibriumResult, reason: impl std::fmt::Debug) {
+    r.failure = Some(refused(reason));
+    r.success = false;
+}
+
 fn restart(
     run: &mut Run<'_>,
     event: &mut PathEvent,
@@ -894,12 +917,15 @@ fn restart(
             origin: start.coordinates.clone(),
         })?;
         run.check()?;
-        let result = run.correct(&cell, &start, Operation::Handoff, q);
+        let mut result = run.correct(&cell, &start, Operation::Handoff, q);
+        if let Ok(r) = &mut result
+            && admitted(r)
+            && let Some(reason) = section_refusal(run.o, c, at, point(r))?
+        {
+            refuse_geometry(r, ("restart", reason));
+        }
         if let Ok(r) = &result
             && admitted(r)
-            && !swapped(at, point(r))
-            && within_bounds(run.o, c, point(r))
-            && admissible(c, point(r))?
         {
             let pt = point(r);
             let side = match event.transition {
@@ -927,6 +953,7 @@ fn restart(
                         qualified = false;
                         unresolved_trial = true;
                         event.cause = Some(e.clone());
+                        run.out.cause = None;
                         run.out.failure = Some(e);
                     }
                 }
@@ -1025,17 +1052,19 @@ fn track_interval(
                 normal: normal.clone(),
                 origin: start.coordinates.clone(),
             })?;
-            let result = run.correct(&cell, &start, Operation::Step, q);
-            if let Ok(r) = &result
+            let mut result = run.correct(&cell, &start, Operation::Step, q);
+            if let Ok(r) = &mut result
                 && admitted(r)
-                && !swapped(at, point(r))
-                && within_bounds(run.o, &cell, point(r))
-                && admissible(&cell, point(r))?
-                && {
-                    let distance = project(r.coordinates(), &at.point, &normal);
-                    distance > 0. && distance < end
-                }
             {
+                let reason = section_refusal(run.o, &cell, at, point(r))?;
+                let distance = project(r.coordinates(), &at.point, &normal);
+                if let Some(reason) = reason.or_else(|| {
+                    (!(distance > 0. && distance < end)).then_some("outside open interval")
+                }) {
+                    refuse_geometry(r, (reason, "distance, end", distance, end));
+                }
+            }
+            if result.as_ref().is_ok_and(admitted) {
                 Ok(record(run, result?))
             } else {
                 let stop = run.reject(q, result)?;
@@ -1536,12 +1565,29 @@ fn follow(
                     run.check()?;
                     result = run.correct(&cell, &start, op, value);
                 }
-                if let Ok(r) = &result
+                if let Ok(r) = &mut result
                     && admitted(r)
-                    && !swapped(at, point(r))
-                    && within_bounds(run.o, c, point(r))
-                    && project(r.coordinates(), &at.point, &border(&t)) > 0.
                 {
+                    let exchanged = swapped(at, point(r));
+                    let bounded = within_bounds(run.o, c, point(r));
+                    let progress = project(r.coordinates(), &at.point, &border(&t));
+                    if exchanged {
+                        evidence.status = Some(EventStatus::AmbiguousIdentity);
+                    }
+                    let moved = progress > 0.;
+                    if exchanged || !bounded || !moved {
+                        refuse_geometry(
+                            r,
+                            (
+                                "segment: swapped, within_bounds, progress",
+                                exchanged,
+                                bounded,
+                                progress,
+                            ),
+                        );
+                    }
+                }
+                if result.as_ref().is_ok_and(admitted) {
                     let mut r = result?;
                     r.compiled.path.as_mut().unwrap().provisional = false;
                     let id = record(run, r.clone());
@@ -1718,14 +1764,12 @@ fn follow(
                             } else {
                                 trial_status(&e)
                             });
+                            run.out.cause = None;
                             run.out.failure = Some(e);
                         }
                     }
                 } else {
                     if let Ok(r) = &result {
-                        if admitted(r) && swapped(at, point(r)) {
-                            evidence.status = Some(EventStatus::AmbiguousIdentity);
-                        }
                         if let TopologyEvent::PhaseDisappearance(i) = r.topology_event
                             && let Some(j) = l.column(Amount(i))
                             && t.direction[j] < -t.uncertainty[j]
@@ -1775,6 +1819,7 @@ fn follow(
                     return Ok(Stop::Stalled);
                 }
                 let mut refusal = EventStatus::Unlocated;
+                run.out.cause = None;
                 let located = locate(run, e, right, h).and_then(|event| {
                     if let Some(m) = &o.monitor {
                         let pin = run.out.result(event.located).clone();
@@ -2058,6 +2103,7 @@ mod tests {
         Earlier,
         TrackedCompetitor,
         RefuseOnce,
+        Superseded,
         NegativeReturn,
     }
 
@@ -2103,10 +2149,10 @@ mod tests {
                     initial_step: 0.01,
                     minimum_step: 1e-6,
                     max_steps: 10,
-                    max_retries_per_step: if case == Scenario::NegativeReturn {
-                        0
-                    } else {
-                        10
+                    max_retries_per_step: match case {
+                        Scenario::NegativeReturn => 0,
+                        Scenario::Superseded => 1,
+                        _ => 10,
                     },
                     envelope_max_log_step: 0.05,
                     envelope_straddle: 0.01,
@@ -2170,7 +2216,9 @@ mod tests {
             report.trials = if let Some(m) = old {
                 let x = m.trial.composition[0];
                 let mut t = minimum(x, 0.1);
-                if case == Scenario::TrackedCompetitor
+                if case == Scenario::Superseded {
+                    t.evidence = "unresolved".into();
+                } else if case == Scenario::TrackedCompetitor
                     && x == 0.1
                     && m.distance == 0.1
                     && !matches!(id, Accepted(_))
@@ -2204,6 +2252,11 @@ mod tests {
             } else {
                 full += 1;
                 match (case, full) {
+                    (Scenario::Superseded, 1) => {
+                        // Reject the first section, then refuse the tracked scan on retry.
+                        refuse.set(true);
+                        vec![minimum(0.1, 0.1)]
+                    }
                     (Scenario::Earlier, 1) => vec![minimum(0.1, 0.1), minimum(0.2, 0.1)],
                     (Scenario::TrackedCompetitor, 1) => vec![minimum(0.1, 0.2)],
                     (Scenario::TrackedCompetitor, 3 | 4) => vec![minimum(0.1, -0.05)],
@@ -2310,6 +2363,7 @@ mod tests {
         let out = controlled_fold(Scenario::RefuseOnce);
         assert_eq!(out.path.rejected.len(), 1);
         assert!(out.path.arc.exhausted.is_none());
+        assert!(out.path.cause.is_none());
         let scans = &out.monitor.scans;
         let retirement = scans
             .iter()
@@ -2334,6 +2388,32 @@ mod tests {
         assert_eq!(witness.bracket[0], Accepted(3));
         assert_eq!(witness.negative.trial.composition[0], 0.5);
         assert!(witness.positive.distance > 0. && witness.negative.distance < 0.);
+    }
+
+    #[test]
+    fn unresolved_retry_supersedes_the_corrector_stop() {
+        let out = controlled_fold(Scenario::Superseded);
+        assert_eq!(out.path.arc.exhausted, Some(ArcLimit::Retries));
+        assert_eq!(out.status, Some(EventStatus::UnresolvedTrial));
+        assert!(out.path.cause.is_none());
+        assert!(
+            matches!(&out.path.failure, Some(DeclaredError::RefusedOperation { detail, .. })
+            if detail.contains("unresolved_trial"))
+        );
+        let rejected = &out.path.rejected[0];
+        assert_eq!(
+            rejected.optimizer_outcome.as_ref().unwrap().stop,
+            Some(crate::nlp::Stop::Cancelled)
+        );
+        let attempt = out
+            .path
+            .arc
+            .log
+            .iter()
+            .find(|a| a.result == Some(Record::Rejected(0)))
+            .unwrap();
+        assert!(attempt.failure.is_some());
+        assert_eq!(attempt.failure, rejected.failure);
     }
 
     #[test]

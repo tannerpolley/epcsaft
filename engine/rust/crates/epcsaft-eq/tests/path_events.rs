@@ -1503,7 +1503,21 @@ fn exchanged_liquid_labels_are_never_admitted() {
     assert_eq!(result.path.states.len(), 1);
     assert_eq!(result.path.rejected.len(), 1);
     assert_eq!(result.status, Some(EventStatus::AmbiguousIdentity));
-    let rejected = result.path.rejected[0].state.as_ref().unwrap();
+    let rejected = &result.path.rejected[0];
+    assert!(rejected.converged && !rejected.success);
+    let attempt = result
+        .path
+        .arc
+        .log
+        .iter()
+        .find(|a| a.result == Some(Record::Rejected(0)))
+        .unwrap();
+    assert_eq!(attempt.failure, rejected.failure);
+    assert!(
+        matches!(&attempt.failure, Some(DeclaredError::RefusedOperation { detail, .. })
+        if detail.contains("swapped") && detail.contains("progress"))
+    );
+    let rejected = rejected.state.as_ref().unwrap();
     assert!(rejected.phases[0].composition[0] < rejected.phases[1].composition[0]);
     assert!(result.events.is_empty());
 }
@@ -1539,6 +1553,22 @@ fn positive_liquid_minimum_returning_to_vapor_is_rescanned() {
     assert!(trace.path.retries > 0);
     let initial = trace.monitor.minima.first().unwrap();
     assert!(initial.1.distance > initial.1.error);
+    use epcsaft_eq::stability::StabilityDescent;
+    let full = &trace.monitor.scans[0];
+    let tracked = trace
+        .monitor
+        .scans
+        .iter()
+        .find(|s| s.lineage == Some(initial.1.lineage))
+        .unwrap();
+    for scan in [full, tracked] {
+        assert!(scan.report.completed && scan.report.undecided().is_empty());
+    }
+    assert!(full.lineage.is_none() && full.report.no_descent_in_trial_set);
+    assert_eq!(full.report.descent(), StabilityDescent::NoWitness);
+    assert_eq!(tracked.report.trials.len(), 1);
+    assert!(!tracked.report.no_descent_in_trial_set);
+    assert_eq!(tracked.report.descent(), StabilityDescent::Undecided);
     let (id, retired) = trace.monitor.retired[0];
     assert_eq!(retired, initial.1.lineage);
     let at = &trace.path.result(id).state.as_ref().unwrap();

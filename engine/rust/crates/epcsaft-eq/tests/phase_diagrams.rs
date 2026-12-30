@@ -1318,6 +1318,39 @@ fn a1_incident_coverage() {
     assert!(ll.incident.is_some_and(|(i, _)| i == parent));
     assert!(ethanol.incident.is_some_and(|(i, _)| i == parent));
     assert!(water.seed.phases[0].composition[0] < ethanol.seed.phases[0].composition[0]);
+    let path = &ll.trace.path;
+    let mut swapped = false;
+    for (i, r) in path.rejected.iter().enumerate() {
+        let attempt = path
+            .arc
+            .log
+            .iter()
+            .find(|a| a.result == Some(continuation::Record::Rejected(i)))
+            .unwrap();
+        assert!(attempt.failure.is_some());
+        assert_eq!(attempt.failure, r.failure);
+        if matches!(&r.failure, Some(problem::DeclaredError::RefusedOperation { detail, .. })
+            if detail.contains("swapped") && detail.contains("progress"))
+        {
+            assert!(r.converged && !r.success);
+            swapped = true;
+        }
+    }
+    assert!(swapped);
+    // The fixed-section critical solve retains the preceding continuation stop.
+    let last = path
+        .arc
+        .log
+        .iter()
+        .rfind(|a| a.operation == Operation::Step)
+        .unwrap();
+    if path.cause == Some(characteristic::ContinuationStop::PhasesCoalesced) {
+        assert!(
+            matches!(last.result, Some(continuation::Record::Rejected(i))
+            if matches!(path.rejected[i].topology_event, TopologyEvent::Coalescence(..)))
+        );
+        assert_eq!(last.failure, path.failure);
+    }
     let [r] = ll.trace.path.critical_points.as_slice() else {
         panic!("missing LL closure")
     };
