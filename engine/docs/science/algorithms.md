@@ -3368,8 +3368,8 @@ without another density solve. The first objective point reuses its seed's densi
 composition is exactly equal. The density owner closes each changed composition on the trial label.
 After an admitted K-value addition, when the last two trial iterates differ in log density by at most
 `DENSITY_ANCHOR_LOG_WINDOW`, anchor at the last iterate. A failed anchor or a wrong density side
-uses the structured label search seeded from that same density. Reclose each converged endpoint
-from the unanchored label root and check its stationarity there before determining its verdict.
+uses the structured label search seeded from that same density. Reclose each converged endpoint on the unanchored cold root of its declared branch and check its stationarity before determining its verdict. For a binary trial in a constrained or monitored search, use the branch of the matching present phase, if any. If the optimized volume lies beyond `DENSITY_ANCHOR_LOG_WINDOW` of that root,
+close on the opposite cold root when the search is eligible: a non-path neutral search, or a binary monitored critical-path search solely to retire a verified critical-parent copy. A binary volume must match the chosen root within `EQUILIBRIUM_ROW_RESIDUAL`, except for a verified critical copy within `PHASE_COINCIDENCE_DISTANCE`. With three or more components it must lie within `DENSITY_ANCHOR_LOG_WINDOW`. Record `density_side` from the matched root.
 A trial converges when
 ‖ln Wᵢ + ψᵢ + sᵢ‖∞ ≤ `EQUILIBRIUM_ROW_RESIDUAL`, and its trial dual is k = −ln ΣW. A start that reaches
 `EQUILIBRIUM_MAX_ITERATIONS`, throws, or leaves finite positive W runs through the shared driver unchanged. Run
