@@ -958,16 +958,6 @@ pub(crate) fn vanished_phase_stability_from(
     Ok((report, None))
 }
 
-// Match addition::add. Without a known side, coincident starts can lead
-// to different branch admission decisions at the solved composition.
-fn declaration_kind(trial: &StabilityTrial) -> PhaseKind {
-    match trial.quantities.get("density_side") {
-        Some(&side) if side > 0. => PhaseKind::Liquid,
-        Some(&side) if side < 0. => PhaseKind::Vapor,
-        _ => trial.phase.kind,
-    }
-}
-
 fn select_witnesses(trials: &[StabilityTrial]) -> Vec<usize> {
     let mut ids = Vec::<usize>::new();
     for (j, t) in trials.iter().enumerate() {

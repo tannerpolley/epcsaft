@@ -2905,6 +2905,10 @@ distinctness from every present phase, optimizer success, stationarity,
 normalization, charge closure, positive density and finite distance and
 uncertainty (trial plus plane errors). Match kind and support, then compare
 the maximum of absolute log density ratio and composition infinity distance.
+Request a tracked neutral trial on the branch of its last recorded density
+side, or on its search label when no side is established. Trials with ions
+keep their declared kind. The lineage keeps its search label. Refuse a
+direct change between resolved opposite sides.
 Require motion within the anchor window, no equally close or closer rival
 lineage and no coincident duplicate. Support alone never joins minima.
 Count fluid appearances across phase labels as one onset only when both
