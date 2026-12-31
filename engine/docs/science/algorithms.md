@@ -2540,6 +2540,10 @@ For maximum absolute log density error $e$ against predicted anchors and
 window $W_\rho$, cap the next step at the requested maximum and multiply
 the accepted step by $\min(2,\sqrt{W_\rho/(2e)})$ (two at zero error).
 Halve retryable failures within the retry and minimum-step limits.
+A locally unstable corrector ends the trace as a lost branch. On a
+three-phase line with two zero-pinned phases, first halve the step within
+the same limits while every phase pair of the last accepted state is
+separated by more than `envelope_straddle`.
 
 For a bounded coordinate whose tangent reverses beyond both uncertainties,
 bisect with corrected sections in the fixed left projection. Retain the
@@ -2549,7 +2553,11 @@ the exact row series in that projection. Mark a simple fold only when the
 second derivative clears its conditioning and backward-error band and has
 the outgoing slope sign. A regular fold permits onward travel. A determinant
 sign reversal with the same border takes priority. Withdraw the far state
-from the prefix, refine and stop. Only a corrected bracket trial with two
+from the prefix and refine. Stop, except when a refinement corrector is
+refused on a three-phase line that meets the resolved-pair condition above:
+then halve the original step within the same limits. Exhausted driver work,
+a singular Jacobian, a vanished phase or a species constraint still stops.
+Only a corrected bracket trial with two
 independent kernel directions records a branch point. An unlocated reversal
 remains a warning.
 
@@ -3373,8 +3381,8 @@ without another density solve. The first objective point reuses its seed's densi
 composition is exactly equal. The density owner closes each changed composition on the trial label.
 After an admitted K-value addition, when the last two trial iterates differ in log density by at most
 `DENSITY_ANCHOR_LOG_WINDOW`, anchor at the last iterate. A failed anchor or a wrong density side
-uses the structured label search seeded from that same density. Reclose each converged endpoint
-from the unanchored label root and check its stationarity there before determining its verdict.
+uses the structured label search seeded from that same density. Reclose each converged endpoint on the unanchored cold root of its declared branch and check its stationarity before determining its verdict. For a binary trial in a constrained or monitored search, use the branch of the matching present phase, if any. If the optimized volume lies beyond `DENSITY_ANCHOR_LOG_WINDOW` of that root,
+close on the opposite cold root when the search is eligible: a non-path neutral search, or a binary monitored critical-path search solely to retire a verified critical-parent copy. A binary volume must match the chosen root within `EQUILIBRIUM_ROW_RESIDUAL`, except for a verified critical copy within `PHASE_COINCIDENCE_DISTANCE`. With three or more components it must lie within `DENSITY_ANCHOR_LOG_WINDOW`. Record `density_side` from the matched root.
 A trial converges when
 ‖ln Wᵢ + ψᵢ + sᵢ‖∞ ≤ `EQUILIBRIUM_ROW_RESIDUAL`, and its trial dual is k = −ln ΣW. A start that reaches
 `EQUILIBRIUM_MAX_ITERATIONS`, throws, or leaves finite positive W runs through the shared driver unchanged. Run

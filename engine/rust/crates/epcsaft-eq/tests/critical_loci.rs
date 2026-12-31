@@ -881,6 +881,420 @@ fn global_endpoints() {
     );
 }
 
+/// Accepted methane/n-pentane L1-V-L2 states below the UCEP (Gross and
+/// Sadowski 2001 parameters, k_ij = 0). T in K, P in Pa, density in mol/m³.
+fn low_t_triples() -> [DiagramSeed; 4] {
+    [
+        (
+            115.99700657451514,
+            129525.89213500067,
+            [
+                (0.7034874005709355, 18526.830331636313),
+                (0.9999999995820432, 139.7083856703315),
+                (0.6832923339089306, 18161.198172531167),
+            ],
+            [0.2965125994290646, 4.17956837034837e-10, 0.3167076660910694],
+        ),
+        (
+            115.91769360920082,
+            128784.35001214467,
+            [
+                (0.7189461580279467, 18819.527805328747),
+                (0.9999999995904554, 138.9809040561705),
+                (0.6668389090356602, 17876.31875345229),
+            ],
+            [
+                0.2810538419720534,
+                4.095446223910744e-10,
+                0.3331610909643397,
+            ],
+        ),
+        (
+            115.96488243533786,
+            129225.17187356541,
+            [
+                (0.7115086274459319, 18677.258608349643),
+                (0.9999999995854696, 139.4134124114161),
+                (0.6748680793302636, 18013.935937824783),
+            ],
+            [
+                0.28849137255406804,
+                4.145304219201284e-10,
+                0.3251319206697364,
+            ],
+        ),
+        (
+            115.9995504888242,
+            129549.72794635195,
+            [
+                (0.7025411142832311, 18509.284543433314),
+                (0.9999999995817707, 139.73176334083527),
+                (0.6842705451498002, 18178.493270584604),
+            ],
+            [
+                0.2974588857167688,
+                4.182292998854904e-10,
+                0.31572945485019965,
+            ],
+        ),
+    ]
+    .map(|(temperature, pressure, phases, pentane)| DiagramSeed {
+        temperature,
+        pressure,
+        phases: phases
+            .into_iter()
+            .zip(pentane)
+            .zip([Liquid, Vapor, Liquid])
+            .map(|(((x, density), y), kind)| PhaseSeed {
+                kind,
+                composition: vec![x, y],
+                density,
+            })
+            .collect(),
+    })
+}
+const METHANE: (f64, f64, f64) = (1., 3.7039, 150.03);
+const PENTANE: (f64, f64, f64) = (2.6896, 3.7729, 231.2);
+/// The path metric uses the bounds, so each pair gives different steps.
+const LOW_T_BOUNDS: [([f64; 2], [f64; 2]); 2] =
+    [([100., 1000.], [1., 2e8]), ([115.8, 117.], [1., 1e6])];
+
+fn low_t_options(monitored: bool, (t, p): ([f64; 2], [f64; 2])) -> LineOptions {
+    let mut o = opts(Temperature, 0.);
+    o.arc.target = None;
+    o.arc.temperature = t;
+    o.arc.pressure = p;
+    o.arc.maximum_step = 0.2;
+    o.monitor = monitored.then_some(MonitorOptions {
+        cadence: 10,
+        searches: 10000,
+        trials: 100000,
+        phases: None,
+    });
+    o
+}
+fn low_t_line(m: &HelmholtzModel, s: &DiagramSeed, o: &LineOptions) -> SegmentResult {
+    let mut out = SegmentResult::default();
+    three_phase_line(
+        &mut PounceBackend,
+        m,
+        s,
+        FixedSection::Neither,
+        o,
+        &mut DriverLimits::default(),
+        &mut out,
+    )
+    .unwrap();
+    out
+}
+/// Same measure as `PhaseSeed::separation`, for the two liquids.
+fn liquid_separation(s: &DiagramSeed) -> f64 {
+    let (a, b) = (&s.phases[0], &s.phases[2]);
+    (a.density / b.density)
+        .ln()
+        .abs()
+        .max((a.composition[0] - b.composition[0]).abs())
+}
+/// Refused correctors, split by whether they refined a bracket.
+fn refusals(path: &continuation::ContinuationResult, locate: bool) -> Vec<usize> {
+    use continuation::{Operation, Record};
+    path.arc
+        .log
+        .iter()
+        .filter(|a| (a.operation == Operation::Locate) == locate)
+        .filter_map(|a| match a.result {
+            Some(Record::Rejected(i)) => Some(i),
+            _ => None,
+        })
+        .collect()
+}
+/// Unstable steps that did not end the trace.
+fn recovered(path: &continuation::ContinuationResult) -> usize {
+    use continuation::Record;
+    refusals(path, false)
+        .into_iter()
+        .filter(|&i| {
+            path.rejected[i].unstable && path.arc.lost_minimum != Some(Record::Rejected(i))
+        })
+        .count()
+}
+
+#[test]
+fn unstable_three_phase_overshoot_is_halved() {
+    use characteristic::ContinuationStop;
+    let m = chains(&[METHANE, PENTANE], 0.);
+    let mut halved = [0; 2];
+    for bounds in LOW_T_BOUNDS {
+        for monitored in [false, true] {
+            for s in low_t_triples() {
+                let path = low_t_line(&m, &s, &low_t_options(monitored, bounds)).path;
+                let last = path.states.last().unwrap();
+                let near = DiagramSeed::from_result(last).unwrap();
+                let gap = liquid_separation(&near);
+                let case = format!(
+                    "monitored {monitored} bounds {bounds:?} start {} K: {:?} at {} K, separation {gap}, {:?}",
+                    s.temperature, path.stop, near.temperature, path.failure
+                );
+                // Either condition lets the graph solve the endpoint.
+                assert!(
+                    path.stop == ContinuationStop::PhasesCoalesced || gap <= 0.01,
+                    "{case}"
+                );
+                assert_eq!(
+                    path.stop == ContinuationStop::BranchLost,
+                    path.arc.lost_minimum.is_some(),
+                    "{case}"
+                );
+                halved[usize::from(monitored)] += recovered(&path);
+                // The refused correctors must never enter the prefix.
+                for r in &path.states {
+                    assert!(
+                        r.success && !r.unstable && r.residual_norm <= 1e-10,
+                        "{case}"
+                    );
+                    let at = DiagramSeed::from_result(r).unwrap();
+                    for f in &at.phases {
+                        let h = m
+                            .evaluate(
+                                at.temperature,
+                                f.density.recip(),
+                                &f.composition,
+                                epcsaft_props::DerivativeOrder::IsothermalPhaseHessian,
+                            )
+                            .unwrap();
+                        let h = spinodal::HelmholtzSpectrum::from_hessian(
+                            &h,
+                            &f.composition,
+                            &f.composition,
+                            None,
+                            math::JacobiControls {
+                                tolerance: f64::EPSILON,
+                                max_sweeps: 100,
+                            },
+                        )
+                        .unwrap();
+                        assert!(h.lowest_eigenvalue() > h.band, "{case}");
+                    }
+                }
+                // The last temperature interval can overlap the endpoint.
+                // Include its predecessor on this approach to resolve the side.
+                let adjacent: Vec<_> = path
+                    .states
+                    .iter()
+                    .rev()
+                    .take(2)
+                    .map(|r| AdjacentTemperature::from_result(r).unwrap())
+                    .collect();
+                let ep = critical_endpoint(
+                    &mut PounceBackend,
+                    &m,
+                    &CriticalSeed::from_pair(&near, [0, 2]).unwrap(),
+                    [Liquid; 2],
+                    &adjacent,
+                    1e-5,
+                    &mut DriverLimits::default(),
+                )
+                .unwrap();
+                assert!(
+                    ep.result.success && ep.result.residual_norm <= 1e-10,
+                    "{case}"
+                );
+                let q = DiagramSeed::from_result(&ep.result).unwrap();
+                same(q.temperature, 116.01102133106525);
+                same(q.pressure, 129657.24638017641);
+                assert_eq!(
+                    (ep.side, ep.spectator),
+                    (EndpointSide::Upper, Vapor),
+                    "{case}"
+                );
+            }
+        }
+    }
+    // Otherwise the loop never met the refusal it is meant to test.
+    assert!(halved.iter().all(|&n| n > 0), "{halved:?}");
+}
+
+/// The step can also land just past the UCEP on an admitted pair. The
+/// determinant then reverses and a `Locate` corrector is refused. Whether a
+/// start does so depends on its last digits, so this checks recovery only.
+/// The retry rule itself is tested in `continuation/locate.rs`.
+#[test]
+fn refused_locator_after_an_endpoint_overshoot_is_halved() {
+    use characteristic::ContinuationStop;
+    let m = chains(&[METHANE, PENTANE], 0.);
+    let [.., base] = low_t_triples();
+    // Refusals seen on one build: instability, coalescence and iteration cap.
+    for (scale, step) in [(1. + 3e-13, 0.05), (1. + 2e-12, 0.05), (1. + 1e-13, 0.047)] {
+        let mut s = base.clone();
+        s.temperature *= scale;
+        for f in &mut s.phases {
+            f.density *= scale;
+        }
+        for monitored in [false, true] {
+            let mut o = low_t_options(monitored, LOW_T_BOUNDS[0]);
+            o.arc.options.initial_step = step;
+            let path = low_t_line(&m, &s, &o).path;
+            let gap =
+                liquid_separation(&DiagramSeed::from_result(path.states.last().unwrap()).unwrap());
+            let case = format!(
+                "monitored {monitored} scale {scale:e} step {step}: {:?}, {} states, {} retries, separation {gap}, {:?}",
+                path.stop,
+                path.states.len(),
+                path.retries,
+                path.failure
+            );
+            assert!(
+                path.stop == ContinuationStop::PhasesCoalesced || gap <= 0.01,
+                "{case}"
+            );
+            // The withdrawn far state leaves no trace in the prefix.
+            let n = path.states.len();
+            assert_eq!(
+                [
+                    path.path_values.len(),
+                    path.arc.tangents.len(),
+                    path.arc.distance.len()
+                ],
+                [n; 3],
+                "{case}"
+            );
+            assert!(path.arc.branch_point.is_none(), "{case}");
+
+            // If a refusal occurs, it must stop as it does today without retries.
+            // Unmonitored, a refused turning point reports `Retries` instead.
+            o.arc.options.max_retries_per_step = 0;
+            let stopped = low_t_line(&m, &s, &o).path;
+            if !refusals(&stopped, true).is_empty()
+                && stopped.arc.exhausted.is_none()
+                && stopped.arc.unlocated
+                && liquid_separation(
+                    &DiagramSeed::from_result(stopped.states.last().unwrap()).unwrap(),
+                ) > 0.01
+            {
+                assert_eq!(stopped.retries, 0, "{case}");
+                assert!(stopped.arc.lost_minimum.is_none(), "{case}");
+                assert!(!refusals(&path, true).is_empty(), "{case}");
+                assert!(path.retries > 0, "{case}");
+                // The withdrawn reversal is not the reason this trace ended.
+                if !monitored && path.stop == ContinuationStop::BranchLost {
+                    assert!(!path.arc.unlocated, "{case}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn three_phase_recovery_follows_the_straddle_threshold() {
+    let m = chains(&[METHANE, PENTANE], 0.);
+    let [.., s] = low_t_triples();
+    let mut o = low_t_options(false, LOW_T_BOUNDS[0]);
+    o.arc.options.envelope_straddle = 1e-3;
+    let path = low_t_line(&m, &s, &o).path;
+    let near = DiagramSeed::from_result(path.states.last().unwrap()).unwrap();
+    assert!(
+        near.temperature > 116.0109,
+        "{:?} at {} K, {:?}",
+        path.stop,
+        near.temperature,
+        path.failure
+    );
+}
+
+#[test]
+fn three_phase_branch_loss_stays_terminal_at_its_limits() {
+    use characteristic::ContinuationStop;
+    use continuation::Record;
+    let m = chains(&[METHANE, PENTANE], 0.);
+    let no_retry = |o: &mut LineOptions| o.arc.options.max_retries_per_step = 0;
+    let no_half_step = |o: &mut LineOptions| {
+        o.arc.options.minimum_step = 0.04;
+        o.arc.maximum_step = 0.07;
+    };
+    let near = |o: &mut LineOptions| o.arc.options.envelope_straddle = 0.1;
+    let limits = [
+        ("no retry", no_retry as fn(&mut LineOptions)),
+        ("no admissible half step", no_half_step),
+        ("pair inside the straddle threshold", near),
+    ];
+    for (name, limit) in limits {
+        for monitored in [false, true] {
+            let mut lost = 0;
+            for bounds in LOW_T_BOUNDS {
+                for s in low_t_triples() {
+                    let mut o = low_t_options(monitored, bounds);
+                    limit(&mut o);
+                    let path = low_t_line(&m, &s, &o).path;
+                    assert_eq!(recovered(&path), 0, "{name}");
+                    if let Some(r) = path.arc.lost_minimum {
+                        lost += 1;
+                        assert_eq!(path.stop, ContinuationStop::BranchLost, "{name}");
+                        assert_eq!(r, Record::Rejected(path.rejected.len() - 1), "{name}");
+                        let r = path.result(r);
+                        assert!(r.unstable && r.converged, "{name}");
+                        assert!(path.arc.exhausted.is_none(), "{name}");
+                    }
+                }
+            }
+            assert!(lost > 0, "{name} monitored {monitored}");
+        }
+    }
+}
+
+#[test]
+fn global_three_phase_lines_reach_the_low_temperature_ucep() {
+    let m = chains(&[METHANE, PENTANE], 0.);
+    let pure = [&chains(&[METHANE], 0.), &chains(&[PENTANE], 0.)];
+    let [a, _, b, _] = low_t_triples();
+    for s in [a, b] {
+        for monitored in [false, true] {
+            let mut o = diagram_options(monitored);
+            if let Some(m) = &mut o.line.monitor {
+                m.cadence = 10;
+            }
+            (o.line.arc.temperature, o.line.arc.pressure) = LOW_T_BOUNDS[1];
+            o.line.arc.options.max_steps = 100;
+            o.max_searches = 3;
+            o.seeds.push(s.clone());
+            let out = global(&m, pure, &[s.temperature], &o);
+            let ends: Vec<_> = out
+                .graph
+                .edges
+                .iter()
+                .filter(|e| e.connection == Connection::ThreePhase)
+                .map(|e| e.to)
+                .collect();
+            let case = format!(
+                "start {} K monitored {monitored}: {ends:?} {:?}",
+                s.temperature, out.failures
+            );
+            // The graph may record a nearly identical second triple and
+            // trace it both ways. Every pair must join the same endpoint.
+            assert!(!ends.is_empty() && ends.len() % 2 == 0, "{case}");
+            let Node::Endpoint(k) = ends[1] else {
+                panic!("{case}")
+            };
+            for pair in ends.chunks(2) {
+                assert_eq!(
+                    pair,
+                    [Node::Bound(Temperature), Node::Endpoint(k)],
+                    "{case}"
+                );
+            }
+            let ep = &out.endpoints[out.endpoint_nodes[k]];
+            assert_eq!(
+                (ep.side, ep.pair, ep.spectator),
+                (EndpointSide::Upper, [Liquid; 2], Vapor)
+            );
+            let q = DiagramSeed::from_result(&ep.result).unwrap();
+            same(q.temperature, 116.01102133106525);
+            same(q.pressure, 129657.24638017641);
+            // The bounded graph says nothing about the global topology.
+            assert!(out.classification().undetermined);
+        }
+    }
+}
+
 fn chains(models: &[(f64, f64, f64)], k: f64) -> HelmholtzModel {
     let mut p = gibbs::model(&vec![0; models.len()]).parameters().clone();
     for (i, &(m, sigma, epsilon)) in models.iter().enumerate() {

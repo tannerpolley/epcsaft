@@ -1799,8 +1799,15 @@ fn follow(
                             evidence.status = Some(EventStatus::CriticalCandidate);
                             return run.reject(q, result);
                         }
-                        if r.unstable
-                            || r.reduced_hessian_equilibrated.is_some() && !r.reduced_hessian_ok
+                        if (r.unstable
+                            || r.reduced_hessian_equilibrated.is_some() && !r.reduced_hessian_ok)
+                            && !run.halves_unstable(
+                                &left,
+                                r,
+                                retry < run.o.options.max_retries_per_step
+                                    && retry < run.o.max_refinements,
+                                h,
+                            )?
                         {
                             run.reject(q, result)?;
                             run.out.arc.lost_minimum =
