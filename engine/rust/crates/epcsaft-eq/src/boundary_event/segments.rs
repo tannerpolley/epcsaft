@@ -1451,6 +1451,7 @@ fn follow(
         let (slope, err) = outgoing(run, c, pin, i)?;
         evidence.incident_slope = Some((slope, err));
         require(slope > err, "unresolved removed-phase slope")?;
+        evidence.monitor.removed = Some(Removed::new(pin, i));
     }
     let mut minima = if let Some(m) = &o.monitor {
         evidence
@@ -1462,29 +1463,9 @@ fn follow(
     } else {
         vec![]
     };
+    let removed = evidence.monitor.removed.as_ref();
     if minima.iter().any(|m| {
-        if m.distance > m.error {
-            return false;
-        }
-        let Some((pin, i)) = incident else {
-            return true;
-        };
-        let p = &point(pin).phases[i];
-        // Compare in the same dimensionless coordinates as a returned
-        // trial. Cap the propagated uncertainty at phase coincidence.
-        let error = m.error.min(policy::PHASE_COINCIDENCE_DISTANCE.value);
-        let matched = |x: f64, y: f64| crate::phase_diagram::close(x, y) || (x - y).abs() <= error;
-        m.distance < -m.error
-            || m.trial.phase.kind != pin.compiled.phases()[i].kind
-            || !matched(
-                m.trial.quantities["molar_density_mol_m3"] / densities(point(pin))[i],
-                1.,
-            )
-            || !p
-                .composition
-                .iter()
-                .zip(&m.trial.composition)
-                .all(|(&x, &y)| matched(x, y))
+        m.distance <= m.error && (m.distance < -m.error || !removed.is_some_and(|p| p.matches(m)))
     }) {
         evidence.status = Some(
             if c.condition().is_some() && minima.iter().any(|m| m.distance < -m.error) {
@@ -2584,3 +2565,7 @@ mod tests {
         assert!(pair(pos, neg).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "incident_tests.rs"]
+mod incident_tests;

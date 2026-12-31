@@ -2941,6 +2941,15 @@ admission. A finite-split witness alone cannot locate a stationary zero.
 Opposite resolved distance slopes can indicate grazing even between
 positive samples. Fluid appearance needs monitoring.
 
+At the first section of a trace leaving a solved junction, the removed
+phase has zero distance at the junction and rounding can set either sign.
+Once its outgoing distance slope is resolved positive, admit an indeterminate
+stationary trial within its estimated uncertainty (including either band
+edge) only if it matches the removed phase in kind, composition and density,
+at least one conserving split was checked, all checks were admitted and none
+resolved a Gibbs decrease. The trial and search remain undecided. Any other
+undecided in-band trial prevents admission. Later sections have no exception.
+
 Declared solves, unmonitored continuation, parameter fitting and ASL perform zero trial
 solves, except caller-declared stability penalty observations under ALG-FIT and a public fixed-T/P flash without a caller start whose
 first optimizer run ends with coalesced phases runs the Full trial set once on its

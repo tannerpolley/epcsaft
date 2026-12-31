@@ -1,8 +1,8 @@
 //! Finite, explicitly requested stationary trial monitoring.
 use crate::{
-    boundary::refused,
+    boundary::{densities, refused},
     compile::CompiledSystem,
-    continuation::arclength::{ArcLimit, Operation, Record, Run},
+    continuation::arclength::{ArcLimit, Operation, Record, Run, point},
     driver::EquilibriumResult,
     problem::*,
     stability::{self, StabilityOptions, StabilityReport, StabilitySearchMode, StabilityTrial},
@@ -23,6 +23,47 @@ pub struct Minimum {
     pub distance: f64,
     pub error: f64,
 }
+/// The stationary phase removed at a solved junction.
+pub(super) struct Removed {
+    kind: PhaseKind,
+    composition: Vec<f64>,
+    density: f64,
+}
+impl Removed {
+    pub(super) fn new(pin: &EquilibriumResult, i: usize) -> Self {
+        Self {
+            kind: pin.compiled.phases()[i].kind,
+            composition: point(pin).phases[i].composition.clone(),
+            density: densities(point(pin))[i],
+        }
+    }
+    pub(super) fn matches(&self, m: &Minimum) -> bool {
+        // Compare in the same dimensionless coordinates as a returned
+        // trial. Cap the propagated uncertainty at phase coincidence.
+        let error = m.error.min(policy::PHASE_COINCIDENCE_DISTANCE.value);
+        let matched = |x: f64, y: f64| crate::phase_diagram::close(x, y) || (x - y).abs() <= error;
+        let t = &m.trial;
+        t.phase.kind == self.kind
+            && matched(t.quantities["molar_density_mol_m3"] / self.density, 1.)
+            && self
+                .composition
+                .iter()
+                .zip(&t.composition)
+                .all(|(&x, &y)| matched(x, y))
+    }
+    fn unresolved(&self, m: &Minimum) -> bool {
+        let t = &m.trial;
+        t.evidence == "indeterminate"
+            && !t.resolved_descent
+            && m.distance.abs() <= m.error
+            && !t.split_checks.is_empty()
+            && t.split_checks
+                .iter()
+                .all(|c| c.get("admitted") == Some(&1.))
+            && self.matches(m)
+    }
+}
+
 pub struct Scan {
     pub state: Record,
     pub lineage: Option<usize>,
@@ -40,6 +81,7 @@ pub(crate) struct AppearanceWitness {
 type TrialControl = Box<dyn FnMut(Record, Option<&Minimum>, &mut StabilityReport)>;
 #[derive(Default)]
 pub struct MonitorEvidence {
+    pub(super) removed: Option<Removed>,
     pub scans: Vec<Scan>,
     pub retired: Vec<(Record, usize)>,
     pub minima: Vec<(Record, Minimum)>,
@@ -287,7 +329,9 @@ impl MonitorEvidence {
             next.push(m);
         }
         if full {
-            let report = self.scan(run, o, id, r, None)?;
+            self.scan(run, o, id, r, None)?;
+            let report = &self.scans.last().unwrap().report;
+            let launch = self.removed.as_ref().filter(|_| id == Record::Accepted(0));
             // A completed search may contain an unconverged finite-split
             // witness or an unresolved neutral minimization. Neither permits
             // admission. A resolved negative stationary distance still brackets
@@ -300,7 +344,9 @@ impl MonitorEvidence {
                 }
                 let m = minimum(t, tol, 0).ok_or_else(|| refused("unresolved full trial"))?;
                 require(
-                    (!t.resolved_descent && !undecided.contains(&i)) || m.distance < -m.error,
+                    (!t.resolved_descent && !undecided.contains(&i))
+                        || m.distance < -m.error
+                        || launch.is_some_and(|p| p.unresolved(&m)),
                     "unresolved descent witness",
                 )?;
                 trials.push(m);
