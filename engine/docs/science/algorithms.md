@@ -2544,6 +2544,11 @@ A locally unstable corrector ends the trace as a lost branch. On a
 three-phase line with two zero-pinned phases, first halve the step within
 the same limits while every phase pair of the last accepted state is
 separated by more than `envelope_straddle`.
+On a two-phase line with the second phase pinned at zero, no special
+condition and straddling disabled, halve within the same limits if the
+last accepted separation exceeds `envelope_straddle` and the rejected
+separation is at or below it. Both retries require a converged corrector
+with no clamped species. The unstable state remains rejected.
 
 For a bounded coordinate whose tangent reverses beyond both uncertainties,
 bisect with corrected sections in the fixed left projection. Retain the
