@@ -1292,18 +1292,20 @@ fn a1_incident_coverage() {
                             <= q["tpd_error_estimate_over_rt"]
                                 + q["plane_value_error_estimate_over_rt"]
                     );
-                    assert!(
-                        t.monitor.minima.iter().any(|(id, m)| *id == scan.state
+                    assert!(t.monitor.minima.iter().any(|(id, m)| {
+                        *id == scan.state
                             && m.distance.abs() <= m.error
                             && m.trial.phase.kind == trial.phase.kind
                             && m.trial
                                 .composition
                                 .iter()
                                 .zip(&trial.composition)
-                                .all(|(a, b)| (a - b).abs()
+                                .all(|(a, b)| {
+                                    (a - b).abs()
                                     <= epcsaft_core::numerical_policy::PHASE_COINCIDENCE_DISTANCE
-                                        .value))
-                    );
+                                        .value
+                                })
+                    }));
                 }
                 assert!(scan.report.witnesses().next().is_none());
             }

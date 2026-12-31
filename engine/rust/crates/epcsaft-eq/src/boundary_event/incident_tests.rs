@@ -11,7 +11,7 @@ use AmountKind::Free;
 use PhaseKind::{Liquid, Vapor};
 use Record::{Accepted, Auxiliary};
 use epcsaft_props::HelmholtzModel;
-#[allow(dead_code)]
+#[allow(dead_code, clippy::duplicate_mod)]
 mod diagrams {
     use crate as epcsaft_eq;
     include!("../../tests/common/diagrams.rs");
@@ -297,14 +297,14 @@ fn critical_controlled() {
 }
 #[test]
 fn physical_descent_and_unresolved_slope_refuse() {
-    for offset in [1e-11, 1e-6] {
+    for (offset, expect_witness) in [(1e-11, false), (1e-6, true)] {
         let t = ll(offset, 1);
         assert_eq!(t.path.states.len(), 1);
         assert_eq!(
             t.path.failure,
             Some(refused("initial stationary distance not positive"))
         );
-        if offset == 1e-6 {
+        if expect_witness {
             assert!(t.monitor.scans[0].report.witnesses().next().is_some());
         }
     }
