@@ -3391,7 +3391,15 @@ An invalid candidate costs a reduction. A failed direction or exhausted reductio
 to one substitution. Shared budget exhaustion stops the trial immediately.
 `tangent_plane_shifted_steps` counts accepted shifted steps and `tangent_plane_step_reductions`
 counts all halvings. Only an unshifted Cholesky factorization tests final positive curvature.
-That test requires no feasible next step.
+A small stationarity residual can still leave a large composition error near criticality.
+Reuse the final unshifted solve for up to `EQUILIBRIUM_POLISH_STEPS` full Newton corrections.
+Stop when the largest relative amount correction is at most `EQUILIBRIUM_POLISH_CORRECTION`.
+Require positive amounts, composition and log-density changes within
+`DENSITY_ANCHOR_LOG_WINDOW`, strictly smaller stationarity residual and positive unshifted
+curvature at the anchored root. If TPD/RT is below −max(residual, 64ε), stop and keep
+the current endpoint. Otherwise limit any increase of a negative value to that same
+bound. Keep the last verified minimum if a correction fails or the
+remaining budget cannot cover the candidate and its curvature check.
 
 If minimization fails, reaches the cap or ends at a saddle, a generated Full seed starts the
 shared driver from its original point on the frozen plane with the remaining work. A tracked

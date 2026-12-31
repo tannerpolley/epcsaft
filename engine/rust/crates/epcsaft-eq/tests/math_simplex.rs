@@ -167,25 +167,10 @@ fn curvature_and_indefinite_kkt_systems() {
 fn rectangular_svd_preserves_both_null_spaces_and_small_modes() {
     let wide = matrix([[1., 0., 1., 0.], [0., 1., 1., 0.], [1., 1., 2., 0.]]);
     for a in [&wide, &wide.transpose()] {
-        let svd = Svd::factor(a, JACOBI).unwrap();
-        same(&svd.values, &[3., 1., 0.]);
-        orthogonal(&svd.u);
-        orthogonal(&svd.v);
-        for i in 0..a.rows() {
-            for j in 0..a.cols() {
-                close(
-                    svd.values
-                        .iter()
-                        .enumerate()
-                        .map(|(k, s)| svd.u[(i, k)] * s * svd.v[(j, k)])
-                        .sum(),
-                    a[(i, j)],
-                );
-            }
-        }
+        same(&check_svd(a, 2), &[3., 1., 0.]);
     }
-    let tiny = Svd::factor(&matrix([[1., 0.], [0., 1e-15]]), JACOBI).unwrap();
-    close(tiny.values[1] / 1e-15, 1.);
+    let tiny = check_svd(&matrix([[1., 0.], [0., 1e-15]]), 2);
+    close(tiny[1] / 1e-15, 1.);
 }
 
 fn optimal(lp: LinearProgram<'_>, value: f64) -> SimplexResult {
@@ -694,4 +679,138 @@ fn measure_simplex() {
         assert_eq!(result.status, SimplexStatus::Optimal);
         assert_eq!(result.iterations, 24);
     }
+}
+
+const STRICT: JacobiControls = JacobiControls {
+    tolerance: f64::EPSILON,
+    max_sweeps: 200,
+};
+
+#[test]
+fn jacobi_cancellation_at_machine_precision() {
+    let mut cases = vec![
+        matrix([[29., -3.], [25., 15.], [9., 2.]]),
+        matrix([[75., 15.], [33., 69.], [18., 14.]]),
+    ];
+    for (mut s, transpose) in [(747219768_u32, false), (2572497934, true)] {
+        let mut r = Matrix::identity(6);
+        for j in 0..6 {
+            r[(j, j)] -= 0.12 * j as f64;
+            for i in 0..j {
+                s = s.wrapping_mul(1664525).wrapping_add(1013904223);
+                r[(i, j)] = 0.8 * (f64::from(s) / 4294967296.0 - 0.5);
+            }
+        }
+        if transpose {
+            r = r.transpose();
+        }
+        let padded = Matrix::from_fn(10, 6, |i, j| if i < 6 { r[(i, j)] } else { 0. });
+        cases.extend([r, padded.transpose(), padded]);
+    }
+    for a in &cases {
+        check_svd(a, a.rows().min(a.cols()));
+    }
+}
+
+fn check_svd(a: &Matrix, rank: usize) -> Vec<f64> {
+    let Svd { u, values, v } = Svd::factor(a, STRICT).unwrap();
+    let (m, n) = (a.rows(), a.cols());
+    assert_eq!(values.len(), m.min(n));
+    assert!(values.windows(2).all(|s| s[0] >= s[1]));
+    assert!(values.iter().all(|&s| s.is_finite() && s >= 0.));
+    // Binary64 roundoff accumulated over dimension-length products,
+    // with headroom for the rotations, QR completion and verification.
+    let tol = 8. * m.max(n) as f64 * f64::EPSILON;
+    let norm = (0..m)
+        .map(|i| a.row(i).iter().map(|x| x.abs()).sum::<f64>())
+        .fold(0., f64::max);
+    for (q, dim) in [(&u, m), (&v, n)] {
+        assert_eq!((q.rows(), q.cols()), (dim, dim));
+        for i in 0..dim {
+            let err = (0..dim)
+                .map(|j| (dot(&q.column(i), &q.column(j)) - f64::from(i == j)).abs())
+                .sum::<f64>();
+            assert!(err <= tol, "orthogonality {err}");
+        }
+    }
+    for i in 0..m {
+        let err = (0..n)
+            .map(|j| {
+                let entry = values
+                    .iter()
+                    .enumerate()
+                    .map(|(k, s)| u[(i, k)] * s * v[(j, k)])
+                    .sum::<f64>();
+                (entry - a[(i, j)]).abs()
+            })
+            .sum::<f64>();
+        assert!(err <= tol * norm, "reconstruction {err}");
+        let null = (rank..n)
+            .map(|j| dot(a.row(i), &v.column(j)).abs())
+            .sum::<f64>();
+        assert!(null <= tol * norm, "null space {null}");
+    }
+    values
+}
+
+#[test]
+fn jacobi_scale_and_sweep_limits() {
+    for scale in [1e-250, 1e250] {
+        let s = check_svd(&matrix([[3. * scale, scale], [scale, 3. * scale]]), 2);
+        assert!((s[0] / scale - 4.).abs() <= 16. * f64::EPSILON);
+        assert!((s[1] / scale - 2.).abs() <= 16. * f64::EPSILON);
+    }
+    for (x, y) in [
+        (1e100, 1e-100),
+        (1e200, 1e-200),
+        (1., 1e-10),
+        (1., 1. - f64::EPSILON),
+        (1., 1.),
+    ] {
+        let s = check_svd(&matrix([[x, y], [x, -y]]), 2);
+        for (value, scale) in [(s[0], x), (s[1], y)] {
+            assert!((value / scale - 2_f64.sqrt()).abs() <= 8. * f64::EPSILON);
+        }
+    }
+    for (x, y) in [(1e100, 1e-100), (1e200, 1e-200)] {
+        let s = check_svd(&matrix([[x, y], [0., y]]), 2);
+        assert!((s[1] / y - 1.).abs() <= 8. * f64::EPSILON);
+    }
+    let a = matrix([[1., 1.], [0., 1.]]);
+    assert_eq!(
+        Svd::factor(
+            &a,
+            JacobiControls {
+                max_sweeps: 1,
+                ..STRICT
+            }
+        )
+        .unwrap_err(),
+        MathError::IterationLimit
+    );
+}
+
+#[test]
+fn jacobi_deflates_dependent_columns() {
+    let a = matrix([[0., 0., 0.], [-1., 5., -5.], [3., -7., 7.]]);
+    check_svd(&a, 2);
+    check_svd(&a.transpose(), 2);
+}
+
+#[test]
+fn jacobi_deflates_hydrate_redistribution_mode() {
+    let a = matrix([
+        [0.8141486867189717, 0., 2.],
+        [0.09292565664051418, 1., 1.],
+        [0.09292565664051418, 1., 1.],
+    ]);
+    check_svd(&a, 2);
+    check_svd(&a.transpose(), 2);
+}
+
+#[test]
+fn jacobi_deflates_before_null_space_completion() {
+    let a = matrix([[-1., 2., -2.], [-3., 6., -6.]]);
+    check_svd(&a, 1);
+    check_svd(&a.transpose(), 1);
 }

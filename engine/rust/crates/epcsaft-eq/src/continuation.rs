@@ -46,6 +46,7 @@ impl ContinuationResult {
         matches!(self.stop, Stop::ReachedTarget | Stop::CriticalEndpoint)
     }
     pub(crate) fn accept(&mut self, q: f64, r: EquilibriumResult) {
+        self.cause = None;
         self.path_values.push(q);
         self.states.push(r)
     }

@@ -1196,6 +1196,55 @@ fn e1_approach_closes_on_independent_critical_line() {
 }
 
 #[test]
+fn a1_stationary_minima_near_criticality() {
+    use epcsaft_core::numerical_policy::{
+        EQUILIBRIUM_POLISH_CORRECTION, PHASE_COINCIDENCE_DISTANCE,
+    };
+    use problem::TrialDisposition::{Distinct, ReturnedToParent};
+    let m = gross(&[0, 1]);
+    let trial = |p, x| {
+        let mut input = gibbs::inputs(&m, vec![x, 1. - x]);
+        input.specification.temperature = Intensive::Fixed(343.15);
+        input.specification.pressure = Intensive::Fixed(p);
+        let c = gibbs::compile(&m, gibbs::one(2), input);
+        let sol = solve_compiled(&c).unwrap();
+        assert!(sol.success, "{:?}", sol.failure);
+        let path = continuation::release_intensive(&c, Temperature).unwrap();
+        let start = continuation::path_start(&path, &c, sol.coordinates()).unwrap();
+        let work = &mut DriverLimits::default();
+        let r = driver::try_solve_compiled(&path, &start, &mut PounceBackend, work).unwrap();
+        assert!(r.success, "{:?}", r.failure);
+        let report =
+            stability::stability_test(&mut PounceBackend, &path, &r, &Default::default(), work)
+                .unwrap();
+        report
+            .trials
+            .into_iter()
+            .find(|t| t.phase.kind == Vapor && t.seed == "ideal-gas")
+            .unwrap()
+    };
+    // Replay the ethanol-rich liquid of the approaching pair as the sole parent.
+    let copy = trial(85843821.4086897, 0.18198550304262978);
+    let d = &copy.present_phase_comparisons[0];
+    assert!(d.composition_max_distance < PHASE_COINCIDENCE_DISTANCE.value);
+    assert!(d.volume_log_distance < PHASE_COINCIDENCE_DISTANCE.value);
+    assert!(
+        copy.quantities["reconstructed_stationarity_residual"]
+            < EQUILIBRIUM_POLISH_CORRECTION.value
+    );
+    assert_eq!(copy.disposition, ReturnedToParent);
+
+    // Inside the gap a nearby minimum still gives a conserving Gibbs decrease.
+    let other = trial(85.5e6, 0.179);
+    assert_eq!(other.disposition, Distinct);
+    assert!(
+        other.present_phase_comparisons[0].composition_max_distance
+            > PHASE_COINCIDENCE_DISTANCE.value
+    );
+    assert!(other.quantities["tpd_over_rt"] < 0. && other.resolved_descent);
+}
+
+#[test]
 fn a1_incident_coverage() {
     let m = gross(&[0, 1]);
     let mut o = diagram_options(true);
@@ -1269,6 +1318,39 @@ fn a1_incident_coverage() {
     assert!(ll.incident.is_some_and(|(i, _)| i == parent));
     assert!(ethanol.incident.is_some_and(|(i, _)| i == parent));
     assert!(water.seed.phases[0].composition[0] < ethanol.seed.phases[0].composition[0]);
+    let path = &ll.trace.path;
+    let mut swapped = false;
+    for (i, r) in path.rejected.iter().enumerate() {
+        let attempt = path
+            .arc
+            .log
+            .iter()
+            .find(|a| a.result == Some(continuation::Record::Rejected(i)))
+            .unwrap();
+        assert!(attempt.failure.is_some());
+        assert_eq!(attempt.failure, r.failure);
+        if matches!(&r.failure, Some(problem::DeclaredError::RefusedOperation { detail, .. })
+            if detail.contains("swapped") && detail.contains("progress"))
+        {
+            assert!(r.converged && !r.success);
+            swapped = true;
+        }
+    }
+    assert!(swapped);
+    // The fixed-section critical solve retains the preceding continuation stop.
+    let last = path
+        .arc
+        .log
+        .iter()
+        .rfind(|a| a.operation == Operation::Step)
+        .unwrap();
+    if path.cause == Some(characteristic::ContinuationStop::PhasesCoalesced) {
+        assert!(
+            matches!(last.result, Some(continuation::Record::Rejected(i))
+            if matches!(path.rejected[i].topology_event, TopologyEvent::Coalescence(..)))
+        );
+        assert_eq!(last.failure, path.failure);
+    }
     let [r] = ll.trace.path.critical_points.as_slice() else {
         panic!("missing LL closure")
     };
