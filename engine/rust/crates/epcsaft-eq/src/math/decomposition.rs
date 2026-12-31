@@ -271,6 +271,31 @@ pub struct Svd {
     pub v: Matrix,
 }
 
+// Split the inverse binade into two normal powers of two, even for
+// subnormal maxima and the top binade. The largest entry scales to [1, 2).
+fn column_scale(b: &Matrix, j: usize) -> Result<Option<(f64, f64)>, MathError> {
+    let mut largest = 0.0_f64;
+    for i in 0..b.rows {
+        let x = b[(i, j)].abs();
+        if !x.is_finite() {
+            return Err(MathError::NonFinite);
+        }
+        largest = largest.max(x);
+    }
+    if largest == 0.0 {
+        return Ok(None);
+    }
+    let bits = largest.to_bits();
+    let exponent = if largest.is_subnormal() {
+        bits.ilog2() as i32 - 1074
+    } else {
+        (bits >> 52) as i32 - 1023
+    };
+    let power = |e: i32| f64::from_bits(((1023 + e) as u64) << 52);
+    let first = -exponent / 2;
+    Ok(Some((power(first), power(-exponent - first))))
+}
+
 impl Svd {
     pub fn factor(a: &Matrix, controls: JacobiControls) -> Result<Self, MathError> {
         controls.validate()?;
@@ -291,16 +316,40 @@ impl Svd {
                 for q in p + 1..a.cols {
                     let x = euclidean_norm((0..a.rows).map(|i| b[(i, p)]));
                     let y = euclidean_norm((0..a.rows).map(|i| b[(i, q)]));
+                    if !x.is_finite() || !y.is_finite() {
+                        return Err(MathError::NonFinite);
+                    }
                     if x == 0.0 || y == 0.0 {
                         continue;
                     }
-                    let corr = (0..a.rows)
-                        .map(|i| (b[(i, p)] / x) * (b[(i, q)] / y))
-                        .sum::<f64>();
+                    // Below this norm, roundoff-sized updates enter gradual
+                    // underflow. Deflate only a relatively negligible column.
+                    const UNDERFLOW: f64 = f64::MIN_POSITIVE / f64::EPSILON;
+                    let (small, large) = (x.min(y), x.max(y));
+                    if small < UNDERFLOW && small <= f64::EPSILON * large {
+                        let drop = if x < y { p } else { q };
+                        for i in 0..a.rows {
+                            b[(i, drop)] = 0.0;
+                        }
+                        continue;
+                    }
+                    let (Some((p1, p2)), Some((q1, q2))) =
+                        (column_scale(&b, p)?, column_scale(&b, q)?)
+                    else {
+                        continue;
+                    };
+                    // Dividing entries by their norms before cancellation can
+                    // create a spurious rotation at machine precision.
+                    let sp = |i| (b[(i, p)] * p1) * p2;
+                    let sq = |i| (b[(i, q)] * q1) * q2;
+                    let nx = (0..a.rows).map(|i| sp(i).powi(2)).sum::<f64>().sqrt();
+                    let ny = (0..a.rows).map(|i| sq(i).powi(2)).sum::<f64>().sqrt();
+                    let dot = -defect(0.0, (0..a.rows).map(|i| (sp(i), sq(i))));
+                    let corr = dot / (nx * ny);
                     if corr.abs() <= controls.tolerance {
                         continue;
                     }
-                    let (r, t) = (x / x.max(y), y / x.max(y));
+                    let (r, t) = (x / large, y / large);
                     let off = r * t * corr;
                     if off == 0.0 {
                         continue;
@@ -340,7 +389,19 @@ impl Svd {
 
 #[cfg(test)]
 mod tests {
-    use super::{euclidean_norm, rotation};
+    use super::{Matrix, column_scale, euclidean_norm, rotation};
+
+    #[test]
+    fn jacobi_column_scales_span_binary64() {
+        for x in [f64::from_bits(1), f64::MIN_POSITIVE, 1., f64::MAX] {
+            let a = Matrix::from_fn(1, 1, |_, _| -x);
+            let (p, q) = column_scale(&a, 0).unwrap().unwrap();
+            let scaled = (x * p) * q;
+            assert!(p.is_normal() && q.is_normal());
+            assert!((1.0..2.0).contains(&scaled));
+            assert_eq!((scaled / q) / p, x);
+        }
+    }
 
     #[test]
     fn euclidean_norm_preserves_hypot_range_and_special_values() {
