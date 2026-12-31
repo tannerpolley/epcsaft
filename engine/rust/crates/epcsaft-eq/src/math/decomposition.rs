@@ -314,6 +314,25 @@ impl Svd {
             let mut changed = false;
             for p in 0..a.cols {
                 for q in p + 1..a.cols {
+                    let x = euclidean_norm((0..a.rows).map(|i| b[(i, p)]));
+                    let y = euclidean_norm((0..a.rows).map(|i| b[(i, q)]));
+                    if !x.is_finite() || !y.is_finite() {
+                        return Err(MathError::NonFinite);
+                    }
+                    if x == 0.0 || y == 0.0 {
+                        continue;
+                    }
+                    // Below this norm, roundoff-sized updates enter gradual
+                    // underflow. Deflate only a relatively negligible column.
+                    const UNDERFLOW: f64 = f64::MIN_POSITIVE / f64::EPSILON;
+                    let (small, large) = (x.min(y), x.max(y));
+                    if small < UNDERFLOW && small <= f64::EPSILON * large {
+                        let drop = if x < y { p } else { q };
+                        for i in 0..a.rows {
+                            b[(i, drop)] = 0.0;
+                        }
+                        continue;
+                    }
                     let (Some((p1, p2)), Some((q1, q2))) =
                         (column_scale(&b, p)?, column_scale(&b, q)?)
                     else {
@@ -330,9 +349,7 @@ impl Svd {
                     if corr.abs() <= controls.tolerance {
                         continue;
                     }
-                    let x = euclidean_norm((0..a.rows).map(|i| b[(i, p)]));
-                    let y = euclidean_norm((0..a.rows).map(|i| b[(i, q)]));
-                    let (r, t) = (x / x.max(y), y / x.max(y));
+                    let (r, t) = (x / large, y / large);
                     let off = r * t * corr;
                     if off == 0.0 {
                         continue;

@@ -789,3 +789,28 @@ fn jacobi_scale_and_sweep_limits() {
         MathError::IterationLimit
     );
 }
+
+#[test]
+fn jacobi_deflates_dependent_columns() {
+    let a = matrix([[0., 0., 0.], [-1., 5., -5.], [3., -7., 7.]]);
+    check_svd(&a, 2);
+    check_svd(&a.transpose(), 2);
+}
+
+#[test]
+fn jacobi_deflates_hydrate_redistribution_mode() {
+    let a = matrix([
+        [0.8141486867189717, 0., 2.],
+        [0.09292565664051418, 1., 1.],
+        [0.09292565664051418, 1., 1.],
+    ]);
+    check_svd(&a, 2);
+    check_svd(&a.transpose(), 2);
+}
+
+#[test]
+fn jacobi_deflates_before_null_space_completion() {
+    let a = matrix([[-1., 2., -2.], [-3., 6., -6.]]);
+    check_svd(&a, 1);
+    check_svd(&a.transpose(), 1);
+}
