@@ -17,6 +17,37 @@ mod gibbs {
     ));
 }
 
+#[allow(dead_code)]
+mod diagrams {
+    use crate as epcsaft_eq;
+    include!("../../tests/common/diagrams.rs");
+}
+
+#[test]
+fn a1_ideal_gas_seed_returns_to_the_ethanol_rich_liquid() {
+    // Freeze the two-liquid plane and vapor start together. Re-solving the
+    // parent changes the last bits of the shift on this nearly flat section.
+    let model = diagrams::gross(&[0, 1]);
+    let plane = TangentPlane {
+        model: &model,
+        temperature: 343.15,
+        pressure: 85843821.4086897,
+        kind: Vapor,
+        d: vec![-4.291431954174698, -2.9298671900662168],
+    };
+    let trial = plane.minimize_shifted(
+        &[0.796013895189272, 0.20398610481072801],
+        20347.876955314598,
+        Some(&DriverLimits::default()),
+    );
+    assert!(trial.converged());
+    let q = trial.point.unwrap();
+    let dx = (q.x[0] - 0.18198550304262956).abs();
+    let drho = (q.density / 38108.42126499129).ln().abs();
+    assert!(dx.max(drho) < policy::PHASE_COINCIDENCE_DISTANCE.value);
+    assert!(q.residual() < policy::EQUILIBRIUM_POLISH_CORRECTION.value);
+}
+
 fn released(c: CompiledSystem) -> EquilibriumResult {
     let r = solve_compiled(&c).unwrap();
     assert!(r.success, "{:?}", r.failure);
@@ -329,6 +360,45 @@ fn reacting_binary_generated_and_tracked_trials_keep_the_driver_window() {
             shift > policy::EQUILIBRIUM_ROW_RESIDUAL.value
                 && shift < policy::DENSITY_ANCHOR_LOG_WINDOW.value
         );
+    }
+}
+
+#[test]
+fn optional_polish_reserves_the_curvature_check() {
+    let z = vapor(false);
+    let mut report = StabilityReport::default();
+    let a = Parent::new(&z.compiled, &z, &mut report).unwrap();
+    let f = &a.at.phases[0];
+    let plane = TangentPlane {
+        model: a.model,
+        temperature: a.at.temperature,
+        pressure: a.at.pressure,
+        kind: Vapor,
+        d: a.shift.clone(),
+    };
+    // A common amount scaling adds ln(scale) to every stationary row
+    // without changing the composition or the pressure root.
+    let scale = 1. + 0.5 * policy::EQUILIBRIUM_ROW_RESIDUAL.value;
+    let seed: Vec<_> = f.composition.iter().map(|x| scale * x).collect();
+    let run = |evaluations, hessians, iterations| {
+        let mut limits = DriverLimits::default();
+        limits.remaining.evaluations = evaluations;
+        limits.remaining.hessian_calls = hessians;
+        limits.remaining.iterations = iterations;
+        plane.minimize_shifted(&seed, f.volume.recip(), Some(&limits))
+    };
+    let polished = run(4, 2, 1);
+    assert!(polished.converged());
+    assert_eq!((polished.iterations, polished.accepted_newton), (1, 1));
+    assert_eq!((polished.evaluations, polished.hessian_calls), (4, 2));
+    for (e, h, i) in [(3, 2, 1), (4, 1, 1), (4, 2, 0)] {
+        let kept = run(e, h, i);
+        assert!(kept.converged());
+        assert_eq!(
+            (kept.evaluations, kept.hessian_calls, kept.iterations),
+            (2, 1, 0)
+        );
+        assert!(kept.point.unwrap().residual() > polished.point.as_ref().unwrap().residual());
     }
 }
 

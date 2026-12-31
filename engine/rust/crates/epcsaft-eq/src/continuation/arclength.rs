@@ -544,11 +544,13 @@ impl Run<'_> {
         };
         if let Ok(r) = &result {
             log.failure = r.failure.clone().or_else(|| log.failure.clone());
-        }
-        if result.is_ok() {
             log.result = Some(Record::Rejected(self.out.rejected.len()));
         }
+        let needs_reason = result.is_ok() && log.failure.is_none();
         let stop = self.out.reject(q, result)?;
+        if needs_reason {
+            self.out.arc.log.last_mut().unwrap().failure = Some(refused(stop));
+        }
         // A corrector may reach its own iteration cap with driver work left.
         // Keep its Budget failure in the attempt and allow a smaller step.
         if stop == Stop::BudgetExhausted && !self.w.exhausted() {
