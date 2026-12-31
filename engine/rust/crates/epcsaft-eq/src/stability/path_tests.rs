@@ -459,3 +459,117 @@ fn reduction_budget_refuses_the_generated_trial_without_a_driver() {
     assert!(!scan.completed && t.evidence == "budget_exhausted");
     assert_eq!((limits.consumed.evaluations, backend.0), (20, 0));
 }
+
+// Freeze the plane at a stationary present liquid without re-solving the parent.
+fn a1_plane(m: &HelmholtzModel, p: f64, x: f64) -> (TangentPlane<'_>, f64) {
+    let y = [x, 1. - x];
+    let rho = root(m, 343.15, p, &y, Liquid).unwrap().molar_density;
+    let (_, mu) = energy(m, 343.15, p, &y, 1. / rho, &[0.; 2]).unwrap();
+    let d = mu.iter().map(|g| -g).collect();
+    (
+        TangentPlane {
+            model: m,
+            temperature: 343.15,
+            pressure: p,
+            kind: Liquid,
+            d,
+        },
+        rho,
+    )
+}
+
+#[test]
+fn near_critical_polish_reaches_the_present_liquid() {
+    let m = diagrams::gross(&[0, 1]);
+    let results = [
+        (
+            387,
+            85843877.19982769,
+            0.1812510520651395,
+            0.18124352155274692,
+            38147.81384079938,
+            1,
+        ),
+        (
+            374,
+            85846125.00565702,
+            0.1817713663959164,
+            0.18180000815713515,
+            38118.292708552864,
+            2,
+        ),
+    ]
+    .map(|(id, p, x, x0, density, required)| {
+        let (plane, rho) = a1_plane(&m, p, x);
+        let s = plane.minimize_shifted(&[x0, 1. - x0], density, Some(&DriverLimits::default()));
+        assert!(s.converged(), "Auxiliary({id})");
+        let q = s.point.unwrap();
+        let dx = (q.x[0] - x).abs();
+        let drho = (q.density / rho).ln().abs();
+        let message = format!(
+            "Auxiliary({id}) dx={dx:e} drho={drho:e} residual={:e} accepted_newton={}",
+            q.residual(),
+            s.accepted_newton
+        );
+        (dx, drho, s.accepted_newton, required, message)
+    });
+    for (dx, drho, accepted, required, message) in results {
+        assert!(dx <= policy::PHASE_COINCIDENCE_DISTANCE.value, "{message}");
+        assert!(
+            drho <= policy::PHASE_COINCIDENCE_DISTANCE.value,
+            "{message}"
+        );
+        assert!(accepted >= required, "{message}");
+    }
+}
+
+#[test]
+fn near_critical_polish_keeps_a_distinct_liquid() {
+    let m = diagrams::gross(&[0, 1]);
+    let x = 0.1812510520651395;
+    let (plane, _) = a1_plane(&m, 85843877.19982769, x);
+    let x0 = 0.18197957475059678;
+    let s = plane.minimize_shifted(
+        &[x0, 1. - x0],
+        38108.73643528247,
+        Some(&DriverLimits::default()),
+    );
+    assert!(s.converged());
+    let q = s.point.unwrap();
+    assert!((q.x[0] - x).abs() > 1e-4);
+    assert!((q.x[0] - x0).abs() < 1e-5);
+}
+
+#[test]
+fn near_critical_polish_refuses_degenerate_contraction() {
+    let m = diagrams::gross(&[0, 1]);
+    let xc = 0.18161511117614498;
+    let pc = 85846777.47533128;
+    let (plane, _) = a1_plane(&m, pc, xc);
+    for x0 in [xc - 1e-4, xc + 1e-4] {
+        let seed = [x0, 1. - x0];
+        let density = root(&m, 343.15, pc, &seed, Liquid).unwrap().molar_density;
+        let s = plane.minimize_shifted(&seed, density, Some(&DriverLimits::default()));
+        assert!(s.converged());
+        let q = s.point.unwrap();
+        assert_eq!(s.accepted_newton, 0);
+        assert_eq!(q.x[0], x0 / seed.iter().sum::<f64>());
+    }
+}
+
+#[test]
+fn interrupted_polish_returns_the_verified_start() {
+    let m = diagrams::gross(&[0, 1]);
+    let (plane, _) = a1_plane(&m, 85846125.00565702, 0.1817713663959164);
+    let x0 = 0.18180000815713515;
+    let seed = [x0, 1. - x0];
+    let mut limits = DriverLimits::default();
+    limits.remaining.evaluations = 4;
+    let s = plane.minimize_shifted(&seed, 38118.292708552864, Some(&limits));
+    assert!(s.converged());
+    assert_eq!(s.evaluations, 4);
+    assert_eq!(s.accepted_newton, 1);
+    let q = s.point.unwrap();
+    assert!(q.residual() <= policy::EQUILIBRIUM_ROW_RESIDUAL.value);
+    assert_eq!(q.x[0], x0 / seed.iter().sum::<f64>());
+}
