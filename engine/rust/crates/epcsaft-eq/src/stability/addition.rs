@@ -232,13 +232,7 @@ pub(super) fn add(
         .as_ref()
         .ok_or_else(|| invalid("missing parent state"))?;
     let mut p = t.phase.clone();
-    if let Some(&side) = t.quantities.get("density_side") {
-        if side > 0. {
-            p.kind = PhaseKind::Liquid;
-        } else if side < 0. {
-            p.kind = PhaseKind::Vapor;
-        }
-    }
+    p.kind = declaration_kind(t);
     require(
         p.kind != PhaseKind::Vapor || p.support.iter().all(|&i| c.inputs().species[i].charge == 0),
         "charged vapor entry",

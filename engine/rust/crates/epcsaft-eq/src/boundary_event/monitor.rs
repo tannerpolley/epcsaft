@@ -1,6 +1,7 @@
 //! Finite, explicitly requested stationary trial monitoring.
 use crate::{
     boundary::refused,
+    compile::CompiledSystem,
     continuation::arclength::{ArcLimit, Operation, Record, Run},
     driver::EquilibriumResult,
     problem::*,
@@ -47,6 +48,22 @@ pub struct MonitorEvidence {
     pub(super) control: Option<TrialControl>,
     next: usize,
     trials: usize,
+}
+fn side(t: &StabilityTrial) -> f64 {
+    t.quantities.get("density_side").copied().unwrap_or(0.)
+}
+// Follow the known root; the lineage keeps its search label.
+fn branch_seed(c: &CompiledSystem, old: &StabilityTrial) -> StabilityTrial {
+    let mut seed = old.clone();
+    if seed
+        .phase
+        .support
+        .iter()
+        .all(|&i| c.inputs().species[i].charge == 0)
+    {
+        seed.phase.kind = stability::declaration_kind(old);
+    }
+    seed
 }
 fn same(a: &StabilityTrial, b: &StabilityTrial) -> bool {
     a.phase.kind == b.phase.kind && a.phase.support == b.phase.support
@@ -155,7 +172,12 @@ impl MonitorEvidence {
         // The parent replay evaluates defining rows for the current state.
         run.charge(false)?;
         let result = if let Some(m) = old {
-            stability::minimize_stationary_trial(run.b, r, &m.trial, run.w)
+            stability::minimize_stationary_trial(
+                run.b,
+                r,
+                &branch_seed(&r.compiled, &m.trial),
+                run.w,
+            )
         } else {
             stability::stability_test(
                 run.b,
@@ -233,11 +255,15 @@ impl MonitorEvidence {
                 full = true;
                 continue;
             }
-            let m = minimum(trial, tol, old.lineage).ok_or_else(|| refused("unresolved_trial"))?;
+            let mut m =
+                minimum(trial, tol, old.lineage).ok_or_else(|| refused("unresolved_trial"))?;
             require(
-                same(&old.trial, trial),
+                trial.phase.support == old.trial.phase.support
+                    && side(&old.trial) * side(trial) >= 0.,
                 "ambiguous minimum identity: kind or support changed",
             )?;
+            m.trial.phase.kind = old.trial.phase.kind;
+            let trial = &m.trial;
             let (dx, drho) = displacement(&old.trial, trial);
             let distance = dx.max(drho);
             let window = policy::DENSITY_ANCHOR_LOG_WINDOW.value;
@@ -293,5 +319,269 @@ impl MonitorEvidence {
         }
         self.minima.extend(next.iter().map(|m| (id, m.clone())));
         Ok(next)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        boundary::{boundary_start, correct},
+        compile::compile_declared,
+        continuation::ArclengthRequest,
+        declared::{CompiledModel, DeclaredInputs, DeclaredProblem, DeclaredTopology},
+        driver::DriverLimits,
+        layout::Coordinate::Temperature,
+        nlp::PounceBackend,
+    };
+    use AmountKind::{Free, Pinned};
+    use PhaseKind::{Liquid, Vapor};
+    use epcsaft_props::HelmholtzModel;
+
+    #[allow(dead_code)]
+    mod fixture {
+        include!("../../tests/common/gibbs.rs");
+    }
+
+    fn pin() -> EquilibriumResult {
+        let m = fixture::model(&[0, 0]);
+        let mut inputs = fixture::inputs(&m, vec![0.5, 0.5]);
+        inputs.specification.temperature = Intensive::Free(Some(120.));
+        inputs.specification.pressure = Intensive::Fixed(1e5);
+        let c = fixture::compile(&m, fixture::vle(2, Pinned(0.)), inputs);
+        correct(
+            &mut PounceBackend,
+            &c,
+            &boundary_start(&c).unwrap(),
+            &mut DriverLimits::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn departing_uses_declared_kind_without_a_side() {
+        let r = pin();
+        let m = MonitorEvidence::default().departing(&r, 1).unwrap();
+        assert!(!m.trial.quantities.contains_key("density_side"));
+        assert_eq!(branch_seed(&r.compiled, &m.trial).phase.kind, Vapor);
+    }
+
+    #[test]
+    fn only_neutral_seeds_follow_density_side() {
+        use epcsaft_core::parameters::PermittivityForm::*;
+        let r = pin();
+        let mut t = MonitorEvidence::default().departing(&r, 1).unwrap().trial;
+        for label in [Liquid, Vapor] {
+            t.phase.kind = label;
+            t.quantities.remove("density_side");
+            assert_eq!(branch_seed(&r.compiled, &t).phase.kind, label);
+            for (s, expected) in [(-1., Vapor), (0., label), (1., Liquid)] {
+                t.quantities.insert("density_side".into(), s);
+                assert_eq!(branch_seed(&r.compiled, &t).phase.kind, expected);
+            }
+        }
+        for form in [DipolarPerturbation, DensityTemperature, IonSuppression] {
+            let mut model = if form == IonSuppression {
+                fixture::model(&[0, 0, 1, -1])
+            } else {
+                fixture::model(&[0, 1, -1])
+            };
+            if form == DipolarPerturbation {
+                let mut p = model.parameters().clone();
+                let f = std::sync::Arc::make_mut(&mut p.fixed);
+                f.permittivity_form = form.into();
+                f.dipole_scaling_dipole_unit2 = vec![1., 0., 0.];
+                f.polarizability_scaling_angstrom3 = vec![1.; 3];
+                f.correlation_integral_parameter = vec![1.; 3];
+                model = HelmholtzModel::new(p, vec![]).unwrap();
+            }
+            assert!(model.parameters().fixed.permittivity_form.is(form));
+            let n = model.parameters().component_count();
+            let c = fixture::compile(
+                &model,
+                fixture::one(n),
+                fixture::inputs(&model, vec![1.; n]),
+            );
+            for (kind, s) in [(Liquid, -1.), (Vapor, 1.)] {
+                t.phase = fixture::phase(kind, Free, &(0..n).collect::<Vec<_>>());
+                t.quantities.insert("density_side".into(), s);
+                assert_eq!(branch_seed(&c, &t).phase.kind, kind);
+            }
+        }
+    }
+
+    fn tracked(r: &EquilibriumResult, kind: PhaseKind, s: f64, lineage: usize) -> Minimum {
+        let mut m = MonitorEvidence::default().departing(r, 1).unwrap();
+        m.lineage = lineage;
+        m.distance = -0.1;
+        let t = &mut m.trial;
+        t.phase.kind = kind;
+        t.phase.amount = Free;
+        t.disposition = TrialDisposition::Distinct;
+        t.evidence = "evaluated".into();
+        t.present_phase_comparisons.push(StabilityPhaseComparison {
+            phase: 0,
+            added_species: vec![],
+            missing_species: vec![],
+            volume_log_distance: 1.,
+            composition_max_distance: 0.1,
+        });
+        for key in [
+            "reconstructed_stationarity_residual",
+            "charge_residual",
+            "normalization_residual",
+            "tpd_error_estimate_over_rt",
+            "plane_value_error_estimate_over_rt",
+        ] {
+            t.quantities.insert(key.into(), 0.);
+        }
+        t.quantities.insert("density_side".into(), s);
+        t.quantities.insert("optimizer_success".into(), 1.);
+        t.quantities.insert("tpd_over_rt".into(), m.distance);
+        m
+    }
+
+    // Keep the real scan's requested kind, controlling only the stationary result.
+    fn update(
+        r: &EquilibriumResult,
+        previous: &[Minimum],
+        change: impl Fn(usize, &mut StabilityTrial) + 'static,
+    ) -> Result<Vec<Minimum>> {
+        let mut evidence = MonitorEvidence {
+            control: Some(Box::new(move |_, old, report| {
+                let m = old.unwrap();
+                let mut t = m.trial.clone();
+                t.phase.kind = report.trials[0].phase.kind;
+                change(m.lineage, &mut t);
+                report.trials = vec![t];
+                report.completed = true;
+            })),
+            ..Default::default()
+        };
+        let arc = ArclengthRequest {
+            options: Default::default(),
+            maximum_step: 0.01,
+            resolution: 1e-6,
+            max_refinements: 32,
+            initial_axis: Temperature,
+            sign: 1.,
+            temperature: [100., 1000.],
+            pressure: [1., 2e8],
+            target: None,
+            straddle: false,
+        };
+        let mut run = Run {
+            b: &mut PounceBackend,
+            w: &mut DriverLimits::default(),
+            o: &arc,
+            out: Default::default(),
+        };
+        let options = MonitorOptions {
+            cadence: 1,
+            searches: 10,
+            trials: 10,
+            phases: None,
+        };
+        let next = evidence.update(&mut run, &options, Record::Accepted(1), r, previous, false)?;
+        for (scan, m) in evidence.scans.iter().zip(previous) {
+            assert_eq!(
+                scan.report.trials[0].phase.kind,
+                branch_seed(&r.compiled, &m.trial).phase.kind
+            );
+        }
+        Ok(next)
+    }
+
+    #[test]
+    fn coincident_lineages_keep_both_labels() {
+        let r = pin();
+        for (from, to) in [(-1., -1.), (0., -1.), (0., 1.)] {
+            let old = [tracked(&r, Liquid, from, 0), tracked(&r, Vapor, from, 1)];
+            let next = update(&r, &old, move |_, t| {
+                t.quantities.insert("density_side".into(), to);
+            })
+            .unwrap();
+            assert_eq!(next.len(), 2);
+            for (m, p) in next.iter().zip(old) {
+                assert_eq!(
+                    (m.lineage, m.trial.phase.kind, side(&m.trial)),
+                    (p.lineage, p.trial.phase.kind, to)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn identity_requires_same_support_and_no_resolved_flip() {
+        let r = pin();
+        let check = |e| {
+            assert!(
+                matches!(e, DeclaredError::InvalidInput(s) if s == "ambiguous minimum identity: kind or support changed")
+            )
+        };
+        check(
+            update(&r, &[tracked(&r, Liquid, 1., 0)], |_, t| {
+                t.phase.support.pop();
+            })
+            .unwrap_err(),
+        );
+        for from in [-1., 1.] {
+            let old = [tracked(&r, Liquid, from, 0)];
+            for to in [-from, f64::NAN] {
+                check(
+                    update(&r, &old, move |_, t| {
+                        t.quantities.insert("density_side".into(), to);
+                    })
+                    .unwrap_err(),
+                );
+            }
+            let next = update(&r, &old, |_, t| {
+                t.quantities.insert("density_side".into(), 0.);
+            })
+            .unwrap();
+            assert_eq!(side(&next[0].trial), 0.);
+        }
+    }
+
+    #[test]
+    fn motion_rival_duplicate_and_negative_retirement_guards() {
+        let r = pin();
+        let a = tracked(&r, Liquid, -1., 0);
+        let mut b = tracked(&r, Liquid, -1., 1);
+        let shift = |t: &mut StabilityTrial, dx: f64| {
+            t.composition[0] -= dx;
+            t.composition[1] += dx;
+        };
+        let first = std::slice::from_ref(&a);
+        let err = update(&r, first, move |_, t| shift(t, 0.02)).unwrap_err();
+        assert!(matches!(err, DeclaredError::InvalidInput(s) if s.contains("displacement")));
+        let err = update(&r, first, |_, t| {
+            t.disposition = TrialDisposition::ReturnedToParent
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err, DeclaredError::RefusedOperation { detail, .. } if detail.contains("unresolved_trial"))
+        );
+        shift(&mut b.trial, 0.002);
+        let err = update(&r, &[a.clone(), b.clone()], move |_, t| shift(t, 0.002)).unwrap_err();
+        assert!(
+            matches!(err, DeclaredError::InvalidInput(s) if s.contains("closer previous lineage"))
+        );
+        // Two different assignments on opposite sides of the midpoint, within coincidence.
+        let delta = policy::PHASE_COINCIDENCE_DISTANCE.value / 4.;
+        let err = update(&r, &[a, b], move |i, t| {
+            shift(
+                t,
+                if i == 0 {
+                    0.001 - delta
+                } else {
+                    -0.001 + delta
+                },
+            )
+        })
+        .unwrap_err();
+        assert!(
+            matches!(err, DeclaredError::InvalidInput(s) if s.contains("duplicate assigned minimum"))
+        );
     }
 }

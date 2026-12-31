@@ -262,6 +262,14 @@ pub(super) fn difference(x: &[f64], y: &[f64]) -> f64 {
         .map(|(a, b)| (a - b).abs())
         .fold(0., f64::max)
 }
+pub(crate) fn declaration_kind(trial: &StabilityTrial) -> PhaseKind {
+    match trial.quantities.get("density_side") {
+        Some(&side) if side > 0. => PhaseKind::Liquid,
+        Some(&side) if side < 0. => PhaseKind::Vapor,
+        _ => trial.phase.kind,
+    }
+}
+
 pub(super) fn coincident(a: &StabilityTrial, b: &StabilityTrial) -> bool {
     let tol = policy::PHASE_COINCIDENCE_DISTANCE.value;
     difference(&a.composition, &b.composition) <= tol

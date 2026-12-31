@@ -1478,3 +1478,157 @@ fn near_coincident_ucep_keeps_its_critical_line() {
     assert_eq!(out.endpoints[index].side, EndpointSide::Upper);
     assert!(out.graph.edges.iter().any(|e|e.from==Node::Endpoint(i)&&matches!(e.connection,Connection::Critical(_))));
 }
+
+// Gross and Sadowski (2001), neutral PC-SAFT, k_ij = 0.
+const HEXADECANE: (f64, f64, f64) = (6.6485, 3.9552, 254.7);
+
+#[test]
+fn hexadecane_global_endpoints() {
+    let mut o = diagram_options(true);
+    o.line.monitor.as_mut().unwrap().cadence = 10;
+    o.line.arc.maximum_step = 0.2;
+    o.line.arc.temperature = [100., 1000.];
+    o.line.arc.pressure = [1., 2e8];
+    o.max_branches = 2;
+    // Independent coupled critical endpoint solves (K, Pa), indexed by pure origin.
+    let references = [
+        (311.2589969877, 8205391.6935),
+        (308.7068267313, 7763489.90385),
+    ];
+    for [a, b] in [[CO2, HEXADECANE], [HEXADECANE, CO2]] {
+        let out = global(
+            &chains(&[a, b], 0.),
+            [&chains(&[a], 0.), &chains(&[b], 0.)],
+            &[],
+            &o,
+        );
+        assert_eq!(out.lines.len(), 2);
+        for (i, line) in out.lines.iter().enumerate() {
+            let edge = &out.graph.edges[i];
+            assert_eq!(edge.from, Node::Pure(i));
+            assert_eq!(
+                line.status,
+                Some(EventStatus::CriticalCandidate),
+                "{:?}",
+                line.path.failure
+            );
+            let Node::Endpoint(node) = edge.to else {
+                panic!("missing endpoint")
+            };
+            let result = &out.endpoints[out.endpoint_nodes[node]].result;
+            let state = result.state.as_ref().unwrap();
+            assert!(result.success && result.residual_norm <= 1e-10);
+            let (t, p) = references[if a == CO2 { i } else { 1 - i }];
+            assert!((state.temperature / t - 1.).abs() <= 1e-8);
+            assert!((state.pressure / p - 1.).abs() <= 1e-8);
+            assert!(
+                line.monitor
+                    .minima
+                    .iter()
+                    .all(|(id, m)| !matches!(id, continuation::Record::Accepted(_))
+                        || m.distance >= -m.error)
+            );
+        }
+    }
+}
+
+fn hexadecane_cooling(kind: Option<PhaseKind>, negative: bool) -> SegmentResult {
+    let model = chains(&[CO2, HEXADECANE], 0.);
+    let (temperature, pressure, x, density) = if negative {
+        (306.0980570934, 7003615.538, 0.995656419379, 15541.781779)
+    } else {
+        (309.6773815464, 8043170.014, 0.994140105909, 15637.586390)
+    };
+    let start = CriticalSeed {
+        state: DiagramSeed {
+            temperature,
+            pressure,
+            phases: vec![phase(Liquid, x, density)],
+        },
+        mode: vec![],
+    };
+    let mut o = diagram_options(true).line;
+    o.arc.initial_axis = Temperature;
+    o.arc.sign = -1.;
+    o.arc.target = Some((Temperature, if negative { 306. } else { 306.098184 }));
+    o.arc.temperature = [100., 1000.];
+    o.arc.pressure = [1., 2e8];
+    let monitor = o.monitor.as_mut().unwrap();
+    monitor.cadence = 10;
+    monitor.phases = kind.map(|k| vec![gibbs::phase(k, Free, &[0, 1])]);
+    let mut line = SegmentResult::default();
+    critical_line(
+        &mut PounceBackend,
+        &model,
+        &start,
+        &o,
+        &mut DriverLimits::default(),
+        &mut line,
+    )
+    .unwrap();
+    line
+}
+
+#[test]
+fn hexadecane_monitored_spectator() {
+    for kind in [Some(Liquid), Some(Vapor), None] {
+        let line = hexadecane_cooling(kind, false);
+        let temperature = |id| line.path.result(id).state.as_ref().unwrap().temperature;
+        let minima = &line.monitor.minima;
+        assert_eq!(
+            line.status,
+            Some(EventStatus::CriticalCandidate),
+            "{kind:?}, {:?}, last tracked minimum at {:?} K",
+            line.path.failure,
+            minima.last().map(|(id, _)| temperature(*id))
+        );
+        let [left, right] = line.path.arc.bracket.unwrap();
+        let endpoint = 308.7068267313;
+        assert!(
+            temperature(left) >= endpoint && temperature(right) <= endpoint,
+            "{} {}",
+            temperature(left),
+            temperature(right)
+        );
+        let (_, negative) = minima
+            .iter()
+            .find(|(id, m)| *id == right && m.distance < -m.error)
+            .unwrap();
+        assert!(
+            minima.iter().any(|(id, m)| *id == left
+                && m.lineage == negative.lineage
+                && m.distance > m.error)
+        );
+        // On reverse tracking, the vapor minimum survives the birth of a liquid root.
+        let fold = 308.69889;
+        assert!(minima.windows(2).any(|pair| {
+            let [(a, m), (b, n)] = pair else {
+                unreachable!()
+            };
+            let density = |t: &StabilityTrial| t.quantities["molar_density_mol_m3"];
+            m.lineage == n.lineage
+                && temperature(*a) < fold
+                && temperature(*b) >= fold
+                && m.trial.quantities["density_side"] == -1.
+                && n.trial.quantities["density_side"] == -1.
+                && (density(&m.trial) / density(&n.trial)).ln().abs()
+                    <= epcsaft_core::numerical_policy::DENSITY_ANCHOR_LOG_WINDOW.value
+        }));
+    }
+}
+
+#[test]
+fn hexadecane_negative_start_is_refused() {
+    let line = hexadecane_cooling(Some(Liquid), true);
+    assert!(
+        line.monitor
+            .minima
+            .iter()
+            .any(|(_, m)| m.distance < -m.error)
+    );
+    assert!(matches!(
+        line.path.failure,
+        Some(DeclaredError::RefusedOperation { detail, .. })
+            if detail.contains("initial stationary distance not positive")
+    ));
+}
