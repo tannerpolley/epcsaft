@@ -1366,6 +1366,31 @@ impl Search<'_, '_> {
         (charged, condensed)
     }
 
+    /// Close `x` on the cold root of `kind`. A volume beyond the anchor window
+    /// has left that branch, so an eligible trial closes on the opposite one.
+    /// The caller still checks the returned root against the trial volume.
+    fn cold_root(
+        &self,
+        x: &[f64],
+        v: f64,
+        kind: PhaseKind,
+        migrates: bool,
+    ) -> Result<(DensityRoot, bool)> {
+        let a = self.parent;
+        let close = |kind| root(a.model, a.at.temperature, a.at.pressure, x, kind);
+        let declared = close(kind)?;
+        if !migrates
+            || (declared.molar_density * v).ln().abs() <= policy::DENSITY_ANCHOR_LOG_WINDOW.value
+        {
+            return Ok((declared, false));
+        }
+        let opposite = match kind {
+            PhaseKind::Liquid => PhaseKind::Vapor,
+            PhaseKind::Vapor => PhaseKind::Liquid,
+        };
+        Ok((close(opposite)?, true))
+    }
+
     fn fallback_root(
         &mut self,
         t: &mut StabilityTrial,
@@ -1516,6 +1541,13 @@ impl Search<'_, '_> {
         } else {
             t.phase.kind
         };
+        let migrates = !supplied
+            && !grid
+            && self.options.mode != StabilitySearchMode::Refine
+            && a.c.path.is_none()
+            && !charged
+            && a.reservoir.is_none();
+        let mut migrated = false;
         let mut cold = if path_fallback {
             Some(self.fallback_root(t, &x, v, kind)?)
         } else {
@@ -1524,10 +1556,15 @@ impl Search<'_, '_> {
         if x.len() == 2 && dual.is_some() && (t.optimizer.is_none() || path_fallback) {
             let root = match cold.take() {
                 Some(root) => root,
-                None => root(a.model, temp, p, &x, kind)?,
+                None => {
+                    let (root, moved) =
+                        self.cold_root(&x, v, kind, migrates || a.critical_mode.is_some())?;
+                    migrated = moved;
+                    root
+                }
             };
             let shift = (root.molar_density * v).ln().abs();
-            displaced = shift > policy.tolerances.row;
+            displaced = shift > policy.tolerances.row || (migrated && a.critical_mode.is_some());
             // Near a pure critical limit the pressure slope tends to zero.
             // Reclose on the regular cold root, but a displaced trial may
             // only be retired as a verified critical copy below. It can
@@ -1557,26 +1594,10 @@ impl Search<'_, '_> {
         }
         let (mut q, _) = energy(a.model, temp, p, &x, v, &r.standard_over_rt)?;
         if !supplied || t.phase.packing_guess.is_none() || charged {
-            let mut density = match cold {
+            let density = match cold {
                 Some(density) => density,
-                None => root(a.model, temp, p, &x, t.phase.kind)?,
+                None => self.cold_root(&x, v, t.phase.kind, migrates)?.0,
             };
-            // An unrestricted minimum can migrate from its seed. Identify
-            // the stable root by the optimized volume, including its sibling.
-            if !supplied
-                && !grid
-                && self.options.mode != StabilitySearchMode::Refine
-                && a.c.path.is_none()
-                && !charged
-                && a.reservoir.is_none()
-                && (density.molar_density * v).ln().abs() > policy::DENSITY_ANCHOR_LOG_WINDOW.value
-            {
-                let sibling = match t.phase.kind {
-                    PhaseKind::Liquid => PhaseKind::Vapor,
-                    PhaseKind::Vapor => PhaseKind::Liquid,
-                };
-                density = root(a.model, temp, p, &x, sibling)?;
-            }
             let side = density.density_side();
             let distance = (density.molar_density * v).ln().abs();
             let anchored = distance <= policy::DENSITY_ANCHOR_LOG_WINDOW.value;
@@ -1770,8 +1791,14 @@ impl Search<'_, '_> {
             if displaced && !copy {
                 t.disposition = TrialDisposition::Distinct;
                 t.evidence = "unresolved".into();
+                t.resolved_descent = false;
+                let cause = if migrated {
+                    "trial migrated to a distinct cold density root"
+                } else {
+                    "trial stationary point left the cold density root"
+                };
                 return Err(invalid((
-                    "trial stationary point left the cold density root",
+                    cause,
                     "log displacement",
                     (optimized_volume / v).ln().abs(),
                 )));
@@ -2385,6 +2412,139 @@ pub(super) mod fold_tests {
             env!("CARGO_MANIFEST_DIR"),
             "/tests/common/gibbs.rs"
         ));
+    }
+
+    // Take the converged methane/pentane minimum through admission with
+    // and without a path. Only the critical-mode flag and volume vary.
+    fn refused_migration(path: bool, critical: bool, log_shift: f64) -> (StabilityTrial, String) {
+        use crate::continuation::{path_start, release_intensive};
+
+        let mut p = gibbs::model(&[0, 0]).parameters().clone();
+        p.segment_count[1] = 2.6896;
+        p.sigma_constant[1] = 3.7729;
+        p.dispersion_energy_over_k[1] = 231.2;
+        let m = HelmholtzModel::new(p, vec![]).unwrap();
+        let mut input = gibbs::inputs(&m, vec![0.7, 1. - 0.7]);
+        input.specification.temperature = Intensive::Fixed(116.);
+        input.specification.pressure = Intensive::Fixed(240000.);
+        let c = gibbs::compile(&m, gibbs::one(2), input);
+        let mut r = solve_compiled(&c).unwrap();
+        assert!(r.success, "{:?}", r.failure);
+        if path {
+            let released = release_intensive(&c, Coordinate::Temperature).unwrap();
+            let start = path_start(&released, &c, r.coordinates()).unwrap();
+            r = try_solve_compiled(
+                &released,
+                &start,
+                &mut PounceBackend,
+                &mut DriverLimits::default(),
+            )
+            .unwrap();
+            assert!(r.success, "{:?}", r.failure);
+        }
+        let mut report = StabilityReport::default();
+        let mut a = Parent::new(&r.compiled, &r, &mut report).unwrap();
+        assert_eq!(a.c.path.is_some(), path);
+        if critical {
+            a.critical_mode = Some(vec![1., 0.]);
+        }
+        let mut search = Search {
+            explicit_search: true,
+            parent: &a,
+            backend: &mut PounceBackend,
+            options: &Default::default(),
+            work: &mut DriverLimits::default(),
+            optimizers: Default::default(),
+        };
+        let mut t = blank(gibbs::phase(Vapor, Free, &[0, 1]), "near-pure-1".into());
+        let seed = [0.01, 0.99];
+        let (temp, pressure) = (a.at.temperature, a.at.pressure);
+        let packing = |x: &[f64], kind| {
+            root(&m, temp, pressure, x, kind).unwrap().molar_density
+                * m.packing_fraction_coefficient(temp, x).unwrap()
+        };
+        let mut fallback = false;
+        let (x, eta, dual, residual) = search
+            .optimize(
+                &mut t,
+                0,
+                &seed,
+                packing(&seed, Vapor),
+                &mut None,
+                &mut fallback,
+            )
+            .unwrap();
+        assert!(!fallback && residual <= a.c.inputs().policy.tolerances.row);
+        let liquid = packing(&x, Liquid);
+        let vapor = packing(&x, Vapor);
+        eprintln!(
+            "x={x:?}, regular liquid and vapor packing {liquid} {vapor}, residual {residual:e}"
+        );
+        assert!((liquid / eta).ln().abs() <= a.c.inputs().policy.tolerances.row);
+        assert!((liquid / vapor).ln() > policy::DENSITY_ANCHOR_LOG_WINDOW.value);
+        t.quantities.insert("optimizer_success".into(), 1.);
+        t.quantities
+            .insert("reconstructed_stationarity_residual".into(), residual);
+        let err = search
+            .admit(
+                &report,
+                &mut t,
+                TrialPoint {
+                    composition: x,
+                    packing: eta * (-log_shift).exp(),
+                    dual: Some(dual),
+                    sole_start: None,
+                    path_fallback: false,
+                },
+                false,
+            )
+            .unwrap_err();
+        (t, format!("{err:?}"))
+    }
+
+    #[test]
+    fn critical_migration_keeps_split_evidence_but_refuses_distinct_witness() {
+        let (t, cause) = refused_migration(true, true, 0.);
+        assert!(
+            t.split_checks
+                .iter()
+                .any(|q| q["delta_g_over_rt"] < -q["error_estimate_over_rt"]),
+            "{cause}"
+        );
+        assert!(
+            cause.contains("trial migrated to a distinct cold density root")
+                && cause.contains("log displacement"),
+            "{cause}"
+        );
+        assert!(!t.resolved_descent);
+        assert_eq!(t.evidence, "unresolved");
+        assert_eq!(t.disposition, TrialDisposition::Distinct);
+        let mut report = StabilityReport::default();
+        report.record_trial(t, StabilitySearchMode::Full);
+        assert_eq!(report.witnesses().count(), 0);
+        assert_eq!(report.undecided(), [0]);
+        assert_eq!(report.descent(), StabilityDescent::Undecided);
+    }
+
+    #[test]
+    fn noncritical_path_refuses_distinct_migration() {
+        let (_, cause) = refused_migration(true, false, 0.);
+        assert!(
+            cause.contains("trial stationary point left the cold density root"),
+            "{cause}"
+        );
+    }
+
+    #[test]
+    fn off_root_volume_still_fails_the_binary_row_check() {
+        // Between the row and coincidence distances, away from a critical copy.
+        for path in [false, true] {
+            let (_, cause) = refused_migration(path, false, 1e-8);
+            assert!(
+                cause.contains("trial stationary point left the cold density root"),
+                "{cause}"
+            );
+        }
     }
 
     #[test]
