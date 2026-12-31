@@ -133,7 +133,13 @@ fn mixture(z: &[i32], kij: f64) -> HelmholtzModel {
         add(
             "dispersion_energy_over_k",
             if ions {
-                if i == 3 { 320. } else { 340. }
+                if z == [0, 0, 1, -1] && i == 1 {
+                    100.
+                } else if i == 3 {
+                    320.
+                } else {
+                    340.
+                }
             } else {
                 [150.03, 191.42, 191.42][i]
             },
@@ -1779,4 +1785,128 @@ fn check_vlle(ionic: bool) {
             assert!((q.amount / n - 1.).abs() < 1e-10);
         }
     }
+}
+#[test]
+fn unconfirmed_neutral_keeps_vapor_after_liquid_branch_refusal() {
+    let (m, a) = light_electrolyte();
+    let d = search(&m, &a, &Default::default());
+    let r = &d.rounds[0];
+    for kind in [Liquid, Vapor] {
+        assert!(r.witnesses().any(|t| t.phase.kind == kind
+            && t.phase.support == [0, 1]
+            && t.quantities["density_side"] == 0.));
+    }
+    let failed = &d.declarations[1];
+    assert_eq!(failed.compiled.phases()[1].name, "L2");
+    assert!(
+        matches!(&failed.failure, Some(DeclaredError::InvalidInput(reason))
+            if reason == "density outside anchored branch" || reason.starts_with("liquid branch not admitted"))
+    );
+    assert!(
+        d.completed(),
+        "{:?}: {} {:?}",
+        d.termination,
+        d.message,
+        failed.failure
+    );
+    assert_eq!(d.termination, DiscoveryTermination::AdmittedSplit);
+    assert!(d.rounds[d.final_round.unwrap()].no_descent_in_trial_set);
+    let best = d.candidate.unwrap();
+    assert!(best.success);
+    assert_eq!(best.compiled.phases()[1].name, "V2");
+    let margin = r
+        .witnesses()
+        .find_map(|t| t.quantities.get("addition_gibbs_estimate_over_rt_mol"))
+        .unwrap();
+    assert!(best.objective < d.declarations[0].objective - margin);
+    let phases = &best.state.unwrap().phases;
+    for (i, n) in a.feed.values.iter().enumerate() {
+        assert!(
+            (phases
+                .iter()
+                .map(|p| p.amount * p.composition[i])
+                .sum::<f64>()
+                - n)
+                .abs()
+                < a.policy.tolerances.row
+        );
+    }
+    let mut liquid = phase(Liquid, Free, &[0, 1, 2, 3]);
+    liquid.name = "L1".into();
+    let mut vapor = phase(Vapor, Free, &[0, 1]);
+    vapor.name = "V2".into();
+    let reference = solved(&compile(
+        &m,
+        DeclaredTopology::new(liquid, vec![vapor]).unwrap(),
+        a,
+    ));
+    assert_eq!(phases.len(), 2);
+    // As in the binary VLE replay, compare relative density and absolute mole fractions.
+    for (p, q) in phases.iter().zip(&reference.state.unwrap().phases) {
+        assert!((p.composition[2] - p.composition[3]).abs() < 1e-10);
+        assert!((q.volume / p.volume - 1.).abs() < 1e-10);
+        for (x, y) in p.composition.iter().zip(&q.composition) {
+            assert!((x - y).abs() < 1e-10);
+        }
+    }
+}
+
+// The light neutral is supercritical at the trial endpoint. The split
+// enriches the vapor in the condensing neutral, where branch admission matters.
+fn light_electrolyte() -> (HelmholtzModel, DeclaredInputs) {
+    let m = model(&[0, 0, 1, -1]);
+    let mut a = inputs(&m, vec![1., 0.05, 0.01, 0.01]);
+    a.specification.temperature = Intensive::Fixed(380.);
+    a.specification.pressure = Intensive::Fixed(1e6);
+    (m, a)
+}
+#[test]
+fn neutral_addition_budget_and_charged_trial_refusals() {
+    let (m, a) = light_electrolyte();
+    let d = search(
+        &m,
+        &a,
+        &StabilityOptions {
+            declaration_budget: Some(2),
+            ..Default::default()
+        },
+    );
+    assert_eq!(d.declaration_invocations, 2);
+    assert_eq!(d.declarations[1].compiled.phases()[1].name, "L2");
+    assert!(!d.declarations[1].success);
+    assert_eq!(d.termination, DiscoveryTermination::Incomplete);
+    assert_eq!(
+        d.message,
+        "resolved descent with declaration budget or work allowance exhausted"
+    );
+    assert!(d.rounds[0].trials.iter().any(|t| t.phase.support.len() == 4
+        && !t.resolved_descent
+        && t.message == "sole stable start root outside the condensed domain"));
+    let refused = discover_phases(
+        &mut PounceBackend,
+        &m,
+        &a,
+        &StabilityOptions {
+            trials: Some(vec![phase(Vapor, Free, &[0, 1, 2, 3])]),
+            ..Default::default()
+        },
+        &mut DriverLimits::default(),
+    );
+    assert!(
+        matches!(refused, Err(DeclaredError::InvalidInput(reason)) if reason == "inadmissible charged trial")
+    );
+}
+#[test]
+fn resolved_vapor_side_needs_one_addition() {
+    let (m, mut a) = light_electrolyte();
+    a.feed.values[1] = 0.001;
+    let d = search(&m, &a, &Default::default());
+    for kind in [Liquid, Vapor] {
+        assert!(d.rounds[0].witnesses().any(|t| t.phase.kind == kind
+            && t.phase.support == [0, 1]
+            && t.quantities["density_side"] == -1.));
+    }
+    assert_eq!(d.termination, DiscoveryTermination::AdmittedSplit);
+    assert_eq!(d.declaration_invocations, 2);
+    assert_eq!(d.declarations[1].compiled.phases()[1].kind, Vapor);
 }
