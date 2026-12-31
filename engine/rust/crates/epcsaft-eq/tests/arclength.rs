@@ -1011,12 +1011,46 @@ fn free_amount_stops_on_loss_of_local_stability() {
             )
     );
     assert!(at(path.states.last().unwrap()).pressure < at(rejected).pressure);
-    let segmented = segments(&c, &start, o);
+    let segmented = segments(&c, &start, o.clone());
     assert_eq!(segmented.stop, ContinuationStop::BranchLost);
     let lost = segmented.result(segmented.arc.lost_minimum.unwrap());
     assert!(lost.unstable && lost.converged);
     assert!(at(segmented.states.last().unwrap()).pressure < at(lost).pressure);
     assert!(segmented.states.iter().all(|r| !r.unstable));
+
+    // A one-phase spinodal is not an overshoot: no smaller step is tried.
+    for p in [&path, &segmented] {
+        assert_eq!(p.rejected.iter().filter(|r| r.unstable).count(), 1);
+        assert!(p.rejected.last().unwrap().unstable && p.arc.exhausted.is_none());
+    }
+    // An unstable seed is refused before any step.
+    let mut a = inputs(&m, vec![0.5, 0.5]);
+    a.specification.temperature = Intensive::Fixed(266.);
+    a.specification.pressure = Intensive::Fixed(at(rejected).pressure);
+    let beyond = release_intensive(
+        &compile(
+            &m,
+            DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap(),
+            a,
+        ),
+        Pressure,
+    )
+    .unwrap();
+    let seed = StartPoint::coordinates(rejected.coordinates().to_vec());
+    for p in [
+        trace_arclength(
+            &mut PounceBackend,
+            &beyond,
+            &seed,
+            &o,
+            &mut DriverLimits::default(),
+        )
+        .unwrap(),
+        segments(&beyond, &seed, o.clone()),
+    ] {
+        assert!(p.states.is_empty() && p.retries == 0);
+        assert!(p.rejected.len() == 1 && p.rejected[0].unstable);
+    }
 }
 
 #[test]

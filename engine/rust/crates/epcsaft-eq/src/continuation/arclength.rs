@@ -742,7 +742,38 @@ pub(crate) fn projected(at: &PhasePoint, t: &ArcTangent, h: f64) -> StartPoint {
     )
 }
 
+/// A three-phase line whose phase pairs are all still resolved. A step
+/// refused from here can have crossed a critical endpoint, not lost the line.
+pub(crate) fn three_phase_resolved(r: &EquilibriumResult, straddle: f64) -> Result<bool> {
+    let phases = r.compiled.phases();
+    if phases.len() < 3
+        || phases[1..]
+            .iter()
+            .any(|p| p.amount != AmountKind::Pinned(0.))
+    {
+        return Ok(false);
+    }
+    let p = crate::phase_diagram::DiagramSeed::from_result(r)?.phases;
+    Ok((0..p.len()).all(|i| p[i + 1..].iter().all(|b| p[i].separation(b) > straddle)))
+}
+
 impl Run<'_> {
+    pub(crate) fn halves_unstable(
+        &self,
+        last: &EquilibriumResult,
+        r: &EquilibriumResult,
+        retries_left: bool,
+        h: f64,
+    ) -> Result<bool> {
+        let half_step = h / 2.;
+        Ok(r.unstable
+            && r.converged
+            && r.clamped_species.is_empty()
+            && retries_left
+            && half_step >= self.o.options.minimum_step
+            && three_phase_resolved(last, self.o.options.envelope_straddle)?)
+    }
+
     pub(crate) fn accept(&mut self, r: EquilibriumResult, s: f64) -> Result<()> {
         let q = point(&r).point[r.compiled.layout().column(self.o.initial_axis).unwrap()];
         let id = Record::Accepted(self.out.states.len());
@@ -813,7 +844,7 @@ impl Run<'_> {
             Stop::Stalled
         }
     }
-    fn retry(&mut self, retry: usize, h: f64, step: &mut f64) -> Option<Stop> {
+    pub(super) fn retry(&mut self, retry: usize, h: f64, step: &mut f64) -> Option<Stop> {
         if self.w.exhausted() {
             self.out.arc.exhausted = Some(ArcLimit::Driver(self.w.work_limit()));
             return Some(Stop::BudgetExhausted);
@@ -827,6 +858,7 @@ impl Run<'_> {
             return Some(Stop::StepTooSmall);
         }
         self.out.arc.bracket = None;
+        self.out.arc.unlocated = false;
         self.out.retries += 1;
         None
     }
@@ -1034,8 +1066,14 @@ impl Run<'_> {
                 let unstable = result.as_ref().is_ok_and(|r| {
                     r.unstable || r.reduced_hessian_equilibrated.is_some() && !r.reduced_hessian_ok
                 });
+                let halve = match &result {
+                    Ok(r) => {
+                        self.halves_unstable(&prev, r, retry < options.max_retries_per_step, h)?
+                    }
+                    Err(_) => false,
+                };
                 let stop = self.reject(q, result)?;
-                if unstable {
+                if unstable && !halve {
                     self.out.arc.lost_minimum = Some(Record::Rejected(self.out.rejected.len() - 1));
                     return Ok(Stop::BranchLost);
                 }

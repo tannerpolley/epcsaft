@@ -85,8 +85,8 @@ fn hermite([a, b]: &[Side; 2]) -> f64 {
     };
     a.x + u * (m + u * (v + w * u))
 }
-/// A missed ordinary extremum can be retraced from its near side. All
-/// other failures stop the trace, including a determinant warning.
+/// Retrace a missed ordinary extremum or a refused determinant locator
+/// on a resolved three-phase line from the near side.
 #[derive(Debug)]
 pub(crate) enum LocateError {
     Retry(DeclaredError),
@@ -230,7 +230,14 @@ impl Run<'_> {
                 {
                     self.out.arc.exhausted = Some(ArcLimit::Driver(limit));
                 }
-                if axis.is_none()
+                let options = &self.o.options;
+                let reversal_ends = axis.is_none()
+                    && (options.max_retries_per_step == 0
+                        || !three_phase_resolved(
+                            &self.out.states[k - 1],
+                            options.envelope_straddle,
+                        )?);
+                if reversal_ends
                     || self.w.exhausted()
                     || (limit != WorkLimit::AttemptIterations
                         && matches!(failure, DeclaredError::Budget(_)))
@@ -525,6 +532,208 @@ mod tests {
                 .iter()
                 .all(|a| a.result != Some(Record::Accepted(1)))
         );
+    }
+
+    /// Refuse every corrector. Without an endpoint there is no polish, so
+    /// the refusal does not depend on rounding.
+    struct Refuse(Status);
+    impl NlpBackend for Refuse {
+        fn solve(
+            &mut self,
+            _: std::rc::Rc<std::cell::RefCell<dyn crate::nlp::NlpProblem>>,
+            _: &crate::nlp::Start,
+            _: &crate::nlp::Options,
+        ) -> std::result::Result<crate::nlp::SolveOutcome, crate::nlp::DriverDefect> {
+            Ok(crate::nlp::SolveOutcome {
+                status: self.0,
+                stop: None,
+                evidence: Default::default(),
+            })
+        }
+    }
+
+    /// One short step on the methane/n-pentane L1-V-L2 line, 0.09 K below
+    /// its critical endpoint. The liquids stay separated by about 0.05.
+    fn three_phase_step() -> (ArclengthRequest, ContinuationResult) {
+        use crate::{
+            DiagramSeed, FixedSection, LineOptions, PhaseSeed, SegmentResult, three_phase_line,
+        };
+        let mut p = fixture::model(&[0, 0]).parameters().clone();
+        p.segment_count[1] = 2.6896;
+        p.sigma_constant[1] = 3.7729;
+        p.dispersion_energy_over_k[1] = 231.2;
+        let m = HelmholtzModel::new(p, vec![]).unwrap();
+        let phase = |kind, composition: [f64; 2], density| PhaseSeed {
+            kind,
+            composition: composition.to_vec(),
+            density,
+        };
+        let seed = DiagramSeed {
+            temperature: 115.91769360920082,
+            pressure: 128784.35001214467,
+            phases: vec![
+                phase(
+                    Liquid,
+                    [0.7189461580279467, 0.2810538419720534],
+                    18819.527805328747,
+                ),
+                phase(
+                    Vapor,
+                    [0.9999999995904554, 4.095446223910744e-10],
+                    138.9809040561705,
+                ),
+                phase(
+                    Liquid,
+                    [0.6668389090356602, 0.3331610909643397],
+                    17876.31875345229,
+                ),
+            ],
+        };
+        let (base, _) = bubble_step();
+        let o = ArclengthRequest {
+            options: ContinuationOptions {
+                initial_step: 0.005,
+                ..base.options
+            },
+            maximum_step: 0.005,
+            initial_axis: Coordinate::Temperature,
+            temperature: [100., 1000.],
+            pressure: [1., 2e8],
+            ..base
+        };
+        let mut line = SegmentResult::default();
+        three_phase_line(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            FixedSection::Neither,
+            &LineOptions {
+                arc: o.clone(),
+                floor: 1e-5,
+                monitor: None,
+            },
+            &mut DriverLimits::default(),
+            &mut line,
+        )
+        .unwrap();
+        let mut out = line.path;
+        assert_eq!(out.states.len(), 2);
+        assert!(out.rejected.is_empty() && out.arc.auxiliary.is_empty());
+        out.arc.exhausted = None;
+        (o, out)
+    }
+
+    #[test]
+    fn refused_reversal_retries_only_on_a_resolved_three_phase_line() {
+        for (status, limit) in [
+            (Status::RestorationFailed, WorkLimit::None),
+            (
+                Status::MaximumIterationsExceeded,
+                WorkLimit::AttemptIterations,
+            ),
+        ] {
+            for (name, three_phases, retries, straddle, halves) in [
+                ("resolved three-phase line", true, 10, 0.01, true),
+                ("no retry allowed", true, 0, 0.01, false),
+                ("pair within the straddle", true, 10, 0.1, false),
+                ("two phases", false, 10, 0.01, false),
+            ] {
+                let (mut o, mut out) = if three_phases {
+                    three_phase_step()
+                } else {
+                    bubble_step()
+                };
+                o.options.max_retries_per_step = retries;
+                o.options.envelope_straddle = straddle;
+                // Reverse the determinant as in `unresolved_crossing_demotes_far_side`.
+                let right = &mut out.arc.tangents[1];
+                let n = right.direction.len();
+                for x in &mut right.jac[..n] {
+                    *x = -*x;
+                }
+                let mut run = Run {
+                    b: &mut Refuse(status),
+                    w: &mut DriverLimits::default(),
+                    o: &o,
+                    out,
+                };
+                let result = run.try_events();
+                let out = run.out;
+                let case = format!("{name}, {status:?}: {result:?}");
+                assert!(result.is_err(), "{case}");
+                assert_eq!(
+                    matches!(result, Err(LocateError::Retry(_))),
+                    halves,
+                    "{case}"
+                );
+                // The corrector was refused once, by the backend.
+                assert_eq!(out.rejected.len(), 1, "{case}");
+                assert_eq!(out.rejected[0].attempts.len(), 1, "{case}");
+                assert_eq!(out.rejected[0].attempts[0].limit, limit, "{case}");
+                let log = out.arc.log.last().unwrap();
+                assert_eq!(
+                    (log.operation, log.result, log.status),
+                    (Operation::Locate, Some(Record::Rejected(0)), Some(status)),
+                    "{case}"
+                );
+                // The far state is evidence only, whatever the outcome.
+                assert_eq!(
+                    [
+                        out.states.len(),
+                        out.path_values.len(),
+                        out.arc.tangents.len(),
+                        out.arc.distance.len(),
+                        out.arc.auxiliary.len(),
+                    ],
+                    [1; 5],
+                    "{case}"
+                );
+                assert_eq!(
+                    out.arc.bracket,
+                    Some([Record::Accepted(0), Record::Auxiliary(0)]),
+                    "{case}"
+                );
+                assert!(out.arc.unlocated, "{case}");
+                assert!(out.arc.branch_point.is_none(), "{case}");
+                assert!(out.arc.exhausted.is_none(), "{case}");
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_granted_retry_clears_an_unlocated_reversal() {
+        for (retry, h, stop, exhausted) in [
+            (0, 0.05, None, None),
+            (
+                10,
+                0.05,
+                Some(Stop::BudgetExhausted),
+                Some(ArcLimit::Retries),
+            ),
+            (0, 1.5e-6, Some(Stop::StepTooSmall), None),
+        ] {
+            let (o, mut out) = bubble_step();
+            let bracket = Some([Record::Accepted(0), Record::Auxiliary(0)]);
+            out.arc.bracket = bracket;
+            out.arc.unlocated = true;
+            let before = out.retries;
+            let mut run = Run {
+                b: &mut PounceBackend,
+                w: &mut DriverLimits::default(),
+                o: &o,
+                out,
+            };
+            let mut step = h;
+            assert_eq!(run.retry(retry, h, &mut step), stop);
+            let granted = stop.is_none();
+            assert_eq!(run.out.arc.unlocated, !granted, "{stop:?}");
+            assert_eq!(run.out.arc.bracket, bracket.filter(|_| !granted));
+            assert_eq!(run.out.retries, before + usize::from(granted));
+            assert_eq!(run.out.arc.exhausted, exhausted);
+            if granted {
+                assert_eq!(step, h / 2.);
+            }
+        }
     }
 
     #[test]
