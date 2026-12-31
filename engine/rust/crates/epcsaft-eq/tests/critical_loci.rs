@@ -1449,3 +1449,32 @@ fn methane_nonane_fold_preserves_supplied_mode() {
         assert!((s.phases[0].density / upper.phases[0].density - 1.).abs() <= 1e-10);
     }
 }
+
+#[test]
+fn near_coincident_ucep_keeps_its_critical_line() {
+    let a = (1., 3.7039, 150.03);
+    let b = (2.6896, 3.7729, 231.2);
+    let mut o = diagram_options(true);
+    o.line.monitor.as_mut().unwrap().cadence = 10;
+    o.line.arc.temperature = [100., 1000.];
+    o.line.arc.pressure = [1., 2e8];
+    o.max_searches = 35;
+    o.max_branches = 1000;
+    let out = global(
+        &chains(&[a, b], 0.),
+        [&chains(&[a], 0.), &chains(&[b], 0.)],
+        &[115.96796299999994],
+        &o,
+    );
+    let (i, &index) = out
+        .endpoint_nodes
+        .iter()
+        .enumerate()
+        .find(|&(_, &j)| {
+            (out.endpoints[j].result.state.as_ref().unwrap().temperature - 116.011021).abs() < 1e-6
+        })
+        .unwrap();
+    assert_eq!(out.graph.sides[i], EndpointSide::Upper);
+    assert_eq!(out.endpoints[index].side, EndpointSide::Upper);
+    assert!(out.graph.edges.iter().any(|e|e.from==Node::Endpoint(i)&&matches!(e.connection,Connection::Critical(_))));
+}
