@@ -2540,6 +2540,10 @@ For maximum absolute log density error $e$ against predicted anchors and
 window $W_\rho$, cap the next step at the requested maximum and multiply
 the accepted step by $\min(2,\sqrt{W_\rho/(2e)})$ (two at zero error).
 Halve retryable failures within the retry and minimum-step limits.
+A locally unstable corrector ends the trace as a lost branch. On a
+three-phase line with two zero-pinned phases, first halve the step within
+the same limits while every phase pair of the last accepted state is
+separated by more than `envelope_straddle`.
 
 For a bounded coordinate whose tangent reverses beyond both uncertainties,
 bisect with corrected sections in the fixed left projection. Retain the
@@ -2549,7 +2553,11 @@ the exact row series in that projection. Mark a simple fold only when the
 second derivative clears its conditioning and backward-error band and has
 the outgoing slope sign. A regular fold permits onward travel. A determinant
 sign reversal with the same border takes priority. Withdraw the far state
-from the prefix, refine and stop. Only a corrected bracket trial with two
+from the prefix and refine. Stop, except when a refinement corrector is
+refused on a three-phase line that meets the resolved-pair condition above:
+then halve the original step within the same limits. Exhausted driver work,
+a singular Jacobian, a vanished phase or a species constraint still stops.
+Only a corrected bracket trial with two
 independent kernel directions records a branch point. An unlocated reversal
 remains a warning.
 
