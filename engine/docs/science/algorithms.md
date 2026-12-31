@@ -6768,6 +6768,8 @@ against the endpoint temperature plus or minus the larger of its absolute
 correction and temperature times row tolerance. Resolved neighbors below
 only imply UCEP, above only LCEP. Both or neither leave the side unresolved.
 
+Take a neighbor's error from its numerical temperature estimate, including row floors and solve defects. A state without that estimate is no neighbor. For a three-phase trace, search back from the last accepted state to the nearest one resolved against the solved endpoint. Do not search past a temperature turn resolved beyond both tangent uncertainties. If no state is resolved, keep the endpoint and leave its side unresolved.
+
 ### Fixed-feed property diagrams
 
 Use one connected liquid–vapor branch for both P–h and T–s. Require a

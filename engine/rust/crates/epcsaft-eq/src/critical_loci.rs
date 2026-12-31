@@ -5,12 +5,13 @@ use crate::{
     boundary::{correct, refused},
     characteristic::ContinuationStop as Stop,
     compile::{CompiledModel, CompiledSystem, compile_locus, compile_special},
-    continuation::ArcLimit,
+    continuation::{ArcLimit, ContinuationResult},
     driver::{DriverLimits, EquilibriumResult},
     layout::{Condition, Coordinate, loci::Locus},
     nlp::NlpBackend,
     phase_diagram::{self as diagram, DiagramSeed, FixedSection, LineOptions, PhaseSeed},
     problem::*,
+    sensitivity::equilibrium_numerical_estimates,
 };
 use epcsaft_props::HelmholtzModel;
 
@@ -152,19 +153,23 @@ pub struct AdjacentTemperature {
     pub error: f64,
 }
 impl AdjacentTemperature {
+    /// Include row floors and solve defects. A state without a numerical
+    /// estimate for its free temperature is not a neighbor.
     pub fn from_result(r: &EquilibriumResult) -> Result<Self> {
         require(
             r.success && r.compiled.phases().len() == 3,
             "admitted three-phase neighbor required",
         )?;
         let kelvin = r.state.as_ref().unwrap().temperature;
-        let error = r
-            .compiled
-            .layout()
-            .column(Coordinate::Temperature)
-            .map_or(0., |j| {
-                r.correction.get(j).map_or(f64::INFINITY, |v| v.abs())
-            });
+        let error = match r.compiled.layout().column(Coordinate::Temperature) {
+            Some(j) => {
+                equilibrium_numerical_estimates(&r.action_state())
+                    .map_err(refused)?
+                    .coordinates
+                    .radius[j]
+            }
+            None => 0.,
+        };
         Ok(Self { kelvin, error })
     }
 }
@@ -539,6 +544,47 @@ pub fn global_phase_diagram(
     run.out.work = run.w.budget_spent().since(before);
     result
 }
+
+/// A temperature turn between accepted states i and i + 1, resolved beyond
+/// both tangent uncertainties. The last tangent may be missing.
+fn temperature_turn(path: &ContinuationResult, i: usize) -> bool {
+    let Some(j) = path.states[i]
+        .compiled
+        .layout()
+        .column(Coordinate::Temperature)
+    else {
+        return false;
+    };
+    let t = &path.arc.tangents;
+    matches!((t.get(i), t.get(i + 1)), (Some(a), Some(b))
+        if a.direction[j] * b.direction[j] < 0.
+            && a.direction[j].abs() > a.uncertainty[j]
+            && b.direction[j].abs() > b.uncertainty[j])
+}
+
+/// Certified three-phase observations from the last accepted state back to
+/// the nearest one resolved against the solved endpoint. States without an
+/// estimate are skipped. States before a resolved temperature turn are not
+/// on the approach to this endpoint.
+fn approach_neighbors(
+    endpoint: &EquilibriumResult,
+    path: &ContinuationResult,
+) -> Vec<AdjacentTemperature> {
+    let mut seen = vec![];
+    for i in (0..path.states.len()).rev() {
+        if let Ok(a) = AdjacentTemperature::from_result(&path.states[i]) {
+            seen.push(a);
+            if endpoint_side(endpoint, &[a]) != EndpointSide::Unresolved {
+                break;
+            }
+        }
+        if i > 0 && temperature_turn(path, i - 1) {
+            break;
+        }
+    }
+    seen
+}
+
 struct GlobalRun<'a> {
     b: &'a mut dyn NlpBackend,
     m: &'a HelmholtzModel,
@@ -600,14 +646,14 @@ impl GlobalRun<'_> {
         &mut self,
         s: &CriticalSeed,
         pair: [PhaseKind; 2],
-        adjacent: &[AdjacentTemperature],
+        approach: Option<&ContinuationResult>,
     ) -> Result<Node> {
-        let ep = match critical_endpoint(
+        let mut ep = match critical_endpoint(
             self.b,
             self.m,
             s,
             pair,
-            adjacent,
+            &[],
             self.options.line.floor,
             self.w,
         ) {
@@ -620,6 +666,10 @@ impl GlobalRun<'_> {
         };
         let mut node = Node::Unlocated;
         if ep.result.success {
+            if let Some(path) = approach {
+                ep.adjacent = approach_neighbors(&ep.result, path);
+                ep.side = endpoint_side(&ep.result, &ep.adjacent);
+            }
             let x = DiagramSeed::from_result(&ep.result)?;
             let earlier = self.out.endpoint_nodes.iter().position(|&index| {
                 let p = &self.out.endpoints[index];
@@ -635,8 +685,8 @@ impl GlobalRun<'_> {
             });
             let k = if let Some(j) = earlier {
                 let first = &mut self.out.endpoints[self.out.endpoint_nodes[j]];
-                if !adjacent.is_empty() {
-                    first.adjacent.extend_from_slice(adjacent);
+                if !ep.adjacent.is_empty() {
+                    first.adjacent.extend_from_slice(&ep.adjacent);
                     first.side = endpoint_side(&first.result, &first.adjacent);
                     self.out.graph.sides[j] = first.side;
                 }
@@ -715,7 +765,7 @@ impl GlobalRun<'_> {
                     mode: vec![],
                 },
                 pair,
-                &[],
+                None,
             )?;
         }
         self.record(from, to, Connection::Critical(pair), line);
@@ -759,11 +809,7 @@ impl GlobalRun<'_> {
                     });
                 if coalesced || a.separation(b) <= o.arc.options.envelope_straddle {
                     let seed = CriticalSeed::from_pair(&near, pair)?;
-                    to = self.endpoint(
-                        &seed,
-                        [a.kind, b.kind],
-                        &[AdjacentTemperature::from_result(r)?],
-                    )?;
+                    to = self.endpoint(&seed, [a.kind, b.kind], Some(&line.path))?;
                     break;
                 }
             }
@@ -959,5 +1005,497 @@ impl GlobalRun<'_> {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        characteristic::ContinuationOptions,
+        compile::compile_declared,
+        continuation::ArclengthRequest,
+        declared::{DeclaredInputs, DeclaredProblem, DeclaredTopology, Section},
+        nlp::PounceBackend,
+        rows,
+    };
+    use AmountKind::Free;
+    use EndpointSide::{Lower, Unresolved, Upper};
+    use PhaseKind::{Liquid, Vapor};
+    #[allow(dead_code)]
+    mod gibbs {
+        include!("../tests/common/gibbs.rs");
+    }
+
+    fn model() -> HelmholtzModel {
+        let mut p = gibbs::model(&[0, 0]).parameters().clone();
+        for (i, (m, s, e)) in [(1., 3.7039, 150.03), (2.6896, 3.7729, 231.2)]
+            .into_iter()
+            .enumerate()
+        {
+            p.segment_count[i] = m;
+            p.sigma_constant[i] = s;
+            p.dispersion_energy_over_k[i] = e;
+        }
+        p.k_ij.fill(0.);
+        HelmholtzModel::new(p, vec![]).unwrap()
+    }
+    fn start(scale: f64) -> DiagramSeed {
+        let phase = |kind, x, y, d| PhaseSeed {
+            kind,
+            composition: vec![x, y],
+            density: d * scale,
+        };
+        DiagramSeed {
+            temperature: 115.97658942678635 * scale,
+            pressure: 129334.70437287146,
+            phases: vec![
+                phase(
+                    Liquid,
+                    0.7090883811433499,
+                    0.2909116188566501,
+                    18631.54615339774,
+                ),
+                phase(
+                    Vapor,
+                    0.999999999584224,
+                    4.1577606656159523e-10,
+                    139.52085875366197,
+                ),
+                phase(
+                    Liquid,
+                    0.6774351761609684,
+                    0.3225648238390316,
+                    18058.494514615082,
+                ),
+            ],
+        }
+    }
+    fn options(max_steps: usize) -> diagram::DiagramOptions {
+        diagram::DiagramOptions {
+            line: LineOptions {
+                floor: 1e-12,
+                monitor: None,
+                arc: ArclengthRequest {
+                    options: ContinuationOptions {
+                        initial_step: 0.05,
+                        minimum_step: 1e-6,
+                        max_steps,
+                        max_retries_per_step: 10,
+                        envelope_max_log_step: 0.05,
+                        envelope_straddle: 0.01,
+                    },
+                    maximum_step: 0.2,
+                    resolution: 1e-6,
+                    max_refinements: 32,
+                    initial_axis: Coordinate::Temperature,
+                    sign: 1.,
+                    temperature: [100., 1000.],
+                    pressure: [1., 2e8],
+                    target: None,
+                    straddle: false,
+                },
+            },
+            feeds: vec![],
+            seeds: vec![],
+            discovery: Default::default(),
+            max_searches: 1,
+            max_branches: 1,
+        }
+    }
+    // Methane/pentane E7 and V8. Each retained state uses the preceding tangent's border.
+    #[derive(Clone, Copy)]
+    struct Frozen {
+        point: [f64; 15],
+        direction: [f64; 15],
+        metric: [f64; 15],
+    }
+    const E7_3: Frozen = Frozen {
+        point: [
+            -0.36478147612136813,
+            -1.1853092765334128,
+            1.0000000000000002,
+            -0.7806946286313036,
+            -4.1944867326302383e-10,
+            -21.592079809940785,
+            -6.108496965908941,
+            -0.3672927563943236,
+            -1.1796277326960878,
+            -0.7803495932798978,
+            116.01091711650878,
+            129656.26926497307,
+            -0.014740015144622969,
+            4.86283946422094,
+            -16.95531524237385,
+        ],
+        direction: [
+            -0.2781119321511153,
+            0.6352371140420083,
+            -4.386116445656548e-18,
+            0.03828257529315641,
+            -1.162876698704744e-11,
+            0.027727206696290228,
+            0.007091745666647503,
+            0.28172424716030997,
+            -0.6313209183151878,
+            -0.03863249181996037,
+            0.10825964266377253,
+            1015.0147390595748,
+            -0.193427717362466,
+            0.006687845109403429,
+            0.03314576379342522,
+        ],
+        metric: [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.234567901234568e-06,
+            2.500000025e-17,
+            1.000040001200032,
+            0.0,
+            0.0,
+        ],
+    };
+    const E7_5: Frozen = Frozen {
+        point: [
+            -0.36603045683061347,
+            -1.182477752568371,
+            1.0000000000000002,
+            -0.780522956126849,
+            -4.1945990470014926e-10,
+            -21.592053032915135,
+            -6.108490117200331,
+            -0.36603642557554683,
+            -1.1824642487239203,
+            -0.7805221360495977,
+            116.0110216671298,
+            129657.24953116423,
+            -0.01560670151042203,
+            4.862845922861161,
+            -16.95528323252761,
+        ],
+        direction: [
+            -0.27999960563480364,
+            0.6343446434838332,
+            -4.1269772490557254e-18,
+            0.038480982046039405,
+            -1.6723116561510244e-12,
+            0.003986832958265009,
+            0.0010197040594705862,
+            0.2799713409033459,
+            -0.6325424165672144,
+            -0.03845604539389501,
+            0.015566556592560014,
+            145.95224647539015,
+            -0.19425533674376966,
+            0.0009616266777075638,
+            0.004765947031306543,
+        ],
+        metric: [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.234567901234568e-06,
+            2.500000025e-17,
+            1.000040001200032,
+            0.0,
+            0.0,
+        ],
+    };
+    const V8_5: Frozen = Frozen {
+        point: [
+            -0.36604020796465386,
+            -1.1824556915017794,
+            1.0,
+            -0.7805216158602132,
+            -4.194598793381417e-10,
+            -21.592053099791542,
+            -6.108490134305724,
+            -0.3660457015511478,
+            -1.1824432630559272,
+            -0.7805208610858556,
+            116.0110214060092,
+            129657.24708283959,
+            -0.015613463709179917,
+            4.862845906730019,
+            -16.95528331247351,
+        ],
+        direction: [
+            -0.2840878262284975,
+            0.6436019362437859,
+            4.187054357557408e-18,
+            0.03904312952521568,
+            -1.6686868337578717e-12,
+            0.003978191257118679,
+            0.0010174925594171017,
+            0.27547671040616045,
+            -0.6223855155109956,
+            -0.037839000642443076,
+            0.015532807376221983,
+            145.6357239193942,
+            -0.1970911854598741,
+            0.0009595411484177749,
+            0.004755615660839313,
+        ],
+        metric: [
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.0,
+            1.234567901234568e-06,
+            2.500000025e-17,
+            1.000040001200032,
+            0.0,
+            0.0,
+        ],
+    };
+    fn twin() -> Frozen {
+        let mut x = E7_5;
+        x.point[7] = x.point[0];
+        x.point[8] = x.point[1];
+        x.point[9] = x.point[3];
+        x
+    }
+    fn path(states: &[Frozen]) -> ContinuationResult {
+        let mut line = SegmentResult::default();
+        diagram::three_phase_line(
+            &mut PounceBackend,
+            &model(),
+            &start(1.),
+            FixedSection::Neither,
+            &options(1).line,
+            &mut DriverLimits::default(),
+            &mut line,
+        )
+        .unwrap();
+        let mut path = line.path;
+        let template = path.states.last().unwrap();
+        path.states = states
+            .iter()
+            .map(|x| {
+                let mut r = template.clone();
+                r.compiled = r
+                    .compiled
+                    .with_section(Section {
+                        origin: x.point.to_vec(),
+                        normal: x
+                            .direction
+                            .iter()
+                            .zip(x.metric)
+                            .map(|(d, m)| d * m)
+                            .collect(),
+                    })
+                    .unwrap();
+                r.state =
+                    Some(rows::prepare_point(&r.compiled, &x.point, Default::default()).unwrap());
+                r.correction[10] = 5.381e-11;
+                r
+            })
+            .collect();
+        path.arc
+            .tangents
+            .resize(states.len(), path.arc.tangents[0].clone());
+        path
+    }
+    fn seed() -> CriticalSeed {
+        CriticalSeed::from_pair(
+            &DiagramSeed::from_result(&path(&[E7_5]).states[0]).unwrap(),
+            [0, 2],
+        )
+        .unwrap()
+    }
+    fn solved() -> EquilibriumResult {
+        let ep = critical_endpoint(
+            &mut PounceBackend,
+            &model(),
+            &seed(),
+            [Liquid, Liquid],
+            &[],
+            1e-12,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        assert!(ep.result.success);
+        ep.result
+    }
+    #[test]
+    fn side_needs_one_resolved_direction() {
+        let mut r = solved();
+        let t = r.state.as_ref().unwrap().temperature;
+        let j = r.compiled.layout().column(Coordinate::Temperature).unwrap();
+        let err = r.correction[j]
+            .abs()
+            .max(t * r.compiled.inputs().policy.tolerances.row);
+        let at = |kelvin| AdjacentTemperature { kelvin, error: 0. };
+        let below = at(t - 0.01);
+        let above = at(t + 0.01);
+        let wide = AdjacentTemperature {
+            error: 0.02,
+            ..above
+        };
+        assert_eq!(endpoint_side(&r, &[below]), Upper);
+        assert_eq!(endpoint_side(&r, &[above]), Lower);
+        assert_eq!(endpoint_side(&r, &[below, wide]), Upper);
+        for a in [
+            &[][..],
+            &[below, above],
+            &[at(t)],
+            &[at(t - err)],
+            &[at(t + err)],
+            &[wide],
+        ] {
+            assert_eq!(endpoint_side(&r, a), Unresolved);
+        }
+        r.success = false;
+        assert_eq!(endpoint_side(&r, &[below]), Unresolved);
+    }
+    #[test]
+    fn near_coincident_neighbor_carries_its_uncertainty() {
+        let r = solved();
+        if let Ok(a) = AdjacentTemperature::from_result(&path(&[E7_5]).states[0]) {
+            let side = endpoint_side(&r, &[a]);
+            assert!(
+                a.error > (a.kelvin - r.state.unwrap().temperature).abs() && side != Lower,
+                "{a:?} {side:?}"
+            );
+        }
+    }
+    #[test]
+    fn uncertifiable_neighbor_is_refused() {
+        let p = path(&[twin(), V8_5]);
+        AdjacentTemperature::from_result(&p.states[0]).unwrap_err();
+        if let Ok(a) = AdjacentTemperature::from_result(&p.states[1]) {
+            assert!(a.error > (a.kelvin - solved().state.unwrap().temperature).abs());
+        }
+    }
+    #[test]
+    fn approach_reaches_the_nearest_resolved_state() {
+        let r = solved();
+        for (states, expected) in [
+            (&[E7_3, E7_5][..], &[E7_5, E7_3][..]),
+            (&[E7_3, twin()], &[E7_3]),
+            (&[E7_3, E7_5, E7_5], &[E7_5, E7_5, E7_3]),
+            (&[E7_3, E7_5, twin()], &[E7_5, E7_3]),
+            (&[E7_5, E7_3], &[E7_3]),
+        ] {
+            let a = approach_neighbors(&r, &path(states));
+            assert_eq!(endpoint_side(&r, &a), Upper);
+            assert!(
+                a.iter()
+                    .map(|x| x.kelvin)
+                    .eq(expected.iter().map(|x| x.point[10]))
+            );
+        }
+    }
+    #[test]
+    fn approach_stops_at_a_temperature_turn() {
+        let r = solved();
+        let mut p = path(&[E7_3, E7_5, E7_5]);
+        for (t, d) in p.arc.tangents.iter_mut().zip([-1., 1., 1.]) {
+            t.direction[10] = d;
+            t.uncertainty[10] = 0.;
+        }
+        let a = approach_neighbors(&r, &p);
+        assert_eq!((a.len(), endpoint_side(&r, &a)), (2, Unresolved));
+        p.arc.tangents[1].uncertainty[10] = 2.;
+        for _ in 0..2 {
+            let a = approach_neighbors(&r, &p);
+            assert_eq!((a.len(), endpoint_side(&r, &a)), (3, Upper));
+            p.arc.tangents.pop();
+        }
+    }
+    #[test]
+    fn shared_endpoint_keeps_its_side_and_node() {
+        let s = seed();
+        let pair = [Liquid, Liquid];
+        let below = path(&[E7_3]);
+        let wide = path(&[E7_5]);
+        for paths in [[&below, &wide], [&wide, &below]] {
+            let mut run = GlobalRun {
+                b: &mut PounceBackend,
+                m: &model(),
+                w: &mut DriverLimits::default(),
+                out: &mut GlobalDiagram::default(),
+                options: options(1),
+            };
+            for p in paths {
+                assert_eq!(run.endpoint(&s, pair, Some(p)).unwrap(), Node::Endpoint(0));
+            }
+            assert_eq!(run.out.graph.sides, [Upper]);
+            assert_eq!(run.out.endpoints[0].side, Upper);
+            assert_eq!(run.endpoint(&s, pair, None).unwrap(), Node::Endpoint(0));
+            assert_eq!(run.out.graph.sides, [Upper]);
+            let ep = &mut run.out.endpoints[0];
+            ep.adjacent.push(AdjacentTemperature {
+                kelvin: ep.result.state.as_ref().unwrap().temperature + 0.01,
+                error: 0.,
+            });
+            assert_eq!(
+                run.endpoint(&s, pair, Some(&below)).unwrap(),
+                Node::Endpoint(0)
+            );
+            assert_eq!(run.out.graph.sides, [Unresolved]);
+            assert_eq!(run.out.endpoints[0].side, Unresolved);
+        }
+        let mut run = GlobalRun {
+            b: &mut PounceBackend,
+            m: &model(),
+            w: &mut DriverLimits::default(),
+            out: &mut GlobalDiagram::default(),
+            options: options(1),
+        };
+        assert_eq!(
+            run.endpoint(&s, pair, Some(&path(&[twin(), twin()])))
+                .unwrap(),
+            Node::Endpoint(0)
+        );
+        assert_eq!(run.out.graph.sides, [Unresolved]);
+        assert!(run.out.endpoints[0].adjacent.is_empty() && run.out.failures.is_empty());
+    }
+    #[test]
+    fn three_phase_traces_never_flip_a_near_coincident_endpoint() {
+        let mut upper = false;
+        for k in [-25, -22, -20, -17, -16, -14, -7, -4, 0, 4, 5, 8] {
+            let mut run = GlobalRun {
+                b: &mut PounceBackend,
+                m: &model(),
+                w: &mut DriverLimits::default(),
+                out: &mut GlobalDiagram::default(),
+                options: options(300),
+            };
+            run.three(0, &start(1. + f64::from(k) * 1e-13), 1.).unwrap();
+            for ep in &run.out.endpoints {
+                if !ep.result.success {
+                    continue;
+                }
+                assert_eq!(run.out.graph.edges[0].to, Node::Endpoint(0));
+                let q = DiagramSeed::from_result(&ep.result).unwrap();
+                assert!((q.temperature / 116.01102133106525 - 1.).abs() < 1e-10);
+                assert!((q.pressure / 129657.24638017641 - 1.).abs() < 1e-10);
+                assert_ne!(ep.side, Lower, "k={k}");
+                upper |= ep.side == Upper;
+            }
+        }
+        assert!(upper);
     }
 }
