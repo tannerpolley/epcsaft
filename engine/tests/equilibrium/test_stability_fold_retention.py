@@ -1,6 +1,10 @@
 """CO₂/n-tridecane low-temperature folds from #473, validation 79b2aaf59."""
 
-from epcsaft import Mixture, equilibrium as eq
+from itertools import product
+
+import pytest
+
+from epcsaft import Mixture, _core, equilibrium as eq
 from tests.native_inputs import parameters
 
 
@@ -44,14 +48,18 @@ def test_retained_descent_cannot_publish_a_flash() -> None:
         assert any("9 finite splits" in report.trials[i].message for i in report.undecided)
 
 
+def global_report(model: Mixture, temp: float, pressure: float, feed: eq.Amounts, kind: str) -> eq.GlobalStabilityReport:
+    problem = eq.Problem(T=temp, P=pressure, feed=feed, phases=[eq.Phase("parent", kind=kind)])
+    parent = eq.solve_equilibrium(model, problem)
+    return eq.stability_test_global(eq.compile_problem(model, problem), parent,
+                                      restarts=8, iterations=2048, evaluations=4096)
+
+
 def test_global_fold_and_off_pressure_control() -> None:
     model = mixture()
     for temp, pressure, z, kind in ((100., 1e7, .5, "liquid"), (100., 1e7, .8, "liquid"), (110., 2e8, .8, "vapor")):
         feed = eq.Amounts({"s0": z, "s1": 1. - z})
-        problem = eq.Problem(T=temp, P=pressure, feed=feed, phases=[eq.Phase("parent", kind=kind)])
-        parent = eq.solve_equilibrium(model, problem)
-        report = eq.stability_test_global(eq.compile_problem(model, problem), parent,
-                                          restarts=8, iterations=2048, evaluations=4096)
+        report = global_report(model, temp, pressure, feed, kind)
         assert report.full.descent == "undecided"
         reasons = report.full.unresolved_reasons
         assert "" not in reasons and sum(reasons.values()) == len(report.full.undecided)
@@ -76,3 +84,46 @@ def test_global_fold_and_off_pressure_control() -> None:
             assert not any(key.startswith("retained_") for t in report.full.trials for key in t.quantities)
             raw = eq.solve_equilibrium(model, eq.Problem(T=100., P=1e7, feed=feed, phases=eq.Discover()))
             assert raw.success and not eq.flash(model, T=100., P=1e7, feed=feed).success
+
+
+@pytest.mark.parametrize(("case", "temp", "pressure", "z"), [
+    (1, 100., 1e7, .5), (10, 110., 5e7, .5), (14, 110., 2e8, .8), (4, 100., 5e7, .5),
+])
+def test_global_witness_addition_and_checked_flash_lowt(case: int, temp: float, pressure: float, z: float) -> None:
+    model = mixture()
+    feed = eq.Amounts({"s0": z, "s1": 1. - z})
+    checked = eq.flash(model, T=temp, P=pressure, feed=feed)
+    assert not checked.success and checked.discovery is not None
+    if case == 4:
+        assert checked.discovery.termination == "incomplete"
+        assert checked.discovery.message == "resolved descent without admitted lower-G declaration"
+        witness = checked.discovery.rounds[0].witnesses[0]
+    else:
+        assert checked.phase_count == 1 and checked.discovery.termination == "undecided"
+        problem = eq.Problem(T=temp, P=pressure, feed=feed, phases=eq.Discover())
+        raw = eq.solve_equilibrium(model, problem)
+        assert raw.success and raw.phase_count == 1 and raw.discovery is not None
+        assert raw.discovery.termination == "no_admitted_split"
+        kind = "vapor" if case == 14 else "liquid"
+        report = global_report(model, temp, pressure, feed, kind)
+        witness, = report.additional_witnesses
+        assert witness.resolved_descent and witness.quantities["retained_iterate"] == 1.
+        optimizer = witness.optimizer
+        assert isinstance(optimizer, eq.EquilibriumResult) and not optimizer.success
+        assert optimizer.iterations > witness.quantities["tangent_plane_iterations"]
+
+    assert len(witness.split_coordinates) == 8
+    start = eq.EquilibriumStart(coordinates=[*witness.split_coordinates, 0., 0.])
+    for first, second in product(("liquid", "vapor"), repeat=2):
+        phases = [eq.Phase("parent", kind=first), eq.Phase("trial", kind=second)]
+        split = eq.Problem(T=temp, P=pressure, feed=feed, phases=phases)
+        result, = eq.solve_equilibrium_starts(model, split, [start], eq.EquilibriumWorkLimits()).results
+        assert result is not None and not result.success
+        if case == 1:
+            assert result.topology_event == eq.TopologyEvent.PhasesCoalesced
+            assert result.convergence.residual <= 1e-10
+        else:
+            assert result.solver_status == "SUCCESS"
+            pressure_rows = [abs(v) for row, v in zip(result.rows, result.classified_residuals, strict=True)
+                             if row.kind == _core.RowKind.Pressure]
+            assert max(pressure_rows) > 1e-10

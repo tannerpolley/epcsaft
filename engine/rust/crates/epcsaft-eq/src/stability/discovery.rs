@@ -415,22 +415,7 @@ fn fixed_round(
             None,
         )?;
         ctrl.record.trial_invocations += r.trial_invocations;
-        let mut ids = Vec::<usize>::new();
-        for (j, t) in r.trials.iter().enumerate() {
-            if !t.resolved_descent {
-                continue;
-            }
-            if let Some(index) = ids.iter().position(|&i| {
-                coincident(&r.trials[i], t) && r.trials[i].phase.support == t.phase.support
-            }) {
-                // Prefer an ordinary endpoint, then the matching density branch.
-                if prefer_witness(t, &r.trials[ids[index]]) {
-                    ids[index] = j;
-                }
-            } else {
-                ids.push(j);
-            }
-        }
+        let mut ids = select_witnesses(&r.trials);
         let stopped_on_descent = fast && !check_only && !ids.is_empty();
         if let Some(trial) = r.trials.iter().find(|t| {
             t.evidence == "indeterminate"
@@ -509,6 +494,8 @@ fn fixed_round(
         ids.sort_by(|&i, &j| addition_order(&r.trials[i], &r.trials[j]));
         let margin = addition::margin(&r);
         let mut next = None;
+        // Using the last declaration on the last witness is not a budget stop.
+        let mut blocked_by_budget = false;
         let mut attempted = vec![];
         'witness: for i in ids {
             r.trials[i]
@@ -520,6 +507,7 @@ fn fixed_round(
                     continue;
                 }
                 if ctrl.calls >= ctrl.cap || ctrl.work.exhausted() {
+                    blocked_by_budget = true;
                     break 'witness;
                 }
                 let (new, start) = match addition::add(&best, &r, t, reduced) {
@@ -554,9 +542,12 @@ fn fixed_round(
                         s.topology_event,
                         TopologyEvent::PhaseDisappearance(_) | TopologyEvent::Coalescence(_, _)
                     )
-                    && ctrl.calls < ctrl.cap
                 {
                     if let Some(j) = reservoir_liquid(&s) {
+                        if ctrl.calls >= ctrl.cap {
+                            blocked_by_budget = true;
+                            break 'witness;
+                        }
                         ctrl.record.rounds.push(r);
                         return ctrl.finish_reservoir(best, &s, j, &mut removed, o, margin);
                     }
@@ -567,6 +558,10 @@ fn fixed_round(
                             break;
                         }
                     };
+                    if ctrl.calls >= ctrl.cap {
+                        blocked_by_budget = true;
+                        break 'witness;
+                    }
                     let Some(solved) = ctrl.solve(&new, &start, "removal")? else {
                         break;
                     };
@@ -596,7 +591,7 @@ fn fixed_round(
             }
             check_only = o.mode == StabilitySearchMode::FastTested;
         } else {
-            let cause = if ctrl.calls >= ctrl.cap || ctrl.work.exhausted() {
+            let cause = if blocked_by_budget || ctrl.work.exhausted() {
                 "resolved descent with declaration budget or work allowance exhausted"
             } else {
                 "resolved descent without admitted lower-G declaration"
@@ -963,6 +958,38 @@ pub(crate) fn vanished_phase_stability_from(
     Ok((report, None))
 }
 
+// Match addition::add. Without a known side, coincident starts can lead
+// to different branch admission decisions at the solved composition.
+fn declaration_kind(trial: &StabilityTrial) -> PhaseKind {
+    match trial.quantities.get("density_side") {
+        Some(&side) if side > 0. => PhaseKind::Liquid,
+        Some(&side) if side < 0. => PhaseKind::Vapor,
+        _ => trial.phase.kind,
+    }
+}
+
+fn select_witnesses(trials: &[StabilityTrial]) -> Vec<usize> {
+    let mut ids = Vec::<usize>::new();
+    for (j, t) in trials.iter().enumerate() {
+        if !t.resolved_descent {
+            continue;
+        }
+        if let Some(index) = ids.iter().position(|&i| {
+            coincident(&trials[i], t)
+                && trials[i].phase.support == t.phase.support
+                && declaration_kind(&trials[i]) == declaration_kind(t)
+        }) {
+            // Prefer an ordinary endpoint, then the matching density branch.
+            if prefer_witness(t, &trials[ids[index]]) {
+                ids[index] = j;
+            }
+        } else {
+            ids.push(j);
+        }
+    }
+    ids
+}
+
 fn prefer_witness(candidate: &StabilityTrial, existing: &StabilityTrial) -> bool {
     let on_branch = |trial: &StabilityTrial| {
         matches!(
@@ -973,17 +1000,47 @@ fn prefer_witness(candidate: &StabilityTrial, existing: &StabilityTrial) -> bool
     (retained(candidate), !on_branch(candidate)) < (retained(existing), !on_branch(existing))
 }
 
-#[test]
-fn deduplication_prefers_ordinary_witness_over_retained() {
-    let mut retained_liquid = blank(phase(PhaseKind::Liquid, vec![0, 1], "L"), "s".into());
-    retained_liquid
-        .quantities
-        .insert("retained_iterate".into(), 1.);
-    retained_liquid.quantities.insert("density_side".into(), 1.);
-    let mut ordinary_off_branch = blank(phase(PhaseKind::Liquid, vec![0, 1], "L"), "s".into());
-    ordinary_off_branch
-        .quantities
-        .insert("density_side".into(), -1.);
-    assert!(prefer_witness(&ordinary_off_branch, &retained_liquid));
-    assert!(!prefer_witness(&retained_liquid, &ordinary_off_branch));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use PhaseKind::{Liquid, Vapor};
+
+    fn witness(kind: PhaseKind, side: f64) -> StabilityTrial {
+        let mut trial = blank(phase(kind, vec![0, 1], "trial"), "s".into());
+        trial.resolved_descent = true;
+        trial.composition = vec![0.4, 0.6];
+        trial.quantities.insert("volume_m3_per_mol".into(), 1e-3);
+        trial.quantities.insert("density_side".into(), side);
+        trial
+    }
+
+    #[test]
+    fn coincident_witnesses_follow_the_added_declaration() {
+        for (first, second, expected) in [
+            ((Liquid, 0.), (Vapor, 0.), vec![0, 1]),
+            ((Vapor, 1.), (Liquid, 1.), vec![1]),
+            ((Liquid, -1.), (Vapor, -1.), vec![1]),
+            ((Liquid, 0.), (Liquid, 0.), vec![0]),
+            ((Liquid, 0.), (Liquid, 1.), vec![1]),
+        ] {
+            let trials = [witness(first.0, first.1), witness(second.0, second.1)];
+            assert_eq!(select_witnesses(&trials), expected, "{first:?} {second:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_witness_precedes_retained_within_and_across_groups() {
+        let mut retained = witness(Liquid, 1.);
+        retained.quantities.insert("retained_iterate".into(), 1.);
+        assert_eq!(
+            select_witnesses(&[retained.clone(), witness(Vapor, 1.)]),
+            [1]
+        );
+        retained
+            .quantities
+            .insert("donor_slope_over_rt".into(), -2.);
+        let mut vapor = witness(Vapor, 0.);
+        vapor.quantities.insert("donor_slope_over_rt".into(), -1.);
+        assert!(addition_order(&vapor, &retained).is_lt());
+    }
 }
