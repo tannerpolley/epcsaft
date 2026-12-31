@@ -1632,3 +1632,94 @@ fn hexadecane_negative_start_is_refused() {
             if detail.contains("initial stationary distance not positive")
     ));
 }
+
+#[test]
+fn methane_heptane_line_brackets_the_lcep_from_the_pressure_floor() {
+    use continuation::Record::{Accepted, Auxiliary};
+    for (reverse, retries) in [(false, 10), (true, 10), (false, 20)] {
+        let mut components = [(1., 3.7039, 150.03), (3.4831, 3.8049, 238.4)];
+        if reverse {
+            components.reverse();
+        }
+        let seed = CriticalSeed {
+            state: DiagramSeed {
+                temperature: 552.1017214357283,
+                pressure: 3249262.2821962917,
+                phases: vec![PhaseSeed {
+                    kind: Liquid,
+                    composition: if reverse {
+                        vec![0.99999, 1e-5]
+                    } else {
+                        vec![1e-5, 0.99999]
+                    },
+                    density: 2296.987921055984,
+                }],
+            },
+            mode: vec![],
+        };
+        let mut o = diagram_options(true).line;
+        o.arc.temperature = [100., 1000.];
+        o.arc.pressure = [1., 2e8];
+        o.arc.sign = if reverse { -1. } else { 1. };
+        o.arc.options.max_retries_per_step = retries;
+        o.monitor.as_mut().unwrap().cadence = 10;
+        let mut line = SegmentResult::default();
+        critical_line(
+            &mut PounceBackend,
+            &chains(&components, 0.),
+            &seed,
+            &o,
+            &mut DriverLimits::default(),
+            &mut line,
+        )
+        .unwrap();
+        let path = &line.path;
+        let [left, right] = path.arc.bracket.unwrap();
+        let state = |id| path.result(id).state.as_ref().unwrap();
+        let minima = &line.monitor.minima;
+        let vapor = |id, positive| {
+            minima
+                .iter()
+                .find(|(r, m)| {
+                    *r == id
+                        && m.trial.quantities["density_side"] == -1.
+                        && if positive {
+                            m.distance > m.error
+                        } else {
+                            m.distance < -m.error
+                        }
+                })
+                .map(|(_, m)| m.lineage)
+        };
+        let floor = minima
+            .iter()
+            .find(|(r, m)| {
+                state(*r).pressure == 1.
+                    && m.distance < -m.error
+                    && m.trial.quantities["density_side"] == -1.
+            })
+            .map(|(_, m)| m.lineage);
+        let onset = vapor(left, true).unwrap();
+        let lcep = 182.059746588;
+        assert_eq!(
+            line.status,
+            Some(EventStatus::CriticalCandidate),
+            "reverse={reverse}, retries={retries}"
+        );
+        assert!(path.arc.exhausted.is_none() && path.cause.is_none());
+        assert!(state(left).temperature > lcep && state(right).temperature < lcep);
+        assert!(matches!(left, Accepted(_)) && matches!(right, Auxiliary(_)));
+        assert_eq!(onset, vapor(right, false).unwrap());
+        assert_ne!(floor.unwrap(), onset);
+        assert!(
+            minima
+                .iter()
+                .all(|(r, m)| !matches!(r, Accepted(_)) || m.distance >= -m.error)
+        );
+        assert!(
+            line.metastable
+                .iter()
+                .any(|r| (state(*r).temperature - 175.44).abs() < 0.01)
+        );
+    }
+}

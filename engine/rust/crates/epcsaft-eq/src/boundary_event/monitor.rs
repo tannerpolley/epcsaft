@@ -124,6 +124,31 @@ impl MonitorEvidence {
         self.next += 1;
         lineage
     }
+    /// A tracked trial that moved too far to keep its lineage can still be a
+    /// resolved descent at its own section. Return it under a new lineage. It
+    /// shows only that this section is descending, never a bracket.
+    pub(super) fn relocated(&mut self, id: Record, old: &Minimum, tol: f64) -> Option<Minimum> {
+        let scan = self
+            .scans
+            .iter()
+            .rev()
+            .find(|s| s.state == id && s.lineage == Some(old.lineage))?;
+        let trial = scan.report.trials.first()?;
+        let mut m = minimum(trial, tol, 0)?;
+        // Reserve relocation for large density jumps after local matching fails.
+        if !(trial.resolved_descent
+            && m.distance < -m.error
+            && trial.phase.support == old.trial.phase.support
+            && side(&old.trial) * side(trial) >= 0.
+            && displacement(&old.trial, trial).1 > std::f64::consts::LN_2)
+        {
+            return None;
+        }
+        m.lineage = self.fresh_lineage();
+        self.minima.push((id, m.clone()));
+        Some(m)
+    }
+
     pub(super) fn departing(&mut self, pin: &EquilibriumResult, ordinal: usize) -> Result<Minimum> {
         let trial = stability::removed_seed(pin, ordinal)?;
         Ok(Minimum {
@@ -439,6 +464,63 @@ mod tests {
         t.quantities.insert("optimizer_success".into(), 1.);
         t.quantities.insert("tpd_over_rt".into(), m.distance);
         m
+    }
+
+    #[test]
+    fn relocated_requires_a_resolved_distant_descent_on_the_tracked_side() {
+        let mut evidence = MonitorEvidence::default();
+        let old = tracked(&pin(), Vapor, -1., evidence.fresh_lineage());
+        let id = Record::Accepted(1);
+        let mut trial = old.trial.clone();
+        trial.resolved_descent = true;
+        let density = "molar_density_mol_m3";
+        let rho = trial.quantities[density];
+        trial.quantities.insert(density.into(), rho * 2_f64.exp());
+        let mut report = StabilityReport::default();
+        report.trials.push(trial.clone());
+        evidence.scans.push(Scan {
+            state: id,
+            lineage: Some(old.lineage),
+            report,
+        });
+        let tol = 1e-10;
+        assert!(
+            evidence.relocated(Record::Accepted(2), &old, tol).is_none(),
+            "section"
+        );
+        let mut other = old.clone();
+        other.lineage = evidence.fresh_lineage();
+        assert!(evidence.relocated(id, &other, tol).is_none(), "lineage");
+
+        let mut refused = |reason: &str, t| {
+            evidence.scans[0].report.trials[0] = t;
+            assert!(evidence.relocated(id, &old, tol).is_none(), "{reason}");
+        };
+        let mut unresolved = trial.clone();
+        unresolved.resolved_descent = false;
+        refused("unresolved", unresolved);
+        let mut different = trial.clone();
+        different.phase.support.pop();
+        refused("support", different);
+        for (reason, key, value) in [
+            ("positive", "tpd_over_rt", 0.1),
+            ("within error", "tpd_error_estimate_over_rt", 0.1),
+            ("opposite side", "density_side", 1.),
+            ("nearby", density, 1.5 * rho),
+            ("boundary", density, 2. * rho),
+        ] {
+            let mut changed = trial.clone();
+            changed.quantities.insert(key.into(), value);
+            refused(reason, changed);
+        }
+        assert!(evidence.minima.is_empty());
+        evidence.scans[0].report.trials[0] = trial;
+        let moved = evidence.relocated(id, &old, tol).unwrap();
+        assert_ne!(moved.lineage, old.lineage);
+        assert_eq!(evidence.scans[0].lineage, Some(old.lineage));
+        assert_eq!(evidence.minima.len(), 1);
+        assert_eq!(evidence.minima[0].0, id);
+        assert_eq!(evidence.minima[0].1.lineage, moved.lineage);
     }
 
     // Keep the real scan's requested kind, controlling only the stationary result.
