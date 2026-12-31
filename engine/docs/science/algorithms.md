@@ -2592,7 +2592,10 @@ unlocated event and critical candidate separately. None licenses a crossing.
 Share `DriverLimits` across starts, steps, retries, localization, monitor
 trials and restarts. A local optimizer cap may allow a smaller step while
 driver work remains. Preserve the admitted prefix, open bracket and limiting
-resource on exhaustion. `ArcEvidence` links operations and seeds to accepted,
+resource on exhaustion. A refused corrector preserves earlier unresolved
+monitor or locator evidence for the same interval. It discards any earlier
+geometry refusal and the provisional bracket of a failed crossing.
+`ArcEvidence` links operations and seeds to accepted,
 rejected, auxiliary or critical records, failures, residuals, rank, condition,
 active bounds, work, factorizations, searches, trials and subset counts.
 
