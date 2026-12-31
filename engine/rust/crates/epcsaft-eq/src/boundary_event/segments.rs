@@ -1937,6 +1937,10 @@ pub(crate) fn trace_incident(
     };
     let stop = follow(&mut run, c, start, o, out, incident);
     out.path = run.out;
+    finish_trace(out, stop, w)
+}
+
+fn finish_trace(out: &mut SegmentResult, stop: Result<Stop>, w: &DriverLimits) -> Result<()> {
     if let Some(event) = out.events.last_mut()
         && event.restart.is_none()
         && !matches!(stop, Ok(Stop::ReachedTarget))
@@ -2295,9 +2299,9 @@ mod tests {
             o: &o.arc,
             out: Default::default(),
         };
-        let stop = follow(&mut run, &c, &start, &o, &mut out, None).unwrap();
+        let stop = follow(&mut run, &c, &start, &o, &mut out, None);
         out.path = run.out;
-        out.path.stop = stop;
+        finish_trace(&mut out, stop, &work).unwrap();
         out
     }
 
