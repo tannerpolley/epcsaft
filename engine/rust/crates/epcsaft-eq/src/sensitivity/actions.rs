@@ -683,7 +683,8 @@ impl<'a> Center<'a> {
             // A rounded zero residual still warrants a dimension-sized rounding allowance.
             let eta = error.max(info.row.len() as f64 * f64::EPSILON);
             let condition = info.condition.ok_or(Status::RankDeficient)?;
-            if 2. * condition * eta > policy::EQUILIBRIUM_ACTION_FORWARD_ERROR.value {
+            let forward_bound = 2. * condition * eta;
+            if forward_bound > policy::EQUILIBRIUM_ACTION_FORWARD_ERROR.value {
                 return Err(Status::IllConditioned);
             }
         }
