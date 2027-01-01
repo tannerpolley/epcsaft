@@ -2323,3 +2323,93 @@ fn a_failed_crossing_landing_does_not_leave_an_unlocated_bracket() {
         "(max_retries_per_step, bracket, unlocated) = {outcomes:?}"
     );
 }
+
+#[test]
+fn predicted_liquid_loss_keeps_accepted_attempts_clean() {
+    use epcsaft_eq::characteristic::ContinuationStop::{
+        BudgetExhausted, ReachedTarget, StepTooSmall,
+    };
+
+    let Some(m) = held::try_chlorides(1) else {
+        return;
+    };
+    let cell = |ions, t, p, vapor| {
+        let mut a = inputs(&m, vec![0.98, ions, ions]);
+        a.specification.temperature = Intensive::Fixed(t);
+        a.specification.pressure = p;
+        let l = phase(Liquid, Free, &[0, 1, 2]);
+        let v = phase(Vapor, vapor, &[0]);
+        compile(&m, DeclaredTopology::new(l, vec![v]).unwrap(), a)
+    };
+    // Heat at the seed pressure while removing equal amounts of Na+ and Cl-.
+    // The predictor can exhaust the liquid, but vapor alone cannot hold either ion.
+    let pin = cell(0.01, 298.15, Intensive::Free(Some(3000.)), Pinned(0.5));
+    let seed = solved(&pin);
+    let p = Intensive::Fixed(seed.state.as_ref().unwrap().pressure);
+    let left = cell(0.01, 298.15, p, Free);
+    let mut o = options();
+    o.pressure = [1e3, 1e4];
+    o.initial_axis = Lever(0);
+    o.target = Some((Lever(0), 1.));
+    let refusal = DeclaredError::InvalidInput(
+        "infeasible_inventory: fed species has no phase support".into(),
+    );
+    for (ions, stop, retries) in [
+        (1e-6, BudgetExhausted, 0),
+        (1e-6, ReachedTarget, 1),
+        (1e-16, StepTooSmall, 15),
+    ] {
+        let mut req = request(o.clone());
+        if stop == BudgetExhausted {
+            req.arc.options.max_retries_per_step = 0;
+        }
+        let right = cell(ions, 298.40, p, Free);
+        let path = straight_cell(&left, &right, &[]).unwrap();
+        let start = path_start(&path, &pin, seed.coordinates()).unwrap();
+        let result = run(&path, &start, &req);
+        let r = &result.path;
+        assert_eq!(r.stop, stop);
+        assert_eq!(r.retries, retries);
+        assert_eq!(r.attempts, r.states.len());
+        assert!(r.rejected.is_empty() && result.events.is_empty() && r.arc.bracket.is_none());
+        assert_eq!(
+            r.arc.exhausted,
+            (stop == BudgetExhausted).then_some(ArcLimit::Retries)
+        );
+        let terminal = stop != ReachedTarget;
+        assert_eq!(result.status, terminal.then_some(EventStatus::Unlocated));
+        assert_eq!(r.failure.as_ref(), terminal.then_some(&refusal));
+
+        let mut count = 0;
+        for (i, a) in r.arc.log.iter().enumerate() {
+            if a.operation == Operation::Tangent {
+                assert!(a.failure.is_none(), "{a:?}");
+            }
+            if a.operation != Operation::Boundary {
+                assert_ne!(a.failure.as_ref(), Some(&refusal), "{a:?}");
+                continue;
+            }
+            count += 1;
+            assert_eq!(a.failure.as_ref(), Some(&refusal));
+            assert!(a.result.is_none() && a.status.is_none());
+            assert_eq!(a.work, Work::default());
+            assert_eq!(
+                a.coordinate,
+                a.seed[path.layout().column(Lever(0)).unwrap()]
+            );
+            assert!(
+                a.seed[path.layout().column(Amount(0)).unwrap()].abs()
+                    <= path.inputs().policy.tolerances.row
+            );
+            if let Some(next) = r.arc.log.get(i + 1) {
+                assert_eq!(next.operation, Operation::Step);
+            }
+        }
+        assert_eq!(count, retries + usize::from(terminal));
+        if terminal {
+            let last = r.arc.log.last().unwrap();
+            assert_eq!(last.operation, Operation::Boundary);
+            assert_eq!(last.failure, r.failure);
+        }
+    }
+}

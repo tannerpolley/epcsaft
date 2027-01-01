@@ -1838,6 +1838,8 @@ fn follow(
                 }
                 let mut refusal = EventStatus::Unlocated;
                 run.out.cause = None;
+                let before = run.w.budget_spent();
+                let entries = run.out.arc.log.len();
                 let located = locate(run, e, right, h).and_then(|event| {
                     if let Some(m) = &o.monitor {
                         let pin = run.out.result(event.located).clone();
@@ -1869,6 +1871,12 @@ fn follow(
                         return Err(e);
                     }
                     Err(err) => {
+                        // Chart or seed construction can fail before the locator logs anything.
+                        if run.out.arc.log.len() == entries {
+                            let seed = projected(at, &t, e.step).coordinates;
+                            let q = seed[l.column(axis).unwrap()];
+                            run.log(Operation::Boundary, q, seed, before);
+                        }
                         refuse(run, err);
                         evidence.status = Some(refusal);
                     }
