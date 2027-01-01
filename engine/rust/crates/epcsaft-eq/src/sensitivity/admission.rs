@@ -340,6 +340,9 @@ pub(super) fn admit(c: &CompiledSystem, at: &PhasePoint, directions: &[Vec<f64>]
     {
         return Err(Status::ReferenceUnavailable);
     }
+    if directions.len() > 1 && a.saturated() {
+        return Err(Status::EnergyOrderUnavailable);
+    }
     if directions.len() == 3
         && (matches!(
             c.condition(),
