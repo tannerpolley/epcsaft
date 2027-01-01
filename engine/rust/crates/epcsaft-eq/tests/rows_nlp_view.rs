@@ -486,6 +486,62 @@ fn prescribed_ionic_pressure_chart_and_loading() {
         .column(epcsaft_eq::layout::Coordinate::Lever(0))
         .unwrap()] = 0.4;
     check_derivatives(&path, &start.coordinates);
+
+    use epcsaft_eq::{
+        continuation::release_intensive,
+        layout::Coordinate::{Pressure, Temperature},
+    };
+    let thermal = release_intensive(&c, Temperature).unwrap();
+    let l = thermal.layout();
+    let t = c.layout().primal_size();
+    let mut columns = c.layout().columns().to_vec();
+    columns.insert(t, Temperature);
+    assert_eq!(l.columns(), columns);
+    assert_eq!(l.rows().len(), columns.len());
+    assert_eq!(l.section_row(), Some(columns.len() - 1));
+    assert!(l.tie_rows().is_empty());
+    let point = epcsaft_eq::continuation::path_start(&thermal, &c, &y)
+        .unwrap()
+        .coordinates;
+    check_derivatives(&thermal, &point);
+    let at = prepare_point(&thermal, &point, PrepareOptions::default()).unwrap();
+    let jac = jacobian_at(&thermal, &at, false).unwrap();
+    for (i, row) in l.rows().iter().enumerate() {
+        let entry = jac[i * columns.len() + t];
+        match row.kind {
+            RowKind::PrescribedComposition => assert_eq!(entry, 0.),
+            RowKind::Chemical | RowKind::Pressure => assert_ne!(entry, 0.),
+            _ => (),
+        }
+    }
+
+    assert!(release_intensive(&c, Pressure).is_err());
+    let axis = |j: usize| {
+        let mut normal = vec![0.; columns.len() + 1];
+        normal[j] = 1.;
+        Section {
+            origin: vec![0.; normal.len()],
+            normal,
+        }
+    };
+    let lever = AffineLever {
+        direction: vec![-0.1, 0.05, 0.05, 0.],
+        bounds: [0., 1.],
+        composition: true,
+    };
+    assert!(
+        c.path_cell(vec![lever], &[Temperature], vec![axis(t)], axis(t + 1))
+            .is_err()
+    );
+    assert!(
+        c.path_cell(vec![], &[Temperature, Pressure], vec![axis(t)], axis(t + 1))
+            .is_err()
+    );
+    let mut both = end.inputs().clone();
+    both.specification.temperature = Intensive::Fixed(c.seed_temperature() + 1.);
+    let both = compile(&m, c.topology().clone(), both);
+    assert!(epcsaft_eq::continuation::straight_cell(&c, &both, &[]).is_err());
+
     let m = model(&[0, 0]);
     let mut a = inputs(&m, vec![1., 3.]);
     a.specification.pressure = Intensive::Free(Some(5e6));

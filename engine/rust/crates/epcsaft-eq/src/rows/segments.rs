@@ -5,6 +5,7 @@ pub(super) fn fraction<S: Scalar>(c: &CompiledSystem, y: &[S], i: usize) -> S {
     let base = S::from_f64(c.inputs().prescribed_liquid_composition.as_ref().unwrap()[i]);
     match &c.path {
         None => base,
+        Some(path) if path.levers.is_empty() => base,
         Some(path) => {
             base + y[c.layout().column(Coordinate::Lever(0)).unwrap()]
                 * S::from_f64(path.levers[0].direction[i])
