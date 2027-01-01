@@ -639,7 +639,7 @@ impl<'a> TangentPlane<'a> {
                 match self.newton(&p, &mut out, false) {
                     Err(e) => out.error = Some(e),
                     Ok(Err(_)) => out.error = Some(TpdError::InvalidPlane),
-                    Ok(Ok(mut step)) => {
+                    Ok(Ok(step)) => {
                         // Small gradients can still leave a large position error near
                         // criticality. Retain the last verified minimum on any refusal.
                         let window = DENSITY_ANCHOR_LOG_WINDOW.value;
@@ -647,19 +647,26 @@ impl<'a> TangentPlane<'a> {
                             .remaining
                             .iterations
                             .min(EQUILIBRIUM_MAX_ITERATIONS.value as usize);
-                        for _ in 0..EQUILIBRIUM_POLISH_STEPS.value as usize {
-                            // Preserve a clearly negative basin's endpoint. It also
-                            // seeds the three-phase solve at a bracketed appearance.
-                            let uncertainty = p.residual().max(64. * f64::EPSILON);
-                            if p.tpd < -uncertainty {
-                                break;
-                            }
-                            let Some(w) = step.amounts(&p, 1.) else { break };
+                        let correction = |step: &Direction, p: &TpdPoint| {
+                            let w = step.amounts(p, 1.)?;
                             let relative = p
                                 .support
                                 .iter()
                                 .map(|&i| (w[i] - p.w[i]).abs() / p.w[i])
                                 .fold(0., f64::max);
+                            Some((w, relative))
+                        };
+                        let tol = EQUILIBRIUM_ROW_RESIDUAL.value;
+                        let mut proposal = correction(&step, &p);
+                        let mut verified = None;
+                        for _ in 0..EQUILIBRIUM_POLISH_STEPS.value as usize {
+                            // Preserve a clearly negative basin's endpoint. It also
+                            // seeds the three-phase solve at a bracketed appearance.
+                            let uncertainty = p.residual().clamp(64. * f64::EPSILON, tol);
+                            if p.tpd < -uncertainty {
+                                break;
+                            }
+                            let Some((w, relative)) = proposal else { break };
                             if !relative.is_finite()
                                 || relative <= EQUILIBRIUM_POLISH_CORRECTION.value
                             {
@@ -681,7 +688,6 @@ impl<'a> TangentPlane<'a> {
                                 break;
                             };
                             if (q.density / p.density).ln().abs() > window
-                                || q.residual() >= p.residual()
                                 || (p.tpd < 0. && q.tpd - p.tpd > uncertainty)
                             {
                                 break;
@@ -692,10 +698,31 @@ impl<'a> TangentPlane<'a> {
                                 out.first_factor_error = previous;
                                 break;
                             };
+                            let following = correction(&next, &q);
+                            // The quadratic total-amount remainder can raise the gradient
+                            // while position converges. Strict contraction below 1/2
+                            // excludes the critical 2/3 rate. A double root approaches
+                            // 1/2 from either side, so it can still pass.
+                            const DOUBLE_ROOT_CONTRACTION: f64 = 0.5;
+                            if !(q.residual() < p.residual()
+                                || following
+                                    .as_ref()
+                                    .is_some_and(|(_, c)| *c < DOUBLE_ROOT_CONTRACTION * relative))
+                            {
+                                break;
+                            }
                             out.iterations += 1;
                             out.accepted_newton += 1;
-                            p = q;
-                            step = next;
+                            let old = std::mem::replace(&mut p, q);
+                            if old.residual() <= tol {
+                                verified = Some(old);
+                            }
+                            proposal = following;
+                        }
+                        if p.residual() > tol
+                            && let Some(old) = verified
+                        {
+                            p = old;
                         }
                     }
                 }
