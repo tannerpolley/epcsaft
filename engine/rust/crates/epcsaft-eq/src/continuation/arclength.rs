@@ -758,6 +758,23 @@ pub(crate) fn three_phase_resolved(r: &EquilibriumResult, straddle: f64) -> Resu
 }
 
 impl Run<'_> {
+    fn enters_coalescence(&self, last: &EquilibriumResult, r: &EquilibriumResult) -> Result<bool> {
+        let phases = last.compiled.phases();
+        if self.o.straddle
+            || last.compiled.condition().is_some()
+            || phases.len() != 2
+            || phases[1].amount != AmountKind::Pinned(0.)
+        {
+            return Ok(false);
+        }
+        let separation = |state: &EquilibriumResult| -> Result<f64> {
+            let pair = crate::phase_diagram::DiagramSeed::from_result(state)?.phases;
+            Ok(pair[0].separation(&pair[1]))
+        };
+        let limit = self.o.options.envelope_straddle;
+        Ok(separation(last)? > limit && separation(r)? <= limit)
+    }
+
     pub(crate) fn halves_unstable(
         &self,
         last: &EquilibriumResult,
@@ -771,7 +788,8 @@ impl Run<'_> {
             && r.clamped_species.is_empty()
             && retries_left
             && half_step >= self.o.options.minimum_step
-            && three_phase_resolved(last, self.o.options.envelope_straddle)?)
+            && (three_phase_resolved(last, self.o.options.envelope_straddle)?
+                || self.enters_coalescence(last, r)?))
     }
 
     pub(crate) fn accept(&mut self, r: EquilibriumResult, s: f64) -> Result<()> {
