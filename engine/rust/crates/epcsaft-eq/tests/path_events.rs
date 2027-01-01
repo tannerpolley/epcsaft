@@ -2893,6 +2893,478 @@ fn monitored_lle_crosses_vlle_to_lv() {
     assert!((end.state.as_ref().unwrap().pressure - 2000.).abs() < 1e-6);
 }
 
+// Packet 7 at 364.2 K is an extrapolation. This checks the implementation only.
+// Keep physical order (isobutanol-rich L1, water-rich L2, V), even when the
+// liquid amounts exchange order. Retain the column map for the two tangents.
+struct InvariantPoint {
+    pressure: Reading,
+    phases: Vec<Vertex<2>>,
+    order: Vec<usize>,
+}
+
+impl InvariantPoint {
+    fn read(label: &str, r: &EquilibriumResult) -> Option<Self> {
+        use epcsaft_core::numerical_policy::ADDITION_MATERIAL_BALANCE;
+        let at = r.state.as_ref()?;
+        let balance = [0, 1].map(|i| {
+            at.feed[i]
+                - at.phases
+                    .iter()
+                    .map(|f| f.amount * f.composition[i])
+                    .sum::<f64>()
+        });
+        eprintln!("{label} component residuals {balance:?} mol");
+        if !r.success
+            || at.temperature != 364.2
+            || at.feed != [0.8, 0.2]
+            || !r.residual_norm.is_finite()
+            || r.residual_norm > r.compiled.inputs().policy.tolerances.row
+            || !balance
+                .iter()
+                .all(|x| x.abs() <= ADDITION_MATERIAL_BALANCE.value * at.feed_total.max(1.))
+        {
+            return None;
+        }
+        // A refused estimate permits direct comparisons only. NaN prevents
+        // even a large radius on the other side from deciding a direct miss.
+        let unavailable = vec![f64::NAN; at.point.len()];
+        let point = MeasuredPoint::new(label, r, None).unwrap_or(MeasuredPoint {
+            r,
+            at,
+            estimate: None,
+            reference: Some(&unavailable),
+        });
+        let count = at.phases.len();
+        let rho = point
+            .estimate
+            .as_ref()
+            .and_then(|_| density_errors(&point, count));
+        let specs = r.compiled.phases();
+        let mut order: Vec<_> = (0..count).collect();
+        order.sort_by(|&i, &j| {
+            (specs[i].kind == Vapor)
+                .cmp(&(specs[j].kind == Vapor))
+                .then_with(|| at.phases[i].composition[0].total_cmp(&at.phases[j].composition[0]))
+        });
+        let phases = order
+            .iter()
+            .map(|&i| vertex(&point, i, rho.as_ref().map_or(f64::NAN, |v| v[i])))
+            .collect();
+        Some(Self {
+            pressure: Reading(at.pressure, point.error(Pressure)),
+            phases,
+            order,
+        })
+    }
+
+    fn matches(&self, label: &str, other: &Self, amounts: bool) -> bool {
+        self.pressure.agrees(&format!("{label} P"), other.pressure)
+            & compare_phases(label, &self.phases, &other.phases, amounts)
+    }
+
+    fn pin(&self, r: &EquilibriumResult, zero: usize) -> bool {
+        self.order.len() == 3
+            && self.order.iter().enumerate().all(|(i, &j)| {
+                let spec = &r.compiled.phases()[j];
+                spec.kind == [Liquid, Liquid, Vapor][i]
+                    && if i == zero {
+                        spec.amount == Pinned(0.) && self.phases[i].n.0 == 0.
+                    } else {
+                        spec.amount == Free && self.phases[i].n.0 > 0.
+                    }
+            })
+    }
+
+    fn feos(&self) -> bool {
+        // Refined FeOs binary VLLE reference at 364.2 K (#473), Pa and mol/m³.
+        let reference = [
+            (0.6476689511677023, 21520.311189736887),
+            (0.975294036139823, 48669.661096941905),
+            (0.7320280743691933, 33.041507402745424),
+        ];
+        let close = |a: f64, b: f64| {
+            let error = (a / b - 1.).abs();
+            eprintln!("FeOs {a} vs {b} relative error {error:e}");
+            error <= 1e-8
+        };
+        let mut pass = close(self.pressure.0, 98214.13712652914);
+        for (f, (x, rho)) in self.phases.iter().zip(reference) {
+            pass &= close(f.x[0].0, x) & close(f.x[1].0, 1. - x) & close(f.rho.0, rho);
+        }
+        pass
+    }
+
+    // At zero distance Gibbs–Duhem eliminates the two chemical potential
+    // slopes. Extrapolate the present molar volumes to the absent water fraction.
+    fn absent_slope(&self, [absent, first, second]: [usize; 3]) -> Reading {
+        use epcsaft_core::physical_constants::GAS_CONSTANT_J_PER_MOL_K as R;
+        let [x, x1, x2] = [absent, first, second].map(|i| self.phases[i].x[0]);
+        let [v, v1, v2] = [absent, first, second].map(|i| {
+            let Reading(rho, err) = self.phases[i].rho;
+            Reading(rho.recip(), err / rho.powi(2))
+        });
+        let a = (x.0 - x1.0) / (x2.0 - x1.0);
+        let da = (x.1 + (1. - a).abs() * x1.1 + a.abs() * x2.1) / (x2.0 - x1.0).abs();
+        let scale = self.pressure.0 / (R * 364.2);
+        Reading(
+            scale * (v.0 - (1. - a) * v1.0 - a * v2.0),
+            scale * (v.1 + (1. - a).abs() * v1.1 + a.abs() * v2.1 + (v2.0 - v1.0).abs() * da),
+        )
+    }
+}
+
+struct InvariantSegment {
+    length: Reading,
+    direction: [Reading; 3],
+    slopes: [Reading; 2],
+}
+
+impl InvariantSegment {
+    fn between(entry: &InvariantPoint, exit: &InvariantPoint) -> Self {
+        // One mole of feed. For u = Δn / |Δn|, du = (I - uuᵀ) dΔn / |Δn|.
+        let delta = [0, 1, 2].map(|i| {
+            let (a, b) = (entry.phases[i].n, exit.phases[i].n);
+            Reading(b.0 - a.0, a.1 + b.1)
+        });
+        let l = delta.iter().map(|d| d.0.powi(2)).sum::<f64>().sqrt();
+        let u = delta.map(|d| d.0 / l);
+        let length = Reading(l, (0..3).map(|i| u[i].abs() * delta[i].1).sum());
+        let direction = std::array::from_fn(|i| {
+            let error = (0..3)
+                .map(|j| (f64::from(i == j) - u[i] * u[j]).abs() * delta[j].1)
+                .sum::<f64>()
+                / l;
+            Reading(u[i], error)
+        });
+        let slopes = [entry.absent_slope([2, 0, 1]), exit.absent_slope([0, 1, 2])];
+        eprintln!("independent length {length:?} direction {direction:?} P dD/dP {slopes:?}");
+        Self {
+            length,
+            direction,
+            slopes,
+        }
+    }
+
+    fn redistribution(&self, r: &EquilibriumResult, order: &[usize]) -> Option<bool> {
+        let info = r.redistribution.as_ref()?;
+        let band = r.reduced_hessian_band?;
+        let [mode] = info.directions.as_slice() else {
+            return None;
+        };
+        let mut ok = info.rank == 2
+            && info.columns.len() == 3
+            && mode.len() == 3
+            && info.spectrum.len() > 1
+            && info.spectrum[0].abs() <= band
+            && info.spectrum[1..].iter().all(|v| *v > band)
+            && matches!(info.projected_residuals.as_slice(), [v] if *v <= band);
+        let mut sign = 0.;
+        for (i, &j) in order.iter().enumerate() {
+            let v = *mode.get(info.columns.iter().position(|&c| c == Amount(j))?)?;
+            if i == 0 {
+                sign = -v.signum();
+            }
+            ok &= Reading(sign * v, 0.).agrees("redistribution mode", self.direction[i]);
+        }
+        Some(ok)
+    }
+}
+
+fn invariant_crossing(
+    out: &SegmentResult,
+    pins: [&InvariantPoint; 2],
+    line: &InvariantSegment,
+    ends: [Option<&InvariantPoint>; 2],
+) -> Option<bool> {
+    let p = &out.path;
+    let [entry, exit] = out.events.as_slice() else {
+        return None;
+    };
+    let mut ok = p.stop == epcsaft_eq::characteristic::ContinuationStop::ReachedTarget
+        && p.arc.exhausted.is_none()
+        && !p.arc.unlocated
+        && p.arc.bracket.is_none()
+        && out.contacts.is_empty()
+        && out.competing.is_empty()
+        && out.competing_lineages.is_empty()
+        && p.states.len() == p.arc.tangents.len()
+        && p.states.len() == p.arc.distance.len();
+    let mut restarts = [0; 2];
+    for (i, e) in [entry, exit].into_iter().enumerate() {
+        let zero = [2, 0][i];
+        let pin = p.result(e.located);
+        let at = InvariantPoint::read("located pin", pin)?;
+        ok &= e.transition == [Transition::FluidAppears, Transition::FluidDisappears][i]
+            && e.status == EventStatus::Crossed
+            && at.pin(pin, zero)
+            && at.order[zero] == e.ordinal
+            && at.phases[0].name == "L1"
+            && at.phases[1].name == "L2";
+        ok &= at.matches("located vs cold pin", pins[i], true);
+        let (absent, present) = if i == 0 {
+            (&e.before, &e.after)
+        } else {
+            (&e.after, &e.before)
+        };
+        let k = absent.declaration.layout().column(Pressure)?;
+        let rate = absent.tangent.direction[k];
+        let err = absent.tangent.uncertainty[k];
+        let scale = pins[i].pressure.0;
+        let slope = absent.slope / rate;
+        ok &= rate < -err && absent.center.phases.len() == 2 && present.center.phases.len() == 3;
+        ok &= Reading(
+            scale * slope,
+            scale * (absent.error + slope.abs() * err) / rate.abs(),
+        )
+        .agrees("P dD/dP", line.slopes[i]);
+        ok &= Reading(present.slope, present.error).agrees("amount slope", line.direction[zero]);
+        let Record::Accepted(j) = e.restart? else {
+            return None;
+        };
+        restarts[i] = j;
+        ok &= j > 0 && e.bracket[0] == Record::Accepted(j - 1) && p.arc.distance[j] > e.distance;
+        let signed = |id, positive| {
+            out.monitor.minima.iter().any(|(record, m)| {
+                *record == id
+                    && Some(m.lineage) == e.lineage
+                    && m.trial.phase.kind == [Vapor, Liquid][i]
+                    && if positive {
+                        m.distance > m.error
+                    } else {
+                        m.distance < -m.error
+                    }
+            })
+        };
+        if i == 0 {
+            ok &= signed(e.bracket[0], true);
+            if e.bracket[1] == e.located {
+                eprintln!("entry located without a distinct right record");
+            } else {
+                ok &= signed(e.bracket[1], false);
+            }
+        } else {
+            ok &= signed(Record::Accepted(j), true);
+        }
+    }
+    let [start, end] = restarts;
+    ok &= end >= start + 3 && end < p.states.len();
+    ok &= Reading(exit.distance - entry.distance, 0.).agrees("segment length", line.length);
+    for (id, m) in &out.monitor.minima {
+        if let Record::Accepted(i) = *id
+            && !(start..end).contains(&i)
+        {
+            ok &= m.distance >= -m.error;
+        }
+    }
+    let mut previous = [0, 1, 2].map(|j| pins[0].phases[j].n.0);
+    for (i, r) in p.states.iter().enumerate() {
+        let label = format!("state {i}");
+        let x = InvariantPoint::read(&label, r)?;
+        let t = p.arc.tangents.get(i)?;
+        let layout = r.compiled.layout();
+        let k = layout.column(Pressure)?;
+        let s = p.arc.distance[i];
+        let inside = (start..end).contains(&i);
+        let kinds: &[PhaseKind] = if i < start {
+            &[Liquid, Liquid]
+        } else if inside {
+            &[Liquid, Liquid, Vapor]
+        } else {
+            &[Liquid, Vapor]
+        };
+        ok &= x.order.len() == kinds.len()
+            && x.order
+                .iter()
+                .zip(kinds)
+                .all(|(&j, &kind)| r.compiled.phases()[j].kind == kind)
+            && x.phases.iter().all(|f| f.n.0 > 0.)
+            && if i < end {
+                x.phases[0].name == "L1" && x.phases[1].name == "L2"
+            } else {
+                x.phases[0].name == "L2"
+            };
+        if inside {
+            ok &= s > entry.distance && s < exit.distance && s > p.arc.distance[i - 1];
+            ok &= x.matches(&label, pins[0], false);
+            ok &= line.redistribution(r, &x.order)?;
+            for (j, col) in layout.columns().iter().enumerate() {
+                if matches!(col, Pressure | LogMoleFraction { .. } | LogPacking(_)) {
+                    ok &= t.direction[j].abs() <= t.uncertainty[j];
+                }
+            }
+            for (j, &index) in x.order.iter().enumerate() {
+                let n = x.phases[j].n;
+                let n0 = pins[0].phases[j].n;
+                let u = line.direction[j];
+                let ds = s - entry.distance;
+                ok &= n.agrees(
+                    "linear amount",
+                    Reading(n0.0 + ds * u.0, n0.1 + ds.abs() * u.1),
+                );
+                let col = layout.column(Amount(index))?;
+                ok &= Reading(t.direction[col], t.uncertainty[col]).agrees("amount tangent", u);
+                ok &= if j == 2 {
+                    n.0 > previous[j]
+                } else {
+                    n.0 < previous[j]
+                };
+                previous[j] = n.0;
+            }
+        } else {
+            ok &= t.direction[k] < -t.uncertainty[k]
+                && if i < start {
+                    x.pressure.0 > pins[0].pressure.0
+                } else {
+                    x.pressure.0 < pins[1].pressure.0
+                };
+        }
+        for (j, index) in [0, p.states.len() - 1].into_iter().enumerate() {
+            if i == index {
+                ok &= x.matches("outer endpoint", ends[j]?, true);
+            }
+        }
+        eprintln!("{label} cumulative pass {ok}");
+    }
+    Some(ok)
+}
+
+#[test]
+fn binary_pressure_path_crosses_three_phase_invariant() {
+    let m = diagrams::try_packet(false).expect("Packet 7 required for binary invariant");
+    let cell = |pressure, specs: &[(&str, PhaseKind, f64, AmountKind)]| {
+        let mut a = inputs(&m, vec![0.8, 0.2]);
+        a.specification.temperature = Intensive::Fixed(364.2);
+        a.specification.pressure = pressure;
+        let mut phases = specs.iter().map(|&(name, kind, x, amount)| {
+            let mut f = phase(kind, amount, &[0, 1]);
+            f.name = name.into();
+            f.composition_guess = vec![x, 1. - x];
+            f
+        });
+        compile(
+            &m,
+            DeclaredTopology::new(phases.next().unwrap(), phases.collect()).unwrap(),
+            a,
+        )
+    };
+    let l1 = ("L1", Liquid, 0.65, Free);
+    let l2 = ("L2", Liquid, 0.975, Free);
+    let v = ("V", Vapor, 0.73, Free);
+    let free = Intensive::Free(Some(98200.));
+    let rin = cell(free, &[l1, l2, ("V", Vapor, 0.73, Pinned(0.))]);
+    let rout = cell(free, &[l2, v, ("L1", Liquid, 0.65, Pinned(0.))]);
+    let start = cell(Intensive::Fixed(105000.), &[l1, l2]);
+    let target = cell(Intensive::Fixed(94000.), &[l2, v]);
+    let pins =
+        [("R_in", &rin), ("R_out", &rout)].map(|(label, c)| cold_solve(label, solve_compiled(c)));
+    let cold =
+        [("C0", &start), ("C1", &target)].map(|(label, c)| cold_solve(label, solve_compiled(c)));
+    let references = [0, 1].map(|i| {
+        let r = pins[i].as_ref()?;
+        let x = InvariantPoint::read("cold pin", r)?;
+        (x.pin(r, [2, 0][i]) & x.feos()).then_some(x)
+    });
+    let segment = match &references {
+        [Some(a), Some(b)] if a.matches("cold pin intensives", b, false) => {
+            Some(InvariantSegment::between(a, b))
+        }
+        _ => None,
+    };
+    let ends = cold
+        .each_ref()
+        .map(|r| InvariantPoint::read("cold endpoint", r.as_ref()?));
+    let mut req = request(ArclengthRequest {
+        initial_axis: Pressure,
+        sign: -1.,
+        pressure: [50000., 110000.],
+        target: Some((Pressure, 94000.)),
+        ..options()
+    });
+    req.monitor = Some(MonitorOptions {
+        cadence: 1,
+        searches: 10000,
+        trials: 100000,
+        phases: None,
+    });
+    // Stop on a conflicting reference. A cold refusal leaves independent work available.
+    let path = cold[0].as_ref().and_then(|r| {
+        if segment.is_none() && pins.iter().all(Option::is_some) {
+            return None;
+        }
+        let c = release_intensive(&start, Pressure)
+            .inspect_err(|e| eprintln!("release {e:?}"))
+            .ok()?;
+        let seed = path_start(&c, &start, r.coordinates())
+            .inspect_err(|e| eprintln!("start {e:?}"))
+            .ok()?;
+        Some(recorded_trace("falling pressure", &c, &seed, &req))
+    });
+    let mut controls = true;
+    for (i, c) in [&start, &target].into_iter().enumerate() {
+        let label = ["C0", "C1"][i];
+        let search = endpoint_searches(label, &m, c.inputs(), cold[i].as_ref());
+        controls &= search.checked
+            && search.full.is_some()
+            && search.full != Some(StabilityDescent::ResolvedDescent)
+            && !search.added_witness;
+        // Discovery labels do not classify density roots. Both outer pairs
+        // have the water-rich liquid at the higher density.
+        let flash = search
+            .candidate
+            .as_ref()
+            .and_then(|r| InvariantPoint::read(label, r));
+        if let (Some(mut x), Some(reference)) = (flash, &ends[i]) {
+            x.phases.sort_by(|a, b| a.rho.0.total_cmp(&b.rho.0));
+            if i == 1 {
+                x.phases.reverse();
+            }
+            controls &= x.phases.len() == 2 && x.matches(label, reference, true);
+        } else {
+            controls = false;
+        }
+    }
+    let mut ok = false;
+    if let Some((out, _, status)) = &path {
+        let p = &out.path;
+        let mut max_pressure_error = 0_f64;
+        for (i, (r, t)) in p.states.iter().zip(&p.arc.tangents).enumerate() {
+            let k = r.compiled.layout().column(Pressure).unwrap();
+            eprintln!(
+                "state {i} s {} pressure rate {} uncertainty {:?} curvature {:?} band {:?}",
+                p.arc.distance[i],
+                t.direction[k],
+                t.uncertainty,
+                r.redistribution,
+                r.reduced_hessian_band
+            );
+            if r.compiled.phases().len() == 3 {
+                max_pressure_error = max_pressure_error.max(t.uncertainty[k]);
+            }
+        }
+        eprintln!(
+            "maximum invariant pressure tangent uncertainty {max_pressure_error:e} searches {}",
+            p.arc.log.iter().map(|a| a.searches).sum::<usize>()
+        );
+        if let ([Some(a), Some(b)], Some(line)) = (&references, &segment) {
+            ok = status.is_ok()
+                & invariant_crossing(out, [a, b], line, ends.each_ref().map(Option::as_ref))
+                    .unwrap_or(false);
+        }
+    }
+    eprintln!("binary invariant path {ok} independent stability controls {controls}");
+    for r in pins.iter().chain(&cold).flatten() {
+        check_balances(r);
+    }
+    if let Some((out, work, _)) = path {
+        check_trace(&out, work, &req);
+    }
+    assert!(ok, "binary invariant path or reference comparison failed");
+    assert!(
+        controls,
+        "binary invariant stability controls incomplete or contradictory"
+    );
+}
+
 #[test]
 fn sparse_scan_backtracks_dew_and_relabels_metastable_states() {
     let m = model(&[0, 0]);
