@@ -465,6 +465,80 @@ fn mixture_solubility_inverts_fixed_tp() {
     let last = out.states.last().unwrap();
     assert!(last.state.as_ref().unwrap().temperature > t);
     derivatives(last);
+
+    let i = out.states.len() - 1;
+    let q = &out.arc.tangents[i];
+    let layout = last.compiled.layout();
+    let lever = layout.column(Lever(0)).unwrap();
+    let xi = last.coordinates()[lever];
+    let rate = q.direction[lever];
+    let log = out
+        .arc
+        .log
+        .iter()
+        .find(|entry| {
+            entry.operation == Operation::Tangent && entry.result == Some(Record::Accepted(i))
+        })
+        .unwrap();
+    eprintln!(
+        "xi={xi} rate={rate:e} uncertainty={:e} condition={:?} error={:e}",
+        q.uncertainty[lever], log.condition, q.backward_error
+    );
+    assert!(rate.abs() > q.uncertainty[lever]);
+    let slope = q.direction[layout.column(Temperature).unwrap()] / rate;
+
+    let mut fixed = c.inputs().clone();
+    fixed.feed.values[0] += xi;
+    fixed.feed.values[1] -= xi;
+    let direct = solve_compiled(&compile(&m, one(2), fixed.clone())).unwrap();
+    assert!(direct.success, "{:?}", direct.failure);
+    let traced = last.state.as_ref().unwrap();
+    fixed.specification.temperature = Intensive::Fixed(traced.temperature);
+    fixed.solids[0].amount = AmountKind::Pinned(0.);
+    let pinned = solve_compiled(&compile(&m, one(2), fixed)).unwrap();
+    assert!(pinned.success, "{:?}", pinned.failure);
+    for result in [&direct, &pinned] {
+        let at = result.state.as_ref().unwrap();
+        let rho = at.phases[0].molar_density();
+        eprintln!(
+            "T={} rho={rho} traced T={} rho={}",
+            at.temperature,
+            traced.temperature,
+            traced.phases[0].molar_density()
+        );
+        assert!((at.temperature / traced.temperature - 1.).abs() <= 1e-10);
+        assert!((rho / traced.phases[0].molar_density() - 1.).abs() <= 1e-10);
+    }
+
+    let feed = |second| D {
+        feed_amounts_mol: vec![1., second],
+        ..D::default()
+    };
+    let [dt] = actions(&direct, [Kind::Temperature], &feed(-1.));
+    let [wrong] = actions(&direct, [Kind::Temperature], &feed(0.));
+    let si = |d: D| {
+        let b = action_batch(&pinned, [Kind::SolidSaturationIndex], &d);
+        let product = 2. * b.condition.unwrap() * b.maximum_backward_error;
+        eprintln!(
+            "pinned SI={:?} 2*kappa*eta={product:e}",
+            b.results[0].action
+        );
+        (b.results[0].action.unwrap(), product)
+    };
+    let (si_d, bound_d) = si(feed(-1.));
+    let (si_t, bound_t) = si(D {
+        temperature_k: 1.,
+        ..D::default()
+    });
+    assert!(si_t.is_finite() && si_t.abs() > 1e-12);
+    let implicit = -si_d / si_t;
+    eprintln!("K/mol traced={slope} saturated={dt} pinned={implicit} wrong={wrong}");
+    assert!(bound_d <= 1e-6 && bound_t <= 1e-6);
+    let agrees = |reference: f64| {
+        reference.is_finite() && (slope - reference).abs() <= 1e-12_f64.max(1e-10 * reference.abs())
+    };
+    assert!(agrees(dt) && agrees(implicit));
+    assert!(wrong.is_finite() && !agrees(wrong));
 }
 
 fn pressure() -> D {
@@ -482,6 +556,15 @@ fn refused(state: &QualifiedState<'_>, d: D) {
 }
 
 fn actions<const N: usize>(r: &EquilibriumResult, kinds: [Kind; N], d: &D) -> [f64; N] {
+    let b = action_batch(r, kinds, d);
+    std::array::from_fn(|i| b.results[i].action.unwrap_or_else(|| panic!("{b:?}")))
+}
+
+fn action_batch<const N: usize>(
+    r: &EquilibriumResult,
+    kinds: [Kind; N],
+    d: &D,
+) -> SolvedStateActionBatch {
     let ds = std::slice::from_ref(d);
     let os = kinds.map(O::new);
     // A classified pin at SI = 0 is weak only when released. Keep the pin fixed,
@@ -498,7 +581,7 @@ fn actions<const N: usize>(r: &EquilibriumResult, kinds: [Kind; N], d: &D) -> [f
         b.rank, b.condition, b.maximum_backward_error
     );
     assert_eq!(b.rank, Some(r.coordinates().len()), "{b:?}");
-    std::array::from_fn(|i| b.results[i].action.unwrap_or_else(|| panic!("{b:?}")))
+    b
 }
 
 fn melting_actions(m: &HelmholtzModel, traced: &EquilibriumResult) {
