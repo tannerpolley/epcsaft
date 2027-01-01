@@ -1652,8 +1652,9 @@ impl CompiledSystem {
         let n = base.len();
         if prescribed.is_some() {
             require(
-                levers.len() == 1 && levers[0].composition && release.is_empty(),
-                "prescribed path requires one composition lever",
+                (levers.len() == 1 && levers[0].composition && release.is_empty())
+                    || (levers.is_empty() && release == [Temperature]),
+                "prescribed path requires one composition lever or temperature alone",
             )?;
         }
         if release.contains(&Temperature) {

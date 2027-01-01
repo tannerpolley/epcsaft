@@ -2515,10 +2515,20 @@ a declared local branch, not a discovery or global-stability certificate.
 With `parameterization="arclength"`, compile changing feed amounts and
 extensive targets as affine functions of $q\in[0,1]$. Release each changing
 fixed intensive and tie it by $(c-c_0-q\Delta c)/c_0=0$. A prescribed liquid
-composition may instead move alone on its affine chord. Require compatible
-declarations and unchanged model parameters. Parameter targets stay in
-natural mode. Reject augmented, already sectioned, spinodal and envelope
-endpoints in this straight-cell constructor. The envelope has its own entry.
+composition may instead move alone on its affine chord.
+
+With the prescribed composition held fixed, arclength can instead release
+temperature alone using `initial_axis="temperature"`. Pressure remains a
+solved variable. The temperature column enters chemical and pressure rows
+and is zero in the log-composition pins. No composition lever or tie is
+added. A simultaneous change of composition and temperature, pressure as a
+control, natural stepping and monitoring are unsupported. Straddle is not
+applied to two liquids.
+
+Require compatible declarations and unchanged model parameters. Parameter
+targets stay in natural mode. Reject augmented, already sectioned, spinodal
+and envelope endpoints in this straight-cell constructor. The envelope has
+its own entry.
 
 Use Keller's unit tangent (EqID: `path_tangent`). Give log mole fractions,
 log relative amounts, log densities and log packing fractions weight one,

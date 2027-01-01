@@ -531,6 +531,13 @@ the assembled row errors through the exact endpoint Jacobian in the same
 local branch. A supplied composition error can enter the projection through
 the log pins.
 
+An unmonitored arclength path may vary the first liquid’s composition alone
+along its chord, or vary $T$ alone at fixed prescribed composition with
+`initial_axis="temperature"`. In the latter case one section closes the
+added $T$ coordinate. The pins have zero $T$ derivative, $P$ remains free
+and $\Delta\psi$ uses the live $T$. Natural stepping, joint changes and a
+pressure axis are unsupported. Straddle is not applied to two liquids.
+
 ### Cage hydrate monitors, onset and free amounts
 
 At fixed temperature and pressure, attach a `CageHydrate` to a `Solid`
