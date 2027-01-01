@@ -2600,6 +2600,10 @@ driver work remains. Preserve the admitted prefix, open bracket and limiting
 resource on exhaustion. A refused corrector preserves earlier unresolved
 monitor or locator evidence for the same interval. It discards any earlier
 geometry refusal and the provisional bracket of a failed crossing.
+Keep each retried refusal on its attempt. After section acceptance or event
+handoff it is no longer the trace's terminal failure.
+A location refused before its first operation is logged as a boundary attempt
+with no result.
 `ArcEvidence` links operations and seeds to accepted,
 rejected, auxiliary or critical records, failures, residuals, rank, condition,
 active bounds, work, factorizations, searches, trials and subset counts.
