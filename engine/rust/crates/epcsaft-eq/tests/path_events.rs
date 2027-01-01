@@ -726,13 +726,22 @@ fn follow(
     let (path, start) = setup
         .inspect_err(|e| eprintln!("{label} setup {e:?}"))
         .ok()?;
+    Some(recorded_trace(label, &path, &start, req))
+}
+
+fn recorded_trace(
+    label: &str,
+    path: &CompiledSystem,
+    start: &StartPoint,
+    req: &SegmentRequest,
+) -> (SegmentResult, Work, Result<(), DeclaredError>) {
     eprintln!(
         "{label} declaration {:?} amount rank {} columns {:?}",
         path.phases(),
         path.layout().amount_rank(),
         path.layout().columns()
     );
-    let (out, work, status) = trace(&path, &start, req);
+    let (out, work, status) = trace(path, start, req);
     eprintln!(
         "{label} {status:?} q {:?} retries {} bracket {:?} exhausted {:?}",
         out.path.path_values.last(),
@@ -744,6 +753,7 @@ fn follow(
         ("accepted", &out.path.states),
         ("rejected", &out.path.rejected),
         ("auxiliary", &out.path.arc.auxiliary),
+        ("critical", &out.path.critical_points),
     ] {
         for (i, s) in states.iter().enumerate() {
             record_state(&format!("{kind} {i}"), s);
@@ -753,15 +763,37 @@ fn follow(
         "competing {:?} {:?} cause {:?} unlocated {}",
         out.competing, out.competing_lineages, out.path.cause, out.path.arc.unlocated
     );
+    for contact in &out.contacts {
+        eprintln!(
+            "contact {} {:?} {:?} slopes {:?} +/- {:?}",
+            contact.lineage, contact.bracket, contact.distance, contact.slopes, contact.errors
+        );
+    }
     for (i, t) in out.path.arc.tangents.iter().enumerate() {
         eprintln!("tangent {i} {:?} metric {:?}", t.direction, t.metric);
     }
     for op in &out.path.arc.log {
         eprintln!("{op:?}");
     }
+    eprintln!(
+        "{label} monitor trials {} retired {:?} metastable {:?}",
+        out.path.arc.log.iter().map(|a| a.trials).sum::<usize>(),
+        out.monitor.retired,
+        out.metastable
+    );
     for scan in &out.monitor.scans {
         eprintln!("scan {:?} lineage {:?}", scan.state, scan.lineage);
         record_search("monitor", &scan.report);
+        if scan.lineage.is_some() {
+            for trial in &scan.report.trials {
+                eprintln!(
+                    "tracked x {:?} rho {:?} parent distances {:?}",
+                    trial.composition,
+                    trial.quantities.get("molar_density_mol_m3"),
+                    trial.present_phase_comparisons
+                );
+            }
+        }
     }
     for (id, x) in &out.monitor.minima {
         eprintln!(
@@ -789,7 +821,7 @@ fn follow(
             );
         }
     }
-    Some((out, work, status))
+    (out, work, status)
 }
 
 fn record_state(label: &str, r: &EquilibriumResult) {
@@ -2228,6 +2260,335 @@ fn maximum_temperature_is_not_a_transverse_onset() {
     assert_eq!(trace.status, Some(EventStatus::Grazing));
 }
 
+struct BinaryState {
+    pressure: Reading,
+    phases: Vec<Vertex<2>>,
+}
+
+impl BinaryState {
+    fn read(label: &str, r: &EquilibriumResult) -> Option<Self> {
+        let p = MeasuredPoint::new(label, r, None)?;
+        let rho = density_errors(&p, p.at.phases.len())?;
+        let mut phases: Vec<Vertex<2>> = rho
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| vertex(&p, i, e))
+            .collect();
+        // The reference lists the zero-amount liquid first, the path lists it last.
+        phases.sort_by(|a, b| a.n.0.total_cmp(&b.n.0));
+        Some(Self {
+            pressure: Reading(p.at.pressure, p.error(Pressure)),
+            phases,
+        })
+    }
+
+    fn agrees(&self, label: &str, other: &Self) -> bool {
+        self.pressure.agrees(&format!("{label} P"), other.pressure)
+            & compare_phases(label, &self.phases, &other.phases, self.phases.len() == 1)
+    }
+}
+
+fn retrograde_path(
+    out: &SegmentResult,
+    dews: &[Option<BinaryState>; 2],
+    target: Option<&BinaryState>,
+    t: f64,
+) -> bool {
+    let p = &out.path;
+    let mut ok = p.stop == epcsaft_eq::characteristic::ContinuationStop::ReachedTarget
+        && p.arc.exhausted.is_none()
+        && !p.arc.unlocated
+        && out.contacts.is_empty()
+        && out.competing.is_empty()
+        && out.competing_lineages.is_empty()
+        && out.events.len() == 2;
+    let mut pressures = vec![];
+    let mut liquid = vec![];
+    let mut last = 0.;
+    for r in &p.states {
+        let Some(at) = &r.state else { return false };
+        ok &= r.success
+            && at.temperature == t
+            && at.pressure > last
+            && r.compiled.phases()[0].kind == Vapor
+            && at.phases[0].amount > 0.;
+        last = at.pressure;
+        match at.phases.as_slice() {
+            [v] => ok &= Reading(v.amount, 0.).agrees("outer vapor mol", Reading(1., 0.)),
+            [v, l] => {
+                ok &= r.compiled.phases()[1].kind == Liquid
+                    && l.amount > 0.
+                    && l.molar_density() > v.molar_density();
+                liquid.push(l.amount);
+            }
+            _ => ok = false,
+        }
+    }
+    if let Some((i, peak)) = liquid.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)) {
+        eprintln!(
+            "liquid maximum {peak} mol at split index {i} of {}",
+            liquid.len()
+        );
+        ok &= i > 0
+            && i + 1 < liquid.len()
+            && liquid[..=i].windows(2).all(|w| w[0] < w[1])
+            && liquid[i..].windows(2).all(|w| w[0] > w[1]);
+    } else {
+        ok = false;
+    }
+    for (id, m) in &out.monitor.minima {
+        if matches!(id, Record::Accepted(_))
+            && p.result(*id).compiled.phases().len() == 1
+            && m.trial.phase.kind == Liquid
+        {
+            ok &= m.distance >= -m.error;
+        }
+    }
+    for (i, e) in out.events.iter().take(2).enumerate() {
+        let pin = p.result(e.located);
+        let Some(at) = &pin.state else { return false };
+        pressures.push(at.pressure);
+        ok &= e.transition == [Transition::FluidAppears, Transition::FluidDisappears][i]
+            && e.ordinal == 1
+            && e.status == EventStatus::Crossed
+            && at.temperature == t
+            && at.phases.len() == 2
+            && pin.compiled.phases()[0].kind == Vapor
+            && at.phases[0].amount > 0.
+            && pin.compiled.phases()[1].kind == Liquid
+            && pin.compiled.phases()[1].amount == Pinned(0.)
+            && at.phases[1].amount == 0.;
+        // Both side centers are projections of this pin, before moving along the tangent.
+        for side in [&e.before, &e.after] {
+            let v = &side.center.phases[0];
+            let parent = &at.phases[0];
+            eprintln!(
+                "side vapor x {:?} amount {} density {}",
+                v.composition,
+                v.amount,
+                v.molar_density()
+            );
+            ok &= side.declaration.phases()[0].kind == Vapor
+                && v.composition == parent.composition
+                && v.amount == parent.amount
+                && v.molar_density() == parent.molar_density();
+        }
+        if let (Some(x), Some(reference), Some(swapped)) =
+            (BinaryState::read("pin", pin), &dews[i], &dews[1 - i])
+        {
+            ok &= x.agrees(&format!("dew {i}"), reference);
+            ok &= !x.agrees(&format!("swapped {i}"), swapped);
+        } else {
+            ok = false;
+        }
+        let Some(Record::Accepted(j)) = e.restart else {
+            ok = false;
+            continue;
+        };
+        ok &= j > 0
+            && e.bracket[0] == Record::Accepted(j - 1)
+            && p.states[j - 1].state.as_ref().unwrap().pressure < at.pressure
+            && at.pressure < p.states[j].state.as_ref().unwrap().pressure
+            && p.states[j].compiled.phases().len() == 2 - i;
+        let signed = |id, positive| {
+            out.monitor.minima.iter().any(|(record, m)| {
+                *record == id
+                    && m.trial.phase.kind == Liquid
+                    && Some(m.lineage) == e.lineage
+                    && if positive {
+                        m.distance > m.error
+                    } else {
+                        m.distance < -m.error
+                    }
+            })
+        };
+        ok &= if i == 0 {
+            signed(e.bracket[0], true) && signed(e.bracket[1], false)
+        } else {
+            signed(Record::Accepted(j), true)
+        };
+    }
+    if let [lo, hi] = pressures.as_slice() {
+        for r in &p.states {
+            let at = r.state.as_ref().unwrap();
+            ok &= match at.phases.len() {
+                1 => at.pressure < *lo || at.pressure > *hi,
+                2 => *lo < at.pressure && at.pressure < *hi,
+                _ => false,
+            };
+        }
+    }
+    let end = p.states.last().and_then(|r| BinaryState::read("last", r));
+    ok & end
+        .zip(target)
+        .is_some_and(|(a, b)| a.agrees("target vapor", b))
+}
+
+#[test]
+fn retrograde_isotherm_crosses_both_dew_points() {
+    let (m, mut a, c, start, mut req) = dew_envelope();
+    req.arc.straddle = true;
+    let (envelope, work, status) = recorded_trace("envelope", &c, &start, &req);
+    let p = &envelope.path;
+    eprintln!("turns {:?}", p.arc.turns);
+    status.unwrap();
+    check_trace(&envelope, work, &req);
+    let [critical] = p.critical_points.as_slice() else {
+        panic!("missing unique critical point")
+    };
+    let peak = p
+        .arc
+        .turns
+        .iter()
+        .find(|x| x.coordinate == Temperature)
+        .unwrap();
+    assert!(critical.success && peak.simple && peak.second_derivative < 0.);
+    let tc = critical.state.as_ref().unwrap().temperature;
+    let t = tc.midpoint(peak.extremum);
+    eprintln!(
+        "Tc {tc} Tmax {} T {t} delta from #714 {} K",
+        peak.extremum,
+        t - 267.9899340989
+    );
+    assert!(tc < t && t < peak.extremum && p.arc.exhausted.is_none());
+    a.specification.temperature = Intensive::Fixed(t);
+    let brackets: Vec<_> = p
+        .states
+        .windows(2)
+        .filter_map(|w| {
+            let left = w[0].state.as_ref()?;
+            let right = w[1].state.as_ref()?;
+            ((left.temperature - t) * (right.temperature - t) < 0.).then_some((left, right))
+        })
+        .collect();
+    let [lower, upper] = brackets.as_slice() else {
+        panic!("{} dew intervals", brackets.len())
+    };
+    let dew = [lower, upper].map(|&(left, right)| {
+        let mut input = a.clone();
+        input.specification.pressure = Intensive::Free(Some(left.pressure));
+        let mut l = phase(Liquid, Pinned(0.), &[0, 1]);
+        l.composition_guess = left.phases[0].composition.clone();
+        let top = DeclaredTopology::new(l, vec![phase(Vapor, Free, &[0, 1])]).unwrap();
+        let r = cold_solve("dew", solve_compiled(&compile(&m, top, input)))?;
+        let at = r.state.as_ref()?;
+        let inside = left.pressure.min(right.pressure) < at.pressure
+            && at.pressure < left.pressure.max(right.pressure);
+        eprintln!(
+            "dew interval {} {} P {} inside {inside}",
+            left.pressure, right.pressure, at.pressure
+        );
+        (inside
+            && at.temperature == t
+            && r.compiled.phases()[0].kind == Liquid
+            && at.phases[0].amount == 0.
+            && r.compiled.phases()[1].kind == Vapor
+            && at.phases[1].amount > 0.)
+            .then_some(r)
+    });
+    let [Some(lo), Some(hi)] = &dew else {
+        panic!("unresolved independent dew pair")
+    };
+    let [lo_p, hi_p] = [lo, hi].map(|r| r.state.as_ref().unwrap().pressure);
+    eprintln!(
+        "dew delta from #714 {:?} Pa",
+        [lo_p - 5407391.251, hi_p - 6765179.102]
+    );
+    let span = hi_p - lo_p;
+    assert!(span > 0.);
+    let [start_p, inside, target] = [lo_p - span / 2., lo_p + span / 4., hi_p + span / 2.];
+    let fixed = |pressure| {
+        let mut input = a.clone();
+        input.specification.pressure = Intensive::Fixed(pressure);
+        input
+    };
+    let vapor = [start_p, target].map(|pressure| {
+        let top = DeclaredTopology::new(phase(Vapor, Free, &[0, 1]), vec![]).unwrap();
+        cold_solve(
+            "outer vapor",
+            solve_compiled(&compile(&m, top, fixed(pressure))),
+        )
+        .filter(|r| r.compiled.phases().len() == 1 && r.compiled.phases()[0].kind == Vapor)
+    });
+    let [v0, v1] = vapor.each_ref().map(Option::as_ref);
+    req.arc.straddle = false;
+    req.arc.target = Some((Pressure, target));
+    req.monitor = Some(MonitorOptions {
+        cadence: 3,
+        searches: 1000,
+        trials: 2000,
+        phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
+    });
+    let path = v0.filter(|_| v1.is_some()).and_then(|seed| {
+        let c = release_intensive(&seed.compiled, Pressure)
+            .inspect_err(|e| eprintln!("release {e:?}"))
+            .ok()?;
+        let start = path_start(&c, &seed.compiled, seed.coordinates())
+            .inspect_err(|e| eprintln!("start {e:?}"))
+            .ok()?;
+        Some(recorded_trace("isotherm", &c, &start, &req))
+    });
+    let searches = [
+        endpoint_searches("start", &m, &fixed(start_p), v0),
+        endpoint_searches("interior", &m, &fixed(inside), None),
+        endpoint_searches("target", &m, &fixed(target), v1),
+    ];
+    let outer = [v0, v1].map(|v| v.and_then(|r| BinaryState::read("outer vapor", r)));
+    let mut controls = true;
+    for (i, s) in searches.iter().enumerate() {
+        controls &= s.checked;
+        let Some(r) = s.candidate.as_ref() else {
+            controls = false;
+            continue;
+        };
+        let Some(at) = &r.state else {
+            controls = false;
+            continue;
+        };
+        if i == 1 {
+            // The denser of the two admitted fluids is the liquid.
+            let mut fluids: Vec<_> = at.phases.iter().zip(r.compiled.phases()).collect();
+            fluids.sort_by(|(a, _), (b, _)| a.molar_density().total_cmp(&b.molar_density()));
+            if let [(v, vs), (l, ls)] = fluids.as_slice() {
+                eprintln!(
+                    "interior by density: vapor {:?}, liquid {:?}",
+                    vs.kind, ls.kind
+                );
+                controls &= v.amount > 0. && l.amount > 0. && l.molar_density() > v.molar_density();
+            } else {
+                controls = false;
+            }
+        } else {
+            // A single root can retain discovery's initial Liquid label.
+            controls &= s.full.is_some()
+                && s.full != Some(StabilityDescent::ResolvedDescent)
+                && !s.added_witness;
+            let flash = BinaryState::read("outer flash", r);
+            controls &= flash
+                .zip(outer[i / 2].as_ref())
+                .is_some_and(|(x, y)| x.phases.len() == 1 && x.agrees("outer flash", y));
+        }
+    }
+    let dews = [lo, hi].map(|r| BinaryState::read("dew", r));
+    let mut ok = path.is_some();
+    if let Some((out, _, status)) = &path {
+        ok &= status.is_ok();
+        ok &= retrograde_path(out, &dews, outer[1].as_ref(), t);
+    }
+    eprintln!("retrograde path {ok} independent stability controls {controls}");
+    for r in [Some(lo), Some(hi), v0, v1].into_iter().flatten() {
+        check_balances(r);
+    }
+    if let Some((out, work, _)) = path {
+        check_trace(&out, work, &req);
+    }
+    assert!(ok, "retrograde path or reference comparison failed");
+    assert!(
+        controls,
+        "retrograde stability controls incomplete or contradictory"
+    );
+}
+
 use epcsaft_eq::nlp::{DriverDefect, NlpBackend, NlpProblem, Options, SolveOutcome, Start, Status};
 struct Exchange(usize, bool);
 impl NlpBackend for Exchange {
@@ -2846,7 +3207,7 @@ fn ternary_cell(m: &HelmholtzModel, feed: &[f64], count: usize) -> CompiledSyste
 }
 
 // Compare physical values and first-order radii in the same units. The
-// normalized floor and paired allowance are the #473 feed-crossing criteria.
+// normalized floor and paired allowance are the #473 crossing criteria.
 #[derive(Clone, Copy, Debug)]
 struct Reading(f64, f64);
 
@@ -2855,7 +3216,8 @@ impl Reading {
         let delta = (self.0 - other.0).abs();
         let limit = 1e-12_f64.max(1e-10 * self.0.abs().max(other.0.abs()));
         let direct = delta <= limit;
-        let pass = direct || delta <= self.1 + other.1;
+        let pass =
+            self.0.is_finite() && other.0.is_finite() && (direct || delta <= self.1 + other.1);
         eprintln!(
             "{label} {self:?} vs {other:?} delta {delta:e} limit {limit:e} direct {direct} pass {pass}"
         );
@@ -2863,11 +3225,25 @@ impl Reading {
     }
 }
 
-struct Vertex {
+struct Vertex<const N: usize = 3> {
     name: String,
-    x: [Reading; 3],
+    x: [Reading; N],
     rho: Reading,
     n: Reading,
+}
+
+fn vertex<const N: usize>(p: &MeasuredPoint, i: usize, rho: f64) -> Vertex<N> {
+    let spec = &p.r.compiled.phases()[i];
+    let f = &p.at.phases[i];
+    Vertex {
+        name: spec.name.clone(),
+        x: std::array::from_fn(|species| {
+            let x = f.composition[species];
+            Reading(x, x * p.error(LogMoleFraction { phase: i, species }))
+        }),
+        rho: Reading(f.molar_density(), rho),
+        n: Reading(f.amount, p.error(Amount(i))),
+    }
 }
 
 fn vertices(label: &str, p: &MeasuredPoint) -> Option<Vec<Vertex>> {
@@ -2876,20 +3252,12 @@ fn vertices(label: &str, p: &MeasuredPoint) -> Option<Vec<Vertex>> {
     let rho = density_errors(p, count)?;
     let mut liquids = vec![];
     let mut vapor = vec![];
-    for (i, (f, spec)) in p.at.phases.iter().zip(r.compiled.phases()).enumerate() {
+    for (i, spec) in r.compiled.phases().iter().enumerate() {
         let list = match spec.kind {
             Liquid => &mut liquids,
             Vapor => &mut vapor,
         };
-        list.push(Vertex {
-            name: spec.name.clone(),
-            x: std::array::from_fn(|species| {
-                let x = f.composition[species];
-                Reading(x, x * p.error(LogMoleFraction { phase: i, species }))
-            }),
-            rho: Reading(f.molar_density(), rho[i]),
-            n: Reading(f.amount, p.error(Amount(i))),
-        });
+        list.push(vertex(p, i, rho[i]));
     }
     liquids.sort_by(|a, b| a.x[0].0.total_cmp(&b.x[0].0));
     let [a, b] = liquids.as_slice() else {
@@ -2908,11 +3276,16 @@ fn vertices(label: &str, p: &MeasuredPoint) -> Option<Vec<Vertex>> {
     valid.then_some(liquids)
 }
 
-fn compare_phases(label: &str, actual: &[Vertex], reference: &[Vertex], amounts: bool) -> bool {
+fn compare_phases<const N: usize>(
+    label: &str,
+    actual: &[Vertex<N>],
+    reference: &[Vertex<N>],
+    amounts: bool,
+) -> bool {
     let mut ok = actual.len() == reference.len();
     for (i, (a, b)) in actual.iter().zip(reference).enumerate() {
         ok &= a.rho.agrees(&format!("{label} rho{i}"), b.rho);
-        for j in 0..3 {
+        for j in 0..N {
             ok &= a.x[j].agrees(&format!("{label} x{i},{j}"), b.x[j]);
         }
         if amounts {
