@@ -597,9 +597,11 @@ records. Recompute the reference transfer at each T. Include each crystal's
 enthalpy or entropy in the corresponding system total and its derivatives.
 
 The native `AmountKind::Saturated` boundary imposes zero solid amount
-and zero affinity without an amount column. A saturated solid boundary
-has no public replay declaration (`declaration` is `None`), because a
-zero pin would not impose the affinity equality. For one neutral component the affinity row determines
+and zero affinity without an amount column. A direct solve retains its
+`Saturated()` declaration. Saturated states returned by paths and loci
+have no public replay declaration (`declaration` is `None`). To request
+actions, solve the fixed declaration with `Saturated()` since a zero pin
+omits the affinity equality. For one neutral component the affinity row determines
 temperature at fixed pressure on the liquid or vapor branch. A line adds
 free pressure and one arclength section. A triple point instead adds an
 incipient vapor beside the liquid, so both intensives are free. The
