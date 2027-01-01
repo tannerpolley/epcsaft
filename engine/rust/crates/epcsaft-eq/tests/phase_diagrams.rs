@@ -1388,6 +1388,39 @@ fn a1_incident_coverage() {
     assert!((s.phases[0].composition[0] - 0.181615).abs() < 5e-7);
     assert!((s.phases[0].density - 38128.1).abs() < 0.05);
 
+    let mut scans = 0;
+    let mut failures = Vec::new();
+    for scan in ll
+        .trace
+        .monitor
+        .scans
+        .iter()
+        .filter(|scan| scan.lineage.is_none())
+    {
+        let pressure = path.result(scan.state).state.as_ref().unwrap().pressure;
+        if pressure > 85e6 && pressure <= s.pressure - 2000. {
+            scans += 1;
+            for t in &scan.report.trials {
+                if !(t.disposition == problem::TrialDisposition::ReturnedToParent
+                    || t.quantities["tpd_over_rt"].abs()
+                        > t.quantities["tpd_error_estimate_over_rt"]
+                            + t.quantities["plane_value_error_estimate_over_rt"])
+                {
+                    failures.push((scan.state, t.disposition));
+                }
+            }
+        }
+    }
+    assert!(scans > 0);
+    let mut sections = failures.iter().map(|a| a.0).collect::<Vec<_>>();
+    sections.dedup();
+    assert!(
+        failures.is_empty(),
+        "{} failing trials in {} sections across {scans} scans: {failures:?}",
+        failures.len(),
+        sections.len()
+    );
+
     let t = &water.trace;
     let p = &t.path;
     assert_eq!(p.stop, characteristic::ContinuationStop::LeftDomain);

@@ -3419,11 +3419,17 @@ A small stationarity residual can still leave a large composition error near cri
 Reuse the final unshifted solve for up to `EQUILIBRIUM_POLISH_STEPS` full Newton corrections.
 Stop when the largest relative amount correction is at most `EQUILIBRIUM_POLISH_CORRECTION`.
 Require positive amounts, composition and log-density changes within
-`DENSITY_ANCHOR_LOG_WINDOW`, strictly smaller stationarity residual and positive unshifted
-curvature at the anchored root. If TPD/RT is below −max(residual, 64ε), stop and keep
-the current endpoint. Otherwise limit any increase of a negative value to that same
-bound. Keep the last verified minimum if a correction fails or the
-remaining budget cannot cover the candidate and its curvature check.
+`DENSITY_ANCHOR_LOG_WINDOW` and positive unshifted curvature at the anchored root.
+Accept a smaller stationarity residual or a feasible next correction whose largest
+relative amount change is strictly less than half the current one. The quadratic
+total-amount remainder can raise the residual as position converges, so this
+Newton–Kantorovich contraction test excludes the critical 2/3 rate but can admit
+a double root approaching its leading-order limit of 1/2 from below.
+Set u = min(max(residual, 64ε), `EQUILIBRIUM_ROW_RESIDUAL`). Stop if TPD/RT is
+below −u and otherwise limit any increase of a negative value to u. Reserve budget
+for both the candidate and its curvature check. A correction may temporarily exceed
+the row tolerance, but always return the last verified minimum with stationarity
+residual at most `EQUILIBRIUM_ROW_RESIDUAL`.
 
 If minimization fails, reaches the cap or ends at a saddle, a generated Full seed starts the
 shared driver from its original point on the frozen plane with the remaining work. A tracked
