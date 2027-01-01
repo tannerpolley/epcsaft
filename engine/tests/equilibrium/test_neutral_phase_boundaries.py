@@ -9,6 +9,8 @@ from epcsaft import Mixture, Parameters, Pure
 from epcsaft import equilibrium as eq
 from tests.eos.test_neutral_properties import STATE_FIELDS, compare_fixed, new_rows, neutral_model
 from tests.equilibrium.test_neutral_coexistence import CROSS, SOLVED, cross_model, fugacity_closure, record_solved, stability
+from tests.equilibrium.test_phase_diagrams_critical import gross
+from tests.equilibrium.test_prescribed_liquid_composition import estimates, value
 from tests.native_inputs import same
 from tests.packets import parameters_json
 
@@ -333,3 +335,92 @@ def test_water_ethanol_isobutanol_regions(
     report = eq.stability_test(eq.compile_problem(model, problem), result)
     evidence.observe(f"{name}/stability", descent=report.descent, trials=[t.quantities for t in report.trials])
     assert report.no_descent_in_trial_set, report.message
+
+
+def _admitted_lv(state: eq.EquilibriumResult, pressure: float) -> bool:
+    declaration = state.declaration
+    rho, rows = state.molar_densities, state.classified_residuals
+    return (state.success and state.pressure == pressure and state.temperature is not None
+            and declaration is not None and [p.kind for p in declaration.phases] == [eq.PhaseKind.Liquid, eq.PhaseKind.Vapor]
+            and len(rho) == 2 and rho[0] > rho[1] and len(state.mole_fractions) == 4
+            and all(math.isfinite(v) and v > 0 for v in [state.temperature, *rho, *state.mole_fractions])
+            and bool(rows) and all(abs(r) <= 1e-10 for r in rows))
+
+
+@pytest.mark.release
+def test_unseeded_ethanol_water_isobar_matches_bubble_temperatures(evidence: Any) -> None:
+    model, pressure = gross(), 101325.
+    options = eq.DiagramOptions(max_searches=1, max_branches=2)
+    options.line.arc.max_steps = 500
+    options.line.arc.maximum_step = .1
+    section = eq.binary_phase_diagram(model, P=pressure, options=options)
+    pure = [p.component for p in section.pure if p.result is not None and p.result.central.success]
+    evidence.observe("isobar", pure=pure, pure_failures=[p.failure for p in section.pure],
+                     exhausted=section.exhausted, failures=section.failures,
+                     points=[(str(p.kind), p.failure, p.result.to_dict() if p.result else None) for p in section.points])
+    failures = []
+    if section.exhausted is not None or section.failures or sorted(pure) != [0, 1]:
+        failures.append("isobar")
+    endpoints = []
+    for i, branch in enumerate(section.branches):
+        key, path = f"isobar/{i}", branch.trace
+        if not path:
+            failures.append(key + "/missing")
+            continue
+        states = path.states
+        evidence.observe(key, stop=str(path.stop), message=path.message, retries=path.retries,
+                         rejected=[r.to_dict() for r in path.rejected], turns=[str(t) for t in path.turns],
+                         attempts=[str(a) for a in path.attempt_log], duplicate=branch.duplicate_of, incident=branch.incident)
+        if (not states or path.stop != eq.ContinuationStop.left_domain or path.monitor.scans
+                or branch.duplicate_of is not None or branch.incident is not None):
+            failures.append(key + "/trace")
+        gaps = []
+        for j, state in enumerate(states):
+            node = f"{key}/{j}"
+            evidence.observe(node, **state.to_dict())
+            if not _admitted_lv(state, pressure):
+                failures.append(node + "/trace")
+            x, y = state.phase_mole_fractions(0), state.phase_mole_fractions(1)
+            gaps.append(y[0] - x[0])
+            problem = eq.Problem(P=pressure, T=eq.Free(value(state.temperature) * 1.00001),
+                                 feed=eq.Amounts(dict(zip(model.component_ids, x, strict=True))),
+                                 phases=[eq.Phase("L", kind="liquid"),
+                                         eq.Phase("V", kind="vapor", amount=eq.Pinned(0.), composition_guess=y)])
+            cell = eq.solve_equilibrium(model, problem)
+            evidence.observe(node + "/bubble", **cell.to_dict())
+            if not (_admitted_lv(cell, pressure) and cell.requested_tolerance_met):
+                failures.append(node + "/bubble")
+                continue
+            left = [value(state.temperature), *y]
+            right = [value(cell.temperature), *cell.phase_mole_fractions(1)]
+            if all(math.isclose(a, b, rel_tol=1e-10) for a, b in zip(left, right, strict=True)):
+                continue
+            compiled = eq.compile_problem(model, problem)
+            coordinates = list(state.coordinates)
+            del coordinates[compiled.primal_size]  # Drop the released lever, retaining free T and the multipliers.
+            trace = compiled.numerical_estimates(coordinates, left[0], pressure, state.amounts, state.mole_fractions,
+                                                state.molar_densities, state.packing_fractions)
+            direct = estimates(compiled, cell)
+            if trace.cause or direct.cause or len(trace.composition) != 4 or len(direct.composition) != 4:
+                evidence.observe(node + "/unavailable", causes=[trace.cause, direct.cause])
+                failures.append(node + "/unavailable")
+                continue
+            for k, (a, b) in enumerate(zip(left, right, strict=True)):
+                limit = 1e-10 * max(abs(a), abs(b))
+                if abs(a - b) <= limit:
+                    continue
+                u, v = [(e.temperature if k == 0 else e.composition[k + 1]) for e in (trace, direct)]
+                evidence.compare(f"{node}/paired/{k}", a, b, errors=[u.absolute, v.absolute], limit=limit,
+                                 resolved=[u.resolved, v.resolved], causes=[u.cause, v.cause])
+                if not (u.available and v.available and u.resolved and v.resolved and max(u.absolute, v.absolute) > limit
+                        and math.isfinite(u.absolute + v.absolute) and abs(a - b) <= u.absolute + v.absolute):
+                    failures.append(f"{node}/paired/{k}")
+        if not gaps or not min(gaps) < 0 < max(gaps):
+            failures.append(key + "/crossing")
+        if states:
+            endpoints.append((states[0].phase_mole_fractions(0)[0], states[-1].phase_mole_fractions(0)[0]))
+    lo = options.line.floor
+    expected = [(lo, 1. - lo), (1. - lo, lo)]
+    if sorted(endpoints) != [pytest.approx(pair, rel=1e-10, abs=0.) for pair in expected]:
+        failures.append(f"endpoints {endpoints}")
+    assert not failures, failures
