@@ -266,14 +266,23 @@ or other arclength-only controls (`temperature_bounds`, `pressure_bounds`,
 
 For paths that support monitoring, request a [monitor](stability-and-discovery.md#monitor-a-path)
 to detect an absent fluid. Set `work_limits` for the whole trace, including
-retries and event corrections. Read each state's reconstructed declaration
-for its active phases, controls and pins. After a crossing the original
-declaration may describe a different phase set. Arclength path and locus states
-keep their path or locus cell, so `derivative` and `stability_test` require
-re-solving on the physical declaration first via
-`solve_equilibrium(model, state.declaration, start=state)` (for a coupled
-`critical_endpoint`, `result.declaration` is `None` because no fixed-feed
-physical declaration represents it). Inspect attempts, rejected
+retries and event corrections. When available, read each state's reconstructed
+declaration for its active phases, controls and pins. After a crossing the
+original declaration may describe a different phase set. Arclength path and
+locus states keep their path or locus cell. Before requesting supported
+derivatives or stability tests, solve the physical problem separately.
+
+- If `state.declaration` is available, use
+  `solve_equilibrium(model, state.declaration, start=state)`.
+- Saturated path and locus states have no recorded declaration. Supply a
+  separate problem for a supported one-fluid branch at the traced feed, with
+  temperature or pressure fixed and the other free. Use `Saturated()` to impose saturation at zero
+  solid amount. `Pinned(0)` alone fixes only the amount. Call
+  `solve_equilibrium(model, problem)` and check that it returns the same branch.
+- A coupled `critical_endpoint` has `result.declaration` set to `None` because
+  no fixed-feed physical declaration represents it.
+
+Inspect attempts, rejected
 and auxiliary corrections, tangent and turning-point evidence, event brackets,
 one-sided actions, work totals and the stopping cause before using the prefix.
 
