@@ -135,8 +135,20 @@ fn check_balances(r: &EquilibriumResult) {
     }
 }
 fn run(path: &CompiledSystem, start: &StartPoint, o: &SegmentRequest) -> SegmentResult {
+    let (result, work, status) = trace(path, start, o);
+    status.unwrap();
+    check_trace(&result, work, o);
+    result
+}
+
+fn trace(
+    path: &CompiledSystem,
+    start: &StartPoint,
+    o: &SegmentRequest,
+) -> (SegmentResult, Work, Result<(), DeclaredError>) {
     let mut w = DriverLimits::default();
-    let result = trace_segments(&mut PounceBackend, path, start, o, &mut w).unwrap();
+    let mut result = SegmentResult::default();
+    let status = trace_segments_into(&mut PounceBackend, path, start, o, &mut w, &mut result);
     let r = &result.path;
     eprintln!(
         "stop {:?} {:?} failure {:?} states {} rejected {} work {:?} scans {} last {:?} {:?}",
@@ -147,14 +159,19 @@ fn run(path: &CompiledSystem, start: &StartPoint, o: &SegmentRequest) -> Segment
         r.rejected.len(),
         w.budget_spent(),
         result.monitor.scans.len(),
-        r.states.last().map(|r| {
-            let a = r.state.as_ref().unwrap();
-            (a.temperature, a.pressure, r.active_solids.clone())
+        r.states.last().and_then(|r| {
+            let a = r.state.as_ref()?;
+            Some((a.temperature, a.pressure, &r.active_solids))
         }),
         r.rejected
             .last()
             .map(|r| (&r.failure, r.residual_norm, r.topology_event))
     );
+    (result, w.budget_spent(), status)
+}
+
+fn check_trace(result: &SegmentResult, work: Work, o: &SegmentRequest) {
+    let r = &result.path;
     let mut logged = Work::default();
     for a in &r.arc.log {
         logged.attempts += a.work.attempts;
@@ -165,7 +182,7 @@ fn run(path: &CompiledSystem, start: &StartPoint, o: &SegmentRequest) -> Segment
             r.result(id);
         }
     }
-    assert_eq!(logged, w.budget_spent());
+    assert_eq!(logged, work);
     assert_eq!(
         result
             .monitor
@@ -200,7 +217,6 @@ fn run(path: &CompiledSystem, start: &StartPoint, o: &SegmentRequest) -> Segment
     if o.monitor.is_none() {
         assert!(r.arc.log.iter().all(|a| a.trials == 0 && a.searches == 0));
     }
-    result
 }
 #[test]
 fn sulfate_invariant() {
@@ -364,18 +380,12 @@ fn search_budget_retains_seed() {
 
 #[path = "common/mea.rs"]
 mod mea;
-#[test]
-fn mea_bubble_loading() {
-    use epcsaft_eq::loading::{SaturationSearch, search_loading};
-    let m = mea::model();
-    let (mut a, l, v) = mea::bubble(&m);
-    let topology = DeclaredTopology::new(l, vec![v]).unwrap();
-    let c = compile(&m, topology.clone(), a.clone());
+fn mea_search(c: &CompiledSystem) -> SaturationSearch {
     let mut initial = c.n_feed().to_vec();
     initial[0] = 0.;
     let mut direction = vec![0.; initial.len()];
     direction[0] = 1.;
-    let search = SaturationSearch {
+    SaturationSearch {
         affine: AffineLoading {
             initial,
             direction,
@@ -386,7 +396,17 @@ fn mea_bubble_loading() {
         },
         grid: vec![0.105, 0.115],
         loading_cap: None,
-    };
+    }
+}
+
+#[test]
+fn mea_bubble_loading() {
+    use epcsaft_eq::loading::search_loading;
+    let m = mea::model();
+    let (mut a, l, v) = mea::bubble(&m);
+    let topology = DeclaredTopology::new(l, vec![v]).unwrap();
+    let c = compile(&m, topology.clone(), a.clone());
+    let search = mea_search(&c);
     let reference = search_loading(
         &mut PounceBackend,
         &c,
@@ -423,6 +443,674 @@ fn mea_bubble_loading() {
         at.feed[0], candidate.loading, at.pressure
     );
     assert!((at.feed[0] - candidate.loading).abs() <= c.inputs().policy.tolerances.row);
+}
+
+// #473 F-P4.2. Local reacting flash at fixed T,P. The two finite searches
+// below describe the endpoints separately from the crossing test.
+#[test]
+fn mea_loading_crosses_bubble_both_ways() {
+    use epcsaft_eq::{loading::search_loading, stability::*};
+    let m = mea::model();
+    let (mut a, l, mut v) = mea::bubble(&m);
+    let bubble = compile(
+        &m,
+        DeclaredTopology::new(l.clone(), vec![v.clone()]).unwrap(),
+        a.clone(),
+    );
+    let search = mea_search(&bubble);
+    let (low, high) = (search.affine.lower, search.affine.upper);
+    a.specification.pressure = Intensive::Fixed(search.affine.pressure_pa);
+    v.amount = Free;
+    let liquid = DeclaredTopology::new(l.clone(), vec![]).unwrap();
+    let split = DeclaredTopology::new(l, vec![v.clone()]).unwrap();
+    let cell = |loading, top: &DeclaredTopology| {
+        let mut input = a.clone();
+        input.feed.values[0] = loading;
+        compile(&m, top.clone(), input)
+    };
+    v.composition_guess.clear();
+    let mut req = request(ArclengthRequest {
+        initial_axis: Lever(0),
+        target: Some((Lever(0), 1.)),
+        temperature: [300., 330.],
+        pressure: [1e3, 1e5],
+        ..options()
+    });
+    req.monitor = vapor_monitor();
+    if let Some(mon) = &mut req.monitor {
+        mon.phases = Some(vec![v]);
+    }
+
+    let mut work = DriverLimits::default();
+    let search_result = search_loading(&mut PounceBackend, &bubble, &search, &mut work);
+    eprintln!(
+        "B work {:?} error {:?}",
+        work.budget_spent(),
+        search_result.as_ref().err()
+    );
+    let reference = search_result.as_ref().ok().and_then(|b| {
+        eprintln!(
+            "B complete {} accepted {:?} unresolved {:?} rejected {:?}",
+            b.complete, b.accepted, b.unresolved, b.rejected_loadings
+        );
+        for node in &b.nodes {
+            eprintln!(
+                "B node {} mismatch {} +/- {}",
+                node.loading, node.mismatch, node.pressure_error
+            );
+            mea_record("node", &node.state);
+        }
+        for r in &b.rejected {
+            mea_record("B rejected", r);
+        }
+        for k in &b.candidates {
+            eprintln!(
+                "B loading {} admitted {} radius {:?}",
+                k.loading, k.admitted, k.radius
+            );
+            mea_record("candidate", &k.state);
+        }
+        let k = b.candidates.get(b.accepted?)?;
+        (b.complete && k.admitted && k.state.success)
+            .then_some(&k.state)
+            .and_then(|r| MeaPoint::new("B", r, Some(&k.radius)))
+    });
+
+    let left = cell(low, &liquid);
+    let right = cell(high, &split);
+    let c1 = mea_solve("C1", solve_compiled(&left));
+    let c2 = mea_solve("C2", solve_compiled(&right));
+    let metastable = mea_solve("M", solve_compiled(&cell(high, &liquid)));
+    let vapor = |label, state: Option<&EquilibriumResult>| {
+        let Some(r) = state else {
+            eprintln!("{label} vapor control unavailable without liquid solve");
+            return None;
+        };
+        let mut work = DriverLimits::default();
+        let report = stability_test(
+            &mut PounceBackend,
+            &r.compiled,
+            r,
+            &StabilityOptions {
+                trials: req.monitor.as_ref()?.phases.clone(),
+                ..Default::default()
+            },
+            &mut work,
+        );
+        eprintln!(
+            "{label} vapor work {:?} error {:?}",
+            work.budget_spent(),
+            report.as_ref().err()
+        );
+        let s = report.ok()?;
+        mea_report(label, &s);
+        Some(s)
+    };
+    let no_vapor = vapor("C1", c1.as_ref());
+    let descent = vapor("M", metastable.as_ref());
+    for (label, c, r) in [("C1", &left, &c1), ("C2", &right, &c2)] {
+        mea_searches(label, &m, c.inputs(), r.as_ref());
+    }
+
+    let follow = |label, seed: Option<&EquilibriumResult>, end: &CompiledSystem| {
+        let Some(r) = seed else {
+            eprintln!("{label} unavailable without cold seed");
+            return None;
+        };
+        let setup = straight_cell(&r.compiled, end, &[]).and_then(|path| {
+            let start = path_start(&path, &r.compiled, r.coordinates())?;
+            Ok((path, start))
+        });
+        let (path, start) = setup
+            .inspect_err(|e| eprintln!("{label} setup {e:?}"))
+            .ok()?;
+        eprintln!("{label}");
+        let (out, work, status) = trace(&path, &start, &req);
+        eprintln!(
+            "{label} {status:?} q {:?} retries {} bracket {:?} exhausted {:?}",
+            out.path.path_values.last(),
+            out.path.retries,
+            out.path.arc.bracket,
+            out.path.arc.exhausted
+        );
+        for (kind, states) in [
+            ("accepted", &out.path.states),
+            ("rejected", &out.path.rejected),
+            ("auxiliary", &out.path.arc.auxiliary),
+        ] {
+            for (i, s) in states.iter().enumerate() {
+                mea_record(&format!("{kind} {i}"), s);
+            }
+        }
+        for op in &out.path.arc.log {
+            eprintln!("{op:?}");
+        }
+        for scan in &out.monitor.scans {
+            eprintln!("scan {:?} lineage {:?}", scan.state, scan.lineage);
+            mea_report("monitor", &scan.report);
+        }
+        for (id, x) in &out.monitor.minima {
+            eprintln!(
+                "minimum {id:?} {} {} +/- {}",
+                x.lineage, x.distance, x.error
+            );
+        }
+        for e in &out.events {
+            eprintln!(
+                "{label} {:?} {} {:?} cause {:?} pin {:?} restart {:?} bracket {:?}",
+                e.transition, e.ordinal, e.status, e.cause, e.located, e.restart, e.bracket
+            );
+            for side in [&e.before, &e.after] {
+                eprintln!(
+                    "slope {} +/- {} rows {:?}",
+                    side.slope,
+                    side.error,
+                    evaluate_at(&side.declaration, &side.center).map(|r| r.values)
+                );
+            }
+        }
+        Some((out, work, status))
+    };
+    let forward = follow("forward", c1.as_ref(), &cell(high, &liquid));
+    let reverse = follow("reverse", c2.as_ref(), &cell(low, &split));
+
+    let cold = [
+        c1.as_ref().and_then(|r| MeaPoint::new("C1", r, None)),
+        c2.as_ref().and_then(|r| MeaPoint::new("C2", r, None)),
+    ];
+    let mut ok = reference.is_some() && metastable.is_some();
+    let mut checks = Vec::new();
+    for (label, path, direction, start) in [
+        ("forward", &forward, Transition::FluidAppears, 0),
+        ("reverse", &reverse, Transition::FluidDisappears, 1),
+    ] {
+        let Some((out, _, status)) = path else {
+            eprintln!("{label} endpoint and pin checks unavailable");
+            ok = false;
+            continue;
+        };
+        let p = &out.path;
+        let reached = p.stop == epcsaft_eq::characteristic::ContinuationStop::ReachedTarget
+            && p.path_values
+                .last()
+                .is_some_and(|q| (q - 1.).abs() <= 1e-10);
+        ok &= status.is_ok() && reached && out.events.len() == 1;
+        for (name, r, expected) in [
+            ("start", p.states.first(), start),
+            ("end", p.states.last().filter(|_| reached), 1 - start),
+        ] {
+            let point = r.and_then(|r| MeaPoint::new(name, r, None));
+            ok &= point
+                .as_ref()
+                .is_some_and(|v| mea_topology(v.r, expected + 1));
+            ok &= mea_compare(
+                &format!("{label} {name}"),
+                point.as_ref(),
+                cold[expected].as_ref(),
+                expected + 1,
+            );
+        }
+        let Some(event) = out.events.first() else {
+            eprintln!("{label} pin, S and limit unavailable");
+            continue;
+        };
+        let pin = p.result(event.located);
+        let measured = MeaPoint::new(label, pin, None);
+        ok &= mea_compare(
+            &format!("{label} B"),
+            measured.as_ref(),
+            reference.as_ref(),
+            2,
+        );
+        let Some(at) = pin.state.as_ref() else {
+            ok = false;
+            continue;
+        };
+        let loading = at.feed[0];
+        ok &= event.transition == direction
+            && event.ordinal == 1
+            && event.status == EventStatus::Crossed
+            && event
+                .restart
+                .is_some_and(|id| mea_topology(p.result(id), 2 - start))
+            && event.before.declaration.phases().len() == start + 1
+            && event.after.declaration.phases().len() == 2 - start
+            && at.phases.len() == 2
+            && at.phases[1].amount == 0.;
+        for r in &p.states {
+            let Some(s) = r.state.as_ref() else {
+                ok = false;
+                continue;
+            };
+            let count = if s.feed[0] < loading { 1 } else { 2 };
+            ok &= s.feed[0] != loading
+                && mea_topology(r, count)
+                && s.phases.iter().all(|f| f.amount > 0.);
+        }
+        let mut local_input = a.clone();
+        local_input.feed.values.clone_from(&at.feed);
+        local_input.specification.temperature = Intensive::Fixed(at.temperature);
+        local_input.specification.pressure = Intensive::Fixed(at.pressure);
+        let s = mea_solve(
+            "cold at pin",
+            solve_compiled(&compile(&m, liquid.clone(), local_input)),
+        );
+        let local = s.as_ref().and_then(|r| MeaPoint::new("S", r, None));
+        ok &= mea_compare(&format!("{label} S"), measured.as_ref(), local.as_ref(), 1);
+        checks.extend(s);
+        if direction == Transition::FluidAppears {
+            let seed = p.states.iter().find(|r| mea_topology(r, 2));
+            let Some(seed) = seed else {
+                eprintln!("D1-D3 unavailable without a corrected two-phase state");
+                ok = false;
+                continue;
+            };
+            let solve = |name, loading, seed: &EquilibriumResult| {
+                let c = cell(loading, &split);
+                let y = c
+                    .layout()
+                    .columns()
+                    .iter()
+                    .map(|&col| {
+                        seed.compiled
+                            .layout()
+                            .column(col)
+                            .map(|j| seed.coordinates()[j])
+                    })
+                    .collect::<Option<Vec<_>>>()?;
+                mea_solve(
+                    name,
+                    continue_compiled(
+                        &c,
+                        &StartPoint::coordinates(y),
+                        &mut PounceBackend,
+                        &mut DriverLimits::default(),
+                    ),
+                )
+            };
+            let offsets = [("D1", 4e-5), ("D2", 2e-5), ("D3", 1e-5)]
+                .map(|(name, h)| solve(name, loading + h, seed));
+            let points = offsets
+                .each_ref()
+                .map(|s| s.as_ref().and_then(|r| MeaPoint::new("D", r, None)));
+            ok &= mea_limit(measured.as_ref(), points.each_ref().map(Option::as_ref));
+            checks.extend(offsets.into_iter().flatten());
+            if c2.is_none()
+                && reached
+                && let Some(end) = p.states.last()
+            {
+                let _ = solve("C2 from forward endpoint", high, end);
+            }
+        }
+    }
+
+    // All independent controls, both directions and every available comparison
+    // are recorded before any check can terminate the test.
+    for r in checks
+        .iter()
+        .chain(c1.iter())
+        .chain(c2.iter())
+        .chain(metastable.iter())
+    {
+        check_balances(r);
+    }
+    for (out, work, _) in [&forward, &reverse].into_iter().flatten() {
+        check_trace(out, *work, &req);
+    }
+    assert!(
+        no_vapor.as_ref().is_some_and(mea_decided),
+        "C1 vapor control"
+    );
+    assert!(
+        descent.is_some_and(|s| s.descent() == StabilityDescent::ResolvedDescent),
+        "M vapor control"
+    );
+    assert!(
+        ok,
+        "MEA crossing or state comparison failed, see recorded evidence"
+    );
+}
+
+fn mea_record(label: &str, r: &EquilibriumResult) {
+    eprintln!(
+        "{label} success {} residual {} cause {:?} {:?} work {:?} point {:?}",
+        r.success,
+        r.residual_norm,
+        r.failure,
+        r.topology_event,
+        r.work_consumed,
+        r.coordinates()
+    );
+    if let Some(s) = &r.state {
+        eprintln!(
+            "L {} T {} P {} (mol, mol/m3) {:?}",
+            s.feed[0],
+            s.temperature,
+            s.pressure,
+            s.phases
+                .iter()
+                .map(|p| (p.amount, p.molar_density()))
+                .collect::<Vec<_>>()
+        );
+    }
+    for a in &r.attempts {
+        eprintln!(
+            "attempt {:?} {:?} {:?} residual {} {:?} {:?}",
+            a.kind, a.origin, a.status, a.residual_norm, a.failure, a.work
+        );
+    }
+}
+
+fn mea_solve(
+    label: &str,
+    solve: Result<EquilibriumResult, DeclaredError>,
+) -> Option<EquilibriumResult> {
+    let r = solve.inspect_err(|e| eprintln!("{label} {e:?}")).ok()?;
+    mea_record(label, &r);
+    (r.success && r.state.is_some()).then_some(r)
+}
+
+fn mea_decided(r: &StabilityReport) -> bool {
+    r.completed
+        && r.descent() == StabilityDescent::NoWitness
+        && r.undecided().is_empty()
+        && r.projection_failure.is_none()
+}
+
+fn mea_report(label: &str, r: &StabilityReport) {
+    eprintln!(
+        "{label} completed {} {:?} undecided {:?} projection {:?} {} trials {}",
+        r.completed,
+        r.descent(),
+        r.undecided(),
+        r.projection_failure,
+        r.message,
+        r.trial_invocations
+    );
+    for t in &r.trials {
+        eprintln!(
+            "{:?} {} {} {:?} TPD/RT {:?} error {:?} plane {:?} {} {}",
+            t.phase.kind,
+            t.seed,
+            t.evidence,
+            t.disposition,
+            t.quantities.get("tpd_over_rt"),
+            t.quantities.get("tpd_error_estimate_over_rt"),
+            t.quantities.get("plane_value_error_estimate_over_rt"),
+            t.message,
+            t.diagnostic_cause
+        );
+    }
+}
+
+fn mea_searches(
+    label: &str,
+    m: &HelmholtzModel,
+    a: &DeclaredInputs,
+    state: Option<&EquilibriumResult>,
+) {
+    use epcsaft_eq::stability::*;
+    let full = StabilityOptions {
+        mode: StabilitySearchMode::Full,
+        ..Default::default()
+    };
+    if let Some(r) = state {
+        let options = GlobalStabilityOptions {
+            full: full.clone(),
+            restarts: 8,
+            iterations: 2048,
+            evaluations: 4096,
+        };
+        let mut work = DriverLimits::default();
+        match stability_test_global(&mut PounceBackend, &r.compiled, r, &options, &mut work) {
+            Err(e) => eprintln!("{label} Global refused {e:?}"),
+            Ok(g) => {
+                mea_report("Global Full", &g.full);
+                eprintln!(
+                    "{label} Global restarts {} iterations {} evaluations {} additional {} unresolved {} exhausted {}",
+                    g.restarts,
+                    g.iterations,
+                    g.evaluations,
+                    g.additional_witnesses.len(),
+                    g.unresolved,
+                    g.exhausted
+                );
+                for t in g.additional_witnesses {
+                    eprintln!("witness {:?} {:?}", t.composition, t.quantities);
+                }
+            }
+        }
+        eprintln!("{label} Global work {:?}", work.budget_spent());
+    } else {
+        eprintln!("{label} Global unavailable without declared solve");
+    }
+
+    let mut work = DriverLimits::default();
+    let result = discover_phases(&mut PounceBackend, m, a, &full, &mut work);
+    eprintln!(
+        "{label} discovery work {:?} error {:?}",
+        work.budget_spent(),
+        result.as_ref().err()
+    );
+    let Ok(d) = result else { return };
+    eprintln!(
+        "discovery {:?} {} failures {:?} unsearched {:?} final {:?} vanished {:?}",
+        d.termination, d.message, d.failures, d.unsearched, d.final_round, d.vanished_rounds
+    );
+    for (role, r) in d.declaration_roles.iter().zip(&d.declarations) {
+        mea_record(role, r);
+    }
+    for round in &d.rounds {
+        mea_report("Full", round);
+    }
+    // Same checked Full admission as epcsaft-py, including a partitioned
+    // endpoint search after a vanished phase.
+    let checked = d.candidate.as_ref().is_some_and(|r| {
+        mea_record("discovery candidate", r);
+        let decided =
+            |s: &StabilityReport| mea_decided(s) && s.parent_coordinates == r.coordinates();
+        d.completed()
+            && r.success
+            && match d.final_round {
+                Some(i) => d.rounds.get(i).is_some_and(decided),
+                None => d
+                    .vanished_rounds
+                    .last()
+                    .is_some_and(|&(_, i)| i < d.rounds.len() && d.rounds[i..].iter().all(decided)),
+            }
+    });
+    eprintln!("{label} checked Full flash {checked}");
+}
+
+fn mea_topology(r: &EquilibriumResult, count: usize) -> bool {
+    let p = r.compiled.phases();
+    r.success
+        && (1..=2).contains(&count)
+        && p.len() == count
+        && p[0].kind == Liquid
+        && p[0].support == [0, 1, 2, 3, 4, 5, 6, 7, 8]
+        && r.state.as_ref().is_some_and(|s| {
+            s.phases.len() == count
+                && (count == 1
+                    || (p[1].kind == Vapor
+                        && p[1].support == [0, 1, 2]
+                        && s.phases[0].molar_density() > s.phases[1].molar_density()))
+        })
+}
+
+struct MeaPoint<'a> {
+    r: &'a EquilibriumResult,
+    at: &'a PhasePoint,
+    estimate: Option<EquilibriumNumericalEstimates>,
+    reference: Option<&'a [f64]>,
+}
+
+impl<'a> MeaPoint<'a> {
+    fn new(label: &str, r: &'a EquilibriumResult, reference: Option<&'a [f64]>) -> Option<Self> {
+        let at = r.state.as_ref()?;
+        let estimate = if reference.is_none() {
+            Some(
+                epcsaft_eq::sensitivity::equilibrium_numerical_estimates(&r.action_state())
+                    .inspect_err(|e| eprintln!("{label} estimate refused {e:?}"))
+                    .ok()?,
+            )
+        } else {
+            None
+        };
+        let point = Self {
+            r,
+            at,
+            estimate,
+            reference,
+        };
+        let radius = point.radius();
+        eprintln!("{label} radius {radius:?}");
+        (r.success
+            && radius.len() == at.point.len()
+            && radius.iter().all(|e| e.is_finite() && *e >= 0.))
+        .then_some(point)
+    }
+    fn radius(&self) -> &[f64] {
+        self.estimate.as_ref().map_or_else(
+            || self.reference.unwrap_or_default(),
+            |e| e.coordinates.radius.as_slice(),
+        )
+    }
+    // Fixed coordinates (including the zero vapor pin) have zero radius.
+    fn error(&self, col: epcsaft_eq::layout::Coordinate) -> f64 {
+        let layout = self.r.compiled.layout();
+        if col == Loading
+            && let Some(j) = layout.column(Lever(0))
+        {
+            return 0.01 * self.radius()[j];
+        }
+        layout.column(col).map_or(0., |j| self.radius()[j])
+    }
+}
+
+fn mea_compare(label: &str, a: Option<&MeaPoint>, b: Option<&MeaPoint>, phases: usize) -> bool {
+    let (Some(a), Some(b)) = (a, b) else {
+        eprintln!("{label} unavailable");
+        return false;
+    };
+    if !mea_topology(a.r, a.at.phases.len())
+        || !mea_topology(b.r, phases)
+        || a.at.phases.len() < phases
+    {
+        return false;
+    }
+    let mut ok = true;
+    let mut compare = |col, x: f64, y: f64| {
+        let delta = (x - y).abs();
+        let limit = if matches!(col, LogMoleFraction { .. }) {
+            1e-10
+        } else {
+            1e-12_f64.max(1e-10 * x.abs().max(y.abs()))
+        };
+        // Only log-packing errors may be used for the packing comparison.
+        let paired = match col {
+            LogPacking(i) => (a.at.phases[i].eta.ln() - b.at.phases[i].eta.ln()).abs(),
+            _ => delta,
+        };
+        let error = a.error(col) + b.error(col);
+        let pass = delta <= limit || paired <= error;
+        eprintln!(
+            "{label} {col:?} delta {delta:e} limit {limit:e} coordinate delta {paired:e} radius {error:e} pass {pass}"
+        );
+        ok &= pass;
+    };
+    let loading = |p: &MeaPoint| {
+        p.r.compiled
+            .layout()
+            .column(Loading)
+            .map_or(p.at.feed[0], |j| p.at.point[j])
+    };
+    compare(Loading, loading(a), loading(b));
+    compare(Temperature, a.at.temperature, b.at.temperature);
+    compare(Pressure, a.at.pressure, b.at.pressure);
+    for phase in 0..phases {
+        let (x, y) = (&a.at.phases[phase], &b.at.phases[phase]);
+        compare(Amount(phase), x.amount, y.amount);
+        compare(LogPacking(phase), x.molar_density(), y.molar_density());
+        for &species in &b.r.compiled.phases()[phase].support {
+            compare(
+                LogMoleFraction { phase, species },
+                x.composition[species].ln(),
+                y.composition[species].ln(),
+            );
+        }
+    }
+    ok
+}
+
+// rho = sum(x)/V. Use the original row-series projection for the ladder's
+// density units, since a log-packing radius is not a density error.
+fn mea_density_error(p: &MeaPoint) -> Option<f64> {
+    let c = &p.r.compiled;
+    let n = p.at.point.len();
+    let mut y = [p.at.point.clone(), vec![0.; n]];
+    let control = vec![0.; extended_control_width(c)];
+    let mut g = epcsaft_eq::math::Matrix::from_fn(1, n, |_, _| 0.);
+    let f = &p.at.phases[0];
+    for j in 0..n {
+        y[1][j] = 1.;
+        let series = evaluate_row_series(c, p.at, &y, &control)
+            .inspect_err(|e| eprintln!("density action {e:?}"))
+            .ok()?;
+        y[1][j] = 0.;
+        let d = &series.phase.get(1)?[0];
+        let ds = d[2..2 + f.composition.len()].iter().sum::<f64>();
+        g[(0, j)] = (ds - f.molar_density() * d[1]) / f.volume;
+    }
+    let err = epcsaft_eq::sensitivity::project_numerical_estimate(p.estimate.as_ref()?, &g)
+        .inspect_err(|e| eprintln!("density estimate {e:?}"))
+        .ok()?
+        .radius[0];
+    eprintln!("liquid density radius {err:e}");
+    (err.is_finite() && err >= 0.).then_some(err)
+}
+
+fn mea_limit(pin: Option<&MeaPoint>, d: [Option<&MeaPoint>; 3]) -> bool {
+    let (Some(pin), [Some(a), Some(b), Some(c)]) = (pin, d) else {
+        eprintln!("limit unavailable");
+        return false;
+    };
+    let points = [pin, a, b, c];
+    if !points.iter().all(|p| mea_topology(p.r, 2)) {
+        return false;
+    }
+    let mut ok = [a, b, c].iter().all(|p| p.at.phases[1].amount > 0.);
+    let mut limit = |col, [p, x, y, z]: [f64; 4], error: f64| {
+        let e1 = 2. * z - y;
+        let delta = (e1 - p).abs();
+        let truncation = (e1 - (2. * y - x)).abs();
+        eprintln!("limit {col:?} delta {delta:e} truncation {truncation:e} propagated {error:e}");
+        ok &= delta <= truncation + error;
+    };
+    let error = |col| pin.error(col) + 2. * c.error(col) + b.error(col);
+    for species in 0..9 {
+        let col = LogMoleFraction { phase: 0, species };
+        limit(
+            col,
+            points.map(|p| p.at.phases[0].composition[species].ln()),
+            error(col),
+        );
+    }
+    limit(
+        Amount(1),
+        points.map(|p| p.at.phases[1].amount),
+        error(Amount(1)),
+    );
+    let [Some(ep), Some(eb), Some(ec)] = [pin, b, c].map(mea_density_error) else {
+        eprintln!("density limit unresolved");
+        return false;
+    };
+    limit(
+        LogDensity(0),
+        points.map(|p| p.at.phases[0].molar_density()),
+        ep + eb + 2. * ec,
+    );
+    ok
 }
 
 #[allow(dead_code)]
