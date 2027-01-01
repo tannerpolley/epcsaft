@@ -1445,29 +1445,36 @@ fn maximum_temperature_is_not_a_transverse_onset() {
     assert_eq!(trace.status, Some(EventStatus::Grazing));
 }
 
-#[test]
-fn exchanged_liquid_labels_are_never_admitted() {
-    use epcsaft_eq::nlp::*;
-    struct Exchange(usize);
-    impl NlpBackend for Exchange {
-        fn solve(
-            &mut self,
-            p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
-            s: &Start,
-            o: &Options,
-        ) -> Result<SolveOutcome, DriverDefect> {
-            self.0 += 1;
-            let mut out = PounceBackend.solve(p, s, o)?;
-            if self.0 == 2 {
-                let x = &mut out.evidence.endpoint.as_mut().unwrap().x;
-                // The first two blocks are log composition, amount and packing.
-                for j in 0..4 {
-                    x.swap(j, j + 4);
-                }
-            }
-            Ok(out)
+use epcsaft_eq::nlp::{DriverDefect, NlpBackend, NlpProblem, Options, SolveOutcome, Start, Status};
+struct Exchange(usize, bool);
+impl NlpBackend for Exchange {
+    fn solve(
+        &mut self,
+        p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
+        s: &Start,
+        o: &Options,
+    ) -> Result<SolveOutcome, DriverDefect> {
+        self.0 += 1;
+        if self.1 && self.0 == 3 {
+            return Ok(SolveOutcome {
+                status: Status::UserRequestedStop,
+                stop: Some(epcsaft_eq::nlp::Stop::Cancelled),
+                evidence: Default::default(),
+            });
         }
+        let mut out = PounceBackend.solve(p, s, o)?;
+        if self.0 == 2 {
+            let x = &mut out.evidence.endpoint.as_mut().unwrap().x;
+            // The first two blocks are log composition, amount and packing.
+            for j in 0..4 {
+                x.swap(j, j + 4);
+            }
+        }
+        Ok(out)
     }
+}
+
+fn exchanged_trace(cancel: bool) -> SegmentResult {
     // Symmetric unlike repulsion gives equal densities on opposite liquid
     // branches, so a swap passes both density anchors.
     let mut params = model(&[0, 0]).parameters().clone();
@@ -1488,17 +1495,40 @@ fn exchanged_liquid_labels_are_never_admitted() {
     let start = path_start(&c, &parent, solved(&parent).coordinates()).unwrap();
     let mut req = request(options());
     req.arc.initial_axis = Pressure;
-    req.arc.options.max_retries_per_step = 0;
+    req.arc.options.max_retries_per_step = usize::from(cancel);
     req.arc.temperature = [100., 350.];
     req.arc.target = Some((Pressure, 5.1e6));
-    let result = trace_segments(
-        &mut Exchange(0),
+    trace_segments(
+        &mut Exchange(0, cancel),
         &c,
         &start,
         &req,
         &mut DriverLimits::default(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+#[test]
+fn a_refused_corrector_does_not_inherit_an_earlier_swap() {
+    let result = exchanged_trace(true);
+    let rejected = &result.path.rejected;
+    assert_eq!(rejected.len(), 2);
+    assert!(
+        matches!(&rejected[0].failure, Some(DeclaredError::RefusedOperation { detail, .. }) if detail.contains("swapped"))
+    );
+    assert_eq!(
+        rejected[1].optimizer_outcome.as_ref().unwrap().stop,
+        Some(epcsaft_eq::nlp::Stop::Cancelled)
+    );
+    let arc = &result.path.arc;
+    assert_eq!(arc.exhausted, Some(ArcLimit::Retries));
+    assert!(result.status.is_none(), "status={:?}", result.status);
+    assert!(arc.bracket.is_none() && !arc.unlocated);
+}
+
+#[test]
+fn exchanged_liquid_labels_are_never_admitted() {
+    let result = exchanged_trace(false);
     assert!(!result.path.success());
     assert_eq!(result.path.states.len(), 1);
     assert_eq!(result.path.rejected.len(), 1);
@@ -2222,4 +2252,68 @@ fn sparse_scan_with_two_liquid_onsets() {
     );
     assert_eq!(trace.events[0].transition, Transition::FluidAppears);
     assert!((temperature(trace.events[0].located) - 297.885096).abs() < 1e-5);
+}
+
+struct CancelAfterCrossing(usize);
+
+impl NlpBackend for CancelAfterCrossing {
+    fn solve(
+        &mut self,
+        p: std::rc::Rc<std::cell::RefCell<dyn NlpProblem>>,
+        s: &Start,
+        o: &Options,
+    ) -> Result<SolveOutcome, DriverDefect> {
+        self.0 += 1;
+        if self.0 <= 2 {
+            return PounceBackend.solve(p, s, o);
+        }
+        Ok(SolveOutcome {
+            status: Status::UserRequestedStop,
+            stop: Some(epcsaft_eq::nlp::Stop::Cancelled),
+            evidence: Default::default(),
+        })
+    }
+}
+
+#[test]
+fn a_failed_crossing_landing_does_not_leave_an_unlocated_bracket() {
+    let (path, start) = binary();
+    let outcomes = [0, 1].map(|max_retries| {
+        let mut req = request(options());
+        req.arc.initial_axis = Pressure;
+        req.arc.temperature = [100., 350.];
+        // The predictor reaches 1,008,282 Pa and the corrected step reaches 1,008,319 Pa.
+        req.arc.target = Some((Pressure, 1_008_300.));
+        req.arc.options.max_retries_per_step = max_retries;
+        let result = trace_segments(
+            &mut CancelAfterCrossing(0),
+            &path,
+            &start,
+            &req,
+            &mut DriverLimits::default(),
+        )
+        .unwrap();
+        let arc = &result.path.arc;
+        assert!(arc.log.windows(2).any(|pair| {
+            pair[0].operation == Operation::Step
+                && pair[0].result == Some(Record::Auxiliary(0))
+                && pair[1].operation == Operation::Target
+                && pair[1].result == Some(Record::Rejected(0))
+        }));
+        assert_eq!(result.path.rejected.len(), max_retries + 1);
+        for rejected in &result.path.rejected {
+            assert_eq!(
+                rejected.optimizer_outcome.as_ref().unwrap().stop,
+                Some(epcsaft_eq::nlp::Stop::Cancelled)
+            );
+        }
+        assert_eq!(arc.exhausted, Some(ArcLimit::Retries));
+        (max_retries, arc.bracket, arc.unlocated)
+    });
+    assert!(
+        outcomes
+            .iter()
+            .all(|(_, bracket, unlocated)| bracket.is_none() && !unlocated),
+        "(max_retries_per_step, bracket, unlocated) = {outcomes:?}"
+    );
 }

@@ -1463,6 +1463,7 @@ fn follow(
         let (slope, err) = outgoing(run, c, pin, i)?;
         evidence.incident_slope = Some((slope, err));
         require(slope > err, "unresolved removed-phase slope")?;
+        evidence.monitor.removed = Some(Removed::new(pin, i));
     }
     let mut minima = if let Some(m) = &o.monitor {
         evidence
@@ -1474,29 +1475,9 @@ fn follow(
     } else {
         vec![]
     };
+    let removed = evidence.monitor.removed.as_ref();
     if minima.iter().any(|m| {
-        if m.distance > m.error {
-            return false;
-        }
-        let Some((pin, i)) = incident else {
-            return true;
-        };
-        let p = &point(pin).phases[i];
-        // Compare in the same dimensionless coordinates as a returned
-        // trial. Cap the propagated uncertainty at phase coincidence.
-        let error = m.error.min(policy::PHASE_COINCIDENCE_DISTANCE.value);
-        let matched = |x: f64, y: f64| crate::phase_diagram::close(x, y) || (x - y).abs() <= error;
-        m.distance < -m.error
-            || m.trial.phase.kind != pin.compiled.phases()[i].kind
-            || !matched(
-                m.trial.quantities["molar_density_mol_m3"] / densities(point(pin))[i],
-                1.,
-            )
-            || !p
-                .composition
-                .iter()
-                .zip(&m.trial.composition)
-                .all(|(&x, &y)| matched(x, y))
+        m.distance <= m.error && (m.distance < -m.error || !removed.is_some_and(|p| p.matches(m)))
     }) {
         evidence.status = Some(
             if c.condition().is_some() && minima.iter().any(|m| m.distance < -m.error) {
@@ -1531,7 +1512,10 @@ fn follow(
             let rate = |axis| l.column(axis).map_or(0., |j| t.direction[j] / at.point[j]);
             speed = speed.max((rate(Pressure) - rate(Temperature)).abs());
         }
+        // Only unresolved monitor or locator evidence survives a retry.
+        let mut unresolved_interval = (evidence.status, run.out.arc.bracket);
         for retry in 0..=run.o.options.max_retries_per_step {
+            (evidence.status, run.out.arc.bracket) = unresolved_interval;
             let seed = restart_seed.take();
             if seed.is_none() {
                 step = step.min(0.9 * policy::DENSITY_ANCHOR_LOG_WINDOW.value / speed);
@@ -1781,6 +1765,8 @@ fn follow(
                         }
                     }
                 } else {
+                    // A refused landing invalidates the provisional crossing bracket.
+                    run.out.arc.bracket = unresolved_interval.1;
                     if let Ok(r) = &result {
                         if let TopologyEvent::PhaseDisappearance(i) = r.topology_event
                             && let Some(j) = l.column(Amount(i))
@@ -1883,6 +1869,9 @@ fn follow(
                     ArcLimit::Retries
                 });
                 return Ok(Stop::BudgetExhausted);
+            }
+            if right.is_some() || !events.is_empty() {
+                unresolved_interval = (evidence.status, run.out.arc.bracket);
             }
             step = h / 2.;
             if step < run.o.options.minimum_step {
@@ -2127,6 +2116,7 @@ mod tests {
         TrackedCompetitor,
         RefuseOnce,
         Superseded,
+        RefusedAfterUnresolved,
         AmbiguousRetry,
         NegativeReturn,
     }
@@ -2175,7 +2165,9 @@ mod tests {
                     max_steps: 10,
                     max_retries_per_step: match case {
                         Scenario::NegativeReturn => 0,
-                        Scenario::Superseded | Scenario::AmbiguousRetry => 1,
+                        Scenario::Superseded
+                        | Scenario::AmbiguousRetry
+                        | Scenario::RefusedAfterUnresolved => 1,
                         _ => 10,
                     },
                     envelope_max_log_step: 0.05,
@@ -2247,6 +2239,9 @@ mod tests {
                 if case == Scenario::AmbiguousRetry {
                     // Every backward section jumps outside the identity window.
                     t = minimum(0.55, 0.1);
+                } else if case == Scenario::RefusedAfterUnresolved {
+                    refuse.set(true);
+                    t.evidence = "unresolved".into();
                 } else if case == Scenario::Superseded {
                     t.evidence = "unresolved".into();
                 } else if case == Scenario::TrackedCompetitor
@@ -2287,6 +2282,7 @@ mod tests {
                         refuse.set(true);
                         vec![]
                     }
+                    (Scenario::RefusedAfterUnresolved, 1) => vec![minimum(0.1, 0.1)],
                     (Scenario::Superseded, 1) => {
                         // Reject the first section, then refuse the tracked scan on retry.
                         refuse.set(true);
@@ -2423,6 +2419,26 @@ mod tests {
         assert_eq!(witness.bracket[0], Accepted(3));
         assert_eq!(witness.negative.trial.composition[0], 0.5);
         assert!(witness.positive.distance > 0. && witness.negative.distance < 0.);
+    }
+
+    #[test]
+    fn unresolved_monitor_evidence_survives_a_refused_retry() {
+        let out = controlled_fold(Scenario::RefusedAfterUnresolved);
+        assert_eq!(out.status, Some(EventStatus::UnresolvedTrial));
+        assert_eq!(
+            out.path.arc.bracket,
+            Some([Record::Accepted(0), Record::Auxiliary(0)])
+        );
+        assert!(out.path.arc.unlocated);
+        assert_eq!(out.path.arc.exhausted, Some(ArcLimit::Retries));
+        assert_eq!(
+            out.path.rejected[0]
+                .optimizer_outcome
+                .as_ref()
+                .unwrap()
+                .stop,
+            Some(crate::nlp::Stop::Cancelled)
+        );
     }
 
     #[test]
@@ -2596,3 +2612,7 @@ mod tests {
         assert!(pair(pos, neg).is_err());
     }
 }
+
+#[cfg(test)]
+#[path = "incident_tests.rs"]
+mod incident_tests;
