@@ -93,7 +93,10 @@ def test_triple_point_and_off_reference_slopes() -> None:
     compiled = eq.compile_problem(model, request)
     with pytest.raises(ValueError, match="no recorded declaration"):
         eq.derivative(model, traced, "Temperature", "pressure_pa")
-    with pytest.raises(ParameterError, match="solve_equilibrium.*start=state"):
+    with pytest.raises(
+        ParameterError,
+        match=r"If state\.declaration is available.*separate fixed physical problem with Saturated\(\)",
+    ):
         eq.derivative(model, traced, "Temperature", "pressure_pa", compiled=compiled)
     direct = eq.solve_equilibrium(model, request)
     assert direct.success and direct.declaration is not None, direct.message

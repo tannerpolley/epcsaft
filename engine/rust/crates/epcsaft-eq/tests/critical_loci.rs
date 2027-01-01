@@ -357,20 +357,28 @@ fn both_endpoints() {
 
 // DiagramSeed reports sum(x)/V and x_i/sum(x), not the independent log coordinates.
 // Project the row errors onto those physical quantities, including the free T column.
-fn point_errors(r: &EquilibriumResult) -> Option<Vec<f64>> {
+fn point_errors(r: &EquilibriumResult, intensive: layout::Coordinate) -> Option<Vec<f64>> {
     use sensitivity::{equilibrium_numerical_estimates, project_numerical_estimate};
     let at = r.state.as_ref()?;
     let c = &r.compiled;
-    let e = equilibrium_numerical_estimates(&r.action_state()).ok()?;
+    let e = equilibrium_numerical_estimates(&r.action_state())
+        .inspect_err(|e| eprintln!("row estimate refused {e:?}"))
+        .ok()?;
     let n = at.point.len();
-    let mut g = math::Matrix::from_fn(10, n, |_, _| 0.);
+    let mut g = math::Matrix::from_fn(1 + 3 * at.phases.len(), n, |_, _| 0.);
     let mut y = [at.point.clone(), vec![0.; n]];
     let control = vec![0.; rows::extended_control_width(c)];
     for j in 0..n {
         y[1][j] = 1.;
-        let series = rows::evaluate_row_series(c, at, &y, &control).ok()?;
+        let series = rows::evaluate_row_series(c, at, &y, &control)
+            .inspect_err(|e| eprintln!("projection column {j} refused {e:?}"))
+            .ok()?;
         y[1][j] = 0.;
-        g[(0, j)] = *series.pressure.get(1)?;
+        g[(0, j)] = match intensive {
+            Temperature => *series.temperature.get(1)?,
+            Pressure => *series.pressure.get(1)?,
+            _ => return None,
+        };
         for (p, f) in at.phases.iter().enumerate() {
             let d = &series.phase.get(1)?[p];
             let sum = f.composition.iter().sum::<f64>();
@@ -381,7 +389,52 @@ fn point_errors(r: &EquilibriumResult) -> Option<Vec<f64>> {
             }
         }
     }
-    Some(project_numerical_estimate(&e, &g).ok()?.radius)
+    Some(
+        project_numerical_estimate(&e, &g)
+            .inspect_err(|e| eprintln!("projection refused {e:?}"))
+            .ok()?
+            .radius,
+    )
+}
+
+fn paired_point(
+    index: usize,
+    x: f64,
+    y: f64,
+    allowance: f64,
+    line_error: &Option<Vec<f64>>,
+    point_error: &Option<Vec<f64>>,
+) -> EquilibriumComparison {
+    let estimate = |errors: &Option<Vec<f64>>| {
+        let Some(e) = errors else {
+            return NumericalEstimate::default();
+        };
+        let absolute = e[index];
+        NumericalEstimate {
+            absolute,
+            chart: absolute,
+            available: true,
+            resolved: absolute.is_finite() && absolute >= 0. && absolute < x.abs().min(y.abs()),
+            cause: String::new(),
+        }
+    };
+    let ea = estimate(line_error);
+    let eb = estimate(point_error);
+    let result = compare_equilibrium_quantity(
+        Quantity::Linear,
+        x,
+        y,
+        allowance,
+        &ea,
+        &eb,
+        ComparisonEligibility::default(),
+        ComparisonMode::EstimatedError,
+    );
+    eprintln!(
+        "paired delta={} left={ea:?} right={eb:?} cause={}",
+        result.difference, result.cause
+    );
+    result
 }
 
 // Packet 7, extrapolated near the upper endpoint. Keep the two liquids in trace order.
@@ -450,9 +503,9 @@ fn fixed_temperature_points(
         if !ordered(&at) || !ordered(&s) {
             continue;
         }
-        let point_error = std::cell::LazyCell::new(|| point_errors(&point));
+        let point_error = std::cell::LazyCell::new(|| point_errors(&point, Pressure));
         let mut compare = |r: &EquilibriumResult, a: &DiagramSeed, control: bool| {
-            let line_error = std::cell::LazyCell::new(|| point_errors(r));
+            let line_error = std::cell::LazyCell::new(|| point_errors(r, Pressure));
             let mut worst = (0., String::new());
             let mut check = |index: usize, name: String, x: f64, y: f64, required: bool| {
                 let delta = (x - y).abs();
@@ -471,37 +524,8 @@ fn fixed_temperature_points(
                     ok &= !control || !required;
                     return;
                 }
-                let estimate = |errors: &Option<Vec<f64>>| {
-                    let Some(e) = errors else {
-                        return NumericalEstimate::default();
-                    };
-                    let absolute = e[index];
-                    NumericalEstimate {
-                        absolute,
-                        chart: absolute,
-                        available: true,
-                        resolved: absolute.is_finite()
-                            && absolute >= 0.
-                            && absolute < x.abs().min(y.abs()),
-                        cause: String::new(),
-                    }
-                };
-                let ea = estimate(&line_error);
-                let eb = estimate(&point_error);
-                let result = compare_equilibrium_quantity(
-                    Quantity::Linear,
-                    x,
-                    y,
-                    allowance,
-                    &ea,
-                    &eb,
-                    ComparisonEligibility::default(),
-                    ComparisonMode::EstimatedError,
-                );
-                eprintln!(
-                    "{label} control={control} paired {name} {delta:e} {:e} {:e} {}",
-                    ea.absolute, eb.absolute, result.cause
-                );
+                eprintln!("{label} control={control} paired {name}");
+                let result = paired_point(index, x, y, allowance, &line_error, &point_error);
                 ok &= if control {
                     matches!(result.cause, "outside_estimates" | "ordinary_achievable")
                 } else {
@@ -1159,6 +1183,418 @@ fn low_t_options(monitored: bool, (t, p): ([f64; 2], [f64; 2])) -> LineOptions {
     });
     o
 }
+// F-P3.4. The two-liquid path has no vapor and does no trial work. The
+// separate critical candidate cannot establish connectivity or passage.
+fn record_cell(label: &str, r: &EquilibriumResult) {
+    eprintln!(
+        "{label} success={} state={:?} amounts={:?} coordinates={:?} norm={} scaled={:?} raw={:?} unstable={} minimum={:?} band={:?} topology={:?} work={:?} attempts={:?} first={:?} numerical={:?} failure={:?} estimate={:?}",
+        r.success,
+        DiagramSeed::from_result(r),
+        r.state
+            .as_ref()
+            .map(|s| s.phases.iter().map(|p| p.amount).collect::<Vec<_>>()),
+        r.coordinates(),
+        r.residual_norm,
+        r.classified_residuals,
+        r.raw_residuals,
+        r.unstable,
+        r.reduced_hessian_equilibrated,
+        r.reduced_hessian_band,
+        r.topology_event,
+        r.work_consumed,
+        r.attempts,
+        r.first_failure,
+        r.first_numerical_failure,
+        r.failure,
+        r.estimate_failure
+    );
+}
+
+fn fixed_pressure_pair(
+    m: &HelmholtzModel,
+    z: &[f64],
+    s: &DiagramSeed,
+) -> Result<EquilibriumResult, DeclaredError> {
+    eprintln!("fixed-P cold seed={s:?} feed={z:?}");
+    let mut a = gibbs::inputs(m, z.to_vec());
+    a.specification.temperature = Intensive::Free(Some(s.temperature));
+    a.specification.pressure = Intensive::Fixed(s.pressure);
+    let liquid = |f: &PhaseSeed, amount| {
+        let mut p = gibbs::phase(Liquid, amount, &[0, 1]);
+        p.name = if amount == Free { "feed" } else { "incipient" }.into();
+        p.composition_guess = f.composition.clone();
+        p.packing_guess = Some(
+            f.density
+                * m.packing_fraction_coefficient(s.temperature, &f.composition)
+                    .map_err(|e| DeclaredError::InvalidInput(format!("{e:?}")))?,
+        );
+        Ok::<_, DeclaredError>(p)
+    };
+    let top = DeclaredTopology::new(
+        liquid(&s.phases[0], Free)?,
+        vec![liquid(&s.phases[1], AmountKind::Pinned(0.))?],
+    )?;
+    let c = compile_declared(
+        &CompiledModel::Helmholtz(m.clone()),
+        &DeclaredProblem::new(top, a)?,
+    )?;
+    let mut w = DriverLimits::default();
+    let result = driver::try_solve_compiled(&c, &StartPoint::default(), &mut PounceBackend, &mut w);
+    eprintln!(
+        "fixed-P work={:?} refusal={:?}",
+        w.consumed,
+        result.as_ref().err()
+    );
+    if let Ok(r) = &result {
+        record_cell("fixed-P", r);
+    }
+    result
+}
+
+fn pair_gap(a: &PhaseSeed, b: &PhaseSeed) -> f64 {
+    a.composition
+        .iter()
+        .zip(&b.composition)
+        .map(|(x, y)| (x - y).abs())
+        .fold((a.density / b.density).ln().abs(), f64::max)
+}
+
+fn same_feed(f: &PhaseSeed, z: &[f64]) -> bool {
+    f.composition.len() == z.len()
+        && f.composition
+            .iter()
+            .zip(z)
+            .all(|(&x, &y)| x.is_finite() && (x - y).abs() <= 1e-10 * x.abs().max(y.abs()))
+}
+
+fn admitted_pair(r: &EquilibriumResult, s: &DiagramSeed, z: &[f64]) -> bool {
+    matches!(s.phases.as_slice(), [a,b] if a.kind == Liquid && b.kind == Liquid
+        && same_feed(a,z) && pair_gap(a,b) > epcsaft_core::numerical_policy::PHASE_COINCIDENCE_DISTANCE.value)
+        && r.success
+        && !r.unstable
+        && r.residual_norm <= 1e-10
+        && r.state.as_ref().is_some_and(|at| at.phases[1].amount == 0.)
+        && r.compiled.phases()[0].amount == Free
+        && r.compiled.phases()[1].amount == AmountKind::Pinned(0.)
+}
+
+// Compare by declaration index. Only a direct miss needs the two projections,
+// each on its original cell. None means there was no usable comparison.
+fn compare_pair(
+    line: &EquilibriumResult,
+    point: &EquilibriumResult,
+    z: &[f64],
+    control: bool,
+) -> Option<bool> {
+    let a = DiagramSeed::from_result(line).ok()?;
+    let b = DiagramSeed::from_result(point).ok()?;
+    if !admitted_pair(line, &a, z) || !admitted_pair(point, &b, z) {
+        eprintln!(
+            "control={control} undecided pair gaps={},{}",
+            pair_gap(&a.phases[0], &a.phases[1]),
+            pair_gap(&b.phases[0], &b.phases[1])
+        );
+        return None;
+    }
+    let left = std::cell::LazyCell::new(|| point_errors(line, Temperature));
+    let right = std::cell::LazyCell::new(|| point_errors(point, Temperature));
+    let mut ok = control || a.pressure == b.pressure;
+    let (u, v) = (&a.phases[1].composition, &b.phases[1].composition);
+    for (i, name, x, y) in [
+        (0, "T", a.temperature, b.temperature),
+        (1, "rho0", a.phases[0].density, b.phases[0].density),
+        (4, "rho1", a.phases[1].density, b.phases[1].density),
+        (5, "x10", u[0], v[0]),
+        (6, "x11", u[1], v[1]),
+    ] {
+        if control && i > 4 {
+            continue;
+        }
+        let scale = x.abs().max(y.abs());
+        let delta = (x - y).abs();
+        let allowance = 1e-10 * scale;
+        eprintln!(
+            "control={control} {name} path={x} fixed={y} relative={:e}",
+            delta / scale
+        );
+        if !x.is_finite() || !y.is_finite() {
+            ok = false;
+        } else if delta <= allowance {
+            ok &= !control;
+        } else {
+            let result = paired_point(i, x, y, allowance, &left, &right);
+            ok &= if control {
+                matches!(result.cause, "outside_estimates" | "ordinary_achievable")
+            } else {
+                result.judgment == "estimated_error"
+            };
+        }
+    }
+    Some(ok)
+}
+
+fn pair_searches(m: &HelmholtzModel, r: &EquilibriumResult) {
+    use stability::*;
+    let no_witness = |s: &StabilityReport| {
+        s.completed
+            && s.descent() == StabilityDescent::NoWitness
+            && s.undecided().is_empty()
+            && s.projection_failure.is_none()
+    };
+    let record_trials = |s: &StabilityReport| {
+        for i in 0..s.trials.len() {
+            if let Some(t) = s.optimizer(i) {
+                record_cell(&format!("trial {i}"), t);
+            }
+        }
+    };
+    let mut w = DriverLimits::default();
+    let options = GlobalStabilityOptions {
+        full: Default::default(),
+        restarts: 8,
+        iterations: 2048,
+        evaluations: 4096,
+    };
+    match stability_test_global(&mut PounceBackend, &r.compiled, r, &options, &mut w) {
+        Ok(g) => {
+            eprintln!(
+                "Global Full descent={:?} undecided={:?} reasons={:?} no_witness={} full={:?}",
+                g.full.descent(),
+                g.full.undecided(),
+                g.full.unresolved_reasons(),
+                no_witness(&g.full),
+                g.full
+            );
+            record_trials(&g.full);
+            for i in 0..g.additional_witnesses.len() {
+                if let Some(t) = g.additional_witness_optimizer(i) {
+                    record_cell(&format!("added witness {i}"), t);
+                }
+            }
+            eprintln!(
+                "Global added={:?} restarts={} iterations={} evaluations={} unresolved={} exhausted={}",
+                g.additional_witnesses,
+                g.restarts,
+                g.iterations,
+                g.evaluations,
+                g.unresolved,
+                g.exhausted
+            );
+        }
+        Err(e) => eprintln!("Global refused {e:?}"),
+    }
+    eprintln!("Global work={:?}", w.consumed);
+
+    let Ok(s) = DiagramSeed::from_result(r) else {
+        return;
+    };
+    let mid = s.phases[0]
+        .composition
+        .iter()
+        .zip(&s.phases[1].composition)
+        .map(|(x, y)| (x + y) / 2.)
+        .collect();
+    let mut a = gibbs::inputs(m, mid);
+    a.specification.temperature = Intensive::Fixed(s.temperature);
+    a.specification.pressure = Intensive::Fixed(s.pressure);
+    let mut w = DriverLimits::default();
+    let flash = discover_phases(&mut PounceBackend, m, &a, &Default::default(), &mut w);
+    eprintln!("Full flash feed={:?} work={:?}", a.feed.values, w.consumed);
+    match flash {
+        Err(e) => eprintln!("Full flash refused {e:?}"),
+        Ok(d) => {
+            for (i, r) in d.declarations.iter().enumerate() {
+                record_cell(&format!("flash declaration {i}"), r);
+            }
+            if let Some(r) = &d.candidate {
+                record_cell("flash candidate", r);
+            }
+            for (i, s) in d.rounds.iter().enumerate() {
+                eprintln!(
+                    "flash round={i} descent={:?} undecided={:?} causes={:?}",
+                    s.descent(),
+                    s.undecided(),
+                    s.unresolved_reasons()
+                );
+                record_trials(s);
+            }
+            let checked = d.completed()
+                && d.candidate.as_ref().is_some_and(|c| {
+                    c.success
+                        && d.final_round
+                            .and_then(|i| d.rounds.get(i))
+                            .is_some_and(|s| {
+                                s.parent_coordinates == c.coordinates() && no_witness(s)
+                            })
+                });
+            eprintln!(
+                "Full flash checked_no_witness={checked} termination={:?} message={} failures={:?} unsearched={:?} seeds={:?} roles={:?} final={:?} rounds={:?}",
+                d.termination,
+                d.message,
+                d.failures,
+                d.unsearched,
+                d.declaration_attempt_coordinates,
+                d.declaration_roles,
+                d.final_round,
+                d.rounds
+            );
+        }
+    }
+}
+
+#[test]
+fn fixed_feed_liquid_liquid_pt() -> Result<(), DeclaredError> {
+    use continuation::*;
+    let m = chains(&[METHANE, PENTANE], 0.);
+    let mut triple = low_t_triples()[1].clone();
+    // L1–V–L2 in the fixture. L2 is the methane-lean feed.
+    triple.phases = vec![triple.phases[2].clone(), triple.phases[0].clone()];
+    let x = triple.phases[0].composition[0];
+    let z = [x, 1. - x];
+    let start = fixed_pressure_pair(&m, &z, &triple)?;
+    let initial = DiagramSeed::from_result(&start)?;
+    eprintln!(
+        "start T={} triple T={}",
+        initial.temperature, triple.temperature
+    );
+    assert!(
+        admitted_pair(&start, &initial, &z)
+            && initial.temperature.is_finite()
+            && (initial.temperature - triple.temperature).abs()
+                <= 1e-10 * initial.temperature.max(triple.temperature),
+        "start refused or off triple, boundary undecided"
+    );
+
+    let c = release_intensive(&start.compiled, Pressure)?;
+    let seed = path_start(&c, &start.compiled, start.coordinates())?;
+    let mut arc = low_t_options(false, LOW_T_BOUNDS[0]).arc;
+    arc.initial_axis = Pressure;
+    let mut path = ContinuationResult::default();
+    let mut w = DriverLimits::default();
+    let trace = trace_arclength_into(&mut PounceBackend, &c, &seed, &arc, &mut w, &mut path);
+    eprintln!(
+        "trace={trace:?} stop={:?} cause={:?} failure={:?} exhausted={:?} attempts={} retries={} work={:?} turns={:?} log={:?}",
+        path.stop,
+        path.cause,
+        path.failure,
+        path.arc.exhausted,
+        path.attempts,
+        path.retries,
+        w.consumed,
+        path.arc.turns,
+        path.arc.log
+    );
+    for (kind, cells) in [
+        ("accepted", &path.states),
+        ("rejected", &path.rejected),
+        ("auxiliary", &path.arc.auxiliary),
+    ] {
+        for (i, r) in cells.iter().enumerate() {
+            record_cell(&format!("{kind} {i}"), r);
+        }
+    }
+    let Some(last) = path.states.last() else {
+        panic!("no accepted state, boundary undecided")
+    };
+    let end = DiagramSeed::from_result(last)?;
+    let gap = pair_gap(&end.phases[0], &end.phases[1]);
+    let approach = gap <= arc.options.envelope_straddle;
+    eprintln!(
+        "last T={} P={} separation={gap} approach={approach}",
+        end.temperature, end.pressure
+    );
+
+    let mut matches = 0;
+    let mut misses = 0;
+    let mut control = None;
+    for (i, r) in path.states.iter().enumerate() {
+        let mut cold = DiagramSeed::from_result(r)?;
+        let valid = admitted_pair(r, &cold, &z)
+            && r.compiled.layout().column(Temperature).is_some()
+            && r.compiled.layout().column(Pressure).is_some();
+        eprintln!("state={i} valid={valid}");
+        cold.temperature *= 0.9999;
+        cold.phases[1].density *= 0.9999;
+        let point = fixed_pressure_pair(&m, &z, &cold);
+        let comparison = match point {
+            Ok(p) => {
+                if i == 0 {
+                    control = compare_pair(last, &p, &z, true);
+                }
+                compare_pair(r, &p, &z, false)
+            }
+            Err(e) => {
+                eprintln!("state={i} refused {e:?}");
+                None
+            }
+        };
+        eprintln!("state={i} match={comparison:?}");
+        matches += usize::from(valid && comparison == Some(true));
+        misses += usize::from(!valid || comparison == Some(false));
+    }
+    let n = path.states.len();
+    eprintln!(
+        "boundary states={n} matches={matches} misses={misses} undecided={} negative_control={control:?}",
+        n - matches - misses
+    );
+
+    let mut w = DriverLimits::default();
+    let critical = CriticalSeed::from_pair(&end, [0, 1]).and_then(|mut seed| {
+        seed.state.phases[0].composition = z.to_vec();
+        eprintln!("critical seed={seed:?}");
+        mixture_critical_point(&mut PounceBackend, &m, &seed, &mut w)
+    });
+    eprintln!(
+        "critical work={:?} refusal={:?}",
+        w.consumed,
+        critical.as_ref().err()
+    );
+    let verdict = critical.as_ref().ok().and_then(|r| {
+        record_cell("critical", r);
+        eprintln!("null mode={:?}", r.null_mode);
+        let s = DiagramSeed::from_result(r).ok()?;
+        let admitted = r.success
+            && matches!(&r.null_mode,Some(NullMode::Critical(q)) if q.accepted())
+            && same_feed(&s.phases[0], &z);
+        // FeOs and teqp LL-Pmax rows bracketing this methane fraction (#473).
+        let bracket = (119.872..=121.067).contains(&s.temperature)
+            && (74.97e6..=89.73e6).contains(&s.pressure);
+        eprintln!(
+            "critical ln(Tc/T)={} ln(Pc/P)={} phase gaps={:?}",
+            (s.temperature / end.temperature).ln(),
+            (s.pressure / end.pressure).ln(),
+            end.phases
+                .iter()
+                .map(|p| pair_gap(p, &s.phases[0]))
+                .collect::<Vec<_>>()
+        );
+        Some((admitted, bracket))
+    });
+    eprintln!("critical (admission, bracket)={verdict:?}");
+    if let Some((i, r)) = path
+        .states
+        .iter()
+        .enumerate()
+        .find(|(_, r)| r.state.as_ref().is_some_and(|s| s.pressure > 5e6))
+    {
+        eprintln!("search state={i}");
+        pair_searches(&m, r);
+    } else {
+        eprintln!("searches not run, no state above 5 MPa");
+    }
+    trace?;
+    assert_eq!(matches, n, "boundary agreement incomplete");
+    assert_eq!(control, Some(true), "wrong-state control");
+    assert!(approach, "critical approach incomplete");
+    assert!(path.arc.exhausted.is_none(), "work limit, undecided");
+    assert_eq!(
+        verdict,
+        Some((true, true)),
+        "critical admission and independent bracket"
+    );
+    Ok(())
+}
+
 fn low_t_line(m: &HelmholtzModel, s: &DiagramSeed, o: &LineOptions) -> SegmentResult {
     let mut out = SegmentResult::default();
     three_phase_line(

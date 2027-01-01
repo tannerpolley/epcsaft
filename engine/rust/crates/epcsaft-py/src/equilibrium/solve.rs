@@ -695,7 +695,9 @@ pub(super) fn same_solved(a: &compile::CompiledSystem, b: &compile::CompiledSyst
 pub fn check(c: &CompiledSystem, r: &EquilibriumResult) -> PyResult<()> {
     if path_cell(&r.0.compiled) && !path_cell(&c.0) && same_model(&c.0, &r.0.compiled) {
         return Err(ParameterError::new_err(
-            "retained path or locus state requires a physical solve: use solve_equilibrium(model, state.declaration, start=state) before derivative or stability_test",
+            "retained path or locus state requires a physical solve before derivative or stability_test. \
+             If state.declaration is available, use solve_equilibrium(model, state.declaration, start=state). \
+             For a saturated path or locus without a declaration, solve a separate fixed physical problem with Saturated() instead of Pinned(0) before requesting supported actions.",
         ));
     }
     if !same_solved(&c.0, &r.0.compiled) {
