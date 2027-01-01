@@ -344,7 +344,193 @@ fn both_endpoints() {
             same(p.density, q.density);
             same(p.composition[0], q.composition[0]);
         }
+        if side == EndpointSide::Upper {
+            let forward = fixed_temperature_points(&m, &out.path.states, 0);
+            let backward = fixed_temperature_points(&rev, &trace.path.states, 1);
+            assert!(
+                forward && backward,
+                "fixed-temperature three-phase comparison"
+            );
+        }
     }
+}
+
+// DiagramSeed reports sum(x)/V and x_i/sum(x), not the independent log coordinates.
+// Project the row errors onto those physical quantities, including the free T column.
+fn point_errors(r: &EquilibriumResult) -> Option<Vec<f64>> {
+    use sensitivity::{equilibrium_numerical_estimates, project_numerical_estimate};
+    let at = r.state.as_ref()?;
+    let c = &r.compiled;
+    let e = equilibrium_numerical_estimates(&r.action_state()).ok()?;
+    let n = at.point.len();
+    let mut g = math::Matrix::from_fn(10, n, |_, _| 0.);
+    let mut y = [at.point.clone(), vec![0.; n]];
+    let control = vec![0.; rows::extended_control_width(c)];
+    for j in 0..n {
+        y[1][j] = 1.;
+        let series = rows::evaluate_row_series(c, at, &y, &control).ok()?;
+        y[1][j] = 0.;
+        g[(0, j)] = *series.pressure.get(1)?;
+        for (p, f) in at.phases.iter().enumerate() {
+            let d = &series.phase.get(1)?[p];
+            let sum = f.composition.iter().sum::<f64>();
+            let ds = d[2] + d[3];
+            g[(1 + 3 * p, j)] = (ds - f.molar_density() * d[1]) / f.volume;
+            for k in 0..2 {
+                g[(2 + 3 * p + k, j)] = (d[2 + k] - f.composition[k] / sum * ds) / sum;
+            }
+        }
+    }
+    Some(project_numerical_estimate(&e, &g).ok()?.radius)
+}
+
+// Packet 7, extrapolated near the upper endpoint. Keep the two liquids in trace order.
+fn fixed_temperature_points(
+    m: &HelmholtzModel,
+    states: &[EquilibriumResult],
+    water: usize,
+) -> bool {
+    let ordered = |s: &DiagramSeed| {
+        let [a, b, v] = s.phases.as_slice() else {
+            return false;
+        };
+        [a.kind, b.kind, v.kind] == [Liquid, Liquid, Vapor]
+            && s.phases.iter().all(|p| p.composition.len() == 2)
+            && v.composition[water] < a.composition[water]
+            && a.composition[water] < b.composition[water]
+            && v.density < a.density
+            && a.density < b.density
+    };
+    let mut ok = states.len() >= 2;
+    let last = states.last().and_then(|r| DiagramSeed::from_result(r).ok());
+    for (i, line) in states.iter().enumerate() {
+        let label = format!("water={water} state={i}/{}", states.len());
+        let solve = || -> Result<_, epcsaft_eq::problem::DeclaredError> {
+            let s = DiagramSeed::from_result(line)?;
+            let mut seed = s.clone();
+            seed.pressure *= 1.0001;
+            seed.phases[2].density *= 0.9999;
+            let mut limits = DriverLimits::default();
+            let point = three_phase_point(
+                &mut PounceBackend,
+                m,
+                &seed,
+                FixedSection::Temperature(seed.temperature),
+                1e-5,
+                &mut limits,
+            )?;
+            eprintln!(
+                "{label} T={} residuals={:e},{:e} work={:?} failure={:?}",
+                seed.temperature,
+                line.residual_norm,
+                point.residual_norm,
+                limits.consumed,
+                point.failure
+            );
+            let at = DiagramSeed::from_result(&point)?;
+            Ok((point, at, s))
+        };
+        let (point, at, s) = match solve() {
+            Ok(solved) => solved,
+            Err(err) => {
+                eprintln!("{label} {err:?}");
+                ok = false;
+                continue;
+            }
+        };
+        for (r, state, free_t) in [(line, &s, true), (&point, &at, false)] {
+            let layout = r.compiled.layout();
+            ok &= r.success
+                && r.residual_norm <= 1e-10
+                && layout.column(Temperature).is_some() == free_t
+                && layout.column(Pressure).is_some()
+                && state.temperature.to_bits() == s.temperature.to_bits()
+                && ordered(state);
+        }
+        if !ordered(&at) || !ordered(&s) {
+            continue;
+        }
+        let point_error = std::cell::LazyCell::new(|| point_errors(&point));
+        let mut compare = |r: &EquilibriumResult, a: &DiagramSeed, control: bool| {
+            let line_error = std::cell::LazyCell::new(|| point_errors(r));
+            let mut worst = (0., String::new());
+            let mut check = |index: usize, name: String, x: f64, y: f64, required: bool| {
+                let delta = (x - y).abs();
+                let scale = x.abs().max(y.abs());
+                let rel = delta / scale;
+                let allowance = 1e-10 * scale;
+                eprintln!("{label} control={control} {name} {x} {y} {rel:e}");
+                if rel > worst.0 {
+                    worst = (rel, name.clone());
+                }
+                if !x.is_finite() || !y.is_finite() {
+                    ok = false;
+                    return;
+                }
+                if delta <= allowance || (control && !required) {
+                    ok &= !control || !required;
+                    return;
+                }
+                let estimate = |errors: &Option<Vec<f64>>| {
+                    let Some(e) = errors else {
+                        return NumericalEstimate::default();
+                    };
+                    let absolute = e[index];
+                    NumericalEstimate {
+                        absolute,
+                        chart: absolute,
+                        available: true,
+                        resolved: absolute.is_finite()
+                            && absolute >= 0.
+                            && absolute < x.abs().min(y.abs()),
+                        cause: String::new(),
+                    }
+                };
+                let ea = estimate(&line_error);
+                let eb = estimate(&point_error);
+                let result = compare_equilibrium_quantity(
+                    Quantity::Linear,
+                    x,
+                    y,
+                    allowance,
+                    &ea,
+                    &eb,
+                    ComparisonEligibility::default(),
+                    ComparisonMode::EstimatedError,
+                );
+                eprintln!(
+                    "{label} control={control} paired {name} {delta:e} {:e} {:e} {}",
+                    ea.absolute, eb.absolute, result.cause
+                );
+                ok &= if control {
+                    matches!(result.cause, "outside_estimates" | "ordinary_achievable")
+                } else {
+                    result.judgment == "estimated_error"
+                };
+            };
+            check(0, "P".into(), a.pressure, at.pressure, true);
+            for (j, (p, q)) in a.phases.iter().zip(&at.phases).enumerate() {
+                check(1 + 3 * j, format!("rho{j}"), p.density, q.density, j < 2);
+                for k in 0..2 {
+                    check(
+                        2 + 3 * j + k,
+                        format!("x{j}{k}"),
+                        p.composition[k],
+                        q.composition[k],
+                        j < 2 && k == water,
+                    );
+                }
+            }
+            eprintln!("{label} control={control} worst={} {:e}", worst.1, worst.0);
+        };
+        compare(line, &s, false);
+        if i == 0
+            && let Some(last) = last.as_ref().filter(|s| ordered(s))
+        {
+            compare(states.last().unwrap(), last, true);
+        }
+    }
+    ok
 }
 
 #[test]

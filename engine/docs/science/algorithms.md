@@ -2600,6 +2600,10 @@ driver work remains. Preserve the admitted prefix, open bracket and limiting
 resource on exhaustion. A refused corrector preserves earlier unresolved
 monitor or locator evidence for the same interval. It discards any earlier
 geometry refusal and the provisional bracket of a failed crossing.
+Keep each retried refusal on its attempt. After section acceptance or event
+handoff it is no longer the trace's terminal failure.
+A location refused before its first operation is logged as a boundary attempt
+with no result.
 `ArcEvidence` links operations and seeds to accepted,
 rejected, auxiliary or critical records, failures, residuals, rank, condition,
 active bounds, work, factorizations, searches, trials and subset counts.
@@ -3998,6 +4002,17 @@ comparisons establish integration/topology evidence; refined FeOs neutral
 comparisons establish cross-implementation agreement, not physical validation.
 
 ## ALG-ACTIONS
+
+A direct solve with one fluid phase and a single declared solid, a
+saturated pure solid without a cage, requires exactly one of T and P free.
+It admits only first actions in feed amounts and the fixed intensive. The affinity equation determines the free intensive
+locally on the declared phases. Paths, special conditions, additional
+targets, reactions, titrants, compartments and loading are excluded.
+On this cell, return `ill_conditioned` and retain the central values when
+$2 \operatorname{cond}_\infty(A) \max(\eta_1,n\epsilon)$ exceeds
+`EQUILIBRIUM_ACTION_FORWARD_ERROR`. Here $A$ is the equilibrated Jacobian
+of dimension $n$. The minimum rounding allowance does not bound errors
+in Jacobian assembly.
 
 At a located path change retain separate incoming and outgoing first actions
 in their respective declarations. Higher orders return

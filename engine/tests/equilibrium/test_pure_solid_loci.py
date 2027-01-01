@@ -7,7 +7,7 @@ import pytest
 
 from epcsaft import (
     GAS_CONSTANT_J_PER_MOL_K as R, EosError, IdealCorrelation, IdealInterval, IdealNASA9,
-    MixingStatus, ParameterError, Pure, equilibrium as eq,
+    MixingStatus, ParameterError, Pure, _core, equilibrium as eq,
 )
 from tests.equilibrium.test_continuation import mixture
 from tests.equilibrium.test_lithium_ice_solid_packets import T_MELT, ice, pure_water
@@ -81,6 +81,30 @@ def test_triple_point_and_off_reference_slopes() -> None:
                   + DH_FUS + CP * (t - T_M) - V_SOLID * (p - P0))
             assert point.transition.dp_dt == pytest.approx(dh / (t * (1. / rho - V_SOLID)), rel=1e-8, abs=0.)
             assert point.transition.delta_s == pytest.approx(dh / t, rel=1e-8)
+    traced = melt.states[-1]
+    assert traced.declaration is None and traced.temperature is not None
+    request = eq.Problem(
+        T=eq.Free(traced.temperature - 2.), P=3e7, phases=[eq.Phase("L", kind="liquid")],
+        feed=eq.Amounts({"s0": 1.}), solids=[replace(solid, amount=eq.Saturated())],
+        neutral_reference=eq.NeutralReference(
+            solvent="s0", solute_molality_ratios={}, standard_molality_mol_per_kg=1.,
+            species_reference={"s0": eq.SpeciesReference.PureLiquid}),
+    )
+    compiled = eq.compile_problem(model, request)
+    with pytest.raises(ValueError, match="no recorded declaration"):
+        eq.derivative(model, traced, "Temperature", "pressure_pa")
+    with pytest.raises(ParameterError, match="solve_equilibrium.*start=state"):
+        eq.derivative(model, traced, "Temperature", "pressure_pa", compiled=compiled)
+    direct = eq.solve_equilibrium(model, request)
+    assert direct.success and direct.declaration is not None, direct.message
+    assert direct.declaration.solids[0].amount.kind == _core.AmountKind.Saturated
+    assert direct.temperature == pytest.approx(traced.temperature, rel=1e-10)
+    for system in (None, compiled):
+        dt = eq.derivative(model, direct, "Temperature", "pressure_pa", compiled=system)
+        assert dt.action == pytest.approx(1. / melt.points[-1].transition.dp_dt, rel=1e-8, abs=0.)
+    for selector in (solid.name, 0):
+        amount = eq.derivative(model, direct, ("SolidAmount", selector), "pressure_pa")
+        assert (amount.value, amount.action) == (0., 0.)
     assert melt.points[-1].stability == eq.LocusStability.Stable
     below = eq.melting_line(model, solid, (T_M, tp.pressure / 2), options=eq.LineOptions(target=("pressure", P0)))
     assert below.points[0].stability == eq.LocusStability.Metastable

@@ -598,8 +598,11 @@ impl<'a> Center<'a> {
                 return Err(Status::NonfiniteJacobian);
             }
             for (r, row) in c.layout().rows().iter().enumerate() {
-                if row.kind == RowKind::SolidAffinity && !self.at.present[row.index] {
-                    let j = c.solids()[row.index].column.ok_or(Status::RankDeficient)?;
+                // A columnless saturated solid keeps its affinity equation.
+                if row.kind == RowKind::SolidAffinity
+                    && !self.at.present[row.index]
+                    && let Some(j) = c.solids()[row.index].column
+                {
                     if (x.value[j] * info.row[r]).abs()
                         > policy::EQUILIBRIUM_ACTION_BACKWARD_ERROR.value * bound
                     {
@@ -675,6 +678,15 @@ impl<'a> Center<'a> {
                 t.error = t.error.max(defect / t.bound);
             }
             error = error.max(t.error);
+        }
+        if c.inputs().saturated() {
+            // A rounded zero residual still warrants a dimension-sized rounding allowance.
+            let eta = error.max(info.row.len() as f64 * f64::EPSILON);
+            let condition = info.condition.ok_or(Status::RankDeficient)?;
+            let forward_bound = 2. * condition * eta;
+            if forward_bound > policy::EQUILIBRIUM_ACTION_FORWARD_ERROR.value {
+                return Err(Status::IllConditioned);
+            }
         }
         if !self.first.iter().any(|(x, _)| x == d) {
             self.first.push((d.to_vec(), lanes.remove(0)))
@@ -984,17 +996,47 @@ pub(super) fn validate(
     ds: &[SolvedStateActionDirection],
 ) -> problem::Result<Vec<Vec<f64>>> {
     require(!os.is_empty(), "no solved-state observables")?;
-    validate_boundary(s, os, ds)
+    let c = s.system;
+    let a = c.inputs();
+    if a.saturated() {
+        let spec = &a.specification;
+        require(
+            a.solids.len() == 1
+                && a.solids[0].cage.is_none()
+                && c.phases().len() == 1
+                && spec.temperature.is_free() != spec.pressure.is_free()
+                && spec.targets.is_empty()
+                && c.path.is_none()
+                && c.condition().is_none()
+                && a.reactions.is_empty()
+                && c.topology().titrants.is_empty()
+                && c.topology().compartments.is_empty()
+                && a.loading.is_none()
+                && ds.iter().all(|d| {
+                    d.active_parameters
+                        .iter()
+                        .chain(&d.solid_log_k)
+                        .all(|&x| x == 0.)
+                }),
+            SATURATED_UNAVAILABLE,
+        )?;
+    }
+    validate_request(s, os, ds)
 }
+const SATURATED_UNAVAILABLE: &str = "solved-state actions unavailable on saturated solid cells";
 pub(super) fn validate_boundary(
     s: &QualifiedState<'_>,
     os: &[SolvedStateObservable],
     ds: &[SolvedStateActionDirection],
 ) -> problem::Result<Vec<Vec<f64>>> {
-    require(
-        !s.system.inputs().saturated(),
-        "solved-state actions unavailable on saturated solid cells",
-    )?;
+    require(!s.system.inputs().saturated(), SATURATED_UNAVAILABLE)?;
+    validate_request(s, os, ds)
+}
+fn validate_request(
+    s: &QualifiedState<'_>,
+    os: &[SolvedStateObservable],
+    ds: &[SolvedStateActionDirection],
+) -> problem::Result<Vec<Vec<f64>>> {
     s.validate()?;
     require(!ds.is_empty(), "solved-state action order")?;
     for (i, &o) in os.iter().enumerate() {

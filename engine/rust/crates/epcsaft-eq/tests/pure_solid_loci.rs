@@ -13,6 +13,9 @@ use epcsaft_eq::{
     pure_saturation::pure_saturation_pressure,
     pure_solid_loci::*,
     rows::*,
+    sensitivity::{
+        QualifiedState, classified_solid_actions, solved_state_actions, solved_state_difference,
+    },
 };
 use epcsaft_props::{
     HelmholtzModel,
@@ -27,6 +30,10 @@ mod diagrams;
 #[allow(dead_code)]
 #[path = "common/gibbs.rs"]
 mod gibbs;
+use SolvedStateActionDirection as D;
+use SolvedStateActionStatus as Status;
+use SolvedStateObservable as O;
+use SolvedStateObservableKind as Kind;
 use gibbs::{compile, inputs, model, one};
 #[path = "common/thermal.rs"]
 mod thermal;
@@ -235,6 +242,22 @@ fn derivatives(r: &EquilibriumResult) {
     eprintln!("width {n} Jacobian {worst:e} Hessian {worst_h:e}");
 }
 
+fn clapeyron(m: &HelmholtzModel, at: &PhasePoint) -> f64 {
+    let (t, pressure) = (at.temperature, at.pressure);
+    let v = at.phases[0].volume / at.phases[0].composition[0];
+    let fluid = m.state(t, 1. / v, &[1.], true, Default::default()).unwrap();
+    let liquid = m
+        .close_reference(t, DATA.p_m, &[1.], DensityBranch::Liquid)
+        .unwrap()
+        .state
+        .unwrap();
+    let dh = fluid.caloric(ResidualEnthalpy).unwrap() - liquid.residual_enthalpy.unwrap()
+        + DATA.delta_h_m
+        + DATA.delta_cp * (t - DATA.t_m)
+        - DATA.molar_volume * (pressure - DATA.p_m);
+    dh / (t * (v - DATA.molar_volume))
+}
+
 fn slopes(m: &HelmholtzModel, out: &PureSolidPath) {
     check_path(out);
     let mut count = 0;
@@ -243,18 +266,7 @@ fn slopes(m: &HelmholtzModel, out: &PureSolidPath) {
         let r = &out.path.states[i];
         let at = r.state.as_ref().unwrap();
         let (t, pressure) = (at.temperature, at.pressure);
-        let v = at.phases[0].volume / at.phases[0].composition[0];
-        let fluid = m.state(t, 1. / v, &[1.], true, Default::default()).unwrap();
-        let liquid = m
-            .close_reference(t, DATA.p_m, &[1.], DensityBranch::Liquid)
-            .unwrap()
-            .state
-            .unwrap();
-        let dh = fluid.caloric(ResidualEnthalpy).unwrap() - liquid.residual_enthalpy.unwrap()
-            + DATA.delta_h_m
-            + DATA.delta_cp * (t - DATA.t_m)
-            - DATA.molar_volume * (pressure - DATA.p_m);
-        let oracle = dh / (t * (v - DATA.molar_volume));
+        let oracle = clapeyron(m, at);
         let q = &out.path.arc.tangents[i].direction;
         let tangent = q[r.compiled.layout().column(Pressure).unwrap()]
             / q[r.compiled.layout().column(Temperature).unwrap()];
@@ -284,6 +296,7 @@ fn triple_and_both_branches() {
     );
     assert_eq!(tp.central.coordinates().len(), 8);
     derivatives(&tp.central);
+    refused(&tp.central.action_state(), pressure());
     let sat = pure_saturation_pressure(b, &m, tp.temperature, w).unwrap();
     assert!((sat.pressure / tp.pressure - 1.).abs() < 1e-10);
     let mut out = PureSolidPath::default();
@@ -312,6 +325,9 @@ fn triple_and_both_branches() {
             .unwrap();
         }
         slopes(&m, &out);
+        if melt {
+            melting_actions(&m, out.path.states.last().unwrap());
+        }
         let state = out.path.states[0].state.as_ref().unwrap();
         assert!(
             (state.temperature / tp.temperature - 1.).abs() < 1e-10
@@ -416,17 +432,7 @@ fn mixture_solubility_inverts_fixed_tp() {
     eprintln!("x_sat={} T={t}", x[0]);
     assert!((t / 298.15 - 1.).abs() < 1e-10);
     derivatives(&r);
-    use epcsaft_eq::sensitivity::{
-        QualifiedState, SolvedStateActionDirection, SolvedStateObservable, solved_state_actions,
-    };
-    let direction = SolvedStateActionDirection {
-        pressure_pa: 1.,
-        ..Default::default()
-    };
-    let obs = SolvedStateObservable::new(SolvedStateObservableKind::Temperature);
-    assert!(
-        matches!(solved_state_actions(&QualifiedState::new(&c,r.coordinates()),&[obs],&[direction]),Err(DeclaredError::InvalidInput(e)) if e.contains("saturated solid"))
-    );
+    mixture_actions(&m, &r);
     let n = c.layout().unknown_count() + 1;
     let mut section = Section {
         normal: vec![0.; n],
@@ -446,6 +452,7 @@ fn mixture_solubility_inverts_fixed_tp() {
         )
         .unwrap();
     let seed = path_start(&path, &c, r.coordinates()).unwrap();
+    refused(&QualifiedState::new(&path, &seed.coordinates), pressure());
     let out = trace_arclength(
         &mut PounceBackend,
         &path,
@@ -459,6 +466,268 @@ fn mixture_solubility_inverts_fixed_tp() {
     assert!(last.state.as_ref().unwrap().temperature > t);
     derivatives(last);
 }
+
+fn pressure() -> D {
+    D {
+        pressure_pa: 1.,
+        ..D::default()
+    }
+}
+
+fn refused(state: &QualifiedState<'_>, d: D) {
+    assert!(
+        matches!(solved_state_actions(state, &[O::new(Kind::Temperature)], &[d]),
+        Err(DeclaredError::InvalidInput(e)) if e.contains("saturated solid cells"))
+    );
+}
+
+fn actions<const N: usize>(r: &EquilibriumResult, kinds: [Kind; N], d: &D) -> [f64; N] {
+    let ds = std::slice::from_ref(d);
+    let os = kinds.map(O::new);
+    // A classified pin at SI = 0 is weak only when released. Keep the pin fixed,
+    // as the public first-action entry point does.
+    let b = if r.solid_candidate.is_some() {
+        classified_solid_actions(r, &os, ds, true)
+            .unwrap()
+            .remove(0)
+    } else {
+        solved_state_actions(&r.action_state(), &os, ds).unwrap()
+    };
+    eprintln!(
+        "actions {kinds:?} rank={:?} condition={:?} error={:e}",
+        b.rank, b.condition, b.maximum_backward_error
+    );
+    assert_eq!(b.rank, Some(r.coordinates().len()), "{b:?}");
+    std::array::from_fn(|i| b.results[i].action.unwrap_or_else(|| panic!("{b:?}")))
+}
+
+fn melting_actions(m: &HelmholtzModel, traced: &EquilibriumResult) {
+    let mut a = traced.compiled.inputs().clone();
+    a.specification.temperature = Intensive::Free(Some(traced.state.as_ref().unwrap().temperature));
+    a.specification.pressure = Intensive::Fixed(3e7);
+    let direct = solve_compiled(&compile(m, one(1), a.clone())).unwrap();
+    assert!(direct.success, "{:?}", direct.failure);
+    let at = direct.state.as_ref().unwrap();
+    assert!((at.temperature - DATA.t_m).abs() > 0.1);
+    let dp_dt = clapeyron(m, at);
+    let [dt_dp] = actions(&direct, [Kind::Temperature], &pressure());
+    assert!((dt_dp * dp_dt - 1.).abs() < 1e-8, "{dt_dp} {dp_dt}");
+    let [dt_dn] = actions(
+        &direct,
+        [Kind::Temperature],
+        &D {
+            feed_amounts_mol: vec![1.],
+            ..D::default()
+        },
+    );
+    assert!(dt_dn.abs() <= 1e-12, "{dt_dn}");
+    a.specification.temperature = Intensive::Fixed(at.temperature);
+    a.specification.pressure = Intensive::Free(Some(3e7));
+    let inverse = solve_compiled(&compile(m, one(1), a)).unwrap();
+    assert!(inverse.success, "{:?}", inverse.failure);
+    let [actual] = actions(
+        &inverse,
+        [Kind::Pressure],
+        &D {
+            temperature_k: 1.,
+            ..D::default()
+        },
+    );
+    eprintln!(
+        "melting T={} dT/dP={dt_dp:e} dP/dT={actual:e} Clapeyron={dp_dt:e}",
+        at.temperature
+    );
+    assert!((actual / dp_dt - 1.).abs() < 1e-8);
+}
+
+fn mixture_actions(m: &HelmholtzModel, r: &EquilibriumResult) {
+    let mut a = r.compiled.inputs().clone();
+    a.specification.temperature = Intensive::Fixed(r.state.as_ref().unwrap().temperature);
+    a.solids[0].amount = AmountKind::Pinned(0.);
+    let pinned = solve_compiled(&compile(m, one(2), a.clone())).unwrap();
+    assert!(pinned.success, "{:?}", pinned.failure);
+    let outputs = [
+        Kind::SolidSaturationIndex,
+        Kind::PhaseMoleFraction,
+        Kind::PhaseMolarDensity,
+    ];
+    let [si_t, x_t, rho_t] = actions(
+        &pinned,
+        outputs,
+        &D {
+            temperature_k: 1.,
+            ..D::default()
+        },
+    );
+    let mut scale = 0.;
+    for (i, d) in [
+        D {
+            feed_amounts_mol: vec![1., 0.],
+            ..D::default()
+        },
+        D {
+            feed_amounts_mol: vec![0., 1.],
+            ..D::default()
+        },
+        pressure(),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let [si, x, rho] = actions(&pinned, outputs, d);
+        let [dt, dx, drho, ds] = actions(
+            r,
+            [
+                Kind::Temperature,
+                Kind::PhaseMoleFraction,
+                Kind::PhaseMolarDensity,
+                Kind::SolidAmount,
+            ],
+            d,
+        );
+        let expected = -si / si_t;
+        for (value, reference) in [
+            (dt, expected),
+            (dx, x + x_t * expected),
+            (drho, rho + rho_t * expected),
+        ] {
+            assert!(
+                (value - reference).abs() <= 1e-12_f64.max(1e-10 * reference.abs()),
+                "{i}: {value} {reference}"
+            );
+        }
+        assert_eq!(ds, 0.);
+        if i < 2 {
+            scale += a.feed.values[i] * dt;
+        }
+        if i != 1 {
+            let step = if i == 0 { 1e-4 } else { 1e4 };
+            let check =
+                solved_state_difference(r, &[O::new(Kind::Temperature)], d, step, 1e-6, 10.)
+                    .unwrap();
+            eprintln!("direction {i}: {:?}", check[0]);
+            assert_eq!(check[0].status, "passed", "{check:?}");
+        }
+    }
+    assert!(scale.abs() <= 1e-12, "{scale}");
+    fold(m, &pinned, si_t);
+    let mut two = r.compiled.inputs().clone();
+    two.solids.push(a.solids.remove(0));
+    two.solids[1].dissolution.name = "monitor".into();
+    let extra = compile(m, one(2), two);
+    refused(&QualifiedState::new(&extra, r.coordinates()), pressure());
+    let vle = compile(m, gibbs::vle(2, Free), r.compiled.inputs().clone());
+    refused(
+        &QualifiedState::new(&vle, &vec![0.; vle.layout().unknown_count()]),
+        pressure(),
+    );
+
+    // Give the EOS a genuine parameter slot, even for the zero direction.
+    let active = HelmholtzModel::new(
+        m.parameters().clone(),
+        vec![epcsaft_props::ActiveParameter {
+            family: epcsaft_props::ParameterFamily::Kij,
+            indices: vec![1, 2],
+        }],
+    )
+    .unwrap();
+    let c = compile(&active, one(2), r.compiled.inputs().clone());
+    let state = QualifiedState::new(&c, r.coordinates());
+    let direction = |k, l| D {
+        active_parameters: vec![k],
+        solid_log_k: vec![l],
+        ..pressure()
+    };
+    refused(&state, direction(1., 0.));
+    refused(&state, direction(0., 1.));
+    let b =
+        solved_state_actions(&state, &[O::new(Kind::Temperature)], &[direction(0., 0.)]).unwrap();
+    assert_eq!(b.results[0].status, Status::Available, "{b:?}");
+}
+
+fn fold(m: &HelmholtzModel, pinned: &EquilibriumResult, si_t: f64) {
+    use std::f64::consts::LN_10;
+    let t = pinned.state.as_ref().unwrap().temperature;
+    let s0 = si_t * LN_10;
+    let d = D {
+        feed_amounts_mol: vec![1., 0.],
+        ..D::default()
+    };
+    let si = O::new(Kind::SolidSaturationIndex);
+    let center = classified_solid_actions(pinned, &[si], std::slice::from_ref(&d), true)
+        .unwrap()
+        .remove(0);
+    let affinity = center.results[0].value.unwrap() * LN_10;
+    let aq = center.results[0].action.unwrap() * LN_10;
+    let mut guarded = false;
+    for ratio in [1e-3, -1e-3, 1e-6, -1e-6, 1e-9, -1e-9, 1e-12, 0.] {
+        let mut a = pinned.compiled.inputs().clone();
+        // Shift ln K by da + db/T, preserving the root and setting dA/dT = s.
+        let s = ratio * s0;
+        let db = (s - s0) * t * t;
+        let ReactionLaw::Correlation(law) = &mut a.solids[0].dissolution.law else {
+            unreachable!()
+        };
+        law.coefficients[0] += affinity - db / t;
+        law.coefficients[1] += db;
+        let c = compile(m, one(2), a.clone());
+        let check = solved_state_actions(
+            &QualifiedState::new(&c, pinned.coordinates()),
+            &[si],
+            &[D {
+                temperature_k: 1.,
+                ..D::default()
+            }],
+        )
+        .unwrap();
+        let slope = check.results[0].action.unwrap() * LN_10;
+        assert!((slope - s).abs() <= 1e-12, "{slope} {s}");
+
+        a.specification.temperature = Intensive::Free(Some(t));
+        a.solids[0].amount = Saturated;
+        let sat = compile(m, one(2), a);
+        let point: Vec<_> = sat
+            .layout()
+            .columns()
+            .iter()
+            .map(|&col| {
+                if col == Temperature {
+                    t
+                } else {
+                    pinned.coordinates()[c.layout().column(col).unwrap()]
+                }
+            })
+            .collect();
+        let batch = solved_state_actions(
+            &QualifiedState::new(&sat, &point),
+            &[O::new(Kind::Temperature)],
+            std::slice::from_ref(&d),
+        )
+        .unwrap();
+        let item = &batch.results[0];
+        eprintln!("fold ratio={ratio:e} slope={slope:e} {batch:?}");
+        if ratio.abs() >= 1e-3 || item.status == Status::Available {
+            assert!(ratio.abs() > 1e-12, "{batch:?}");
+            let tolerance = if ratio.abs() >= 1e-3 { 1e-10 } else { 1e-6 };
+            assert!(
+                (item.action.unwrap() / (-aq / s) - 1.).abs() <= tolerance,
+                "{batch:?}"
+            );
+        } else {
+            assert!(
+                matches!(item.status, Status::RankDeficient | Status::IllConditioned),
+                "{batch:?}"
+            );
+            if item.status == Status::IllConditioned {
+                guarded = true;
+                assert_eq!(item.value, Some(t));
+                assert_eq!(batch.rank, Some(point.len()));
+            }
+        }
+    }
+    assert!(guarded, "the ladder must exercise a full-rank refusal");
+}
+
 #[test]
 fn negative_slope_and_packet_pressure_domain() {
     // iapws-2009-ice-ih/1, coupled to the 2002 pure water EOS.

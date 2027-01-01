@@ -22,7 +22,8 @@ pub use locate::TurningPoint;
 pub struct ContinuationResult {
     pub stop: Stop,
     pub cause: Option<Stop>,
-    /// Last refusal, including any that preceded a successful retry.
+    /// Last refusal. Segment traces clear it after section acceptance or event
+    /// handoff. Other traces keep a refusal that preceded a successful retry.
     pub failure: Option<DeclaredError>,
     pub states: Vec<EquilibriumResult>,
     pub path_values: Vec<f64>,
