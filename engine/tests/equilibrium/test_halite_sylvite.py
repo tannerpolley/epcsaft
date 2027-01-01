@@ -22,10 +22,12 @@ from epcsaft.equilibrium import (
     Saturated,
     SolvedStateActionDirection,
     SolvedStateActionRequest,
+    SolvedStateActionStatus as Status,
     SolvedStateObservable,
     SolvedStateObservableKind as Kind,
     compile_problem,
     continue_equilibrium,
+    derivative,
     solid_activities,
     solve_equilibrium,
     solved_state_actions,
@@ -308,6 +310,52 @@ def test_sylvite_solubility_line(evidence: Any, first: float, last: float) -> No
         same(evidence, f"{point}/molality", molality, excess(t, f"{point}/cold"), rtol=1e-10)
     assert any(min(first, last) < t < max(first, last) for t in temperatures[1:-1])
     assert all((b - a) * (last - first) > 0 for a, b in zip(temperatures, temperatures[1:]))
+
+
+@pytest.mark.release
+def test_sylvite_saturated_actions(evidence: Any) -> None:
+    model = mixture(BINARY)
+    t = 323.15
+    excess = solve(model, problem(t, 0., 9.), evidence, "sylvite/excess")
+    present(evidence, "sylvite/excess", excess, 0)
+    molality = liquid_molalities(excess)[1]
+    pinned = solve(model, problem(t, 0., molality, Pinned(0.)), evidence, "sylvite/pinned")
+    start = solve(model, problem(320.15, 0., molality, Pinned(0.)), evidence, "sylvite/start")
+    request = replace(problem(t, 0., molality, Saturated()), T=Free(320.15))
+    result = solve_equilibrium(model, request, start=start)
+    assert result.success, result.message
+    assert result.temperature == pytest.approx(t, rel=1e-10)
+    compiled = compile_problem(model, request)
+    pair = SolvedStateActionDirection(0., 0., [0., 1., 1.], [])
+    pressure = SolvedStateActionDirection(0., 1., [0., 0., 0.], [])
+    si = ("SolidSaturationIndex", "sylvite")
+    si_t = derivative(model, pinned, si, "temperature_k").action
+    assert si_t is not None
+    obs = SolvedStateObservable(Kind.Temperature)
+    for label, direction in (("pair", pair), ("pressure", pressure)):
+        si_q = derivative(model, pinned, si, direction).action
+        assert si_q is not None
+        dt = derivative(model, result, "Temperature", direction).action
+        assert dt is not None and dt == pytest.approx(-si_q / si_t, rel=1e-10, abs=1e-12)
+        assert derivative(model, result, "Temperature", direction, compiled=compiled).action == dt
+        batch = solved_state_actions(compiled, result, SolvedStateActionRequest([obs], [direction]))
+        diag = batch.diagnostics
+        evidence.observe(f"sylvite/action/{label}", dt=dt, rank=diag.rank, condition=diag.condition_estimate,
+                         backward_error=diag.maximum_linear_residual)
+        assert diag.rank == diag.state_dimension
+        if direction is pair:
+            # The feed contains 1 kg water, so dn_K/dT equals dm_K/dT numerically.
+            dm = derivative(model, excess, ("PhaseComponentAmount", 0, POTASSIUM), "temperature_k").action
+            assert dm is not None and dt * dm == pytest.approx(1., rel=1e-10)
+
+    ion = derivative(model, result, "Temperature", ("feed_amounts_mol", POTASSIUM))
+    assert ion.status == Status.IonicInsertion and ion.action is None
+    with pytest.raises(ValueError, match="free temperature is a solved output"):
+        derivative(model, result, "Temperature", "temperature_k")
+    for directions in ([pair, pressure], [pair, pair, pressure]):
+        item, = solved_state_actions(compiled, result, SolvedStateActionRequest([obs], directions)).results
+        assert item.status == Status.EnergyOrderUnavailable and item.action is None
+        assert item.value == result.temperature
 
 
 @pytest.mark.release
