@@ -570,10 +570,38 @@ fn relaxed(
     endpoint_error += (dn.len() + 3) as f64 * f64::EPSILON * scale;
     let error =
         common + added.amount * end.present_phases[1]["energy_error_over_rt"] + floor + quad;
+    record_relaxed(
+        t,
+        added.amount,
+        (delta, error),
+        (endpoint, endpoint_error),
+        (floor, quad, qualified, n),
+        end.standard_over_rt == r.standard_over_rt,
+        || {
+            let start: usize = a.c.phases()[..j].iter().map(|p| p.support.len() + 2).sum();
+            let width = a.c.phases()[j].support.len() + 2;
+            let mut seed = r.candidate_coordinates.clone();
+            seed[start..start + width].copy_from_slice(&end.candidate_coordinates[..width]);
+            seed.extend_from_slice(&end.candidate_coordinates[width..]);
+            seed
+        },
+    );
+    Ok(())
+}
+
+fn record_relaxed(
+    t: &mut StabilityTrial,
+    beta: f64,
+    (delta, error): (f64, f64),
+    (endpoint, endpoint_error): (f64, f64),
+    (floor, quad, qualified, n): (f64, f64, bool, usize),
+    same_standards: bool,
+    seed: impl FnOnce() -> Vec<f64>,
+) {
     let capped = !qualified
         && endpoint < -endpoint_error
         && (endpoint - delta).abs() <= error + endpoint_error
-        && end.standard_over_rt == r.standard_over_rt;
+        && same_standards;
     t.split_checks.push(Values::from([
         ("quadrature_panels".into(), n as f64),
         ("integral_qualified".into(), f64::from(qualified)),
@@ -586,18 +614,65 @@ fn relaxed(
         ("admitted".into(), f64::from(qualified || capped)),
     ]));
     if delta < -error && (qualified || capped) {
-        let start: usize = a.c.phases()[..j].iter().map(|p| p.support.len() + 2).sum();
-        let width = a.c.phases()[j].support.len() + 2;
-        let mut seed = r.candidate_coordinates.clone();
-        seed[start..start + width].copy_from_slice(&end.candidate_coordinates[..width]);
-        seed.extend_from_slice(&end.candidate_coordinates[width..]);
-        accepted(t, seed, added.amount, delta, error);
+        if capped {
+            t.message += " incomplete Gibbs integral refinement";
+            accepted(t, seed(), beta, endpoint, endpoint_error);
+        } else {
+            accepted(t, seed(), beta, delta, error);
+        }
     } else if qualified && delta > error {
         t.evidence = "no_resolved_descent".into();
     } else {
         t.message += " unresolved reaction-relaxed Gibbs integral";
     }
-    Ok(())
+}
+
+#[test]
+fn relaxed_split_witness_uses_the_corroborating_pair_only_when_unqualified() {
+    let trial = |qualified, delta, endpoint, same_standards| {
+        let mut t = blank(phase(PhaseKind::Liquid, vec![0], "trial"), "test".into());
+        record_relaxed(
+            &mut t,
+            1.,
+            (delta, 2.),
+            (endpoint, 1.),
+            (0.25, 0.5, qualified, 128),
+            same_standards,
+            || vec![1.],
+        );
+        let check = &t.split_checks[0];
+        assert_eq!(check["quadrature_panels"], 128.);
+        assert_eq!(check["integral_qualified"], f64::from(qualified));
+        assert_eq!(check["gibbs_change_over_rt_mol"], delta);
+        assert_eq!(check["complete_error_over_rt_mol"], 2.);
+        assert_eq!(check["endpoint_gibbs_change_over_rt_mol"], endpoint);
+        assert_eq!(check["endpoint_error_over_rt_mol"], 1.);
+        t
+    };
+    for (qualified, center, error) in [(true, -5., 2.), (false, -4., 1.)] {
+        let t = trial(qualified, -5., -4., true);
+        assert!(t.resolved_descent);
+        assert_eq!(t.quantities["split_delta_g_over_rt"], center);
+        assert_eq!(t.quantities["split_error_estimate_over_rt"], error);
+        assert_eq!(
+            t.message.contains("incomplete Gibbs integral refinement"),
+            !qualified
+        );
+    }
+    for t in [
+        trial(false, -5., -9., true),  // disjoint intervals
+        trial(false, -5., -4., false), // different standards
+        trial(false, -2., -4., true),  // integral touches zero
+        trial(false, -3., -1., true),  // endpoint touches zero
+    ] {
+        assert!(!t.resolved_descent);
+        assert!(!t.quantities.contains_key("split_delta_g_over_rt"));
+        assert!(!t.quantities.contains_key("split_error_estimate_over_rt"));
+        assert!(
+            t.message
+                .contains("unresolved reaction-relaxed Gibbs integral")
+        );
+    }
 }
 
 #[test]
