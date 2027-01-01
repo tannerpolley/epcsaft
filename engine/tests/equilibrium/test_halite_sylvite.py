@@ -1,4 +1,4 @@
-"""Pure halite and sylvite at fixed T and P on Held 2014 strategy 2 (#369 A and D)."""
+"""Pure halite and sylvite equilibria on Held 2014 strategy 2 (#369 A and D, #473)."""
 
 import math
 from dataclasses import replace
@@ -9,6 +9,8 @@ import pytest
 
 from epcsaft import Mixture, Parameters
 from epcsaft.equilibrium import (
+    Continuation,
+    ContinuationStop,
     EquilibriumResult,
     Free,
     Molalities,
@@ -17,11 +19,13 @@ from epcsaft.equilibrium import (
     Pinned,
     Problem,
     ReactionLogPolynomial,
+    Saturated,
     SolvedStateActionDirection,
     SolvedStateActionRequest,
     SolvedStateObservable,
     SolvedStateObservableKind as Kind,
     compile_problem,
+    continue_equilibrium,
     solid_activities,
     solve_equilibrium,
     solved_state_actions,
@@ -54,7 +58,7 @@ def mixture(species: tuple[str, ...]) -> Mixture:
     return Mixture(Parameters.from_json(packet, components=list(species)))
 
 
-def problem(temperature: float, nacl: float, kcl: float, sylvite_amount: Free | Pinned = Free()) -> Problem:
+def problem(temperature: float, nacl: float, kcl: float, sylvite_amount: Free | Pinned | Saturated = Free()) -> Problem:
     feed = {POTASSIUM: kcl, CHLORIDE: nacl + kcl}
     ratios = {POTASSIUM: 1.0, CHLORIDE: 1.0}
     solids = []
@@ -258,6 +262,52 @@ def test_sylvite_saturation(evidence: Any, temperature: float) -> None:
     result = solve(model, problem(temperature, 0.0, 9.0), evidence, label)
     present(evidence, label, result, 0)
     saturation(evidence, label, model, result, temperature, POTASSIUM, SYLVITE_LAW)
+
+
+@pytest.mark.release
+@pytest.mark.parametrize(("first", "last"), [(283.15, 363.15), (363.15, 283.15)])
+def test_sylvite_solubility_line(evidence: Any, first: float, last: float) -> None:
+    """Trace zero-amount saturation and recover the fixed-T excess-feed solutions (#473 F-P5.3)."""
+    model = mixture(BINARY)
+    label = f"sylvite/line/{first}-{last}"
+
+    def excess(temperature: float, name: str) -> float:
+        result = solve(model, problem(temperature, 0.0, 9.0), evidence, name)
+        present(evidence, name, result, 0)
+        return liquid_molalities(result)[1]
+
+    def line(kcl: float) -> Problem:
+        # Both ends use the starting guess. Only the feed lever specifies the target.
+        return replace(problem(first, 0.0, kcl, Saturated()), T=Free(first))
+
+    start, target = (excess(t, f"{label}/endpoint/{t}") for t in (first, last))
+    seed = solve(model, problem(first, 0.0, start, Pinned(0.0)), evidence, f"{label}/seed")
+    controls = Continuation(
+        parameterization="arclength", initial_axis="lever:0", initial_step=0.05, minimum_step=1e-6,
+        maximum_step=0.05, max_steps=600, max_retries_per_step=10, resolution=1e-6,
+        temperature_bounds=(273.15, 373.15), pressure_bounds=(1e4, 1e7),
+    )
+    path = continue_equilibrium(model, line(start), line(target), controls, start_result=seed)
+    evidence.observe(f"{label}/path", **path.to_dict())
+    assert path.success and path.stop == ContinuationStop.reached_target, path.message
+    assert not path.events and all(a.searches == a.trials == 0 for a in path.attempt_log)
+    states = path.states
+    same(evidence, f"{label}/first-T", states[0].temperature, first, rtol=1e-10)
+    same(evidence, f"{label}/last-T", states[-1].temperature, last, rtol=1e-10)
+    temperatures = []
+    for i, (state, lever) in enumerate(zip(states, path.path_values, strict=True)):
+        point = f"{label}/{i}"
+        t = state.temperature
+        assert t is not None
+        temperatures.append(t)
+        assert state.solid_amounts == [0.0]
+        same(evidence, f"{point}/SI", state.solid_affinity_decades[0], 0.0, atol=ROW_LIMIT, rtol=0.0)
+        molality = liquid_molalities(state)[1]
+        same(evidence, f"{point}/feed", molality, start + lever * (target - start), rtol=ROW_LIMIT)
+        saturation(evidence, point, model, state, t, POTASSIUM, SYLVITE_LAW)
+        same(evidence, f"{point}/molality", molality, excess(t, f"{point}/cold"), rtol=1e-10)
+    assert any(min(first, last) < t < max(first, last) for t in temperatures[1:-1])
+    assert all((b - a) * (last - first) > 0 for a, b in zip(temperatures, temperatures[1:]))
 
 
 @pytest.mark.release
