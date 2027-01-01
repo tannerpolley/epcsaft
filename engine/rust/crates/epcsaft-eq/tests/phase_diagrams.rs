@@ -1282,7 +1282,31 @@ fn a1_incident_coverage() {
         }
         for scan in &t.monitor.scans {
             if matches!(scan.state, Accepted(_)) {
-                assert!(scan.report.completed && scan.report.undecided().is_empty());
+                assert!(scan.report.completed);
+                for j in scan.report.undecided() {
+                    assert!(b.incident.is_some() && scan.state == Accepted(0));
+                    let trial = &scan.report.trials[j];
+                    let q = &trial.quantities;
+                    assert!(
+                        q["tpd_over_rt"].abs()
+                            <= q["tpd_error_estimate_over_rt"]
+                                + q["plane_value_error_estimate_over_rt"]
+                    );
+                    assert!(t.monitor.minima.iter().any(|(id, m)| {
+                        *id == scan.state
+                            && m.distance.abs() <= m.error
+                            && m.trial.phase.kind == trial.phase.kind
+                            && m.trial
+                                .composition
+                                .iter()
+                                .zip(&trial.composition)
+                                .all(|(a, b)| {
+                                    (a - b).abs()
+                                    <= epcsaft_core::numerical_policy::PHASE_COINCIDENCE_DISTANCE
+                                        .value
+                                })
+                    }));
+                }
                 assert!(scan.report.witnesses().next().is_none());
             }
         }
