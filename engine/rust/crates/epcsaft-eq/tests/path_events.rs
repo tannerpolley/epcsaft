@@ -498,29 +498,29 @@ fn mea_loading_crosses_bubble_both_ways() {
                 "B node {} mismatch {} +/- {}",
                 node.loading, node.mismatch, node.pressure_error
             );
-            mea_record("node", &node.state);
+            record_state("node", &node.state);
         }
         for r in &b.rejected {
-            mea_record("B rejected", r);
+            record_state("B rejected", r);
         }
         for k in &b.candidates {
             eprintln!(
                 "B loading {} admitted {} radius {:?}",
                 k.loading, k.admitted, k.radius
             );
-            mea_record("candidate", &k.state);
+            record_state("candidate", &k.state);
         }
         let k = b.candidates.get(b.accepted?)?;
         (b.complete && k.admitted && k.state.success)
             .then_some(&k.state)
-            .and_then(|r| MeaPoint::new("B", r, Some(&k.radius)))
+            .and_then(|r| MeasuredPoint::new("B", r, Some(&k.radius)))
     });
 
     let left = cell(low, &liquid);
     let right = cell(high, &split);
-    let c1 = mea_solve("C1", solve_compiled(&left));
-    let c2 = mea_solve("C2", solve_compiled(&right));
-    let metastable = mea_solve("M", solve_compiled(&cell(high, &liquid)));
+    let c1 = cold_solve("C1", solve_compiled(&left));
+    let c2 = cold_solve("C2", solve_compiled(&right));
+    let metastable = cold_solve("M", solve_compiled(&cell(high, &liquid)));
     let vapor = |label, state: Option<&EquilibriumResult>| {
         let Some(r) = state else {
             eprintln!("{label} vapor control unavailable without liquid solve");
@@ -543,80 +543,21 @@ fn mea_loading_crosses_bubble_both_ways() {
             report.as_ref().err()
         );
         let s = report.ok()?;
-        mea_report(label, &s);
+        record_search(label, &s);
         Some(s)
     };
     let no_vapor = vapor("C1", c1.as_ref());
     let descent = vapor("M", metastable.as_ref());
     for (label, c, r) in [("C1", &left, &c1), ("C2", &right, &c2)] {
-        mea_searches(label, &m, c.inputs(), r.as_ref());
+        endpoint_searches(label, &m, c.inputs(), r.as_ref());
     }
 
-    let follow = |label, seed: Option<&EquilibriumResult>, end: &CompiledSystem| {
-        let Some(r) = seed else {
-            eprintln!("{label} unavailable without cold seed");
-            return None;
-        };
-        let setup = straight_cell(&r.compiled, end, &[]).and_then(|path| {
-            let start = path_start(&path, &r.compiled, r.coordinates())?;
-            Ok((path, start))
-        });
-        let (path, start) = setup
-            .inspect_err(|e| eprintln!("{label} setup {e:?}"))
-            .ok()?;
-        eprintln!("{label}");
-        let (out, work, status) = trace(&path, &start, &req);
-        eprintln!(
-            "{label} {status:?} q {:?} retries {} bracket {:?} exhausted {:?}",
-            out.path.path_values.last(),
-            out.path.retries,
-            out.path.arc.bracket,
-            out.path.arc.exhausted
-        );
-        for (kind, states) in [
-            ("accepted", &out.path.states),
-            ("rejected", &out.path.rejected),
-            ("auxiliary", &out.path.arc.auxiliary),
-        ] {
-            for (i, s) in states.iter().enumerate() {
-                mea_record(&format!("{kind} {i}"), s);
-            }
-        }
-        for op in &out.path.arc.log {
-            eprintln!("{op:?}");
-        }
-        for scan in &out.monitor.scans {
-            eprintln!("scan {:?} lineage {:?}", scan.state, scan.lineage);
-            mea_report("monitor", &scan.report);
-        }
-        for (id, x) in &out.monitor.minima {
-            eprintln!(
-                "minimum {id:?} {} {} +/- {}",
-                x.lineage, x.distance, x.error
-            );
-        }
-        for e in &out.events {
-            eprintln!(
-                "{label} {:?} {} {:?} cause {:?} pin {:?} restart {:?} bracket {:?}",
-                e.transition, e.ordinal, e.status, e.cause, e.located, e.restart, e.bracket
-            );
-            for side in [&e.before, &e.after] {
-                eprintln!(
-                    "slope {} +/- {} rows {:?}",
-                    side.slope,
-                    side.error,
-                    evaluate_at(&side.declaration, &side.center).map(|r| r.values)
-                );
-            }
-        }
-        Some((out, work, status))
-    };
-    let forward = follow("forward", c1.as_ref(), &cell(high, &liquid));
-    let reverse = follow("reverse", c2.as_ref(), &cell(low, &split));
+    let forward = follow("forward", c1.as_ref(), &cell(high, &liquid), &req);
+    let reverse = follow("reverse", c2.as_ref(), &cell(low, &split), &req);
 
     let cold = [
-        c1.as_ref().and_then(|r| MeaPoint::new("C1", r, None)),
-        c2.as_ref().and_then(|r| MeaPoint::new("C2", r, None)),
+        c1.as_ref().and_then(|r| MeasuredPoint::new("C1", r, None)),
+        c2.as_ref().and_then(|r| MeasuredPoint::new("C2", r, None)),
     ];
     let mut ok = reference.is_some() && metastable.is_some();
     let mut checks = Vec::new();
@@ -639,7 +580,7 @@ fn mea_loading_crosses_bubble_both_ways() {
             ("start", p.states.first(), start),
             ("end", p.states.last().filter(|_| reached), 1 - start),
         ] {
-            let point = r.and_then(|r| MeaPoint::new(name, r, None));
+            let point = r.and_then(|r| MeasuredPoint::new(name, r, None));
             ok &= point
                 .as_ref()
                 .is_some_and(|v| mea_topology(v.r, expected + 1));
@@ -655,7 +596,7 @@ fn mea_loading_crosses_bubble_both_ways() {
             continue;
         };
         let pin = p.result(event.located);
-        let measured = MeaPoint::new(label, pin, None);
+        let measured = MeasuredPoint::new(label, pin, None);
         ok &= mea_compare(
             &format!("{label} B"),
             measured.as_ref(),
@@ -691,11 +632,11 @@ fn mea_loading_crosses_bubble_both_ways() {
         local_input.feed.values.clone_from(&at.feed);
         local_input.specification.temperature = Intensive::Fixed(at.temperature);
         local_input.specification.pressure = Intensive::Fixed(at.pressure);
-        let s = mea_solve(
+        let s = cold_solve(
             "cold at pin",
             solve_compiled(&compile(&m, liquid.clone(), local_input)),
         );
-        let local = s.as_ref().and_then(|r| MeaPoint::new("S", r, None));
+        let local = s.as_ref().and_then(|r| MeasuredPoint::new("S", r, None));
         ok &= mea_compare(&format!("{label} S"), measured.as_ref(), local.as_ref(), 1);
         checks.extend(s);
         if direction == Transition::FluidAppears {
@@ -718,7 +659,7 @@ fn mea_loading_crosses_bubble_both_ways() {
                             .map(|j| seed.coordinates()[j])
                     })
                     .collect::<Option<Vec<_>>>()?;
-                mea_solve(
+                cold_solve(
                     name,
                     continue_compiled(
                         &c,
@@ -732,7 +673,7 @@ fn mea_loading_crosses_bubble_both_ways() {
                 .map(|(name, h)| solve(name, loading + h, seed));
             let points = offsets
                 .each_ref()
-                .map(|s| s.as_ref().and_then(|r| MeaPoint::new("D", r, None)));
+                .map(|s| s.as_ref().and_then(|r| MeasuredPoint::new("D", r, None)));
             ok &= mea_limit(measured.as_ref(), points.each_ref().map(Option::as_ref));
             checks.extend(offsets.into_iter().flatten());
             if c2.is_none()
@@ -757,10 +698,7 @@ fn mea_loading_crosses_bubble_both_ways() {
     for (out, work, _) in [&forward, &reverse].into_iter().flatten() {
         check_trace(out, *work, &req);
     }
-    assert!(
-        no_vapor.as_ref().is_some_and(mea_decided),
-        "C1 vapor control"
-    );
+    assert!(no_vapor.as_ref().is_some_and(decided), "C1 vapor control");
     assert!(
         descent.is_some_and(|s| s.descent() == StabilityDescent::ResolvedDescent),
         "M vapor control"
@@ -771,7 +709,90 @@ fn mea_loading_crosses_bubble_both_ways() {
     );
 }
 
-fn mea_record(label: &str, r: &EquilibriumResult) {
+fn follow(
+    label: &str,
+    seed: Option<&EquilibriumResult>,
+    end: &CompiledSystem,
+    req: &SegmentRequest,
+) -> Option<(SegmentResult, Work, Result<(), DeclaredError>)> {
+    let Some(r) = seed else {
+        eprintln!("{label} unavailable without cold seed");
+        return None;
+    };
+    let setup = straight_cell(&r.compiled, end, &[]).and_then(|path| {
+        let start = path_start(&path, &r.compiled, r.coordinates())?;
+        Ok((path, start))
+    });
+    let (path, start) = setup
+        .inspect_err(|e| eprintln!("{label} setup {e:?}"))
+        .ok()?;
+    eprintln!(
+        "{label} declaration {:?} amount rank {} columns {:?}",
+        path.phases(),
+        path.layout().amount_rank(),
+        path.layout().columns()
+    );
+    let (out, work, status) = trace(&path, &start, req);
+    eprintln!(
+        "{label} {status:?} q {:?} retries {} bracket {:?} exhausted {:?}",
+        out.path.path_values.last(),
+        out.path.retries,
+        out.path.arc.bracket,
+        out.path.arc.exhausted
+    );
+    for (kind, states) in [
+        ("accepted", &out.path.states),
+        ("rejected", &out.path.rejected),
+        ("auxiliary", &out.path.arc.auxiliary),
+    ] {
+        for (i, s) in states.iter().enumerate() {
+            record_state(&format!("{kind} {i}"), s);
+        }
+    }
+    eprintln!(
+        "competing {:?} {:?} cause {:?} unlocated {}",
+        out.competing, out.competing_lineages, out.path.cause, out.path.arc.unlocated
+    );
+    for (i, t) in out.path.arc.tangents.iter().enumerate() {
+        eprintln!("tangent {i} {:?} metric {:?}", t.direction, t.metric);
+    }
+    for op in &out.path.arc.log {
+        eprintln!("{op:?}");
+    }
+    for scan in &out.monitor.scans {
+        eprintln!("scan {:?} lineage {:?}", scan.state, scan.lineage);
+        record_search("monitor", &scan.report);
+    }
+    for (id, x) in &out.monitor.minima {
+        eprintln!(
+            "minimum {id:?} {:?} {} {} +/- {} x {:?}",
+            x.trial.phase.kind, x.lineage, x.distance, x.error, x.trial.composition
+        );
+    }
+    for e in &out.events {
+        eprintln!(
+            "{label} {:?} {} {:?} cause {:?} pin {:?} restart {:?} bracket {:?}",
+            e.transition, e.ordinal, e.status, e.cause, e.located, e.restart, e.bracket
+        );
+        eprintln!(
+            "distance {} lineage {:?} fixed fluid {:?}",
+            e.distance,
+            e.lineage,
+            e.fixed_fluid.as_ref().map(|a| a.status)
+        );
+        for side in [&e.before, &e.after] {
+            eprintln!(
+                "slope {} +/- {} rows {:?}",
+                side.slope,
+                side.error,
+                evaluate_at(&side.declaration, &side.center).map(|r| r.values)
+            );
+        }
+    }
+    Some((out, work, status))
+}
+
+fn record_state(label: &str, r: &EquilibriumResult) {
     eprintln!(
         "{label} success {} residual {} cause {:?} {:?} work {:?} point {:?}",
         r.success,
@@ -781,15 +802,32 @@ fn mea_record(label: &str, r: &EquilibriumResult) {
         r.work_consumed,
         r.coordinates()
     );
+    eprintln!(
+        "classified {:?} raw {:?} rank {:?}",
+        r.classified_residuals, r.raw_residuals, r.generic_rank
+    );
+    if !r.success {
+        eprintln!(
+            "rows {:?} columns {:?} optimizer {:?}",
+            r.compiled.layout().rows(),
+            r.compiled.layout().columns(),
+            r.optimizer_outcome.as_ref().map(|o| (
+                o.status,
+                o.evidence.iterations.last(),
+                &o.evidence.endpoint
+            ))
+        );
+    }
     if let Some(s) = &r.state {
         eprintln!(
-            "L {} T {} P {} (mol, mol/m3) {:?}",
-            s.feed[0],
+            "feed {:?} T {} P {} (mol, mol/m3) {:?}",
+            s.feed,
             s.temperature,
             s.pressure,
             s.phases
                 .iter()
-                .map(|p| (p.amount, p.molar_density()))
+                .zip(r.compiled.phases())
+                .map(|(p, f)| (&f.name, f.kind, p.amount, p.molar_density(), &p.composition))
                 .collect::<Vec<_>>()
         );
     }
@@ -801,23 +839,23 @@ fn mea_record(label: &str, r: &EquilibriumResult) {
     }
 }
 
-fn mea_solve(
+fn cold_solve(
     label: &str,
     solve: Result<EquilibriumResult, DeclaredError>,
 ) -> Option<EquilibriumResult> {
     let r = solve.inspect_err(|e| eprintln!("{label} {e:?}")).ok()?;
-    mea_record(label, &r);
+    record_state(label, &r);
     (r.success && r.state.is_some()).then_some(r)
 }
 
-fn mea_decided(r: &StabilityReport) -> bool {
+fn decided(r: &StabilityReport) -> bool {
     r.completed
         && r.descent() == StabilityDescent::NoWitness
         && r.undecided().is_empty()
         && r.projection_failure.is_none()
 }
 
-fn mea_report(label: &str, r: &StabilityReport) {
+fn record_search(label: &str, r: &StabilityReport) {
     eprintln!(
         "{label} completed {} {:?} undecided {:?} projection {:?} {} trials {}",
         r.completed,
@@ -827,7 +865,23 @@ fn mea_report(label: &str, r: &StabilityReport) {
         r.message,
         r.trial_invocations
     );
-    for t in &r.trials {
+    let unresolved = r.undecided();
+    eprintln!("parent coordinates {:?}", r.parent_coordinates);
+    for (i, t) in r.trials.iter().enumerate() {
+        if unresolved.contains(&i) || t.resolved_descent {
+            eprintln!(
+                "trial {i} x {:?} residuals {:?} quantities {:?} splits {:?} optimizer {:?}",
+                t.composition,
+                t.raw_residuals,
+                t.quantities,
+                t.split_checks,
+                t.optimizer.as_ref().map(|o| (
+                    o.status,
+                    o.evidence.iterations.last(),
+                    &o.evidence.endpoint
+                ))
+            );
+        }
         eprintln!(
             "{:?} {} {} {:?} TPD/RT {:?} error {:?} plane {:?} {} {}",
             t.phase.kind,
@@ -843,13 +897,22 @@ fn mea_report(label: &str, r: &StabilityReport) {
     }
 }
 
-fn mea_searches(
+#[derive(Default)]
+struct EndpointSearch {
+    full: Option<StabilityDescent>,
+    added_witness: bool,
+    checked: bool,
+    candidate: Option<EquilibriumResult>,
+}
+
+fn endpoint_searches(
     label: &str,
     m: &HelmholtzModel,
     a: &DeclaredInputs,
     state: Option<&EquilibriumResult>,
-) {
+) -> EndpointSearch {
     use epcsaft_eq::stability::*;
+    let mut search = EndpointSearch::default();
     let full = StabilityOptions {
         mode: StabilitySearchMode::Full,
         ..Default::default()
@@ -865,7 +928,17 @@ fn mea_searches(
         match stability_test_global(&mut PounceBackend, &r.compiled, r, &options, &mut work) {
             Err(e) => eprintln!("{label} Global refused {e:?}"),
             Ok(g) => {
-                mea_report("Global Full", &g.full);
+                record_search("Global Full", &g.full);
+                search.added_witness = !g.additional_witnesses.is_empty();
+                search.full = Some(
+                    if decided(&g.full) && g.full.parent_coordinates == r.coordinates() {
+                        StabilityDescent::NoWitness
+                    } else if g.full.descent() == StabilityDescent::ResolvedDescent {
+                        StabilityDescent::ResolvedDescent
+                    } else {
+                        StabilityDescent::Undecided
+                    },
+                );
                 eprintln!(
                     "{label} Global restarts {} iterations {} evaluations {} additional {} unresolved {} exhausted {}",
                     g.restarts,
@@ -892,34 +965,41 @@ fn mea_searches(
         work.budget_spent(),
         result.as_ref().err()
     );
-    let Ok(d) = result else { return };
+    let Ok(d) = result else {
+        return search;
+    };
     eprintln!(
         "discovery {:?} {} failures {:?} unsearched {:?} final {:?} vanished {:?}",
         d.termination, d.message, d.failures, d.unsearched, d.final_round, d.vanished_rounds
     );
     for (role, r) in d.declaration_roles.iter().zip(&d.declarations) {
-        mea_record(role, r);
+        record_state(role, r);
     }
     for round in &d.rounds {
-        mea_report("Full", round);
+        record_search("Full", round);
     }
     // Same checked Full admission as epcsaft-py, including a partitioned
     // endpoint search after a vanished phase.
     let checked = d.candidate.as_ref().is_some_and(|r| {
-        mea_record("discovery candidate", r);
-        let decided =
-            |s: &StabilityReport| mea_decided(s) && s.parent_coordinates == r.coordinates();
+        record_state("discovery candidate", r);
+        let at_candidate =
+            |s: &StabilityReport| decided(s) && s.parent_coordinates == r.coordinates();
         d.completed()
             && r.success
             && match d.final_round {
-                Some(i) => d.rounds.get(i).is_some_and(decided),
-                None => d
-                    .vanished_rounds
-                    .last()
-                    .is_some_and(|&(_, i)| i < d.rounds.len() && d.rounds[i..].iter().all(decided)),
+                Some(i) => d.rounds.get(i).is_some_and(at_candidate),
+                None => d.vanished_rounds.last().is_some_and(|&(_, i)| {
+                    i < d.rounds.len() && d.rounds[i..].iter().all(at_candidate)
+                }),
             }
     });
-    eprintln!("{label} checked Full flash {checked}");
+    eprintln!(
+        "{label} Global Full {:?} checked Full flash {checked}",
+        search.full
+    );
+    search.checked = checked;
+    search.candidate = d.candidate;
+    search
 }
 
 fn mea_topology(r: &EquilibriumResult, count: usize) -> bool {
@@ -938,14 +1018,14 @@ fn mea_topology(r: &EquilibriumResult, count: usize) -> bool {
         })
 }
 
-struct MeaPoint<'a> {
+struct MeasuredPoint<'a> {
     r: &'a EquilibriumResult,
     at: &'a PhasePoint,
     estimate: Option<EquilibriumNumericalEstimates>,
     reference: Option<&'a [f64]>,
 }
 
-impl<'a> MeaPoint<'a> {
+impl<'a> MeasuredPoint<'a> {
     fn new(label: &str, r: &'a EquilibriumResult, reference: Option<&'a [f64]>) -> Option<Self> {
         let at = r.state.as_ref()?;
         let estimate = if reference.is_none() {
@@ -988,7 +1068,12 @@ impl<'a> MeaPoint<'a> {
     }
 }
 
-fn mea_compare(label: &str, a: Option<&MeaPoint>, b: Option<&MeaPoint>, phases: usize) -> bool {
+fn mea_compare(
+    label: &str,
+    a: Option<&MeasuredPoint>,
+    b: Option<&MeasuredPoint>,
+    phases: usize,
+) -> bool {
     let (Some(a), Some(b)) = (a, b) else {
         eprintln!("{label} unavailable");
         return false;
@@ -1019,7 +1104,7 @@ fn mea_compare(label: &str, a: Option<&MeaPoint>, b: Option<&MeaPoint>, phases: 
         );
         ok &= pass;
     };
-    let loading = |p: &MeaPoint| {
+    let loading = |p: &MeasuredPoint| {
         p.r.compiled
             .layout()
             .column(Loading)
@@ -1045,32 +1130,33 @@ fn mea_compare(label: &str, a: Option<&MeaPoint>, b: Option<&MeaPoint>, phases: 
 
 // rho = sum(x)/V. Use the original row-series projection for the ladder's
 // density units, since a log-packing radius is not a density error.
-fn mea_density_error(p: &MeaPoint) -> Option<f64> {
+fn density_errors(p: &MeasuredPoint, count: usize) -> Option<Vec<f64>> {
     let c = &p.r.compiled;
     let n = p.at.point.len();
     let mut y = [p.at.point.clone(), vec![0.; n]];
     let control = vec![0.; extended_control_width(c)];
-    let mut g = epcsaft_eq::math::Matrix::from_fn(1, n, |_, _| 0.);
-    let f = &p.at.phases[0];
+    let mut g = epcsaft_eq::math::Matrix::from_fn(count, n, |_, _| 0.);
     for j in 0..n {
         y[1][j] = 1.;
         let series = evaluate_row_series(c, p.at, &y, &control)
             .inspect_err(|e| eprintln!("density action {e:?}"))
             .ok()?;
         y[1][j] = 0.;
-        let d = &series.phase.get(1)?[0];
-        let ds = d[2..2 + f.composition.len()].iter().sum::<f64>();
-        g[(0, j)] = (ds - f.molar_density() * d[1]) / f.volume;
+        for (i, f) in p.at.phases.iter().take(count).enumerate() {
+            let d = &series.phase.get(1)?[i];
+            let ds = d[2..2 + f.composition.len()].iter().sum::<f64>();
+            g[(i, j)] = (ds - f.molar_density() * d[1]) / f.volume;
+        }
     }
     let err = epcsaft_eq::sensitivity::project_numerical_estimate(p.estimate.as_ref()?, &g)
         .inspect_err(|e| eprintln!("density estimate {e:?}"))
         .ok()?
-        .radius[0];
-    eprintln!("liquid density radius {err:e}");
-    (err.is_finite() && err >= 0.).then_some(err)
+        .radius;
+    eprintln!("density radius {err:?}");
+    err.iter().all(|e| e.is_finite() && *e >= 0.).then_some(err)
 }
 
-fn mea_limit(pin: Option<&MeaPoint>, d: [Option<&MeaPoint>; 3]) -> bool {
+fn mea_limit(pin: Option<&MeasuredPoint>, d: [Option<&MeasuredPoint>; 3]) -> bool {
     let (Some(pin), [Some(a), Some(b), Some(c)]) = (pin, d) else {
         eprintln!("limit unavailable");
         return false;
@@ -1101,7 +1187,8 @@ fn mea_limit(pin: Option<&MeaPoint>, d: [Option<&MeaPoint>; 3]) -> bool {
         points.map(|p| p.at.phases[1].amount),
         error(Amount(1)),
     );
-    let [Some(ep), Some(eb), Some(ec)] = [pin, b, c].map(mea_density_error) else {
+    let [Some(ep), Some(eb), Some(ec)] = [pin, b, c].map(|p| density_errors(p, 1).map(|e| e[0]))
+    else {
         eprintln!("density limit unresolved");
         return false;
     };
@@ -1726,6 +1813,10 @@ fn verify_sides(e: &PathEvent, pin: &EquilibriumResult) {
                 e.transition, r.failure, r.residual_norm
             );
             let pt = r.state.as_ref().unwrap();
+            eprintln!(
+                "side section {sign} h {h} residual {} rows {:?}",
+                r.residual_norm, r.classified_residuals
+            );
             let v = match e.transition {
                 Transition::SolidAppears | Transition::SolidExhausts if active => {
                     pt.point[c.solids()[e.ordinal].column.unwrap()] / pt.feed_total
@@ -1776,6 +1867,10 @@ fn verify_sides(e: &PathEvent, pin: &EquilibriumResult) {
         let extrapolated = 2. * d - b;
         let truncation = (extrapolated - (2. * b - a)).abs();
         let row = c.inputs().policy.tolerances.row;
+        eprintln!(
+            "side {:?} {sign} slope {} ladder [{a}, {b}, {d}] extrapolated {extrapolated} truncation {truncation} error {}",
+            e.transition, side.slope, side.error
+        );
         assert!(
             (extrapolated - side.slope).abs() <= truncation + row / (h / 4.).abs() + side.error,
             "{:?} {sign} slope {} ladder [{a}, {b}, {d}]",
@@ -2713,6 +2808,514 @@ fn fixed_tp_ternary_monitor_tracks_the_absent_phase() {
                     && a.seed.iter().all(|v| v.is_finite()))
         );
     }
+}
+
+// Packet 7, 364 K and 100000 Pa. Retained engine-ternary-onset.json A4
+// (isobutanol-rich, water-rich, vapor), used only for cold phase guesses,
+// the off-path centroid feed and the 1e-8 fixture comparison.
+const VERTICES: [(f64, [f64; 3]); 3] = [
+    (
+        23359.21159751823,
+        [0.6756377730674685, 0.03642972300816271, 0.28793250392436887],
+    ),
+    (
+        46554.172455665626,
+        [0.95610314988228, 0.014126289820237024, 0.029770560297482946],
+    ),
+    (
+        33.702494096969815,
+        [0.7061299201931294, 0.055925939289361466, 0.2379441405175092],
+    ),
+];
+
+fn ternary_cell(m: &HelmholtzModel, feed: &[f64], count: usize) -> CompiledSystem {
+    let mut a = inputs(m, feed.to_vec());
+    a.specification.temperature = Intensive::Fixed(364.);
+    a.specification.pressure = Intensive::Fixed(1e5);
+    let fluid = |i: usize| {
+        let mut f = phase(if i == 2 { Vapor } else { Liquid }, Free, &[0, 1, 2]);
+        f.name = format!("p{i}");
+        f.composition_guess = VERTICES[i].1.to_vec();
+        f
+    };
+    compile(
+        m,
+        DeclaredTopology::new(fluid(0), (1..count).map(fluid).collect()).unwrap(),
+        a,
+    )
+}
+
+// Compare physical values and first-order radii in the same units. The
+// normalized floor and paired allowance are the #473 feed-crossing criteria.
+#[derive(Clone, Copy, Debug)]
+struct Reading(f64, f64);
+
+impl Reading {
+    fn agrees(self, label: &str, other: Self) -> bool {
+        let delta = (self.0 - other.0).abs();
+        let limit = 1e-12_f64.max(1e-10 * self.0.abs().max(other.0.abs()));
+        let direct = delta <= limit;
+        let pass = direct || delta <= self.1 + other.1;
+        eprintln!(
+            "{label} {self:?} vs {other:?} delta {delta:e} limit {limit:e} direct {direct} pass {pass}"
+        );
+        pass
+    }
+}
+
+struct Vertex {
+    name: String,
+    x: [Reading; 3],
+    rho: Reading,
+    n: Reading,
+}
+
+fn vertices(label: &str, p: &MeasuredPoint) -> Option<Vec<Vertex>> {
+    let r = p.r;
+    let count = p.at.phases.len();
+    let rho = density_errors(p, count)?;
+    let mut liquids = vec![];
+    let mut vapor = vec![];
+    for (i, (f, spec)) in p.at.phases.iter().zip(r.compiled.phases()).enumerate() {
+        let list = match spec.kind {
+            Liquid => &mut liquids,
+            Vapor => &mut vapor,
+        };
+        list.push(Vertex {
+            name: spec.name.clone(),
+            x: std::array::from_fn(|species| {
+                let x = f.composition[species];
+                Reading(x, x * p.error(LogMoleFraction { phase: i, species }))
+            }),
+            rho: Reading(f.molar_density(), rho[i]),
+            n: Reading(f.amount, p.error(Amount(i))),
+        });
+    }
+    liquids.sort_by(|a, b| a.x[0].0.total_cmp(&b.x[0].0));
+    let [a, b] = liquids.as_slice() else {
+        return None;
+    };
+    let valid = a.x[0].0 < b.x[0].0
+        && a.x[2].0 > b.x[2].0
+        && a.rho.0 < b.rho.0
+        && vapor.len() <= 1
+        && vapor.iter().all(|v| v.rho.0 < a.rho.0);
+    eprintln!(
+        "{label} liquid identities {:?} {:?} valid {valid}",
+        a.name, b.name
+    );
+    liquids.extend(vapor);
+    valid.then_some(liquids)
+}
+
+fn compare_phases(label: &str, actual: &[Vertex], reference: &[Vertex], amounts: bool) -> bool {
+    let mut ok = actual.len() == reference.len();
+    for (i, (a, b)) in actual.iter().zip(reference).enumerate() {
+        ok &= a.rho.agrees(&format!("{label} rho{i}"), b.rho);
+        for j in 0..3 {
+            ok &= a.x[j].agrees(&format!("{label} x{i},{j}"), b.x[j]);
+        }
+        if amounts {
+            ok &= a.n.agrees(&format!("{label} n{i}"), b.n);
+        }
+    }
+    ok
+}
+
+// At zero vapor the two water fractions determine the lever. Differentiate
+// that balance first, then the ethanol interpolation, at the cold centroid.
+fn onset(r: &[Vertex]) -> Reading {
+    let [a, b] = [&r[0].x, &r[1].x];
+    let dw = b[0].0 - a[0].0;
+    let s = (0.80 - a[0].0) / dw;
+    let ds = ((1. - s) * a[0].1 + s * b[0].1) / dw;
+    let de = b[1].0 - a[1].0;
+    let q = Reading(
+        (a[1].0 + s * de - 0.02) / 0.01,
+        ((1. - s) * a[1].1 + s * b[1].1 + de.abs() * ds) / 0.01,
+    );
+    eprintln!("centroid s {s} +/- {ds} onset {q:?}");
+    q
+}
+
+// X n = z. At the stated feed, dn = -X^{-1} (dX) n. Keep the
+// contribution of R's vertex errors separate from each path amount radius.
+fn triangle_amounts(label: &str, feed: &[f64], phases: &[Vertex], r: &[Vertex]) -> bool {
+    use epcsaft_eq::math::{FullPivLU, LuControls, Matrix};
+    let x = Matrix::from_fn(3, 3, |i, j| r[j].x[i].0);
+    let balance = FullPivLU::factor(
+        &x,
+        LuControls {
+            pivot_tolerance: 3. * f64::EPSILON,
+            residual_tolerance: epcsaft_core::numerical_policy::COMPOSITION_SUM_TOLERANCE.value,
+        },
+    )
+    .and_then(|lu| {
+        let n = lu.solve(feed)?;
+        let mut ok = true;
+        for (i, p) in phases.iter().enumerate() {
+            let mut unit = [0.; 3];
+            unit[i] = 1.;
+            let row = lu.solve_transpose(&unit)?;
+            let radius = row
+                .iter()
+                .enumerate()
+                .map(|(k, w)| {
+                    w.abs()
+                        * r.iter()
+                            .zip(&n)
+                            .map(|(v, n)| v.x[k].1 * n.abs())
+                            .sum::<f64>()
+                })
+                .sum();
+            ok &=
+                p.n.agrees(&format!("{label} balance n{i}"), Reading(n[i], radius));
+        }
+        Ok(ok)
+    });
+    balance
+        .inspect_err(|e| eprintln!("triangle balance {e:?}"))
+        .unwrap_or(false)
+}
+
+fn event_distance(p: &ContinuationResult, e: &PathEvent) -> Option<bool> {
+    let [Record::Accepted(left), right] = e.bracket else {
+        return None;
+    };
+    let project = |i: usize, end: &EquilibriumResult| {
+        let start = p.states.get(i)?;
+        let t = p.arc.tangents.get(i)?;
+        let mut step = 0.;
+        for (j, &col) in start.compiled.layout().columns().iter().enumerate() {
+            let value = match end.compiled.layout().column(col) {
+                Some(k) => end.coordinates()[k],
+                None if col == Amount(e.ordinal)
+                    && end.compiled.phases()[e.ordinal].amount == Pinned(0.) =>
+                {
+                    0.
+                }
+                None => return None,
+            };
+            step += t.direction[j] * t.metric[j] * (value - start.coordinates()[j]);
+        }
+        Some(step)
+    };
+    let mut sum = 0.;
+    for i in 0..left {
+        sum += project(i, &p.states[i + 1])?;
+    }
+    let increment = project(left, p.result(e.located))?;
+    // Without a right trial, disappearance is predicted at zero amount.
+    // On the fixed-TP LLV line this tangent prediction is exact.
+    let upper = if right == e.located {
+        eprintln!("locator without a separate right record");
+        let at = &p.states[left];
+        if e.transition == Transition::FluidDisappears {
+            let j = at.compiled.layout().column(Amount(e.ordinal))?;
+            -at.coordinates()[j] / p.arc.tangents[left].direction[j]
+        } else {
+            project(left, p.result(e.restart?))?
+        }
+    } else {
+        project(left, p.result(right))?
+    };
+    eprintln!(
+        "distance to left {sum} increment {increment} upper {upper} reported {}",
+        e.distance
+    );
+    let inside = increment > 0.
+        && (increment <= upper || Reading(increment, 0.).agrees("interval", Reading(upper, 0.)));
+    Some(Reading(sum + increment, 0.).agrees("event distance", Reading(e.distance, 0.)) && inside)
+}
+
+fn ternary_phases(label: &str, r: &EquilibriumResult) -> Option<Vec<Vertex>> {
+    vertices(label, &MeasuredPoint::new(label, r, None)?)
+}
+
+fn fixture_matches(r: &[Vertex]) -> bool {
+    let mut ok = r.len() == 3 && r.iter().all(|v| v.n.0 > 0.);
+    for (i, (v, (rho, x))) in r.iter().zip(VERTICES).enumerate() {
+        let dr = (v.rho.0 / rho - 1.).abs();
+        let dx = std::array::from_fn::<_, 3, _>(|j| (v.x[j].0 - x[j]).abs());
+        eprintln!("retained vertex {i} relative density error {dr} absolute x errors {dx:?}");
+        ok &= dr <= 1e-8 && dx.iter().all(|d| *d <= 1e-8);
+    }
+    ok
+}
+
+fn feed_matches(label: &str, at: &PhasePoint, q: f64) -> bool {
+    let mut ok = at.temperature == 364. && at.pressure == 1e5;
+    for (j, expected) in [0.8, 0.02 + 0.01 * q, 0.18 - 0.01 * q]
+        .into_iter()
+        .enumerate()
+    {
+        ok &= Reading(at.feed[j], 0.).agrees(&format!("{label} feed{j}"), Reading(expected, 0.));
+    }
+    ok
+}
+
+fn ternary_event(out: &SegmentResult, reverse: bool) -> bool {
+    let p = &out.path;
+    let mut ok = p.stop == epcsaft_eq::characteristic::ContinuationStop::ReachedTarget
+        && p.path_values
+            .last()
+            .is_some_and(|v| (*v - 1.).abs() <= 1e-10)
+        && p.arc.exhausted.is_none()
+        && !p.arc.unlocated
+        && out.competing.is_empty()
+        && out.competing_lineages.is_empty();
+    for (id, m) in &out.monitor.minima {
+        if matches!(id, Record::Accepted(_))
+            && m.trial.phase.kind == Vapor
+            && p.result(*id).compiled.phases().len() == 2
+        {
+            ok &= m.distance >= -m.error;
+        }
+    }
+    let [e] = out.events.as_slice() else {
+        return false;
+    };
+    let [left, right] = e.bracket;
+    let pin = p.result(e.located);
+    let vapor = |id, positive: bool, lineage: Option<usize>| {
+        out.monitor.minima.iter().any(|(record, m)| {
+            *record == id
+                && m.trial.phase.kind == Vapor
+                && lineage.is_none_or(|l| l == m.lineage)
+                && if positive {
+                    m.distance > m.error
+                } else {
+                    m.distance < -m.error
+                }
+        })
+    };
+    ok &= event_distance(p, e) == Some(true);
+    ok &= e.status == EventStatus::Crossed
+        && e.fixed_fluid
+            .as_ref()
+            .is_some_and(|a| a.status == BoundaryStatus::Transverse)
+        && pin.compiled.phases()[e.ordinal].kind == Vapor
+        && pin.compiled.phases()[e.ordinal].amount == Pinned(0.)
+        && pin
+            .state
+            .as_ref()
+            .is_some_and(|s| s.phases[e.ordinal].amount == 0.)
+        && pin.residual_norm <= 1e-10
+        && !matches!(right, Record::Accepted(_));
+    let Some(Record::Accepted(i)) = e.restart else {
+        return false;
+    };
+    let restart = &p.states[i];
+    ok &= i > 0 && left == Record::Accepted(i - 1);
+    if reverse {
+        ok &= e.transition == Transition::FluidDisappears
+            && restart.compiled.phases().len() == 2
+            && vapor(Record::Accepted(i), true, None);
+    } else {
+        ok &= e.transition == Transition::FluidAppears
+            && e.lineage.is_some()
+            && vapor(left, true, e.lineage)
+            && (right == e.located || vapor(right, false, e.lineage))
+            && restart.compiled.phases().len() == 3
+            && restart
+                .state
+                .as_ref()
+                .is_some_and(|s| s.phases[e.ordinal].amount > 0.);
+    }
+    eprintln!("signed bracket and handoff {ok}");
+    ok
+}
+
+#[test]
+fn ternary_feed_crosses_vapor_onset_both_ways() {
+    use epcsaft_eq::stability::*;
+    let m = diagrams::try_packet(true).expect("Packet 7 required for ternary handoff");
+    let centroid: Vec<_> = (0..3)
+        .map(|j| VERTICES.iter().map(|v| v.1[j]).sum::<f64>() / 3.)
+        .collect();
+    let reference = cold_solve("R", solve_compiled(&ternary_cell(&m, &centroid, 3)));
+    let vertices_r = reference.as_ref().and_then(|r| ternary_phases("R", r));
+    if let Some(r) = &vertices_r {
+        assert!(
+            fixture_matches(r),
+            "Packet 7 differs from retained triangle"
+        );
+    }
+    let q_star = vertices_r.as_deref().map(onset);
+    let low = [0.8, 0.02, 0.18];
+    let high = [0.8, 0.03, 0.17];
+    let left = ternary_cell(&m, &low, 2);
+    let right = ternary_cell(&m, &high, 3);
+    let high_ll = ternary_cell(&m, &high, 2);
+    let c0 = cold_solve("C0", solve_compiled(&left));
+    let c1 = cold_solve("C1", solve_compiled(&right));
+    let metastable = cold_solve("M", solve_compiled(&high_ll));
+    let mut req = request(ArclengthRequest {
+        initial_axis: Lever(0),
+        target: Some((Lever(0), 1.)),
+        ..options()
+    });
+    req.monitor = Some(MonitorOptions {
+        cadence: 1,
+        searches: 10000,
+        trials: 100000,
+        phases: None,
+    });
+    let forward = follow("forward", c0.as_ref(), &high_ll, &req);
+    let reverse = follow("reverse", c1.as_ref(), &ternary_cell(&m, &low, 3), &req);
+
+    // The Full part of explicit Global supplies C0's no-witness check.
+    // Extra unresolved Global restarts do not decide the checked flash.
+    let low_search = endpoint_searches("C0", &m, left.inputs(), c0.as_ref());
+    let high_search = endpoint_searches("C1", &m, right.inputs(), c1.as_ref());
+    let descent = metastable.as_ref().is_some_and(|r| {
+        let mut work = DriverLimits::default();
+        let result = stability_test(
+            &mut PounceBackend,
+            &r.compiled,
+            r,
+            &StabilityOptions {
+                mode: StabilitySearchMode::Full,
+                ..Default::default()
+            },
+            &mut work,
+        );
+        eprintln!(
+            "M Full work {:?} error {:?}",
+            work.budget_spent(),
+            result.as_ref().err()
+        );
+        result.is_ok_and(|report| {
+            record_search("M", &report);
+            report.descent() == StabilityDescent::ResolvedDescent
+                && report
+                    .trials
+                    .iter()
+                    .any(|t| t.phase.kind == Vapor && t.resolved_descent)
+        })
+    });
+    let mut controls = low_search.full == Some(StabilityDescent::NoWitness)
+        && matches!(
+            high_search.full,
+            Some(StabilityDescent::NoWitness | StabilityDescent::Undecided)
+        )
+        && !low_search.added_witness
+        && !high_search.added_witness
+        && descent;
+    let cold = [
+        c0.as_ref().and_then(|r| ternary_phases("C0", r)),
+        c1.as_ref().and_then(|r| ternary_phases("C1", r)),
+    ];
+    for (i, search) in [&low_search, &high_search].into_iter().enumerate() {
+        controls &= search.checked;
+        let phases = search
+            .candidate
+            .as_ref()
+            .and_then(|r| ternary_phases("flash candidate", r));
+        controls &= phases
+            .as_ref()
+            .is_some_and(|p| p.len() == i + 2 && p.iter().all(|v| v.n.0 > 0.));
+        if let (Some(a), Some(b)) = (&phases, &cold[i]) {
+            controls &= compare_phases("Full candidate", a, b, true);
+        }
+    }
+    let mut ok = q_star.is_some() && cold.iter().all(Option::is_some);
+    if let (Some(r), Some(c)) = (&vertices_r, &cold[1]) {
+        ok &= compare_phases("C1 vs R", c, r, false);
+        ok &= triangle_amounts("C1", &high, c, r);
+    }
+    let mut at_pins = vec![];
+    for (label, path, start) in [("forward", &forward, 0), ("reverse", &reverse, 1)] {
+        let Some((out, _, status)) = path else {
+            ok = false;
+            continue;
+        };
+        let p = &out.path;
+        let mut pass = status.is_ok();
+        pass &= ternary_event(out, start == 1);
+        for (i, state) in p.states.iter().enumerate() {
+            let id = format!("{label} {i}");
+            let Some(v) = ternary_phases(&id, state) else {
+                pass = false;
+                continue;
+            };
+            let at = state.state.as_ref().unwrap();
+            let q = if start == 0 {
+                p.path_values[i]
+            } else {
+                1. - p.path_values[i]
+            };
+            pass &= feed_matches(&id, at, q) && v.iter().all(|f| f.n.0 > 0.);
+            if let Some(seed) = &cold[start] {
+                pass &= v.iter().zip(seed).take(2).all(|(a, b)| a.name == b.name);
+            }
+            if let Some(q0) = q_star {
+                pass &= (v.len() == 3 && q > q0.0) || (v.len() == 2 && q < q0.0);
+            }
+            if v.len() == 3
+                && let Some(r) = &vertices_r
+            {
+                pass &= compare_phases(&id, &v, r, false);
+                pass &= triangle_amounts(&id, &at.feed, &v, r);
+            }
+            if (i == 0 || i + 1 == p.states.len())
+                && let Some(end) = &cold[if i == 0 { start } else { 1 - start }]
+            {
+                pass &= compare_phases(&format!("{id} endpoint"), &v, end, true);
+            }
+        }
+        for e in &out.events {
+            let pin = p.result(e.located);
+            let Some(at) = &pin.state else {
+                pass = false;
+                continue;
+            };
+            let s = cold_solve("S", solve_compiled(&ternary_cell(&m, &at.feed, 2)));
+            let local = s.as_ref().and_then(|r| ternary_phases("S", r));
+            at_pins.extend(s);
+            let Some(point) = MeasuredPoint::new(label, pin, None) else {
+                pass = false;
+                continue;
+            };
+            let Some(v) = vertices(label, &point) else {
+                pass = false;
+                continue;
+            };
+            pass &= v.len() == 3;
+            let lever = at.point[pin.compiled.layout().column(Lever(0)).unwrap()];
+            let q = if start == 0 { lever } else { 1. - lever };
+            pass &= feed_matches("pin", at, q);
+            let located = Reading(q, point.error(Lever(0)));
+            if let (Some(q0), Some(r)) = (q_star, &vertices_r) {
+                pass &= located.agrees(&format!("{label} onset"), q0);
+                pass &= compare_phases(&format!("{label} pin"), &v, r, false);
+                pass &= triangle_amounts(&format!("{label} pin"), &at.feed, &v, r);
+            }
+            pass &= local.is_some_and(|s| compare_phases("pin liquids vs S", &v[..2], &s, true));
+        }
+        eprintln!("{label} path comparisons {pass}");
+        ok &= pass;
+    }
+    eprintln!("path checks {ok} independent stability controls {controls}");
+    for r in [
+        reference,
+        c0,
+        c1,
+        metastable,
+        low_search.candidate.filter(|r| r.success),
+        high_search.candidate.filter(|r| r.success),
+    ]
+    .iter()
+    .flatten()
+    .chain(&at_pins)
+    {
+        check_balances(r);
+    }
+    for (out, work, _) in [&forward, &reverse].into_iter().flatten() {
+        check_trace(out, *work, &req);
+    }
+    assert!(ok, "ternary crossing or state comparison failed");
+    assert!(controls, "ternary Full or Global control failed");
 }
 
 #[test]
