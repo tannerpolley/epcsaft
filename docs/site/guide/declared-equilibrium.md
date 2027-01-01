@@ -246,10 +246,16 @@ The default `parameterization="natural"` advances the path fraction. Use
 `parameterization="arclength"` to follow a regular turning point where that
 fraction can reverse. Set finite temperature and pressure bounds in K and Pa.
 A bound exit can precede the target. Keep EOS parameter paths in natural mode.
-To move a prescribed liquid composition along its chord, keep the rest of
-the declaration fixed and use `parameterization="arclength"` without a
-`monitor`. Natural continuation or a monitor returns `invalid_path` for
-this specification.
+
+For a prescribed liquid use `parameterization="arclength"` without a
+monitor. Either move the composition alone on its chord or keep it fixed and
+change only $T$ with `initial_axis="temperature"`. Keep pressure free and
+leave the rest of the declaration unchanged, including the pressure and
+phase composition guesses. For a temperature change the default axis and
+`lever:0` are unsupported, as are joint temperature and composition changes,
+pressure targets and parameter targets. Natural continuation and monitoring
+return `invalid_path` for this specification. Straddle is not applied to two
+liquids.
 
 With `parameterization="arclength"`, set `event_policy` to `EventPolicy.Stop`
 to stop at a located phase change or `EventPolicy.Cross` to cross after a
