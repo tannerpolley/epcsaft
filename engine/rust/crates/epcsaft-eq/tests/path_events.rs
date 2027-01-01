@@ -1575,11 +1575,17 @@ fn positive_liquid_minimum_returning_to_vapor_is_rescanned() {
         phases: Some(vec![phase(Liquid, Free, &[0, 1])]),
     });
     let trace = run(&path, &seed, &req);
-    assert!(
-        matches!(&trace.path.failure, Some(DeclaredError::InvalidInput(msg)) if msg.starts_with("ambiguous minimum identity: displacement Δx=")
-            && msg.contains("Δlnρ=")
-            && msg.ends_with(&format!("exceeds {:e}",0.01_f64.ln_1p())))
+    assert_eq!(
+        trace.path.stop,
+        epcsaft_eq::characteristic::ContinuationStop::ReachedTarget
     );
+    assert!(trace.path.failure.is_none(), "{:?}", trace.path.failure);
+    assert!(trace.path.arc.log.iter().any(|a| {
+        a.operation == Operation::Trial && matches!(a.result, Some(Record::Auxiliary(_)))
+            && matches!(&a.failure, Some(DeclaredError::InvalidInput(msg)) if msg.starts_with("ambiguous minimum identity: displacement Δx=")
+                && msg.contains("Δlnρ=")
+                && msg.ends_with(&format!("exceeds {:e}",0.01_f64.ln_1p())))
+    }));
     assert!(trace.path.retries > 0);
     let initial = trace.monitor.minima.first().unwrap();
     assert!(initial.1.distance > initial.1.error);

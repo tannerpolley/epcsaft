@@ -558,6 +558,17 @@ fn record(run: &mut Run<'_>, r: EquilibriumResult) -> Record {
     id
 }
 
+/// Keep the refusal on its attempt unless it already has a more specific
+/// cause, such as a corrector failure. The path copy lasts until recovery.
+fn refuse(run: &mut Run<'_>, e: DeclaredError) {
+    if let Some(log) = run.out.arc.log.last_mut()
+        && log.failure.is_none()
+    {
+        log.failure = Some(e.clone());
+    }
+    run.out.failure = Some(e);
+}
+
 /// A provisional endpoint has a single identity in the result ledger.
 /// Move it to the admitted prefix only after every monitor has qualified it.
 fn promote(run: &mut Run<'_>, monitor: &mut MonitorEvidence, id: Record) -> Record {
@@ -579,6 +590,7 @@ fn promote(run: &mut Run<'_>, monitor: &mut MonitorEvidence, id: Record) -> Reco
     }
     monitor.relabel(id, next);
     run.out.arc.bracket = None;
+    run.out.failure = None;
     next
 }
 
@@ -955,7 +967,7 @@ fn restart(
                         qualified = false;
                         unresolved_trial = true;
                         event.cause = Some(e.clone());
-                        run.out.failure = Some(e);
+                        refuse(run, e);
                     }
                 }
             }
@@ -1275,6 +1287,7 @@ fn handoff(
     evidence.competing.clear();
     evidence.competing_lineages.clear();
     evidence.status = Some(event.status);
+    run.out.failure = None;
     evidence.events.push(event);
     let count = evidence.events.len();
     let event = evidence.events.last_mut().unwrap();
@@ -1719,7 +1732,7 @@ fn follow(
                             }
                             match result {
                                 Err(LocateError::Terminal(e)) => return Err(e),
-                                Err(LocateError::Retry(e)) => run.out.failure = Some(e),
+                                Err(LocateError::Retry(e)) => refuse(run, e),
                                 Ok(()) => {
                                     minima = new;
                                     evidence.status = None;
@@ -1761,7 +1774,7 @@ fn follow(
                             } else {
                                 trial_status(&e)
                             });
-                            run.out.failure = Some(e);
+                            refuse(run, e);
                         }
                     }
                 } else {
@@ -1856,7 +1869,7 @@ fn follow(
                         return Err(e);
                     }
                     Err(err) => {
-                        run.out.failure = Some(err);
+                        refuse(run, err);
                         evidence.status = Some(refusal);
                     }
                 }
@@ -2082,11 +2095,15 @@ mod tests {
     }
 
     fn appearance_fixture() -> EquilibriumResult {
+        pinned_vapor(0.)
+    }
+
+    fn pinned_vapor(amount: f64) -> EquilibriumResult {
         let m = fixture::model(&[0, 0]);
         let mut inputs = fixture::inputs(&m, vec![0.5, 0.5]);
         inputs.specification.temperature = Intensive::Free(Some(120.));
         inputs.specification.pressure = Intensive::Fixed(1e5);
-        let c = fixture::compile(&m, fixture::vle(2, Pinned(0.)), inputs);
+        let c = fixture::compile(&m, fixture::vle(2, Pinned(amount)), inputs);
         correct(
             &mut PounceBackend,
             &c,
@@ -2117,6 +2134,9 @@ mod tests {
         RefuseOnce,
         Superseded,
         RefusedAfterUnresolved,
+        RecoveredThenAmbiguous,
+        RecoveredThenSteps,
+        BoundaryRetry,
         AmbiguousRetry,
         NegativeReturn,
     }
@@ -2140,32 +2160,20 @@ mod tests {
         }
     }
 
-    fn controlled_fold(case: Scenario) -> SegmentResult {
-        use crate::{CriticalSeed, DiagramSeed, FixedSection, PhaseSeed, critical_cell};
-        use Record::Accepted;
-        let model = fixture::model(&[0, 0]);
-        let seed = CriticalSeed {
-            state: DiagramSeed {
-                temperature: 265.,
-                pressure: 6e6,
-                phases: vec![PhaseSeed {
-                    kind: Liquid,
-                    composition: vec![0.5, 0.5],
-                    density: 7500.,
-                }],
-            },
-            mode: vec![],
-        };
-        let c = critical_cell(&model, &seed, FixedSection::Neither, 1e-5, Some(Lever(0))).unwrap();
-        let o = SegmentRequest {
+    fn monitored_request(case: Scenario) -> SegmentRequest {
+        SegmentRequest {
             arc: ArclengthRequest {
                 options: crate::characteristic::ContinuationOptions {
                     initial_step: 0.01,
                     minimum_step: 1e-6,
-                    max_steps: 10,
+                    max_steps: match case {
+                        Scenario::RecoveredThenSteps => 2,
+                        _ => 10,
+                    },
                     max_retries_per_step: match case {
                         Scenario::NegativeReturn => 0,
                         Scenario::Superseded
+                        | Scenario::RecoveredThenAmbiguous
                         | Scenario::AmbiguousRetry
                         | Scenario::RefusedAfterUnresolved => 1,
                         _ => 10,
@@ -2188,7 +2196,7 @@ mod tests {
             max_subsets: 0,
             monitor: Some(MonitorOptions {
                 cadence: match case {
-                    Scenario::AmbiguousRetry => 1,
+                    Scenario::AmbiguousRetry | Scenario::RecoveredThenAmbiguous => 1,
                     Scenario::RefuseOnce => 3,
                     _ => 2,
                 },
@@ -2196,7 +2204,27 @@ mod tests {
                 trials: 1000,
                 phases: None,
             }),
+        }
+    }
+
+    fn controlled_fold(case: Scenario) -> SegmentResult {
+        use crate::{CriticalSeed, DiagramSeed, FixedSection, PhaseSeed, critical_cell};
+        use Record::Accepted;
+        let model = fixture::model(&[0, 0]);
+        let seed = CriticalSeed {
+            state: DiagramSeed {
+                temperature: 265.,
+                pressure: 6e6,
+                phases: vec![PhaseSeed {
+                    kind: Liquid,
+                    composition: vec![0.5, 0.5],
+                    density: 7500.,
+                }],
+            },
+            mode: vec![],
         };
+        let c = critical_cell(&model, &seed, FixedSection::Neither, 1e-5, Some(Lever(0))).unwrap();
+        let o = monitored_request(case);
         let mut out = SegmentResult::default();
         let refuse = std::rc::Rc::new(std::cell::Cell::new(false));
         let mut backend = SectionBackend(refuse.clone());
@@ -2236,7 +2264,18 @@ mod tests {
             report.trials = if let Some(m) = old {
                 let x = m.trial.composition[0];
                 let mut t = minimum(x, 0.1);
-                if case == Scenario::AmbiguousRetry {
+                if matches!(
+                    case,
+                    Scenario::RecoveredThenAmbiguous | Scenario::RecoveredThenSteps
+                ) {
+                    match id {
+                        Record::Auxiliary(0) => t.evidence = "unresolved".into(),
+                        _ if case == Scenario::RecoveredThenAmbiguous && full > 1 => {
+                            t = minimum(0.55, 0.1)
+                        }
+                        _ => {}
+                    }
+                } else if case == Scenario::AmbiguousRetry {
                     // Every backward section jumps outside the identity window.
                     t = minimum(0.55, 0.1);
                 } else if case == Scenario::RefusedAfterUnresolved {
@@ -2282,7 +2321,13 @@ mod tests {
                         refuse.set(true);
                         vec![]
                     }
-                    (Scenario::RefusedAfterUnresolved, 1) => vec![minimum(0.1, 0.1)],
+                    (
+                        Scenario::RefusedAfterUnresolved
+                        | Scenario::RecoveredThenAmbiguous
+                        | Scenario::RecoveredThenSteps,
+                        1,
+                    ) => vec![minimum(0.1, 0.1)],
+                    (Scenario::RecoveredThenAmbiguous | Scenario::RecoveredThenSteps, _) => vec![],
                     (Scenario::Superseded, 1) => {
                         // Reject the first section, then refuse the tracked scan on retry.
                         refuse.set(true);
@@ -2308,15 +2353,26 @@ mod tests {
         }));
         let mut work = DriverLimits::default();
         let start = crate::phase_diagram::start(&c, &mut work).unwrap();
+        controlled_trace(&mut backend, &c, &start, &o, out, &mut work)
+    }
+
+    fn controlled_trace(
+        b: &mut dyn NlpBackend,
+        c: &CompiledSystem,
+        start: &StartPoint,
+        o: &SegmentRequest,
+        mut out: SegmentResult,
+        w: &mut DriverLimits,
+    ) -> SegmentResult {
         let mut run = Run {
-            b: &mut backend,
-            w: &mut work,
+            b,
+            w,
             o: &o.arc,
             out: Default::default(),
         };
-        let stop = follow(&mut run, &c, &start, &o, &mut out, None);
+        let stop = follow(&mut run, c, start, o, &mut out, None);
         out.path = run.out;
-        finish_trace(&mut out, stop, &work).unwrap();
+        finish_trace(&mut out, stop, w).unwrap();
         out
     }
 
@@ -2421,6 +2477,96 @@ mod tests {
         assert!(witness.positive.distance > 0. && witness.negative.distance < 0.);
     }
 
+    fn assert_first_trial_refused(out: &SegmentResult) {
+        let attempt = out
+            .path
+            .arc
+            .log
+            .iter()
+            .find(|a| a.operation == Operation::Trial)
+            .unwrap();
+        assert_eq!(attempt.result, Some(Record::Auxiliary(0)));
+        assert!(
+            matches!(&attempt.failure, Some(DeclaredError::RefusedOperation { detail, .. })
+            if detail.contains("unresolved_trial")),
+            "{:?}",
+            attempt.failure
+        );
+    }
+
+    #[test]
+    fn recovered_trial_then_identity_refusal_keeps_both_causes() {
+        let out = controlled_fold(Scenario::RecoveredThenAmbiguous);
+        assert_eq!(out.path.states.len(), 2);
+        assert_eq!(out.status, Some(EventStatus::AmbiguousIdentity));
+        assert_eq!(out.path.arc.exhausted, Some(ArcLimit::Retries));
+        assert!(
+            matches!(&out.path.failure, Some(DeclaredError::InvalidInput(detail))
+            if detail.contains("ambiguous minimum identity"))
+        );
+        assert_first_trial_refused(&out);
+        let last = out.path.arc.log.last().unwrap();
+        assert_eq!(last.operation, Operation::Trial);
+        assert_eq!(last.failure, out.path.failure);
+    }
+
+    #[test]
+    fn recovered_trial_is_not_the_step_limit_cause() {
+        let out = controlled_fold(Scenario::RecoveredThenSteps);
+        assert_eq!(out.path.states.len(), 3);
+        assert_eq!(out.path.stop, Stop::BudgetExhausted);
+        assert_eq!(out.path.arc.exhausted, Some(ArcLimit::Steps));
+        assert!(out.path.failure.is_none(), "{:?}", out.path.failure);
+        assert_first_trial_refused(&out);
+    }
+
+    #[test]
+    fn recovered_boundary_search_stops_at_the_event_without_promotion() {
+        // Start close enough to the bubble point to predict vapor exhaustion
+        // even after halving. Refuse only the first corrected pin's search.
+        let seed = pinned_vapor(1e-4);
+        let mut inputs = seed.compiled.inputs().clone();
+        inputs.specification.temperature = Intensive::Fixed(point(&seed).temperature);
+        let cell = compile_declared(
+            seed.compiled.model(),
+            &DeclaredProblem::new(fixture::vle(2, Free), inputs).unwrap(),
+        )
+        .unwrap();
+        let path = release_intensive(&cell, Temperature).unwrap();
+        let start = path_start(&path, &seed.compiled, seed.coordinates()).unwrap();
+        let mut o = monitored_request(Scenario::BoundaryRetry);
+        o.arc.initial_axis = Temperature;
+        o.arc.sign = -1.;
+        let mut out = SegmentResult::default();
+        out.monitor.control = Some(Box::new(|id, _, report| {
+            report.trials.clear();
+            report.completed = id != Record::Auxiliary(0);
+        }));
+        let out = controlled_trace(
+            &mut PounceBackend,
+            &path,
+            &start,
+            &o,
+            out,
+            &mut DriverLimits::default(),
+        );
+        assert_eq!(out.path.stop, Stop::ReachedTarget, "{:?}", out.path.failure);
+        assert_eq!(out.path.retries, 1);
+        assert_eq!(out.path.states.len(), 1);
+        let [event] = out.events.as_slice() else {
+            panic!("expected one bubble point")
+        };
+        assert_eq!(event.status, EventStatus::Located);
+        assert_eq!(event.transition, Transition::FluidDisappears);
+        assert_eq!(event.ordinal, 1);
+        assert_eq!(event.located, Record::Auxiliary(1));
+        assert!(out.path.failure.is_none(), "{:?}", out.path.failure);
+        assert!(out.path.arc.log.iter().any(|a| {
+            a.operation == Operation::Search && a.result == Some(Record::Auxiliary(0))
+                && matches!(&a.failure, Some(DeclaredError::InvalidInput(s)) if s == "incomplete stationary search")
+        }));
+    }
+
     #[test]
     fn unresolved_monitor_evidence_survives_a_refused_retry() {
         let out = controlled_fold(Scenario::RefusedAfterUnresolved);
@@ -2439,6 +2585,8 @@ mod tests {
                 .stop,
             Some(crate::nlp::Stop::Cancelled)
         );
+        assert!(out.path.failure.is_some());
+        assert_first_trial_refused(&out);
     }
 
     #[test]

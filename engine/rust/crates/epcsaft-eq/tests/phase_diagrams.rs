@@ -1498,9 +1498,11 @@ fn a1_incident_coverage() {
         (p.states.last().unwrap().state.as_ref().unwrap().phases[0].composition[0] - 1e-5).abs()
             < 1e-12
     );
-    assert!(
-        matches!(&p.failure, Some(problem::DeclaredError::InvalidInput(msg)) if msg.starts_with("ambiguous minimum identity: displacement"))
-    );
+    assert!(p.failure.is_none(), "{:?}", p.failure);
+    assert!(p.arc.log.iter().any(|a| {
+        a.operation == Operation::Trial && a.result == Some(Auxiliary(0))
+            && matches!(&a.failure, Some(problem::DeclaredError::InvalidInput(msg)) if msg.starts_with("ambiguous minimum identity: displacement"))
+    }));
     // The initial lever coordinate is zero, so the projected coordinates
     // measure the ratio of attempted arclengths.
     let mut steps = p.arc.log.iter().filter(|a| a.operation == Operation::Step);
