@@ -1022,15 +1022,17 @@ fn unseeded_a1_gap_requires_matched_appearance() {
         .iter()
         .map(|b| {
             let p = &b.trace.path;
-            let mut unstable = p.rejected.iter().filter(|r| r.unstable).peekable();
-            assert!(unstable.peek().is_some());
-            for r in unstable {
-                assert!(format!("{:?}", r.failure).contains("local phase instability"));
-                assert!(DiagramSeed::from_result(r).unwrap().phases.iter().any(|f| {
-                    let h = a1_spectrum(&m, f);
-                    h.lowest_eigenvalue() < -h.band
-                }));
-            }
+            assert_eq!(p.stop, characteristic::ContinuationStop::BranchLost);
+            assert_eq!(p.retries, 0);
+            let mut unstable = p.rejected.iter().enumerate().filter(|(_, r)| r.unstable);
+            let (i, r) = unstable.next().unwrap();
+            assert!(unstable.next().is_none());
+            assert_eq!(p.arc.lost_minimum, Some(continuation::Record::Rejected(i)));
+            assert!(format!("{:?}", r.failure).contains("local phase instability"));
+            assert!(DiagramSeed::from_result(r).unwrap().phases.iter().any(|f| {
+                let h = a1_spectrum(&m, f);
+                h.lowest_eigenvalue() < -h.band
+            }));
             DiagramSeed::from_result(p.states.last().unwrap()).unwrap()
         })
         .collect::<Vec<_>>();
@@ -1193,6 +1195,73 @@ fn e1_approach_closes_on_independent_critical_line() {
         same(a.phases[0].density, q.phases[0].density);
         same(a.phases[0].composition[0], q.phases[0].composition[0]);
     }
+}
+
+#[test]
+fn e1_refined_step_keeps_critical_closure() {
+    let m = gibbs::model(&[0, 0]);
+    let methane = gibbs::model(&[0]);
+    let mut p = methane.parameters().clone();
+    p.segment_count[0] = 1.6069;
+    p.sigma_constant[0] = 3.5206;
+    p.dispersion_energy_over_k[0] = 191.42;
+    let ethane = HelmholtzModel::new(p, vec![]).unwrap();
+    let seed = CriticalSeed {
+        state: DiagramSeed {
+            temperature: 308.89208246848193,
+            pressure: 5166853.656648522,
+            phases: vec![phase(Liquid, 0.0009757023533758291, 6393.636273363455)],
+        },
+        mode: vec![],
+    };
+    let t = 260.;
+    let mut o = diagram_options(false).line;
+    o.arc.temperature = [80., 800.];
+    o.arc.target = Some((Temperature, t));
+    let mut line = SegmentResult::default();
+    critical_line(
+        &mut PounceBackend,
+        &m,
+        &seed,
+        &o,
+        &mut DriverLimits::default(),
+        &mut line,
+    )
+    .unwrap();
+    assert!(line.path.success(), "{:?}", line.path.failure);
+    let q = DiagramSeed::from_result(line.path.states.last().unwrap()).unwrap();
+    let out = section(&m, [&methane, &ethane], t, 0.05, false);
+    let path = &out.branches[0].trace.path;
+    let [r] = path.critical_points.as_slice() else {
+        panic!("expected one critical point")
+    };
+    assert!(r.success && matches!(&r.null_mode, Some(NullMode::Critical(c)) if c.accepted()));
+    let a = DiagramSeed::from_result(r).unwrap();
+    same(a.temperature, t);
+    same(a.pressure, q.pressure);
+    same(a.phases[0].density, q.phases[0].density);
+    same(a.phases[0].composition[0], q.phases[0].composition[0]);
+
+    let last = DiagramSeed::from_result(path.states.last().unwrap()).unwrap();
+    let [l, v] = last.phases.as_slice() else {
+        panic!("expected a pair")
+    };
+    let limit = o.arc.options.envelope_straddle;
+    assert!((l.density / v.density).ln().abs() <= limit);
+    assert!(
+        l.composition
+            .iter()
+            .zip(&v.composition)
+            .all(|(x, y)| (x - y).abs() <= limit)
+    );
+    assert!(path.states.iter().all(|s| !s.unstable));
+    assert_eq!(
+        path.stop == characteristic::ContinuationStop::BranchLost,
+        path.arc.lost_minimum.is_some()
+    );
+    assert!(path.rejected.iter().enumerate().any(
+        |(i, s)| s.unstable && path.arc.lost_minimum != Some(continuation::Record::Rejected(i))
+    ));
 }
 
 #[test]

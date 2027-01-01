@@ -2544,6 +2544,11 @@ A locally unstable corrector ends the trace as a lost branch. On a
 three-phase line with two zero-pinned phases, first halve the step within
 the same limits while every phase pair of the last accepted state is
 separated by more than `envelope_straddle`.
+On a two-phase line with the second phase pinned at zero, no special
+condition and straddling disabled, halve within the same limits if the
+last accepted separation exceeds `envelope_straddle` and the rejected
+separation is at or below it. Both retries require a converged corrector
+with no clamped species. The unstable state remains rejected.
 
 For a bounded coordinate whose tangent reverses beyond both uncertainties,
 bisect with corrected sections in the fixed left projection. Retain the
@@ -2931,6 +2936,11 @@ A successful return to the parent without descent from a resolved positive
 minimum retires that lineage and forces a Full rescan. Retain distinct new
 minima under new identities. Backtrack a newly negative minimum to a
 positive section, withdrawing intervening states but keeping their records.
+If reverse matching terminates on an identity refusal (by retry/refinement
+limit or `minimum_step`) with the tracked density more than a factor of two
+away, a trial already resolved at the earlier section as a conserving descent
+on the same density side withdraws that section under a new identity. It never
+joins the two lineages or brackets an onset.
 If a resolved positive minimum disappears by a clean return to the parent
 before the accepted section is reached, do not assign its distance to that
 section. Require completed Full scans at the retirement section and at the

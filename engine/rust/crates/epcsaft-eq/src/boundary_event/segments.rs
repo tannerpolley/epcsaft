@@ -1120,9 +1120,21 @@ fn track_interval(
                 {
                     return Err(e);
                 }
-                if refinements >= run.o.max_refinements
-                    || retries >= run.o.options.max_retries_per_step
+                let limit = refinements >= run.o.max_refinements
+                    || retries >= run.o.options.max_retries_per_step;
+                let next_step = step / 2.;
+                let too_small = next_step < run.o.options.minimum_step;
+                if (limit || too_small)
+                    && trial_status(&e) == EventStatus::AmbiguousIdentity
+                    && let Some(next) = evidence.monitor.relocated(
+                        left,
+                        &m,
+                        state.compiled.inputs().policy.tolerances.row,
+                    )
                 {
+                    return Ok(Interval::Reached(next, step));
+                }
+                if limit {
                     run.out.arc.exhausted = Some(if refinements >= run.o.max_refinements {
                         ArcLimit::Refinements
                     } else {
@@ -1130,8 +1142,8 @@ fn track_interval(
                     });
                     return Err(e);
                 }
-                step /= 2.;
-                if step < run.o.options.minimum_step {
+                step = next_step;
+                if too_small {
                     run.out.cause = Some(Stop::StepTooSmall);
                     return Err(e);
                 }
