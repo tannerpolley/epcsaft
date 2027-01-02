@@ -3661,19 +3661,27 @@ const VERTICES: [(f64, [f64; 3]); 3] = [
     ),
 ];
 
-fn ternary_cell(m: &HelmholtzModel, feed: &[f64], count: usize) -> CompiledSystem {
+type Triangle = [(f64, [f64; 3]); 3];
+
+fn ternary_cell(
+    m: &HelmholtzModel,
+    temperature: f64,
+    triangle: &Triangle,
+    feed: &[f64],
+    mut phases: std::ops::Range<usize>,
+) -> CompiledSystem {
     let mut a = inputs(m, feed.to_vec());
-    a.specification.temperature = Intensive::Fixed(364.);
+    a.specification.temperature = Intensive::Fixed(temperature);
     a.specification.pressure = Intensive::Fixed(1e5);
     let fluid = |i: usize| {
         let mut f = phase(if i == 2 { Vapor } else { Liquid }, Free, &[0, 1, 2]);
         f.name = format!("p{i}");
-        f.composition_guess = VERTICES[i].1.to_vec();
+        f.composition_guess = triangle[i].1.to_vec();
         f
     };
     compile(
         m,
-        DeclaredTopology::new(fluid(0), (1..count).map(fluid).collect()).unwrap(),
+        DeclaredTopology::new(fluid(phases.next().unwrap()), phases.map(fluid).collect()).unwrap(),
         a,
     )
 }
@@ -3718,7 +3726,7 @@ fn vertex<const N: usize>(p: &MeasuredPoint, i: usize, rho: f64) -> Vertex<N> {
     }
 }
 
-fn vertices(label: &str, p: &MeasuredPoint) -> Option<Vec<Vertex>> {
+fn vertices(label: &str, p: &MeasuredPoint, event: PhaseKind) -> Option<Vec<Vertex>> {
     let r = p.r;
     let count = p.at.phases.len();
     let rho = density_errors(p, count)?;
@@ -3732,17 +3740,25 @@ fn vertices(label: &str, p: &MeasuredPoint) -> Option<Vec<Vertex>> {
         list.push(vertex(p, i, rho[i]));
     }
     liquids.sort_by(|a, b| a.x[0].0.total_cmp(&b.x[0].0));
-    let [a, b] = liquids.as_slice() else {
-        return None;
+    // Physical order is organic, water-rich, vapor, omitting the absent phase.
+    let valid = match (liquids.as_slice(), vapor.as_slice()) {
+        ([a, b], vs) => {
+            a.x[0].0 < b.x[0].0
+                && a.x[2].0 > b.x[2].0
+                && a.rho.0 < b.rho.0
+                && (vs.len() == 1 || (vs.is_empty() && event == Vapor))
+                && vs.iter().all(|v| v.rho.0 < a.rho.0)
+        }
+        ([b], [v]) if event == Liquid => b.rho.0 > v.rho.0 && b.x[0].0 > v.x[0].0,
+        _ => false,
     };
-    let valid = a.x[0].0 < b.x[0].0
-        && a.x[2].0 > b.x[2].0
-        && a.rho.0 < b.rho.0
-        && vapor.len() <= 1
-        && vapor.iter().all(|v| v.rho.0 < a.rho.0);
     eprintln!(
-        "{label} liquid identities {:?} {:?} valid {valid}",
-        a.name, b.name
+        "{label} identities {:?} valid {valid}",
+        liquids
+            .iter()
+            .chain(&vapor)
+            .map(|v| &v.name)
+            .collect::<Vec<_>>()
     );
     liquids.extend(vapor);
     valid.then_some(liquids)
@@ -3767,10 +3783,10 @@ fn compare_phases<const N: usize>(
     ok
 }
 
-// At zero vapor the two water fractions determine the lever. Differentiate
-// that balance first, then the ethanol interpolation, at the cold centroid.
-fn onset(r: &[Vertex]) -> Reading {
-    let [a, b] = [&r[0].x, &r[1].x];
+// On the selected edge, use the lower water fraction first. Differentiate
+// the water balance, then the ethanol interpolation, at the cold centroid.
+fn onset(r: &[Vertex], event: PhaseKind) -> Reading {
+    let [a, b] = [&r[if event == Vapor { 0 } else { 2 }].x, &r[1].x];
     let dw = b[0].0 - a[0].0;
     let s = (0.80 - a[0].0) / dw;
     let ds = ((1. - s) * a[0].1 + s * b[0].1) / dw;
@@ -3873,13 +3889,9 @@ fn event_distance(p: &ContinuationResult, e: &PathEvent) -> Option<bool> {
     Some(Reading(sum + increment, 0.).agrees("event distance", Reading(e.distance, 0.)) && inside)
 }
 
-fn ternary_phases(label: &str, r: &EquilibriumResult) -> Option<Vec<Vertex>> {
-    vertices(label, &MeasuredPoint::new(label, r, None)?)
-}
-
-fn fixture_matches(r: &[Vertex]) -> bool {
-    let mut ok = r.len() == 3 && r.iter().all(|v| v.n.0 > 0.);
-    for (i, (v, (rho, x))) in r.iter().zip(VERTICES).enumerate() {
+fn fixture_matches(r: &[Vertex], reference: &[(f64, [f64; 3])]) -> bool {
+    let mut ok = r.len() == reference.len() && r.iter().all(|v| v.n.0 > 0.);
+    for (i, (v, (rho, x))) in r.iter().zip(reference).enumerate() {
         let dr = (v.rho.0 / rho - 1.).abs();
         let dx = std::array::from_fn::<_, 3, _>(|j| (v.x[j].0 - x[j]).abs());
         eprintln!("retained vertex {i} relative density error {dr} absolute x errors {dx:?}");
@@ -3888,8 +3900,8 @@ fn fixture_matches(r: &[Vertex]) -> bool {
     ok
 }
 
-fn feed_matches(label: &str, at: &PhasePoint, q: f64) -> bool {
-    let mut ok = at.temperature == 364. && at.pressure == 1e5;
+fn feed_matches(label: &str, at: &PhasePoint, q: f64, temperature: f64) -> bool {
+    let mut ok = at.temperature == temperature && at.pressure == 1e5;
     for (j, expected) in [0.8, 0.02 + 0.01 * q, 0.18 - 0.01 * q]
         .into_iter()
         .enumerate()
@@ -3899,7 +3911,7 @@ fn feed_matches(label: &str, at: &PhasePoint, q: f64) -> bool {
     ok
 }
 
-fn ternary_event(out: &SegmentResult, reverse: bool) -> bool {
+fn ternary_event(out: &SegmentResult, event: PhaseKind, disappears: bool) -> bool {
     let p = &out.path;
     let mut ok = p.stop == epcsaft_eq::characteristic::ContinuationStop::ReachedTarget
         && p.path_values
@@ -3907,13 +3919,12 @@ fn ternary_event(out: &SegmentResult, reverse: bool) -> bool {
             .is_some_and(|v| (*v - 1.).abs() <= 1e-10)
         && p.arc.exhausted.is_none()
         && !p.arc.unlocated
+        && p.arc.bracket.is_none()
+        && out.contacts.is_empty()
         && out.competing.is_empty()
         && out.competing_lineages.is_empty();
     for (id, m) in &out.monitor.minima {
-        if matches!(id, Record::Accepted(_))
-            && m.trial.phase.kind == Vapor
-            && p.result(*id).compiled.phases().len() == 2
-        {
+        if matches!(id, Record::Accepted(_)) && p.result(*id).compiled.phases().len() == 2 {
             ok &= m.distance >= -m.error;
         }
     }
@@ -3922,11 +3933,12 @@ fn ternary_event(out: &SegmentResult, reverse: bool) -> bool {
     };
     let [left, right] = e.bracket;
     let pin = p.result(e.located);
-    let vapor = |id, positive: bool, lineage: Option<usize>| {
+    let signed = |id, positive: bool, lineage: Option<usize>| {
         out.monitor.minima.iter().any(|(record, m)| {
             *record == id
-                && m.trial.phase.kind == Vapor
+                && m.trial.phase.kind == event
                 && lineage.is_none_or(|l| l == m.lineage)
+                && (event == Vapor || organic_trial(&m.trial, p.result(id)))
                 && if positive {
                     m.distance > m.error
                 } else {
@@ -3939,7 +3951,7 @@ fn ternary_event(out: &SegmentResult, reverse: bool) -> bool {
         && e.fixed_fluid
             .as_ref()
             .is_some_and(|a| a.status == BoundaryStatus::Transverse)
-        && pin.compiled.phases()[e.ordinal].kind == Vapor
+        && pin.compiled.phases()[e.ordinal].kind == event
         && pin.compiled.phases()[e.ordinal].amount == Pinned(0.)
         && pin
             .state
@@ -3952,49 +3964,183 @@ fn ternary_event(out: &SegmentResult, reverse: bool) -> bool {
     };
     let restart = &p.states[i];
     ok &= i > 0 && left == Record::Accepted(i - 1);
-    if reverse {
+    if disappears {
         ok &= e.transition == Transition::FluidDisappears
             && restart.compiled.phases().len() == 2
-            && vapor(Record::Accepted(i), true, None);
+            && signed(Record::Accepted(i), true, None);
     } else {
         ok &= e.transition == Transition::FluidAppears
             && e.lineage.is_some()
-            && vapor(left, true, e.lineage)
-            && (right == e.located || vapor(right, false, e.lineage))
+            && signed(left, true, e.lineage)
+            && (right == e.located || signed(right, false, e.lineage))
             && restart.compiled.phases().len() == 3
             && restart
                 .state
                 .as_ref()
                 .is_some_and(|s| s.phases[e.ordinal].amount > 0.);
     }
+    if event == Liquid && !disappears {
+        // The returning organic minimum must stay distinct from the LV parent.
+        for j in 0..i {
+            ok &= out.monitor.minima.iter().any(|(id, m)| {
+                *id == Record::Accepted(j)
+                    && Some(m.lineage) == e.lineage
+                    && organic_trial(&m.trial, &p.states[j])
+            });
+        }
+    }
     eprintln!("signed bracket and handoff {ok}");
+    ok
+}
+
+fn organic_trial(t: &StabilityTrial, lv: &EquilibriumResult) -> bool {
+    let Some(at) = &lv.state else { return false };
+    lv.compiled
+        .phases()
+        .iter()
+        .zip(&at.phases)
+        .any(|(spec, b)| {
+            spec.kind == Liquid
+                && t.phase.kind == Liquid
+                && t.composition[0] < b.composition[0]
+                && t.composition[2] > b.composition[2]
+                && t.quantities
+                    .get("molar_density_mol_m3")
+                    .is_some_and(|rho| *rho < b.molar_density())
+        })
+}
+
+// Refined 364.2 K liquid–vapor ties, ternary-ties.csv rows 112–113.
+// Phase fractions equal amounts on the one-mole feed basis.
+fn retained_lv(c1: &[Vertex]) -> bool {
+    let mut ok = true;
+    for (source, phases, amounts) in [
+        (
+            "Clapeyron",
+            [
+                (
+                    47216.88963997752,
+                    [0.9621824954441737, 0.009839951444691308, 0.0279775531111351],
+                ),
+                (
+                    33.67400802214994,
+                    [0.7136852200919405, 0.04072933394705499, 0.24558544596100454],
+                ),
+            ],
+            [0.3473469871478969, 0.6526530128521031],
+        ),
+        (
+            "FeOs",
+            [
+                (
+                    47216.88962216445,
+                    [0.962182495309467, 0.009839951466343658, 0.02797755322418946],
+                ),
+                (
+                    33.674008021976654,
+                    [0.7136852198190908, 0.04072933397835957, 0.2455854462025495],
+                ),
+            ],
+            [0.3473469880528005, 0.6526530119471995],
+        ),
+    ] {
+        eprintln!("C1 vs {source}");
+        ok &= fixture_matches(c1, &phases);
+        for (v, n) in c1.iter().zip(amounts) {
+            let dn = (v.n.0 - n).abs();
+            eprintln!("{} absolute fraction error {dn:e}", v.name);
+            ok &= dn <= 1e-8;
+        }
+    }
     ok
 }
 
 #[test]
 fn ternary_feed_crosses_vapor_onset_both_ways() {
-    use epcsaft_eq::stability::*;
+    ternary_crossing(364., &VERTICES, Vapor);
+}
+
+#[test]
+fn ternary_feed_crosses_organic_liquid_loss_both_ways() {
+    // Packet 7, 100000 Pa, refined Clapeyron vertices from ternary-triangle.csv line 37.
+    let triangle = [
+        (
+            22764.205505980353,
+            [
+                0.6669285362982248,
+                0.025746339945202982,
+                0.30732512375657217,
+            ],
+        ),
+        (
+            47230.87980957961,
+            [
+                0.9624386823175163,
+                0.009484912042337399,
+                0.028076405640146313,
+            ],
+        ),
+        (
+            33.67333776632454,
+            [
+                0.7138285191418513,
+                0.039281585840565694,
+                0.24688989501758307,
+            ],
+        ),
+    ];
+    ternary_crossing(364.2, &triangle, Liquid);
+}
+
+fn ternary_crossing(temperature: f64, triangle: &Triangle, event: PhaseKind) {
+    use epcsaft_eq::stability::{StabilityOptions, StabilitySearchMode, stability_test};
     let m = diagrams::try_packet(true).expect("Packet 7 required for ternary handoff");
+    let cell = |feed: &[f64], phases| ternary_cell(&m, temperature, triangle, feed, phases);
+    let ternary_phases = |label: &str, r: &EquilibriumResult| {
+        vertices(label, &MeasuredPoint::new(label, r, None)?, event)
+    };
     let centroid: Vec<_> = (0..3)
-        .map(|j| VERTICES.iter().map(|v| v.1[j]).sum::<f64>() / 3.)
+        .map(|j| triangle.iter().map(|v| v.1[j]).sum::<f64>() / 3.)
         .collect();
-    let reference = cold_solve("R", solve_compiled(&ternary_cell(&m, &centroid, 3)));
+    let reference = cold_solve("R", solve_compiled(&cell(&centroid, 0..3)));
     let vertices_r = reference.as_ref().and_then(|r| ternary_phases("R", r));
     if let Some(r) = &vertices_r {
         assert!(
-            fixture_matches(r),
+            fixture_matches(r, triangle),
             "Packet 7 differs from retained triangle"
         );
     }
-    let q_star = vertices_r.as_deref().map(onset);
+    let q_star = vertices_r.as_deref().map(|r| onset(r, event));
     let low = [0.8, 0.02, 0.18];
     let high = [0.8, 0.03, 0.17];
-    let left = ternary_cell(&m, &low, 2);
-    let right = ternary_cell(&m, &high, 3);
-    let high_ll = ternary_cell(&m, &high, 2);
+    // At 364 K LLV is at the high end, at 364.2 K it is at the low end.
+    let (pair, triple_end, zero) = if event == Vapor {
+        (0..2, 1, 2)
+    } else {
+        (1..3, 0, 0)
+    };
+    let feeds = [&low, &high];
+    let subset = |end| {
+        if end == triple_end {
+            0..3
+        } else {
+            pair.clone()
+        }
+    };
+    let left = cell(&low, subset(0));
+    let right = cell(&high, subset(1));
     let c0 = cold_solve("C0", solve_compiled(&left));
     let c1 = cold_solve("C1", solve_compiled(&right));
-    let metastable = cold_solve("M", solve_compiled(&high_ll));
+    let cold = [
+        c0.as_ref().and_then(|r| ternary_phases("C0", r)),
+        c1.as_ref().and_then(|r| ternary_phases("C1", r)),
+    ];
+    if event == Liquid
+        && let Some(c) = &cold[1]
+    {
+        assert!(retained_lv(c), "Packet 7 differs from retained LV ties");
+    }
+    let metastable = cold_solve("M", solve_compiled(&cell(feeds[triple_end], pair.clone())));
     let mut req = request(ArclengthRequest {
         initial_axis: Lever(0),
         target: Some((Lever(0), 1.)),
@@ -4006,14 +4152,14 @@ fn ternary_feed_crosses_vapor_onset_both_ways() {
         trials: 100000,
         phases: None,
     });
-    let forward = follow("forward", c0.as_ref(), &high_ll, &req);
-    let reverse = follow("reverse", c1.as_ref(), &ternary_cell(&m, &low, 3), &req);
+    let forward = follow("forward", c0.as_ref(), &cell(&high, subset(0)), &req);
+    let reverse = follow("reverse", c1.as_ref(), &cell(&low, subset(1)), &req);
 
-    // The Full part of explicit Global supplies C0's no-witness check.
+    // At 364 K the Full part of explicit Global must also decide C0.
     // Extra unresolved Global restarts do not decide the checked flash.
     let low_search = endpoint_searches("C0", &m, left.inputs(), c0.as_ref());
     let high_search = endpoint_searches("C1", &m, right.inputs(), c1.as_ref());
-    let descent = metastable.as_ref().is_some_and(|r| {
+    let descent = metastable.as_ref().map(|r| {
         let mut work = DriverLimits::default();
         let result = stability_test(
             &mut PounceBackend,
@@ -4033,43 +4179,54 @@ fn ternary_feed_crosses_vapor_onset_both_ways() {
         result.is_ok_and(|report| {
             record_search("M", &report);
             report.descent() == StabilityDescent::ResolvedDescent
-                && report
-                    .trials
-                    .iter()
-                    .any(|t| t.phase.kind == Vapor && t.resolved_descent)
+                && report.trials.iter().any(|t| {
+                    t.resolved_descent
+                        && match event {
+                            Vapor => t.phase.kind == Vapor,
+                            Liquid => organic_trial(t, r),
+                        }
+                })
         })
     });
-    let mut controls = low_search.full == Some(StabilityDescent::NoWitness)
-        && matches!(
-            high_search.full,
-            Some(StabilityDescent::NoWitness | StabilityDescent::Undecided)
-        )
-        && !low_search.added_witness
-        && !high_search.added_witness
-        && descent;
-    let cold = [
-        c0.as_ref().and_then(|r| ternary_phases("C0", r)),
-        c1.as_ref().and_then(|r| ternary_phases("C1", r)),
-    ];
+    let mut controls = match descent {
+        Some(resolved) => resolved,
+        None => {
+            eprintln!("M refused, descent undecided");
+            event == Liquid
+        }
+    };
     for (i, search) in [&low_search, &high_search].into_iter().enumerate() {
-        controls &= search.checked;
+        controls &= search.checked
+            && !search.added_witness
+            && match search.full {
+                Some(StabilityDescent::NoWitness) => true,
+                Some(StabilityDescent::Undecided) => event == Liquid || i == 1,
+                _ => false,
+            };
         let phases = search
             .candidate
             .as_ref()
             .and_then(|r| ternary_phases("flash candidate", r));
         controls &= phases
             .as_ref()
-            .is_some_and(|p| p.len() == i + 2 && p.iter().all(|v| v.n.0 > 0.));
+            .is_some_and(|p| p.len() == subset(i).len() && p.iter().all(|v| v.n.0 > 0.));
         if let (Some(a), Some(b)) = (&phases, &cold[i]) {
             controls &= compare_phases("Full candidate", a, b, true);
         }
     }
     let mut ok = q_star.is_some() && cold.iter().all(Option::is_some);
-    if let (Some(r), Some(c)) = (&vertices_r, &cold[1]) {
-        ok &= compare_phases("C1 vs R", c, r, false);
-        ok &= triangle_amounts("C1", &high, c, r);
+    if let (Some(r), Some(c)) = (&vertices_r, &cold[triple_end]) {
+        ok &= compare_phases("cold LLV vs R", c, r, false);
+        ok &= triangle_amounts("cold LLV", feeds[triple_end], c, r);
     }
-    let mut at_pins = vec![];
+    let survivors = |v: &[Vertex]| if v.len() == 3 { pair.clone() } else { 0..2 };
+    let preserves_pair = |v: &[Vertex], seed: &[Vertex]| {
+        v[survivors(v)]
+            .iter()
+            .zip(&seed[survivors(seed)])
+            .all(|(a, b)| a.name == b.name)
+    };
+    let mut pair_solves = vec![];
     for (label, path, start) in [("forward", &forward, 0), ("reverse", &reverse, 1)] {
         let Some((out, _, status)) = path else {
             ok = false;
@@ -4077,7 +4234,7 @@ fn ternary_feed_crosses_vapor_onset_both_ways() {
         };
         let p = &out.path;
         let mut pass = status.is_ok();
-        pass &= ternary_event(out, start == 1);
+        pass &= ternary_event(out, event, start == triple_end);
         for (i, state) in p.states.iter().enumerate() {
             let id = format!("{label} {i}");
             let Some(v) = ternary_phases(&id, state) else {
@@ -4090,18 +4247,33 @@ fn ternary_feed_crosses_vapor_onset_both_ways() {
             } else {
                 1. - p.path_values[i]
             };
-            pass &= feed_matches(&id, at, q) && v.iter().all(|f| f.n.0 > 0.);
+            pass &= feed_matches(&id, at, q, temperature) && v.iter().all(|f| f.n.0 > 0.);
             if let Some(seed) = &cold[start] {
-                pass &= v.iter().zip(seed).take(2).all(|(a, b)| a.name == b.name);
+                pass &= preserves_pair(&v, seed);
             }
             if let Some(q0) = q_star {
-                pass &= (v.len() == 3 && q > q0.0) || (v.len() == 2 && q < q0.0);
+                pass &= if v.len() == subset(0).len() {
+                    q < q0.0
+                } else {
+                    q > q0.0
+                };
             }
             if v.len() == 3
                 && let Some(r) = &vertices_r
             {
                 pass &= compare_phases(&id, &v, r, false);
                 pass &= triangle_amounts(&id, &at.feed, &v, r);
+            }
+            if event == Liquid && v.len() == 2 {
+                let t = cold_solve(
+                    &format!("{id} T"),
+                    solve_compiled(&cell(&at.feed, pair.clone())),
+                );
+                pass &= t
+                    .as_ref()
+                    .and_then(|t| ternary_phases("T", t))
+                    .is_some_and(|t| compare_phases(&format!("{id} vs T"), &v, &t, true));
+                pair_solves.extend(t);
             }
             if (i == 0 || i + 1 == p.states.len())
                 && let Some(end) = &cold[if i == 0 { start } else { 1 - start }]
@@ -4115,28 +4287,36 @@ fn ternary_feed_crosses_vapor_onset_both_ways() {
                 pass = false;
                 continue;
             };
-            let s = cold_solve("S", solve_compiled(&ternary_cell(&m, &at.feed, 2)));
+            let s = cold_solve("S", solve_compiled(&cell(&at.feed, pair.clone())));
             let local = s.as_ref().and_then(|r| ternary_phases("S", r));
-            at_pins.extend(s);
+            pair_solves.extend(s);
             let Some(point) = MeasuredPoint::new(label, pin, None) else {
                 pass = false;
                 continue;
             };
-            let Some(v) = vertices(label, &point) else {
+            let Some(v) = vertices(label, &point, event) else {
                 pass = false;
                 continue;
             };
-            pass &= v.len() == 3;
+            if v.len() != 3 {
+                pass = false;
+                continue;
+            }
+            pass &= v[zero].n.0 == 0. && v[zero].name == pin.compiled.phases()[e.ordinal].name;
+            if let Some(seed) = &cold[start] {
+                pass &= preserves_pair(&v, seed);
+            }
             let lever = at.point[pin.compiled.layout().column(Lever(0)).unwrap()];
             let q = if start == 0 { lever } else { 1. - lever };
-            pass &= feed_matches("pin", at, q);
+            pass &= feed_matches("pin", at, q, temperature);
             let located = Reading(q, point.error(Lever(0)));
             if let (Some(q0), Some(r)) = (q_star, &vertices_r) {
                 pass &= located.agrees(&format!("{label} onset"), q0);
                 pass &= compare_phases(&format!("{label} pin"), &v, r, false);
                 pass &= triangle_amounts(&format!("{label} pin"), &at.feed, &v, r);
             }
-            pass &= local.is_some_and(|s| compare_phases("pin liquids vs S", &v[..2], &s, true));
+            pass &=
+                local.is_some_and(|s| compare_phases("pin pair vs S", &v[pair.clone()], &s, true));
         }
         eprintln!("{label} path comparisons {pass}");
         ok &= pass;
@@ -4152,7 +4332,7 @@ fn ternary_feed_crosses_vapor_onset_both_ways() {
     ]
     .iter()
     .flatten()
-    .chain(&at_pins)
+    .chain(&pair_solves)
     {
         check_balances(r);
     }
