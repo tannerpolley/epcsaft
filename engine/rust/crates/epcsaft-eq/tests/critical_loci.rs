@@ -769,23 +769,6 @@ fn retained_branch_rejections_and_rank() {
 fn critical_derivative_ladders() {
     use epcsaft_eq::{problem::SolvedStateObservableKind, rows::*, sensitivity::*};
     let m = gross(&[0, 2]);
-    let solve = |x| {
-        mixture_critical_point(
-            &mut PounceBackend,
-            &m,
-            &CriticalSeed {
-                state: DiagramSeed {
-                    temperature: 468.,
-                    pressure: 6263000.,
-                    phases: vec![phase(Liquid, x, 5210.)],
-                },
-                mode: vec![],
-            },
-            &mut DriverLimits::default(),
-        )
-        .unwrap()
-    };
-    let center = solve(0.5);
     let d = SolvedStateActionDirection {
         feed_amounts_mol: vec![1., -1.],
         ..Default::default()
@@ -793,25 +776,73 @@ fn critical_derivative_ladders() {
     let o = [
         SolvedStateObservable::new(SolvedStateObservableKind::Temperature),
         SolvedStateObservable::new(SolvedStateObservableKind::Pressure),
+        SolvedStateObservable::new(SolvedStateObservableKind::PhaseMolarDensity),
     ];
-    let second = solved_state_actions(&center.action_state(), &o, &[d.clone(), d.clone()]).unwrap();
     let h = f64::EPSILON.powf(0.2);
-    let samples = [-2., -1., 1., 2.].map(|v| {
-        solved_state_actions(
-            &solve(0.5 + h * v).action_state(),
-            &o,
-            std::slice::from_ref(&d),
-        )
-        .unwrap()
-    });
-    for (i, r) in second.results.iter().enumerate() {
-        let [a, b, c, e] = samples.each_ref().map(|v| v.results[i].action.unwrap());
-        let approx = (8. * (c - b) - (e - a)) / (12. * h);
-        let exact = r.action.unwrap();
-        assert!((approx / exact - 1.).abs() < 1e-8);
+    // Neighbours below x = 0.25 only verify the derivative at the anchor.
+    let checks = [(0.5, 468., 6263000., 5210.), ETHANOL_BUTANE[0]].map(
+        |(x, temperature, pressure, density)| {
+            let solve = |composition| {
+                let r = mixture_critical_point(
+                    &mut PounceBackend,
+                    &m,
+                    &CriticalSeed {
+                        state: DiagramSeed {
+                            temperature,
+                            pressure,
+                            phases: vec![phase(Liquid, composition, density)],
+                        },
+                        mode: vec![],
+                    },
+                    &mut DriverLimits::default(),
+                )
+                .unwrap();
+                let accepted = matches!(&r.null_mode, Some(NullMode::Critical(c)) if c.accepted());
+                eprintln!(
+                    "x={composition} state={:?} scaled_residual={:e} success={} accepted={accepted}",
+                    DiagramSeed::from_result(&r), r.residual_norm, r.success
+                );
+                assert!(r.success && accepted, "{:?}", r.failure);
+                r
+            };
+            let center = solve(x);
+            let second = solved_state_actions(&center.action_state(), &o, &[d.clone(), d.clone()]).unwrap();
+            let samples = [-2., -1., 1., 2.].map(|v| {
+                solved_state_actions(
+                    &solve(x + h * v).action_state(),
+                    &o,
+                    std::slice::from_ref(&d),
+                )
+                .unwrap()
+            });
+            let comparisons = [0, 1, 2].map(|i| {
+                let [a, b, c, e] = samples.each_ref().map(|v| {
+                    let first = v.results[i].action.unwrap();
+                    assert_ne!(first, 0., "x={x} {:?}", o[i].kind);
+                    first
+                });
+                let approx = (8. * (c - b) - (e - a)) / (12. * h);
+                let exact = second.results[i].action.unwrap();
+                let limit = if x == 0.5 && i < 2 { 1e-8 } else { 1e-6 };
+                (exact, approx, limit)
+            });
+            (x, center, comparisons)
+        },
+    );
+    let mut agree = true;
+    for (x, _, comparisons) in &checks {
+        for (i, &(exact, approx, limit)) in comparisons.iter().enumerate() {
+            let error = (approx / exact - 1.).abs();
+            eprintln!(
+                "x={x} {:?} exact={exact:e} estimate={approx:e} error={error:e} limit={limit:e}",
+                o[i].kind
+            );
+            agree &= error < limit;
+        }
     }
+    assert!(agree);
     let seed = CriticalSeed {
-        state: DiagramSeed::from_result(&center).unwrap(),
+        state: DiagramSeed::from_result(&checks[0].1).unwrap(),
         mode: vec![],
     };
     // Release composition at fixed temperature. Check d²P/dT²
@@ -832,7 +863,7 @@ fn critical_derivative_ladders() {
         ..Default::default()
     };
     let t = seed.state.temperature;
-    let pressure = &o[1..];
+    let pressure = &o[1..2];
     let q = solved_state_actions(
         &section(t).action_state(),
         pressure,
