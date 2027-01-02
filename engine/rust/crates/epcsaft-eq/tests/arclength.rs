@@ -115,7 +115,9 @@ fn segment_cricondentherm() {
 fn folds() {
     let (c, seed) = envelope(true);
     let mut w = DriverLimits::default();
-    let r = trace_arclength(&mut PounceBackend, &c, &seed, &options(), &mut w).unwrap();
+    let mut r = ContinuationResult::default();
+    let status = trace_arclength_into(&mut PounceBackend, &c, &seed, &options(), &mut w, &mut r);
+    let sections = pressure_sections(&r);
     eprintln!(
         "stop {:?} work {:?} points {} rejected {} retries {} failure {:?} last {:?} turns {:?} critical {:?}",
         r.stop,
@@ -134,18 +136,32 @@ fn folds() {
             ))
             .collect::<Vec<_>>()
     );
-    for v in r.rejected.iter().take(3) {
+    for attempt in &r.arc.log {
+        if attempt.failure.is_some() || matches!(attempt.result, Some(Record::Rejected(_))) {
+            eprintln!("full refused {attempt:?}");
+        }
+    }
+    for v in &r.rejected {
         eprintln!(
             "rejected {:?} {:?} {:?}",
             v.failure,
-            v.residual_norm,
+            v.classified_residuals,
             v.state.as_ref().map(|p| (p.temperature, p.pressure))
         );
     }
+    status.unwrap();
     assert_eq!(r.stop, ContinuationStop::ReachedTarget);
     assert_eq!(r.arc.turns.len(), 2);
-    assert!(r.arc.turns.iter().all(|e| e.simple));
+    for axis in [Temperature, Pressure] {
+        assert!(
+            r.arc
+                .turns
+                .iter()
+                .any(|e| e.coordinate == axis && e.simple && e.second_derivative < 0.)
+        );
+    }
     assert_eq!(r.critical_points.len(), 1);
+    assert!(r.critical_points[0].success);
     assert_eq!(r.arc.tangents.len(), r.states.len());
     // Recorded full E1 sweep, including both corrected brackets and
     // the independently solved critical cell.
@@ -203,6 +219,7 @@ fn folds() {
     let dew = dew_sections(&r, t);
     retrograde(&dew);
     compare_envelope(&r, &c, &seed);
+    assert!(sections);
 }
 
 #[test]
@@ -868,18 +885,40 @@ fn compare_envelope(path: &ContinuationResult, c: &CompiledSystem, start: &Start
     }
 }
 
-// In this bubble-start case phase 0 carries the feed on both branches.
+fn phase_gap(p: &PhasePoint) -> [f64; 3] {
+    let [a, b] = [&p.phases[0], &p.phases[1]];
+    let x = |f: &PhaseEvaluation, i: usize| f.composition[i] / f.composition.iter().sum::<f64>();
+    [
+        (a.molar_density() / b.molar_density()).ln(),
+        x(a, 0) - x(b, 0),
+        x(a, 1) - x(b, 1),
+    ]
+}
+
+fn unmonitored(r: &EquilibriumResult) -> bool {
+    r.recovery_stability.is_none() && r.vanished_phase_stability.is_none()
+}
+
+fn add_work(w: &mut Work, v: Work) {
+    w.attempts += v.attempts;
+    w.iterations += v.iterations;
+    w.evaluations += v.evaluations;
+    w.hessian_calls += v.hessian_calls;
+}
+
+fn pin(c: &CompiledSystem) -> usize {
+    usize::from(matches!(c.phases()[1].amount, Pinned(_)))
+}
+
 fn envelope_values(r: &EquilibriumResult) -> [f64; 6] {
     let p = at(r);
-    let x = p.phases[1].normalized_composition().unwrap();
+    let x = p.phases[pin(&r.compiled)].normalized_composition().unwrap();
     let rho = |i: usize| p.phases[i].molar_density();
     [p.temperature, p.pressure, rho(0), rho(1), x[0], x[1]]
 }
 
 // Project the same six physical quantities for both the predictor and error estimates.
-fn envelope_direction(r: &EquilibriumResult, d: &[f64]) -> Option<[f64; 6]> {
-    let p = at(r);
-    let c = &r.compiled;
+fn envelope_direction(c: &CompiledSystem, p: &PhasePoint, d: &[f64]) -> Option<[f64; 6]> {
     let y = [p.point.clone(), d.to_vec()];
     let s = evaluate_row_series(c, p, &y, &vec![0.; control_width(c)])
         .inspect_err(|e| eprintln!("series refused {e:?}"))
@@ -893,7 +932,7 @@ fn envelope_direction(r: &EquilibriumResult, d: &[f64]) -> Option<[f64; 6]> {
         let v = &s.phase[1][i];
         let ds = v[2] + v[3];
         out[2 + i] = (ds - f.molar_density() * v[1]) / f.volume;
-        if i == 1 {
+        if i == pin(c) {
             let sum = f.composition.iter().sum::<f64>();
             for k in 0..2 {
                 out[4 + k] = (v[2 + k] - f.composition[k] / sum * ds) / sum;
@@ -913,7 +952,10 @@ fn envelope_errors(r: &EquilibriumResult) -> Option<Vec<f64>> {
     let mut axis = vec![0.; n];
     for j in 0..n {
         axis[j] = 1.;
-        for (i, value) in envelope_direction(r, &axis)?.into_iter().enumerate() {
+        for (i, value) in envelope_direction(&r.compiled, at(r), &axis)?
+            .into_iter()
+            .enumerate()
+        {
             g[(i, j)] = value;
         }
         axis[j] = 0.;
@@ -990,18 +1032,17 @@ fn envelope_seed(
             return None;
         }
     };
-    let mut seed = matching_start(state(i), cell);
     if !overshoot {
         *endpoints += 1;
         eprintln!(
             "unchanged endpoint A{i} q={q} outside {:?}",
             [qs(first), qs(last)]
         );
-        return Some(seed);
+        return Some(matching_start(state(i), cell));
     }
     let p = at(state(i));
     let d = tangent(i);
-    let rates = envelope_direction(state(i), d)?;
+    let rates = envelope_direction(&state(i).compiled, p, d)?;
     let Some(&Condition::Envelope { coordinate, target }) = cell.condition() else {
         return None;
     };
@@ -1016,22 +1057,288 @@ fn envelope_seed(
         }
     };
     let h = (target - value) / rate;
+    let seed = tangent_seed(state(i), d, rates, h, cell)?;
+    eprintln!(
+        "overshoot A{i} P={} {coordinate:?} target={target} rate={rate} h={h} seed={seed:?}",
+        at(r).pressure
+    );
+    rate.is_finite().then_some(seed)
+}
+
+fn tangent_seed(
+    r: &EquilibriumResult,
+    d: &[f64],
+    rates: [f64; 6],
+    h: f64,
+    cell: &CompiledSystem,
+) -> Option<StartPoint> {
+    let p = at(r);
+    let mut seed = matching_start(r, cell);
     for (x, &c) in seed.coordinates.iter_mut().zip(cell.layout().columns()) {
-        *x += h * d[col(i, c)];
+        *x += h * d[r.compiled.layout().column(c)?];
     }
     for (k, f) in p.phases.iter().enumerate() {
         let rho = f.molar_density();
         seed.anchors[k] = (rho.ln() + h * rates[2 + k] / rho).exp();
     }
-    eprintln!(
-        "overshoot A{i} P={} {coordinate:?} target={target} rate={rate} h={h} seed={seed:?}",
-        at(r).pressure
-    );
-    (rate.is_finite()
-        && h.is_finite()
+    (h.is_finite()
         && seed.coordinates.iter().all(|x| x.is_finite())
         && seed.anchors.iter().all(|x| x.is_finite() && *x > 0.))
     .then_some(seed)
+}
+
+fn pressure_cell(r: &EquilibriumResult) -> Option<CompiledSystem> {
+    use epcsaft_eq::layout::{Condition, EnvelopeCoordinate};
+    let c = &r.compiled;
+    compile_special(
+        c.model(),
+        c.topology(),
+        c.inputs(),
+        &Condition::Envelope {
+            coordinate: EnvelopeCoordinate::LogPressure,
+            target: at(r).pressure.ln(),
+        },
+    )
+    .inspect_err(|e| eprintln!("pressure cell refused {e:?}"))
+    .ok()
+}
+
+// The original tangent section would omit uncertainty along the path at a pressure fold.
+fn log_errors(label: &str, cell: &CompiledSystem, r: &EquilibriumResult) -> Option<Vec<f64>> {
+    use epcsaft_eq::sensitivity::{
+        QualifiedState, equilibrium_numerical_estimates, project_numerical_estimate,
+    };
+    let y = matching_start(r, cell).coordinates;
+    let p = prepare_point(cell, &y, Default::default())
+        .inspect_err(|e| eprintln!("point refused {e:?}"))
+        .ok()?;
+    let rows = evaluate_at(cell, &p).map(|v| classified_residuals(cell, &p, &v.values));
+    eprintln!("{label} pressure estimate rows={rows:?}");
+    let e = equilibrium_numerical_estimates(&QualifiedState::new(cell, &y))
+        .inspect_err(|e| eprintln!("{label} pressure estimate refused {e:?}"))
+        .ok()?;
+    let mut g = epcsaft_eq::math::Matrix::from_fn(5, y.len(), |_, _| 0.);
+    let mut d = vec![0.; y.len()];
+    for (j, &col) in cell.layout().columns().iter().enumerate() {
+        d[j] = 1.;
+        let v = envelope_direction(cell, &p, &d)?;
+        d[j] = 0.;
+        g[(0, j)] = v[0] / p.temperature;
+        for k in 0..2 {
+            g[(1 + k, j)] = v[2 + k] / p.phases[k].molar_density();
+            // d ln(x_k / sum x) in the independent log-composition chart.
+            if let LogMoleFraction { phase, species } = col {
+                let x = p.phases[phase].normalized_composition().ok()?;
+                g[(3 + k, j)] = (if phase == 0 { 1. } else { -1. })
+                    * ((if species == k { 1. } else { 0. }) - x[species]);
+            }
+        }
+    }
+    project_numerical_estimate(&e, &g)
+        .inspect_err(|e| eprintln!("{label} pressure projection refused {e:?}"))
+        .ok()
+        .map(|e| e.radius)
+}
+
+fn dew_logs(r: &EquilibriumResult) -> [f64; 5] {
+    let [t, _, a, b, x, y] = envelope_values(r);
+    let feed = at(r).phases[1].normalized_composition().unwrap();
+    [t, a, b, x / feed[0], y / feed[1]].map(f64::ln)
+}
+
+fn pressure_sections(path: &ContinuationResult) -> bool {
+    use epcsaft_eq::comparison::*;
+    let mut ok = path
+        .states
+        .iter()
+        .chain(&path.rejected)
+        .chain(&path.critical_points)
+        .chain(&path.arc.auxiliary)
+        .all(unmonitored);
+    let states = &path.states;
+    let kind = |r: &EquilibriumResult| r.compiled.phases()[0].kind;
+    let split = states.iter().take_while(|r| kind(r) == Liquid).count();
+    ok &= split > 0 && split < states.len() && states[split..].iter().all(|r| kind(r) == Vapor);
+    let ratio = |r: &EquilibriumResult| {
+        let x = &at(r).phases[0].composition;
+        (x[0] / x[1]).ln()
+    };
+    let turn = path
+        .arc
+        .turns
+        .iter()
+        .find(|t| t.coordinate == Pressure)
+        .map(|t| (ratio(path.result(t.best)), t.extremum));
+    let on_start_pressure =
+        |r: &EquilibriumResult| (at(r).pressure - 1e5).abs() <= 1e-10 * at(r).pressure.max(1e5);
+    ok &= states.first().is_some_and(on_start_pressure)
+        && states.last().is_some_and(on_start_pressure);
+    // Indices are ln T, ln rho0, ln rho1, ln K0, ln K1.
+    let mut worst = [(0., 0); 5];
+    let (mut work, mut zero, mut solves, mut paired, mut undecided, mut missed) =
+        (Work::default(), 0, 0, 0, 0, 0);
+    let mut compare = |i: usize,
+                       a: &EquilibriumResult,
+                       b: &EquilibriumResult,
+                       cell: &CompiledSystem,
+                       control: bool| {
+        let left = std::cell::LazyCell::new(|| {
+            log_errors(&format!("full {i} control={control} original"), cell, a)
+        });
+        let right = std::cell::LazyCell::new(|| {
+            let label = format!("full {i} control={control} other");
+            if control {
+                log_errors(&label, &pressure_cell(b)?, b)
+            } else {
+                log_errors(&label, cell, b)
+            }
+        });
+        let mut pass = true;
+        let mut resolved = true;
+        for (k, (x, y)) in dew_logs(a)
+            .into_iter()
+            .zip(dew_logs(b))
+            .enumerate()
+            .take(if control { 3 } else { 5 })
+        {
+            let delta = (x - y).abs();
+            let scale = x.abs().max(y.abs());
+            let allowance = (1e-12 * scale).max(1e-10 * scale);
+            if !control && delta > worst[k].0 {
+                worst[k] = (delta, i);
+            }
+            if x.is_finite() && y.is_finite() && delta <= allowance {
+                pass &= !control;
+                continue;
+            }
+            let estimate = |errors: &Option<Vec<f64>>| {
+                let Some(errors) = errors else {
+                    return NumericalEstimate::default();
+                };
+                let radius = errors[k];
+                let limit = if k < 3 { 1. } else { x.abs().min(y.abs()) };
+                NumericalEstimate {
+                    absolute: radius,
+                    chart: radius,
+                    available: true,
+                    resolved: radius.is_finite() && radius >= 0. && radius < limit,
+                    cause: String::new(),
+                }
+            };
+            let (l, r) = (estimate(&left), estimate(&right));
+            let test = compare_equilibrium_quantity(
+                Quantity::LogPositive,
+                x,
+                y,
+                allowance,
+                &l,
+                &r,
+                ComparisonEligibility::default(),
+                ComparisonMode::EstimatedError,
+            );
+            eprintln!(
+                "full pair={i} control={control} k={k} x={x} y={y} allowance={allowance} {l:?} {r:?} {test:?}"
+            );
+            resolved &= l.resolved && r.resolved;
+            if control {
+                pass &= delta > l.absolute + r.absolute
+                    && matches!(test.cause, "ordinary_achievable" | "outside_estimates");
+            } else {
+                paired += usize::from(test.judgment == "estimated_error");
+                pass &= test.judgment == "estimated_error";
+            }
+        }
+        resolved.then_some(pass)
+    };
+    for (i, r) in states.iter().enumerate() {
+        let p = at(r);
+        eprintln!(
+            "full state={i} pin={:?} values={:?} gap={:?} amount={} rows={:?} work={:?}",
+            r.compiled.phases()[0].kind,
+            envelope_values(r),
+            phase_gap(p),
+            p.phases[0].amount,
+            r.classified_residuals,
+            r.work_consumed
+        );
+        ok &= r.success
+            && r.residual_norm <= 1e-10
+            && p.phases[0].amount == 0.
+            && r.compiled.phases()[0].amount == Pinned(0.)
+            && kind(r) != r.compiled.phases()[1].kind;
+        let mut solve = || {
+            let cell = pressure_cell(r)?;
+            // Predict from a neighbor on the same branch, using distance even at a fold.
+            let j = if states.get(i + 1).is_some_and(|s| kind(s) == kind(r)) {
+                i + 1
+            } else {
+                i.checked_sub(1)?
+            };
+            if kind(&states[j]) != kind(r) {
+                return None;
+            }
+            let h = path.arc.distance.get(i)? - path.arc.distance.get(j)?;
+            let neighbor = &states[j];
+            let d = &path.arc.tangents.get(j)?.direction;
+            let rates = envelope_direction(&neighbor.compiled, at(neighbor), d)?;
+            let seed = tangent_seed(neighbor, d, rates, h, &cell)?;
+            let mut w = DriverLimits::default();
+            let solved = continue_compiled(&cell, &seed, &mut PounceBackend, &mut w);
+            let cost = w.budget_spent();
+            add_work(&mut work, cost);
+            solves += 1;
+            zero += usize::from(cost.iterations == 0);
+            eprintln!(
+                "full section={i} neighbor={j} h={h} {cost:?} error={:?}",
+                solved.as_ref().err()
+            );
+            if !solved.as_ref().is_ok_and(|s| s.success) {
+                let rows =
+                    prepare_point(&cell, &seed.coordinates, Default::default()).and_then(|p| {
+                        evaluate_at(&cell, &p).map(|v| classified_residuals(&cell, &p, &v.values))
+                    });
+                eprintln!("full section={i} seed={seed:?} seed_rows={rows:?}");
+            }
+            let s = solved.ok()?;
+            if !(s.success && unmonitored(&s) && s.residual_norm <= 1e-10) {
+                eprintln!(
+                    "full refused={i} seed={seed:?} point={:?} rows={:?} failure={:?} attempts={:?}",
+                    s.coordinates(),
+                    s.classified_residuals,
+                    s.failure,
+                    s.attempts
+                );
+                return None;
+            }
+            // Two bubble roots can share a pressure on opposite sides of the maximum.
+            let side = kind(r) == Liquid
+                || turn.is_some_and(|(q, _)| (ratio(r) - q) * (ratio(&s) - q) > 0.);
+            let result = compare(i, r, &s, &cell, false);
+            eprintln!(
+                "full solved={i} side={side} turn_delta={:?} logs={:?} corrected={:?} rows={:?}",
+                turn.map(|(q, max)| (ratio(r) - q, ratio(&s) - q, max - p.pressure)),
+                dew_logs(r),
+                dew_logs(&s),
+                s.classified_residuals
+            );
+            result.filter(|_| side)
+        };
+        let section = solve();
+        eprintln!("full verdict={i} {section:?}");
+        match section {
+            Some(true) => (),
+            Some(false) => missed += 1,
+            None => undecided += 1,
+        }
+    }
+    let control = states.first().zip(states.last()).is_some_and(|(a, b)| {
+        pressure_cell(a).is_some_and(|cell| compare(0, a, b, &cell, true) == Some(true))
+    });
+    eprintln!(
+        "full dew={split} bubble={} solves={solves} {work:?} zero={zero} paired={paired} undecided={undecided} missed={missed} worst={worst:?} control={control} trace_ok={ok}",
+        states.len() - split
+    );
+    ok && control && undecided == 0 && missed == 0
 }
 
 #[test]
@@ -1062,12 +1369,6 @@ fn bubble_start_matches_every_envelope_state() {
         &mut we,
         &mut e,
     );
-    let add = |w: &mut Work, v: Work| {
-        w.attempts += v.attempts;
-        w.iterations += v.iterations;
-        w.evaluations += v.evaluations;
-        w.hessian_calls += v.hessian_calls;
-    };
     let mut solves = Work::default();
     let charged = [Seed, Step, Bound, Target, Critical];
     for op in charged
@@ -1076,20 +1377,17 @@ fn bubble_start_matches_every_envelope_state() {
     {
         let mut work = Work::default();
         for l in a.arc.log.iter().filter(|l| l.operation == op) {
-            add(&mut work, l.work);
+            add_work(&mut work, l.work);
         }
         eprintln!("A {op:?} {work:?}");
         if charged.contains(&op) {
-            add(&mut solves, work);
+            add_work(&mut solves, work);
         }
     }
     eprintln!(
         "A solves {solves:?} include density checks. E excludes tangent, chart and critical start and does not locate maxima."
     );
     let kind = |r: &EquilibriumResult| r.compiled.phases()[0].kind;
-    let unmonitored = |r: &EquilibriumResult| {
-        r.recovery_stability.is_none() && r.vanished_phase_stability.is_none()
-    };
     let no_trials = |l: &ArcAttempt| l.searches == 0 && l.trials == 0 && l.subsets == 0;
     let mut ok = a.arc.log.iter().all(no_trials);
     eprintln!("turns={:?}", a.arc.turns);
@@ -1225,7 +1523,7 @@ fn bubble_start_matches_every_envelope_state() {
         };
         let mut w = DriverLimits::default();
         let solved = continue_compiled(&r.compiled, &seed, &mut PounceBackend, &mut w);
-        add(&mut corrections, w.budget_spent());
+        add_work(&mut corrections, w.budget_spent());
         match solved {
             Ok(s) if s.success => {
                 let d = distance(at(&s));
