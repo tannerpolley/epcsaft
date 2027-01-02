@@ -9,31 +9,34 @@ use epcsaft_props::HelmholtzModel;
 #[path = "common/diagrams.rs"]
 mod diagrams;
 use diagrams::*;
+// FeOs anchors (ethanol mole fraction, K, Pa, mol/m³), k_ij = 0.028.
+const ETHANOL_BUTANE: [(f64, f64, f64, f64); 3] = [
+    (
+        0.25,
+        441.1774713501257,
+        4950700.279670203,
+        4356.910133652628,
+    ),
+    (
+        0.5,
+        468.3269228816098,
+        6263253.226963902,
+        5209.6343102081355,
+    ),
+    (
+        0.75,
+        500.37028614670476,
+        7532121.211634256,
+        5613.138856880682,
+    ),
+];
+
 #[test]
 fn c2() {
     let m = gross(&[0, 2]);
     let b = &mut PounceBackend;
     let w = &mut DriverLimits::default();
-    for (x, t, p, d) in [
-        (
-            0.25,
-            441.1774713501257,
-            4950700.279670203,
-            4356.910133652628,
-        ),
-        (
-            0.5,
-            468.3269228816098,
-            6263253.226963902,
-            5209.6343102081355,
-        ),
-        (
-            0.75,
-            500.37028614670476,
-            7532121.211634256,
-            5613.138856880682,
-        ),
-    ] {
+    for (x, t, p, d) in ETHANOL_BUTANE {
         let s = CriticalSeed {
             state: DiagramSeed {
                 temperature: 480.,
@@ -109,6 +112,140 @@ fn c2() {
         }
     }
 }
+
+/// G2, #473. Unmonitored critical candidates only. The first state of each
+/// leg is checked but is a seeded start or a repeated arrival.
+#[test]
+fn ethanol_butane_critical_line_at_fixed_compositions() -> Result<(), DeclaredError> {
+    use characteristic::ContinuationStop;
+    let m = gross(&[0, 2]);
+    let solve = |x| {
+        let guess = CriticalSeed {
+            state: DiagramSeed {
+                temperature: 480.,
+                pressure: 5e6,
+                phases: vec![phase(Liquid, x, 4700.)],
+            },
+            mode: vec![],
+        };
+        let mut w = DriverLimits::default();
+        let result = mixture_critical_point(&mut PounceBackend, &m, &guess, &mut w);
+        (result, w.consumed)
+    };
+    let admitted = |r: &EquilibriumResult, line: bool| {
+        let layout = r.compiled.layout();
+        r.success
+            && r.residual_norm <= 1e-10
+            && matches!(&r.null_mode, Some(NullMode::Critical(c)) if c.accepted())
+            && layout.column(Temperature).is_some()
+            && layout.column(Pressure).is_some()
+            && layout.column(Lever(0)).is_some() == line
+            && (line || !layout.columns().iter().any(|c| matches!(c, Lever(_))))
+    };
+    let values = |s: &DiagramSeed| [s.temperature, s.pressure, s.phases[0].density];
+    let differences =
+        |a: [f64; 3], b: [f64; 3]| [0, 1, 2].map(|i| (a[i] - b[i]).abs() / b[i].abs().max(1e-12));
+    let (start, work) = solve(0.25);
+    let start = start?;
+    record_cell("G2 initial", &start);
+    assert!(admitted(&start, false) && work.iterations > 0);
+    let mut seed = CriticalSeed {
+        state: DiagramSeed::from_result(&start)?,
+        mode: vec![],
+    };
+    let mut ok = true;
+    for leg in 1..=2 {
+        let mut out = SegmentResult::default();
+        let mut w = DriverLimits::default();
+        let trace = critical_line(
+            &mut PounceBackend,
+            &m,
+            &seed,
+            &opts(Lever(0), 0.25),
+            &mut w,
+            &mut out,
+        );
+        let path = &out.path;
+        eprintln!(
+            "leg={leg} trace={trace:?} stop={:?} failure={:?} work={:?} attempts={} retries={}",
+            path.stop, path.failure, w.consumed, path.attempts, path.retries
+        );
+        trace?;
+        let last = path.states.last().expect("empty critical line");
+        let end = DiagramSeed::from_result(last)?;
+        ok &= path.stop == ContinuationStop::ReachedTarget && path.states.len() >= 2;
+        let mut previous = None;
+        for (i, line) in path.states.iter().enumerate() {
+            let at = DiagramSeed::from_result(line)?;
+            let x = at.phases[0].composition[0];
+            let (point, work) = solve(x);
+            let point = point.inspect_err(|e| {
+                eprintln!(
+                    "leg={leg} i={i} line={at:?} row={} fixed={e:?} work={work:?}",
+                    line.residual_norm
+                )
+            })?;
+            if !point.success {
+                record_cell("G2 refused", &point);
+            }
+            let fixed = DiagramSeed::from_result(&point)?;
+            let [t, p, d] = values(&at);
+            let [ft, fp, fd] = values(&fixed);
+            let diff = differences(values(&at), values(&fixed));
+            let [dt, dp, dd] = diff;
+            let [a, b] = [&at, &fixed].map(|s| &s.phases[0].composition);
+            let lw = line.work_consumed;
+            eprintln!(
+                "G2,{leg},{i},{x},{},{t},{p},{d},{},{},{ft},{fp},{fd},{},{},{dt},{dp},{dd},{},{},{},{},{},{}",
+                a[1],
+                b[0],
+                b[1],
+                line.residual_norm,
+                point.residual_norm,
+                lw.iterations,
+                lw.attempts,
+                work.iterations,
+                work.attempts,
+                path.attempts,
+                path.retries
+            );
+            assert!(
+                [&at, &fixed].iter().all(|s| s.phases.len() == 1
+                    && s.phases[0].kind == Liquid
+                    && s.phases[0].composition.len() == 2),
+                "phase identity changed"
+            );
+            ok &= admitted(line, true)
+                && admitted(&point, false)
+                && work.iterations > 0
+                && previous.is_none_or(|old| x > old)
+                && a.iter().zip(b).all(|(u, v)| (u - v).abs() <= 1e-12)
+                && diff.iter().all(|&v| v <= 1e-10);
+            previous = Some(x);
+            if i == 0 || i + 1 == path.states.len() {
+                let (target, t, p, d) = ETHANOL_BUTANE[if i == 0 { leg - 1 } else { leg }];
+                let anchor = differences(values(&at), [t, p, d]);
+                eprintln!("leg={leg} i={i} target={target} anchor={anchor:?}");
+                ok &= (x - target).abs() <= 1e-12 && anchor.iter().all(|&v| v <= 1e-8);
+            }
+            if i == 0 {
+                let control = differences(values(&end), values(&fixed));
+                eprintln!("leg={leg} control={control:?}");
+                ok &= control.iter().all(|&v| v > 1e-10);
+            }
+        }
+        let Some(NullMode::Critical(c)) = &last.null_mode else {
+            panic!("missing critical mode")
+        };
+        seed = CriticalSeed {
+            state: end,
+            mode: c.diagnostics.mode.clone(),
+        };
+    }
+    assert!(ok, "G2 critical line comparison failed");
+    Ok(())
+}
+
 #[test]
 fn both_endpoints() {
     use epcsaft_eq::problem::PhaseKind::Vapor;
