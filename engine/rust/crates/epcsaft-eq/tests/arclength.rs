@@ -1156,7 +1156,7 @@ fn bubble_start_matches_every_envelope_state() {
             }
             let delta = (x - y).abs();
             let scale = x.abs().max(y.abs());
-            let allowance = 1e-12_f64.max(1e-10 * scale);
+            let allowance = (1e-12 * scale).max(1e-10 * scale);
             if !control && delta > worst[k].0 {
                 worst[k] = (delta, i);
             }
