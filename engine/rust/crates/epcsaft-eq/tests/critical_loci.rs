@@ -2111,6 +2111,51 @@ fn monitored_pure_connections() {
         &[],
         &o,
     );
+    const TOL: f64 = 1e-10;
+    let lift = |component, fraction| {
+        let (_, _, result) = out
+            .lifts
+            .iter()
+            .find(|(k, x, _)| *k == component && *x == fraction)
+            .unwrap();
+        result.as_ref().unwrap()
+    };
+    let differences = |a: [f64; 3], b: [f64; 3]| {
+        [0, 1, 2].map(|k| (a[k] - b[k]).abs() / a[k].abs().max(b[k].abs()).max(1e-12))
+    };
+    // Record both directions before asserting agreement. The finer lifts are
+    // independent fixed-composition solves, not states visited by the trace.
+    let checks = [0, 1].map(|i| {
+        let j = 1 - i;
+        let states = &out.lines[out.graph.edges[i].trace].path.states;
+        eprintln!("{i}->{j} states={} [T_K, P_Pa, rho_mol_m3]", states.len());
+        let values = |name: &str, r: &EquilibriumResult| {
+            let s = DiagramSeed::from_result(r).unwrap();
+            let v = [s.temperature, s.pressure, s.phases[0].density];
+            eprintln!("{name} {v:?} scaled_residual={:e} success={}", r.residual_norm, r.success);
+            v
+        };
+        let first = values("first", states.first().unwrap());
+        let last = values("last", states.last().unwrap());
+        let start = values("source 1e-5", lift(i, 1e-5));
+        let source = values("pure source", out.pure[i].as_ref().unwrap());
+        let solves = [lift(j, 1e-5), lift(j, 5e-6), lift(j, 2.5e-6), out.pure[j].as_ref().unwrap()];
+        let [a, b, c, pure] = solves;
+        let floor = values("arrival 1e-5", a);
+        let mid = values("arrival 5e-6", b);
+        let fine = values("arrival 2.5e-6", c);
+        let target = values("pure arrival", pure);
+        let limit = [0, 1, 2].map(|k| 2. * fine[k] - mid[k]);
+        let errors = [differences(first, start), differences(last, floor), differences(limit, target)];
+        let controls = [differences(last, target), differences(limit, source)];
+        eprintln!("2c-b {limit:?} relative FIRST LAST LIMIT {errors:?} LAST-pure LIMIT-source {controls:?}");
+        (solves, errors, controls)
+    });
+    for (solves, errors, controls) in checks {
+        assert!(solves.iter().all(|r| r.success && r.residual_norm <= TOL));
+        assert!(errors.into_iter().flatten().all(|d| d <= TOL));
+        assert!(controls.into_iter().flatten().all(|d| d > TOL));
+    }
     for i in 0..2 {
         let e = &out.graph.edges[i];
         assert_eq!((e.from, e.to), (Node::Pure(i), Node::Pure(1 - i)));
